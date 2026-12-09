@@ -15,7 +15,7 @@ Bitfront is not published on crates.io. Use the repository's Git clone URL in yo
 bitfront = { git = "https://github.com/tmokveld/bitfront.git" }
 ```
 
-Bitfront requires Rust 1.85 or newer. Cargo fetches the [rust-edlib backend](https://crates.io/crates/rust-edlib) from crates.io for Myers scoring, range selection, and traceback.
+Bitfront requires Rust 1.89.0 or newer. Its [rust-edlib backend](https://crates.io/crates/rust-edlib) detects AVX-512F at runtime on x86-64 and can use it for multiword global scoring and traceback. Other CPUs use the portable backend. No build flags are needed.
 
 ## Comparing a read with a reference
 
@@ -97,7 +97,7 @@ Run `cargo test --locked` for the library tests and API examples.
 
 ## Benchmark results
 
-The [benchmark runner](tools/align-bench/README.md) compared Bitfront with the published [rust-edlib 0.5.1](https://crates.io/crates/rust-edlib/0.5.1) and [WFA2-lib via rust-wfa2 at `83d1b29`](https://github.com/tmokveld/rust-wfa2/tree/83d1b29cd06f8a7f8051b316d95ab0c5de7af073) on an Apple M5 Pro (arm64 macOS, rustc 1.99.1). WFA2 reused a `MemoryHigh` aligner with heuristics disabled. The comparison covers global, prefix, and suffix alignment, not infix.
+The [benchmark runner](tools/align-bench/README.md) compared Bitfront with [rust-edlib 0.6.0](https://crates.io/crates/rust-edlib/0.6.0) and [WFA2-lib via rust-wfa2 at `83d1b29`](https://github.com/tmokveld/rust-wfa2/tree/83d1b29cd06f8a7f8051b316d95ab0c5de7af073) on an Apple M5 Pro (arm64 macOS, rustc 1.99.1). Both Rust entries used rust-edlib's portable kernel, not AVX-512. WFA2 reused a `MemoryHigh` aligner with heuristics disabled. The tables show selected global, prefix, and suffix workloads; the runner does not benchmark infix.
 
 Both tables use the same four fixed-seed DNA pairs per workload. Times are **median nanoseconds per pair** over 30 Criterion samples. Ratios use unrounded times: above 1× favors Bitfront.
 
@@ -107,18 +107,18 @@ These calls return the distance without constructing an edit path.
 
 | Search | Template bp | Query bp | Target bp | Edit rate | Distance | Bitfront ns/pair | rust-edlib ns/pair | WFA2 ns/pair | rust-edlib / Bitfront | WFA2 / Bitfront |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| global | 64 | 64 | 64 | 0.00% | 0 | 4 | 4 | 29 | 1.06× | 7.13× |
-| global | 1000 | 1001–1006 | 1000 | 5.00% | 48–49 | 1437 | 5905 | 2307 | 4.11× | 1.61× |
-| global | 10000 | 9996–10030 | 10000 | 10.00% | 938–966 | 135603 | 213423 | 565583 | 1.57× | 4.17× |
-| global | 256 | 253–261 | 1024 | 5.00% | 765–771 | 1061 | 5975 | 127793 | 5.63× | 120.46× |
-| prefix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 193 | 1603 | 398 | 8.30× | 2.06× |
-| suffix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 204 | 1601 | 14057 | 7.83× | 68.78× |
-| global ≤ 32 (4/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 621 | 1369 | 1151 | 2.20× | 1.85× |
-| global ≤ 31 (0/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 587 | 1365 | 1110 | 2.32× | 1.89× |
-| prefix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 931 | 1535 | 1679 | 1.65× | 1.80× |
-| prefix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 890 | 1506 | 1639 | 1.69× | 1.84× |
-| suffix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 974 | 1556 | 35189 | 1.60× | 36.15× |
-| suffix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 927 | 1530 | 34231 | 1.65× | 36.94× |
+| global | 64 | 64 | 64 | 0.00% | 0 | 4 | 4 | 28 | 1.06× | 7.47× |
+| global | 1000 | 1001–1006 | 1000 | 5.00% | 48–49 | 1402 | 5816 | 2226 | 4.15× | 1.59× |
+| global | 10000 | 9996–10030 | 10000 | 10.00% | 938–966 | 134165 | 170297 | 547056 | 1.27× | 4.08× |
+| global | 256 | 253–261 | 1024 | 5.00% | 765–771 | 913 | 5832 | 126590 | 6.39× | 138.64× |
+| prefix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 187 | 1558 | 408 | 8.33× | 2.18× |
+| suffix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 201 | 1573 | 13950 | 7.84× | 69.55× |
+| global ≤ 32 (4/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 596 | 1359 | 1113 | 2.28× | 1.87× |
+| global ≤ 31 (0/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 575 | 1353 | 1070 | 2.35× | 1.86× |
+| prefix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 906 | 1481 | 1692 | 1.63× | 1.87× |
+| prefix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 872 | 1465 | 1617 | 1.68× | 1.86× |
+| suffix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 934 | 1502 | 34222 | 1.61× | 36.64× |
+| suffix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 892 | 1479 | 33528 | 1.66× | 37.57× |
 
 ### Score + path
 
@@ -126,18 +126,18 @@ Each run includes the score and a path. Timings include constructing and droppin
 
 | Search | Template bp | Query bp | Target bp | Edit rate | Distance | Bitfront ns/pair | rust-edlib ns/pair | WFA2 ns/pair | rust-edlib / Bitfront | WFA2 / Bitfront |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| global | 64 | 64 | 64 | 0.00% | 0 | 15 | 16 | 58 | 1.03× | 3.76× |
-| global | 1000 | 1001–1006 | 1000 | 5.00% | 48–49 | 2246 | 11166 | 2770 | 4.97× | 1.23× |
-| global | 10000 | 9996–10030 | 10000 | 10.00% | 938–966 | 334824 | 459252 | 588059 | 1.37× | 1.76× |
-| global | 256 | 253–261 | 1024 | 5.00% | 765–771 | 4014 | 3992 | 132346 | 0.99× | 32.97× |
-| prefix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 325 | 4864 | 1921 | 14.97× | 5.92× |
-| suffix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 325 | 4983 | 15775 | 15.32× | 48.50× |
-| global ≤ 32 (4/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 786 | 2848 | 1324 | 3.63× | 1.69× |
-| global ≤ 31 (0/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 532 | 1404 | 1030 | 2.64× | 1.94× |
-| prefix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 1165 | 4454 | 3213 | 3.82× | 2.76× |
-| prefix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 898 | 1641 | 1573 | 1.83× | 1.75× |
-| suffix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 1123 | 4675 | 36627 | 4.16× | 32.61× |
-| suffix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 903 | 1656 | 34683 | 1.83× | 38.43× |
+| global | 64 | 64 | 64 | 0.00% | 0 | 16 | 15 | 56 | 0.92× | 3.40× |
+| global | 1000 | 1001–1006 | 1000 | 5.00% | 48–49 | 2201 | 10962 | 2773 | 4.98× | 1.26× |
+| global | 10000 | 9996–10030 | 10000 | 10.00% | 938–966 | 348405 | 414535 | 571788 | 1.19× | 1.64× |
+| global | 256 | 253–261 | 1024 | 5.00% | 765–771 | 3907 | 3841 | 130687 | 0.98× | 33.45× |
+| prefix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 327 | 4704 | 1908 | 14.41× | 5.84× |
+| suffix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 329 | 4843 | 15608 | 14.72× | 47.45× |
+| global ≤ 32 (4/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 775 | 2824 | 1314 | 3.64× | 1.69× |
+| global ≤ 31 (0/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 523 | 1378 | 997 | 2.63× | 1.91× |
+| prefix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 1141 | 4380 | 3230 | 3.84× | 2.83× |
+| prefix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 887 | 1565 | 1582 | 1.76× | 1.78× |
+| suffix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 1092 | 4563 | 36202 | 4.18× | 33.16× |
+| suffix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 866 | 1585 | 33834 | 1.83× | 39.08× |
 
 ## License
 

@@ -11,6 +11,6 @@ dependencies = [
 
 [[package]]
 name = "rust-edlib"
-version = "0.5.1"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8da82d01e3c3229d898c8669fda5ec87a71e0f1ce927a6945f05519f9616763c"
+checksum = "982640e06d4748cd82de6f58a62617be08b518f25e339725ddcb6b36b7052b6c"
