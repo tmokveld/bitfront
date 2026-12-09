@@ -554,7 +554,13 @@ pub(crate) fn uneven_progress(a: &[u8], b: &[u8], score: u64, reached: u64) -> b
     if half >= a.len().max(b.len()) as u64 {
         return true;
     }
-    let Some(mut budget) = (half as usize).checked_sub(a.len().abs_diff(b.len())) else { return false };
+    diagonal_within(a, b, half as usize)
+}
+
+// Substitutions on the common diagonal plus one trailing gap are a concrete
+// global script; stop reading as soon as that script exceeds the budget.
+pub(crate) fn diagonal_within(a: &[u8], b: &[u8], budget: usize) -> bool {
+    let Some(mut budget) = budget.checked_sub(a.len().abs_diff(b.len())) else { return false };
     for (x, y) in a.chunks(64).zip(b.chunks(64)) {
         let changed = x.iter().zip(y).filter(|(x, y)| x != y).count();
         if changed > budget {

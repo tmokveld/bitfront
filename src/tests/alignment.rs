@@ -270,6 +270,39 @@ fn many_spaced_substitutions_still_give_an_exact_path() {
 }
 
 #[test]
+fn global_forecasts_restart_with_the_original_cutoff() {
+    let q = vec![b'A'; 10_000];
+    // At spacing 5 the path exceeds history; at 8 it fits but is costly.
+    // Each C costs an edit; all but one can be substituted, with one gap.
+    // Unequal lengths rule out the diagonal shortcut on bounded calls.
+    for (spacing, d) in [(5, 2001), (8, 1251)] {
+        let mut t = vec![b'A'; 10_001];
+        for byte in t.iter_mut().step_by(spacing) { *byte = b'C'; }
+        for (q, t) in [(&q, &t), (&t, &q)] {
+            check_paths(Anchor::Global, q, t, d, &[d - 1, d, d + 1, usize::MAX]);
+        }
+    }
+}
+
+#[test]
+fn underestimated_myers_band_retries_a_dense_middle() {
+    let q = vec![b'A'; 10_000];
+    let mut t = vec![b'A'; q.len() + 1];
+    let last = t.len() - 1;
+    for (i, byte) in t.iter_mut().enumerate() {
+        let edge = i.min(last - i);
+        let spacing = if edge < 640 { 8 } else { 2 };
+        if edge % spacing == 0 { *byte = b'C'; }
+    }
+    // The ends predict far fewer edits than the dense middle needs. Every C
+    // costs one edit, and one of them absorbs the one-byte length gap.
+    let d = t.iter().filter(|&&x| x == b'C').count();
+    for (q, t) in [(&q, &t), (&t, &q)] {
+        check_paths(Anchor::Global, q, t, d, &[d - 1, d, d + 1, usize::MAX]);
+    }
+}
+
+#[test]
 fn bounded_global_substitutions_and_a_cheaper_indel_path() {
     // No globally novel byte. At changed sites {0, 65} and {130, 255} are
     // disjoint, then a rotation introduces overlapping symbols and cheaper gaps.

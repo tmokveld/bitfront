@@ -7,7 +7,8 @@ use super::{Alignment, Error, Frame, HISTORY_BYTES, Op, Run, push_run, trace_edi
 pub(super) enum Probe {
     Hit(Alignment),
     Miss,
-    Switch,
+    /// Optional first Myers band. A miss there does not exhaust the caller's cutoff.
+    Switch(Option<usize>),
 }
 
 const GUARDS: usize = 4;
@@ -104,7 +105,7 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
     frame: Frame,
 ) -> Result<Probe, Error> {
     if !coordinates_fit(q.len(), t.len()) {
-        return Ok(Probe::Switch);
+        return Ok(Probe::Switch(None));
     }
     let shape = Shape { n: q.len() as i32, m: t.len() as i32, limit: limit as i32 };
     wavefront::<ANCHORED, REVERSE>(q, t, shape, frame)
@@ -125,7 +126,7 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool>(
         // exact; exhausting a reduced bound only requests a new backend.
         shape.limit = original_limit.min(GLOBAL_LEAF_LIMIT);
         if gap > shape.limit {
-            return Ok(Probe::Switch);
+            return Ok(Probe::Switch(None));
         }
     }
     let mut inline = [UNREACHABLE; INLINE_REACHES];
@@ -142,7 +143,7 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool>(
             &mut inline[..stop]
         } else {
             if !grow_history(&mut spill, &inline[..start.min(INLINE_REACHES)], stop) {
-                return Ok(Probe::Switch);
+                return Ok(Probe::Switch(None));
             }
             &mut spill[..]
         };
@@ -167,11 +168,11 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool>(
         if ANCHORED && score == checkpoint && score < shape.limit {
             let furthest = row.iter().copied().max().unwrap().max(0) as u64;
             if width >= INLINE_SCORE as usize && furthest < score as u64 * MIN_BYTES_PER_EDIT {
-                return Ok(Probe::Switch);
+                return Ok(Probe::Switch(None));
             }
             checkpoint = checkpoint.saturating_mul(2);
         }
         (prev_start, prev_lo, start) = (start, lo, stop);
     }
-    Ok(if shape.limit == original_limit { Probe::Miss } else { Probe::Switch })
+    Ok(if shape.limit == original_limit { Probe::Miss } else { Probe::Switch(None) })
 }

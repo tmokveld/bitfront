@@ -4,7 +4,7 @@
 
 use super::trace::Probe;
 use super::{Alignment, Error, Frame, HISTORY_BYTES, Op, Run, push_run, trace_edit};
-use crate::kernel::{Front, MIN_BYTES_PER_EDIT, UNREACHABLE, advance, meeting, uneven_progress};
+use crate::kernel::{Front, MIN_BYTES_PER_EDIT, UNREACHABLE, advance, diagonal_within, meeting, uneven_progress};
 
 const STRIDE: usize = 16;
 const EARLY: usize = 2 * STRIDE;
@@ -12,6 +12,40 @@ type Small = [i32; EARLY * (EARLY + 4)];
 const WIDTH: usize = 2 * STRIDE + 3; // One guard at either end.
 type Tile = [[i32; WIDTH]; STRIDE];
 const PER_END: usize = (HISTORY_BYTES - size_of::<Tile>() - 2 * size_of::<Small>()) / (2 * size_of::<i32>());
+
+// First depth whose checkpoint a full-width front cannot save. We can reach
+// this depth on both ends: step() saves on departure, not on arrival.
+const FULL_DEPTH: usize = {
+    let mut room = PER_END;
+    let mut d = EARLY;
+    while 2 * d + 1 <= room {
+        room -= 2 * d + 1;
+        d += STRIDE;
+    }
+    d
+};
+const HISTORY_SCORE: usize = 2 * FULL_DEPTH;
+
+// Noisy ends can hide an easy middle. Try a concrete edit script along the
+// main diagonal or, for indels, one alternative diagonal through a middle
+// seed. Charge the leading and trailing gaps. A seed match alone proves
+// nothing; verify at most one alternative, even on repetitive inputs.
+fn fits_budget(q: &[u8], t: &[u8], budget: usize) -> bool {
+    if diagonal_within(q, t, budget) { return true; }
+    const SEED: usize = 16;
+    let mid = q.len() / 2;
+    let seed = &q[mid..mid + SEED]; // Both dimensions are at least FULL_DEPTH.
+    let matches = |pos: usize| t.get(pos..pos + SEED) == Some(seed);
+    for gap in 1..=budget {
+        if gap <= mid && matches(mid - gap) {
+            return diagonal_within(&q[gap..], t, budget - gap);
+        }
+        if matches(mid + gap) {
+            return diagonal_within(q, &t[gap..], budget - gap);
+        }
+    }
+    false
+}
 
 // Score d has at most 2*d+1 offsets and four guard slots. The first d
 // guarded rows occupy d*(d+4) slots, even when a rectangle clips their ends.
@@ -127,10 +161,16 @@ pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, mut wide: bool, frame: Fra
     let (n, m) = (q.len() as i32, t.len() as i32);
     let (mut f, mut r) = (Trail::new(), Trail::new());
     let mut inspect = 64usize;
+    // The front visits about d²/2 diagonals. Myers' band work is proportional
+    // to d times the number of 64-byte blocks. In the same work units, allow
+    // six diagonals per block plus a fixed restart cost for shorter inputs.
+    let crossover = 128 + 6 * q.len().max(t.len()).div_ceil(64);
+    // Clipped rows need less work and storage than the full-width model.
+    let mut forecast = limit > crossover.min(HISTORY_SCORE) && q.len().min(t.len()) >= FULL_DEPTH;
     for score in 1..=limit {
         let room = if score % 2 == 1 { f.step::<false>(q, t)? } else { r.step::<true>(q, t)? };
         if !room {
-            return Ok(Probe::Switch);
+            return Ok(Probe::Switch(None));
         }
         if f.upper >= m - r.upper {
             if let Some((z, j)) = meeting(&f.front, &r.front, m - n, m) {
@@ -148,15 +188,35 @@ pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, mut wide: bool, frame: Fra
         if score == inspect && score < limit {
             let reached = f.front.furthest() as u64 + r.front.furthest() as u64;
             let s = score as u64;
-            // Unlike score-only, a near-bound hit benefits from retained history.
-            // Switch early only if current progress projects over twice the limit.
-            // The full original cutoff goes to Myers; a projection never proves a miss.
+            // A near-bound hit benefits from retained history. The caller's
+            // original cutoff goes to Myers; a projection never proves a miss.
             let far_outside = wide && score <= limit / 2 && reached < s * MIN_BYTES_PER_EDIT
                 && reached * (limit as u64) < s * m as u64 / 2;
             if reached < 4 * s || (far_outside && !uneven_progress(q, t, s, reached)) {
-                return Ok(Probe::Switch);
+                return Ok(Probe::Switch(None));
             }
             if far_outside { wide = false; }
+            if forecast {
+                let projected = s * m as u64; // Projected final score is projected / reached.
+                let history_pressure = limit > HISTORY_SCORE
+                    && projected > reached * (HISTORY_SCORE + HISTORY_SCORE / 4) as u64;
+                let runtime_hint = if !history_pressure && crossover < HISTORY_SCORE
+                    && projected > reached * crossover as u64 {
+                    let d = (projected / reached).min(limit as u64);
+                    // Ignore the front work already paid for. If restarting wins,
+                    // give Myers an initial band with headroom for uneven progress.
+                    (d * d > s * s + d * crossover as u64).then_some((d + d / 8) as usize)
+                } else { None };
+                if history_pressure || runtime_hint.is_some() {
+                    // Disprove the forecast that actually fired. A shifted
+                    // diagonal can fit history without fitting the time budget.
+                    let budget = if history_pressure { HISTORY_SCORE } else { crossover };
+                    if !fits_budget(q, t, budget) {
+                        return Ok(Probe::Switch(runtime_hint));
+                    }
+                    forecast = false; // Progress at the ends overestimated the cost.
+                }
+            }
             inspect = inspect.saturating_mul(2);
         }
     }
@@ -166,6 +226,26 @@ pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, mut wide: bool, frame: Fra
 #[cfg(test)]
 mod tests {
     use super::{Frame, Probe, probe};
+
+    #[test]
+    fn noisy_ends_do_not_evict_a_traceable_middle() {
+        const N: usize = 10_001;
+        let q: Vec<_> = (0..N).map(|i| (i % 251) as u8).collect();
+        // One spacing overpredicts the history limit, the other the runtime cost.
+        for (end, spacing, shift) in [(400, 5, 0), (400, 5, 7), (400, 8, 0), (400, 8, 7), (640, 4, 7)] {
+            let mut t = q.clone();
+            t[end..N - end].rotate_left(shift);
+            for i in (0..end).step_by(spacing) {
+                t[i] = 255;
+                t[N - 1 - i] = 255;
+            }
+            for (q, t) in [(&q, &t), (&t, &q)] {
+                let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
+                let result = probe(q, t, N, false, frame).unwrap();
+                assert!(matches!(result, Probe::Hit(hit) if hit.score <= 2 * (end / spacing + shift)));
+            }
+        }
+    }
 
     #[test]
     fn exhausted_bound_is_a_miss_even_at_a_density_checkpoint() {

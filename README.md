@@ -89,6 +89,8 @@ fn main() -> Result<(), bitfront::Error> {
 
 Bitfront trims matching bytes from both ends for global distance, or just the pinned end for prefix and suffix distance. Its [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib)-inspired wavefront searches in order of edit count and skips runs of equal bytes. When edits are dense, Bitfront can switch to [rust-edlib's](https://github.com/tmokveld/rust-edlib) bit-parallel Myers scorer.
 
+For a global edit path, Bitfront uses the wavefront's progress to estimate both the work left and the traceback history it will need. It can switch to rust-edlib when restarting is likely to be cheaper, even if the path would fit in memory. The switch preserves the edit distance and the caller's cutoff; either engine may return a different optimal path on a tie.
+
 ## Tests
 
 Run `cargo test --locked` for the library tests and API examples.

@@ -249,7 +249,7 @@ fn search<const ANCHORED: bool, const REVERSE: bool>(
     let limit = k.min(upper);
     let mut native = trace::probe::<ANCHORED, REVERSE>(query, target, limit, frame)?;
     let mut global = None;
-    if !ANCHORED && matches!(native, trace::Probe::Switch) {
+    if !ANCHORED && matches!(native, trace::Probe::Switch(_)) {
         // Keep the cheap inline leaf above, especially for tight cutoffs.
         // Wider skews go directly to the backend rather than building both
         // checkpoint fronts just to cover the mandatory gap.
@@ -266,16 +266,23 @@ fn search<const ANCHORED: bool, const REVERSE: bool>(
     match native {
         trace::Probe::Hit(hit) => Ok(Some(hit)),
         trace::Probe::Miss => Ok(None),
-        // Neither a partial wavefront nor a failed internal budget certifies
-        // a miss. Restart the trimmed core with the caller's original cutoff.
-        trace::Probe::Switch => {
-            let hit = if let Some(probe) = global {
-                probe.align_runs(cutoff)?
-            } else {
-                let mode = if REVERSE { AlignmentMode::Suffix } else if ANCHORED { AlignmentMode::Prefix } else { AlignmentMode::Global };
-                rust_edlib::align_runs(query, target, mode, cutoff, &[])?
+        trace::Probe::Switch(hint) => {
+            let restart = |bound| {
+                if let Some(probe) = &global {
+                    probe.align_runs(bound)
+                } else {
+                    let mode = if REVERSE { AlignmentMode::Suffix } else if ANCHORED { AlignmentMode::Prefix } else { AlignmentMode::Global };
+                    rust_edlib::align_runs(query, target, mode, bound, &[])
+                }
             };
-            frame.restore::<REVERSE>(hit)
+            // A hit at a tighter bound is optimal. On a miss the original
+            // cutoff still applies; don't try two bands of nearly equal width.
+            if let Some(k) = hint.filter(|&k| k <= limit / 2) {
+                if let Some(hit) = restart(Some(k))? {
+                    return frame.restore::<REVERSE>(Some(hit));
+                }
+            }
+            frame.restore::<REVERSE>(restart(cutoff)?)
         }
     }
 }
