@@ -8,7 +8,7 @@ mod workload;
 
 use criterion::{Criterion, Throughput};
 use native::Wfa2;
-use options::{Options, USAGE};
+use options::{Options, usage};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
@@ -30,6 +30,29 @@ pub enum Mode {
     Infix,
 }
 
+// Generate direct calls for all three engines without adding an indirect
+// call inside the timed loop. Only older revisions need the infix gate.
+#[macro_export]
+macro_rules! score_with {
+    ($engine:ident, $mode:expr, $q:expr, $t:expr, $cutoff:expr $(, $infix:meta)?) => {{
+        use $crate::Mode;
+        match ($mode, $cutoff) {
+            (Mode::Global, None) => $engine::distance($q, $t).map(Some),
+            (Mode::Global, Some(k)) => $engine::distance_at_most($q, $t, k),
+            (Mode::Prefix, None) => $engine::prefix_distance($q, $t).map(Some),
+            (Mode::Prefix, Some(k)) => $engine::prefix_distance_at_most($q, $t, k),
+            (Mode::Suffix, None) => $engine::suffix_distance($q, $t).map(Some),
+            (Mode::Suffix, Some(k)) => $engine::suffix_distance_at_most($q, $t, k),
+            $(#[cfg($infix)])?
+            (Mode::Infix, None) => $engine::infix_distance($q, $t).map(Some),
+            $(#[cfg($infix)])?
+            (Mode::Infix, Some(k)) => $engine::infix_distance_at_most($q, $t, k),
+            $(#[cfg(not($infix))]
+            (Mode::Infix, _) => unreachable!("infix cases require a revision with infix scoring"),)?
+        }.expect(concat!(stringify!($engine), " failed to score benchmark input"))
+    }};
+}
+
 impl Mode {
     fn name(self) -> &'static str {
         match self {
@@ -49,17 +72,11 @@ impl Mode {
     }
 
     fn bitfront(self, query: &[u8], target: &[u8], cutoff: Option<usize>) -> Option<usize> {
-        match (self, cutoff) {
-            (Self::Global, None) => bitfront::distance(query, target).map(Some),
-            (Self::Global, Some(k)) => bitfront::distance_at_most(query, target, k),
-            (Self::Prefix, None) => bitfront::prefix_distance(query, target).map(Some),
-            (Self::Prefix, Some(k)) => bitfront::prefix_distance_at_most(query, target, k),
-            (Self::Suffix, None) => bitfront::suffix_distance(query, target).map(Some),
-            (Self::Suffix, Some(k)) => bitfront::suffix_distance_at_most(query, target, k),
-            (Self::Infix, None) => bitfront::infix_distance(query, target).map(Some),
-            (Self::Infix, Some(k)) => bitfront::infix_distance_at_most(query, target, k),
-        }
-        .expect("bitfront failed to score benchmark input")
+        score_with!(bitfront, self, query, target, cutoff)
+    }
+
+    fn rust_edlib(self, query: &[u8], target: &[u8], cutoff: Option<usize>) -> Option<usize> {
+        score_with!(rust_edlib, self, query, target, cutoff)
     }
 }
 
@@ -245,9 +262,9 @@ fn run_panel(
     let options = if let Some(path) = &summary {
         match Options::parse(std::env::args().skip(1)) {
             Ok(Some(options)) => options,
-            Ok(None) => return writeln!(File::create(path)?, "{USAGE}"),
+            Ok(None) => return writeln!(File::create(path)?, "{}", usage()),
             Err(message) => {
-                eprintln!("{message}\n{USAGE}");
+                eprintln!("{message}\n{}", usage());
                 std::process::exit(2);
             }
         }

@@ -1,4 +1,4 @@
-use crate::dispatch::{self, Probe};
+use crate::dispatch::{self, Endpoint, Probe};
 use crate::wavefront::{self, Front, Shape, UNREACHABLE};
 use crate::{Error, Location};
 
@@ -79,7 +79,7 @@ fn search<const REVERSE: bool, T>(
     }
     let limit = k.min(q.len());
     anchored::<REVERSE>(q, t, limit, checkpoint).finish(limit,
-        |(score, consumed)| Ok(Some(hit(score, pinned + consumed))),
+        |end| Ok(Some(hit(end.score, pinned + end.consumed))),
         |_| myers(q, t, pinned),
     )
 }
@@ -88,14 +88,14 @@ fn search<const REVERSE: bool, T>(
 // never shrinks, so newly exposed slots are still unreachable.
 fn anchored_inline<const REVERSE: bool, const WIDTH: usize>(
     a: &[u8], b: &[u8], limit: usize,
-) -> Probe<(usize, usize)> {
+) -> Probe<Endpoint> {
     let mut row = [UNREACHABLE; WIDTH];
     row[0] = 0; // The pinned match was already trimmed.
     let max_width = b.len() + limit - a.len() + 1;
     for score in 1..=limit {
         let width = (2 * score + 1).min(max_width);
         if let Some(h) = wavefront::inline_step::<REVERSE>(a, b, score as i32, &mut row[..width]) {
-            return Probe::Hit((score, h as usize));
+            return Probe::Hit(Endpoint { score, consumed: h as usize });
         }
     }
     Probe::Exhausted { through: limit }
@@ -105,7 +105,7 @@ fn anchored_inline<const REVERSE: bool, const WIDTH: usize>(
 /// length gap fits the limit. Return score and target bytes consumed.
 fn anchored<const REVERSE: bool>(
     a: &[u8], b: &[u8], limit: usize, checkpoint: usize,
-) -> Probe<(usize, usize)> {
+) -> Probe<Endpoint> {
     const SMALL_WIDTH: usize = 33;
     const TIGHT_WIDTH: usize = 65;
     if checkpoint == 0 || !wavefront::coordinates_fit(a.len(), b.len()) {
@@ -128,7 +128,7 @@ fn anchored<const REVERSE: bool>(
         for score in first..=through {
             let (lo, hi) = shape.band::<true>(score);
             match front.step::<true, REVERSE>(a, b, lo, hi, None) {
-                Ok(Some(h)) => return Probe::Hit((score as usize, h as usize)),
+                Ok(Some(h)) => return Probe::Hit(Endpoint { score: score as usize, consumed: h as usize }),
                 Ok(None) => {}
                 Err(_) => return Probe::Switch(None),
             }

@@ -176,6 +176,30 @@ fn check_infix(query: &[u8], target: &[u8]) {
 }
 
 #[test]
+fn infix_exact_match_after_a_false_prefix_seed() {
+    let query: Vec<u8> = (0..65).collect();
+    let mut target = [&query[..16], &query[..]].concat();
+    target.resize(4096, 255);
+    check_infix(&query, &target);
+    assert_eq!(infix_locate(&query, &target).unwrap().target, 16..81);
+}
+
+#[test]
+fn exact_infix_handles_overlapping_candidates_in_a_narrow_window() {
+    let mut query = vec![0; 8192];
+    query[8191] = 255;
+    let mut target = vec![0; query.len() + 512];
+    assert_eq!(infix_distance_at_most(&query, &target, 0), Ok(None));
+    assert_eq!(infix_locate_at_most(&query, &target, 0), Ok(None));
+    assert_eq!(infix_align_at_most(&query, &target, 0), Ok(None));
+    *target.last_mut().unwrap() = 255;
+    assert_eq!(infix_distance_at_most(&query, &target, 0), Ok(Some(0)));
+    let hit = infix_align_at_most(&query, &target, 0).unwrap().unwrap();
+    assert_eq!(hit.target, 512..target.len());
+    replay(Anchor::Infix, &query, &target, &hit, 0);
+}
+
+#[test]
 fn infix_indels_move_both_edges_of_the_candidate_window() {
     let query: Vec<u8> = (0..192).collect();
     // Only one intact 16-byte block. Inserting before or after it can

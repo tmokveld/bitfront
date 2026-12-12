@@ -255,6 +255,52 @@ fn absent_flank_with_free_ends_just_short_of_meeting_or_overlapping() {
 }
 
 #[test]
+fn unit_cost_traceback_through_a_long_repeat() {
+    const N: usize = 1024;
+    let mut q = vec![b'A'; N + 1];
+    let mut t = vec![b'A'; 2 * N + 1];
+    q[N] = b'C';
+    t[2 * N] = b'G';
+    let mut a = UNIT.aligner();
+    for (q, t, gap) in [(&q, &t, "D"), (&t, &q, "I")] {
+        let hit = a.align_at_most(q, t, Mode::Global, N + 1).unwrap().unwrap();
+        assert_eq!(hit.cigar(CigarFormat::Extended).to_string(), format!("{N}={N}{gap}1X"));
+        let summary = replay(q, t, Mode::Global, UNIT, &hit);
+        assert_eq!(a.summary_at_most(q, t, Mode::Global, N + 1), Ok(Some(summary)));
+        assert_eq!(a.score_at_most(q, t, Mode::Global, N), Ok(None));
+    }
+}
+
+#[test]
+fn unaffordable_substitutions_do_not_pin_score_history() {
+    let mut a = Aligner::new(usize::MAX, 0, 1).unwrap();
+    let (q, t) = ([0; 256], [1; 256]);
+    assert_eq!(a.score(&q, &t, Mode::Global), Ok(512));
+    assert!(a.workspace.matches.len() < q.len(), "score-only search kept the full history");
+    assert_eq!(a.score_at_most(&q, &t, Mode::Global, 511), Ok(None));
+    assert_eq!(a.score(&q, &q, Mode::Global), Ok(0));
+}
+
+#[test]
+fn zero_cost_infix_uses_the_first_eligible_exact_match() {
+    let mut a = WGS.aligner();
+    let mut q = vec![b'A'; 8193];
+    q[8192] = b'B';
+    let mut t = vec![b'A'; 16384];
+    assert_eq!(a.score_at_most(&q, &t, Mode::Infix, 0), Ok(None));
+    t.push(b'B');
+    t.extend_from_slice(&q);
+    let hit = a.align_at_most(&q, &t, Mode::Infix, 0).unwrap().unwrap();
+    assert_eq!(hit.target, 8192..16385);
+    assert_eq!(replay(&q, &t, Mode::Infix, WGS, &hit).matches, q.len());
+    let mode = Mode::EndsFree {
+        query_prefix: 0, query_suffix: 0, target_prefix: 16385, target_suffix: 1,
+    };
+    let last = a.summary_at_most(&q, &t, mode, 0).unwrap().unwrap();
+    assert_eq!(last.target, 16385..t.len());
+}
+
+#[test]
 fn repeated_flanks_and_gaps_inside_equal_suffixes() {
     let mut a = WGS.aligner();
     let hit = a.summary(b"ACGT", b"CCCCACGTGGGGACGTCCCC", Mode::Infix).unwrap();

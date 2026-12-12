@@ -40,8 +40,7 @@ impl Aligner {
         let mut remaining = score;
         let mut matches = 0;
         while remaining != 0 {
-            let equal = matching_words::<true>(&query[..q], &target[..t]);
-            let step = self.predecessor(remaining, q, t, equal);
+            let step = self.predecessor(remaining, &query[..q], &target[..t]);
             emit(Op::Match, step.matches)?;
             emit(step.op, step.len)?;
             matches += step.matches;
@@ -59,16 +58,30 @@ impl Aligner {
         })
     }
 
-    fn predecessor(&self, score: usize, q: usize, t: usize, equal: usize) -> Step {
+    fn predecessor(&self, score: usize, query: &[u8], target: &[u8]) -> Step {
         let history = &self.workspace.matches;
+        let (q, t) = (query.len(), target.len());
         let k = t as i32 - q as i32;
-        let low = (t - equal) as i32;
-        // A substitution must precede the entire equality window. A gap
-        // may end *inside* it, notably in homopolymers and tandem repeats.
-        if equal < q.min(t) && let Some(previous_score) = score.checked_sub(self.mismatch)
-            && history.at(previous_score).get(k, UNREACHABLE) == low - 1
+        // Only verify matches between a candidate edit and the current cell.
+        // A gap ending here needs no scan, even inside a long repeat. Share
+        // verified bytes (and the first unequal byte) across candidates.
+        let mut equal = 0;
+        let mut stopped = false;
+        let mut suffix = |offset: i32, advance: usize| {
+            let end = usize::try_from(offset).ok()? + advance;
+            let needed = t.checked_sub(end)?;
+            if needed > equal && !stopped {
+                equal += matching_words::<true>(&query[q - needed..q - equal], &target[end..t - equal]);
+                stopped = equal < needed;
+            }
+            (needed <= equal).then_some(needed)
+        };
+        // An earlier M cell is fully extended, so if both inputs have a
+        // byte left at that cell, those bytes differ.
+        if let Some(previous_score) = score.checked_sub(self.mismatch)
+            && let Some(matches) = suffix(history.at(previous_score).get(k, UNREACHABLE), 1)
         {
-            return Step { op: Op::Mismatch, len: 1, matches: equal, previous_score };
+            return Step { op: Op::Mismatch, len: 1, matches, previous_score };
         }
         // Break ties by shorter gap, then piece order, then target-only
         // before query-only (WFA's insertion is a SAM deletion).
@@ -80,17 +93,11 @@ impl Aligner {
                 };
                 affordable = true;
                 let row = history.at(previous_score);
-                if len <= t {
-                    let h = row.get(k - len as i32, UNREACHABLE);
-                    if h >= 0 && h >= low - len as i32 && h <= (t - len) as i32 {
-                        return Step { op: Op::Delete, len, matches: t - len - h as usize, previous_score };
-                    }
+                if len <= t && let Some(matches) = suffix(row.get(k - len as i32, UNREACHABLE), len) {
+                    return Step { op: Op::Delete, len, matches, previous_score };
                 }
-                if len <= q {
-                    let h = row.get(k + len as i32, UNREACHABLE);
-                    if h >= low && h <= t as i32 {
-                        return Step { op: Op::Insert, len, matches: t - h as usize, previous_score };
-                    }
+                if len <= q && let Some(matches) = suffix(row.get(k + len as i32, UNREACHABLE), 0) {
+                    return Step { op: Op::Insert, len, matches, previous_score };
                 }
             }
             if !affordable { break; }

@@ -4,6 +4,12 @@
 use crate::Error;
 use std::ops::ControlFlow::{self, Break, Continue};
 
+/// Target bytes consumed in traversal order (from the right for suffixes).
+pub(crate) struct Endpoint {
+    pub(crate) score: usize,
+    pub(crate) consumed: usize,
+}
+
 pub(crate) enum Probe<T> {
     Hit(T),
     /// No alignment costs `through` or less. This may be a reduced probe bound.

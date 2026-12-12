@@ -5,21 +5,6 @@ use bitfront::Op;
 
 use crate::{Mode, Task};
 
-impl Mode {
-    pub(crate) fn rust_edlib(self, query: &[u8], target: &[u8], cutoff: Option<usize>) -> Option<usize> {
-        match (self, cutoff) {
-            (Self::Global, None) => rust_edlib::distance(query, target).map(Some),
-            (Self::Global, Some(k)) => rust_edlib::distance_at_most(query, target, k),
-            (Self::Prefix, None) => rust_edlib::prefix_distance(query, target).map(Some),
-            (Self::Prefix, Some(k)) => rust_edlib::prefix_distance_at_most(query, target, k),
-            (Self::Suffix, None) => rust_edlib::suffix_distance(query, target).map(Some),
-            (Self::Suffix, Some(k)) => rust_edlib::suffix_distance_at_most(query, target, k),
-            (Self::Infix, None) => rust_edlib::infix_distance(query, target).map(Some),
-            (Self::Infix, Some(k)) => rust_edlib::infix_distance_at_most(query, target, k),
-        }.expect("rust-edlib failed to score benchmark input")
-    }
-}
-
 pub(crate) struct Wfa2 {
     aligner: WFAligner,
     mode: Mode,

@@ -1,17 +1,19 @@
 use crate::{Mode, Task, workload::{Case, REGRESSIONS, Scenario}};
 
-pub(super) const USAGE: &str = "Usage: run.sh [--compare REV] [--task score|path|both] [--samples N] \
+pub(super) fn usage() -> String {
+    let names = REGRESSIONS.map(|case| case.scenario.name().unwrap()).join(", ");
+    format!("Usage: run.sh [--compare REV] [--task score|path|both] [--samples N] \
     [--smoke | --case NAME | --case MODE TEMPLATE_BP RATE_BP [CUTOFF] [--flank BP] [--swap]]\n  \
     --task: defaults to both; --compare supports only score and defaults to it.\n  \
-    NAME: mixed-below, mixed-at, sparse-loose, noisy-ends, infix-early, infix-late,\n  \
-          infix-repeat, infix-unbounded, infix-vacuous, infix-mixed-below, infix-mixed-at.\n  \
-    MODE: global, prefix, suffix or infix. TEMPLATE_BP: positive unedited length in bases.\n  \
+    NAME: {names}.\n  \
+    MODE: global, prefix, suffix or infix (if supported by REV). TEMPLATE_BP: positive unedited length in bases.\n  \
     RATE_BP: edits per 10,000 template bases (0–10000).\n  \
     CUTOFF: inclusive maximum distance (0–2147483646).\n  \
     --flank BP: append BP bases to the generated target (custom global cases only; default 0).\n  \
     --swap: exchange the generated query and target (custom global cases only).\n  \
     --flank and --swap can appear before or after --case.\n  \
-    --samples N (or --sample-size N): Criterion samples per engine and workload; minimum 10, default 30 (10 for --smoke).";
+    --samples N (or --sample-size N): Criterion samples per engine and workload; minimum 10, default 30 (10 for --smoke).")
+}
 
 // The native engines use signed 32-bit lengths, and Bitfront requires the sum
 // of the input lengths to be less than i32::MAX.

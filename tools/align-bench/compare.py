@@ -9,24 +9,43 @@ import tempfile
 
 BENCH = Path(__file__).resolve().parent
 ROOT = BENCH.parents[1]
-USAGE = (
-    "Usage: run.sh --compare REV [--task score] [--samples N] "
-    "[--smoke | --case NAME | --case MODE TEMPLATE_BP RATE_BP [CUTOFF] [--flank BP] [--swap]]\n"
-    "  Named cases: mixed-below, mixed-at, sparse-loose, noisy-ends, infix-early, infix-late,\n"
-    "    infix-repeat, infix-unbounded, infix-vacuous, infix-mixed-below, infix-mixed-at.\n"
-    "  Modes: global, prefix, suffix, infix (if supported by REV).\n"
-    "  --flank BP adds trailing target bases; --swap exchanges the generated query and target.\n"
-    "  Both flags apply only to a custom global --case and can precede or follow it."
-)
+
+
+def supports_infix(manifest, env):
+    # Compile against the revision's public interface, including re-exports.
+    # The benchmark and its native dependencies are dev-dependencies, so the
+    # probe only needs the historical library and its own dependencies.
+    probe = manifest.parent.resolve() / "src" / "lib.rs"
+    probe.parent.mkdir()
+    probe.write_text("""pub fn probe(q: &[u8], t: &[u8]) -> Option<usize> {
+    let d: usize = previous::infix_distance(q, t).unwrap();
+    previous::infix_distance_at_most(q, t, d).unwrap()
+}
+""", encoding="utf-8")
+    check = subprocess.run(
+        ["cargo", "check", "--quiet", "--manifest-path", manifest, "--lib", "--message-format=json"],
+        env=env, capture_output=True, text=True,
+    )
+    probe.unlink()
+    if not check.returncode:
+        return True
+    # Only diagnostics in the probe mean the interface isn't supported.
+    # A broken dependency, compiler or Cargo invocation must fail the run.
+    errors = [m for m in map(json.loads, check.stdout.splitlines())
+              if m["reason"] == "compiler-message" and m["message"]["level"] == "error"]
+    if errors and all(Path(m["target"]["src_path"]).resolve() == probe for m in errors):
+        return False
+    for error in errors:
+        sys.stderr.write(error["message"]["rendered"])
+    sys.stderr.write(check.stderr)
+    raise SystemExit(check.returncode)
 
 
 def main(args):
-    if not args:
-        print(USAGE, file=sys.stderr)
-        return 2
-    if args[0] in ("--help", "-h"):
-        print(USAGE)
-        return 0
+    if not args or args[0] in ("--help", "-h"):
+        # Use the same case registry and usage text as the regular runner.
+        help_run = subprocess.run(["sh", BENCH / "run.sh", "--help"], stdout=None if args else sys.stderr)
+        return help_run.returncode if args else 2
     ref = subprocess.run(
         ["git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", args[0] + "^{commit}"],
         stdout=subprocess.PIPE, text=True,
@@ -34,10 +53,6 @@ def main(args):
     if ref.returncode:
         return ref.returncode
     commit = ref.stdout.strip()
-    # Older releases have no infix symbols. Both the original re-exports
-    # and the native implementation expose these names in the crate root.
-    lib = subprocess.check_output(["git", "-C", ROOT, "show", f"{commit}:src/lib.rs"])
-    has_infix = b"infix_distance_at_most" in lib
 
     with tempfile.TemporaryDirectory(prefix="bitfront-compare-") as temp:
         project = Path(temp)
@@ -53,7 +68,6 @@ publish = false
 [workspace]
 
 [features]
-default = {json.dumps(["infix"] if has_infix else [])}
 infix = []
 
 [[bench]]
@@ -62,8 +76,10 @@ path = {json.dumps(str(BENCH / "revision.rs"), ensure_ascii=False)}
 harness = false
 
 [dependencies]
-bitfront-bench = {{ path = {json.dumps(str(BENCH), ensure_ascii=False)} }}
 previous = {{ package = "bitfront", git = "{ROOT.as_uri()}", rev = "{commit}" }}
+
+[dev-dependencies]
+bitfront-bench = {{ path = {json.dumps(str(BENCH), ensure_ascii=False)} }}
 
 [profile.bench]
 lto = "thin"
@@ -72,8 +88,10 @@ codegen-units = 1
         shutil.copyfile(BENCH / "Cargo.lock", project / "Cargo.lock")
         env = dict(os.environ, BITFRONT_PREVIOUS_COMMIT=commit)
         env.setdefault("CARGO_TARGET_DIR", str(BENCH / "target"))
+        features = ["--features", "infix"] if supports_infix(manifest, env) else []
         return subprocess.run(
-            ["cargo", "bench", "--manifest-path", manifest, "--bench", "bitfront-revision-bench", "--", *args[1:]], env=env,
+            ["cargo", "bench", "--manifest-path", manifest, *features,
+             "--bench", "bitfront-revision-bench", "--", *args[1:]], env=env,
         ).returncode
 
 

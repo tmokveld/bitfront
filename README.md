@@ -58,6 +58,8 @@ fn main() -> Result<(), bitfront::Error> {
 }
 ```
 
+For an exact match, pass `0` as the cutoff. Both Levenshtein and affine infix searches then use a linear-time substring search.
+
 If you know which end a read covers, use a prefix search to pin the start or a suffix search to pin the end. All three modes consume the whole read. Choose `*_distance` for the edit count or `*_locate` for the count and a half-open range in the original reference.
 
 ```rust
@@ -117,7 +119,7 @@ fn main() -> Result<(), bitfront::affine::Error> {
 }
 ```
 
-Use `score` for the cost alone, `summary` for both ranges and the match count, or `align` for the full path. Affine paths support the same `cigar()` and `steps()` methods. The `_at_most` variants take a limit in penalty units after the mode.
+Use `score` for the cost alone. It keeps a rolling set of wavefronts and skips traceback. Use `summary` for both ranges and the match count, or `align` for the full path. Affine paths support the same `cigar()` and `steps()` methods. The `_at_most` variants take a limit in penalty units after the mode.
 
 ### Aligning an overlap
 
@@ -166,15 +168,15 @@ Run `cargo test --locked` for the library tests and API examples.
 
 ## Benchmark results
 
-The [Levenshtein](#levenshtein) and [affine](#affine) benchmarks report **median nanoseconds per pair**. Ratios use unrounded times.
+The [Levenshtein](#levenshtein) and [affine](#affine) benchmarks report **median nanoseconds per pair**. Ratios use unrounded times. A ratio above 1× favors Bitfront.
 
-Both benchmarks used [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib) via [rust-wfa2 at `83d1b29`](https://github.com/tmokveld/rust-wfa2/tree/83d1b29cd06f8a7f8051b316d95ab0c5de7af073) with heuristics disabled.
+Both benchmarks ran on an Apple M5 Pro (macOS 26.6.2, arm64) with Rust 1.99.1. They used [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib) via [rust-wfa2 at `83d1b29`](https://github.com/tmokveld/rust-wfa2/tree/83d1b29cd06f8a7f8051b316d95ab0c5de7af073) with heuristics disabled.
 
 ### Levenshtein
 
 The [Levenshtein benchmark](tools/align-bench/README.md) compares Bitfront with [rust-edlib 0.6.0](https://crates.io/crates/rust-edlib/0.6.0) and WFA2 in `MemoryHigh` mode. Both Rust entries used rust-edlib's portable kernel on arm64.
 
-Both tables use the same four fixed-seed DNA pairs per workload and 30 Criterion samples. The infix rows place the 256 bp template between two 384 bp flanks.
+Both tables use the same four fixed-seed DNA pairs per workload and 30 Criterion samples per engine. The infix rows place the 256 bp template between two 384 bp flanks. For the bounded searches, the runner replaced 32 query bases with `N`. The same pairs hit at a cutoff of 32 and miss at 31.
 
 #### Score only
 
@@ -182,21 +184,21 @@ These calls return the distance without constructing an edit path.
 
 | Search | Template bp | Query bp | Target bp | Edit rate | Distance | Bitfront ns/pair | rust-edlib ns/pair | WFA2 ns/pair | rust-edlib / Bitfront | WFA2 / Bitfront |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| global | 64 | 64 | 64 | 0.00% | 0 | 4 | 4 | 28 | 1.06× | 7.47× |
-| global | 1000 | 1001–1006 | 1000 | 5.00% | 48–49 | 1402 | 5816 | 2226 | 4.15× | 1.59× |
-| global | 10000 | 9996–10030 | 10000 | 10.00% | 938–966 | 134165 | 170297 | 547056 | 1.27× | 4.08× |
-| global | 256 | 253–261 | 1024 | 5.00% | 765–771 | 913 | 5832 | 126590 | 6.39× | 138.64× |
-| prefix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 187 | 1558 | 408 | 8.33× | 2.18× |
-| suffix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 201 | 1573 | 13950 | 7.84× | 69.55× |
-| infix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 1093 | 5161 | 13762 | 4.72× | 12.60× |
-| global ≤ 32 (4/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 596 | 1359 | 1113 | 2.28× | 1.87× |
-| global ≤ 31 (0/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 575 | 1353 | 1070 | 2.35× | 1.86× |
-| prefix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 906 | 1481 | 1692 | 1.63× | 1.87× |
-| prefix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 872 | 1465 | 1617 | 1.68× | 1.86× |
-| suffix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 934 | 1502 | 34222 | 1.61× | 36.64× |
-| suffix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 892 | 1479 | 33528 | 1.66× | 37.57× |
-| infix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 5423 | 4600 | 34078 | 0.85× | 6.28× |
-| infix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 5387 | 4540 | 33639 | 0.84× | 6.24× |
+| global | 64 | 64 | 64 | 0.00% | 0 | 4 | 4 | 30 | 1.05× | 7.28× |
+| global | 1000 | 1001–1006 | 1000 | 5.00% | 48–49 | 1427 | 5812 | 2275 | 4.07× | 1.59× |
+| global | 10000 | 9996–10030 | 10000 | 10.00% | 938–966 | 135476 | 170933 | 559672 | 1.26× | 4.13× |
+| global | 256 | 253–261 | 1024 | 5.00% | 765–771 | 926 | 5914 | 127097 | 6.39× | 137.23× |
+| prefix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 193 | 1571 | 398 | 8.14× | 2.06× |
+| suffix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 205 | 1595 | 14024 | 7.79× | 68.46× |
+| infix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 732 | 5207 | 13756 | 7.11× | 18.79× |
+| global ≤ 32 (4/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 614 | 1389 | 1142 | 2.26× | 1.86× |
+| global ≤ 31 (0/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 594 | 1379 | 1110 | 2.32× | 1.87× |
+| prefix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 926 | 1507 | 1659 | 1.63× | 1.79× |
+| prefix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 890 | 1486 | 1624 | 1.67× | 1.83× |
+| suffix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 952 | 1530 | 34537 | 1.61× | 36.29× |
+| suffix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 904 | 1521 | 34135 | 1.68× | 37.78× |
+| infix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 409 | 4694 | 34305 | 11.49× | 83.96× |
+| infix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 407 | 4629 | 33733 | 11.36× | 82.80× |
 
 #### Score + path
 
@@ -204,25 +206,27 @@ Timings include constructing and dropping the result. The runner checks scores a
 
 | Search | Template bp | Query bp | Target bp | Edit rate | Distance | Bitfront ns/pair | rust-edlib ns/pair | WFA2 ns/pair | rust-edlib / Bitfront | WFA2 / Bitfront |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| global | 64 | 64 | 64 | 0.00% | 0 | 16 | 15 | 56 | 0.92× | 3.40× |
-| global | 1000 | 1001–1006 | 1000 | 5.00% | 48–49 | 2201 | 10962 | 2773 | 4.98× | 1.26× |
-| global | 10000 | 9996–10030 | 10000 | 10.00% | 938–966 | 348405 | 414535 | 571788 | 1.19× | 1.64× |
-| global | 256 | 253–261 | 1024 | 5.00% | 765–771 | 3907 | 3841 | 130687 | 0.98× | 33.45× |
-| prefix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 327 | 4704 | 1908 | 14.41× | 5.84× |
-| suffix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 329 | 4843 | 15608 | 14.72× | 47.45× |
-| infix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 1422 | 9494 | 15422 | 6.67× | 10.84× |
-| global ≤ 32 (4/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 775 | 2824 | 1314 | 3.64× | 1.69× |
-| global ≤ 31 (0/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 523 | 1378 | 997 | 2.63× | 1.91× |
-| prefix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 1141 | 4380 | 3230 | 3.84× | 2.83× |
-| prefix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 887 | 1565 | 1582 | 1.76× | 1.78× |
-| suffix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 1092 | 4563 | 36202 | 4.18× | 33.16× |
-| suffix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 866 | 1585 | 33834 | 1.83× | 39.08× |
-| infix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 9952 | 9072 | 36005 | 0.91× | 3.62× |
-| infix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 5429 | 4598 | 34048 | 0.85× | 6.27× |
+| global | 64 | 64 | 64 | 0.00% | 0 | 16 | 15 | 57 | 0.93× | 3.52× |
+| global | 1000 | 1001–1006 | 1000 | 5.00% | 48–49 | 2234 | 10980 | 2793 | 4.92× | 1.25× |
+| global | 10000 | 9996–10030 | 10000 | 10.00% | 938–966 | 352642 | 416531 | 584180 | 1.18× | 1.66× |
+| global | 256 | 253–261 | 1024 | 5.00% | 765–771 | 3906 | 3853 | 140622 | 0.99× | 36.00× |
+| prefix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 321 | 4763 | 1923 | 14.84× | 5.99× |
+| suffix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 343 | 4877 | 15738 | 14.23× | 45.90× |
+| infix | 256 | 253–261 | 1024 | 5.00% | 12–13 | 1076 | 9490 | 15496 | 8.82× | 14.40× |
+| global ≤ 32 (4/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 784 | 2831 | 1318 | 3.61× | 1.68× |
+| global ≤ 31 (0/4 hit) | 256 | 256 | 256 | 12.50% | 32 | 527 | 1424 | 1032 | 2.70× | 1.96× |
+| prefix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 1148 | 4488 | 3222 | 3.91× | 2.81× |
+| prefix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 892 | 1617 | 1561 | 1.81× | 1.75× |
+| suffix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 1127 | 4647 | 36399 | 4.12× | 32.29× |
+| suffix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 894 | 1612 | 34057 | 1.80× | 38.08× |
+| infix ≤ 32 (4/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 1532 | 9332 | 36175 | 6.09× | 23.62× |
+| infix ≤ 31 (0/4 hit) | 256 | 256 | 1024 | 12.50% | 32 | 408 | 4669 | 34155 | 11.44× | 83.68× |
 
 ### Affine
 
-WFA2 used `MemoryHigh` for score-only calls and `MemorySingletrack` for traceback. Both libraries reused their aligners across pairs. The runner rotated the execution order over nine rounds.
+The affine benchmark used `-C target-cpu=native`. WFA2 used `MemoryHigh` for score-only calls and `MemorySingletrack` for traceback. Both libraries reused their aligners across pairs. The runner rotated the execution order over nine rounds.
+
+Reads for the tandem repeat and both overlap workloads came from the TRGT example.
 
 The tables use three scoring models:
 
@@ -236,12 +240,12 @@ The global workloads use 1,000 bp queries. For the 90 bp gap, the runner inserte
 
 | Global workload | Model | Pairs | Bitfront ns/pair | WFA2 High ns/pair | High / Bitfront |
 |---|---|---:|---:|---:|---:|
-| 1% edits | Affine | 8 | 2326 | 3659 | 1.57× |
-| 1% edits | Two-piece | 8 | 4480 | 7593 | 1.69× |
-| 5% edits | Affine | 8 | 26374 | 40318 | 1.53× |
-| 5% edits | Two-piece | 8 | 70880 | 111120 | 1.57× |
-| 1% edits + 90 bp gap | Affine | 8 | 9908 | 20310 | 2.05× |
-| 1% edits + 90 bp gap | Two-piece | 8 | 20171 | 39662 | 1.97× |
+| 1% edits | Affine | 8 | 2476 | 3926 | 1.59× |
+| 1% edits | Two-piece | 8 | 4682 | 7705 | 1.65× |
+| 5% edits | Affine | 8 | 27924 | 42245 | 1.51× |
+| 5% edits | Two-piece | 8 | 72479 | 117344 | 1.62× |
+| 1% edits + 90 bp gap | Affine | 8 | 10607 | 21445 | 2.02× |
+| 1% edits + 90 bp gap | Two-piece | 8 | 20936 | 41948 | 2.00× |
 
 #### Score + path
 
@@ -249,16 +253,16 @@ These timings include returning the aligned ranges and edit runs. With four free
 
 | Workload | Model | Pairs | Bitfront ns/pair | WFA2 Singletrack ns/pair | WFA2 / Bitfront |
 |---|---|---:|---:|---:|---:|
-| Global, 1% edits | Affine | 8 | 2487 | 3847 | 1.55× |
-| Global, 1% edits | Two-piece | 8 | 4472 | 7286 | 1.63× |
-| Global, 5% edits | Affine | 8 | 26115 | 40719 | 1.56× |
-| Global, 5% edits | Two-piece | 8 | 70302 | 101651 | 1.45× |
-| Global, 1% edits + 90 bp gap | Affine | 8 | 10214 | 20474 | 2.00× |
-| Global, 1% edits + 90 bp gap | Two-piece | 8 | 21049 | 37654 | 1.79× |
-| Four free ends | Affine | 16 | 525 | 880 | 1.68× |
-| Four free ends | Two-piece | 16 | 543 | 769 | 1.42× |
-| Free query ends only | Affine | 8 | 3489 | 5575 | 1.60× |
-| Global, tandem repeat | Affine | 32 | 687 | 2261 | 3.29× |
+| Global, 1% edits | Affine | 8 | 2530 | 4070 | 1.61× |
+| Global, 1% edits | Two-piece | 8 | 4753 | 7772 | 1.64× |
+| Global, 5% edits | Affine | 8 | 28397 | 42893 | 1.51× |
+| Global, 5% edits | Two-piece | 8 | 72505 | 108385 | 1.49× |
+| Global, 1% edits + 90 bp gap | Affine | 8 | 10641 | 21667 | 2.04× |
+| Global, 1% edits + 90 bp gap | Two-piece | 8 | 21496 | 40021 | 1.86× |
+| Four free ends | Affine | 16 | 558 | 940 | 1.68× |
+| Four free ends | Two-piece | 16 | 583 | 833 | 1.43× |
+| Free query ends only | Affine | 8 | 3702 | 5795 | 1.57× |
+| Global, tandem repeat | Affine | 32 | 703 | 2391 | 3.40× |
 
 #### Alignment summaries
 
@@ -268,15 +272,15 @@ In the partial-overlap cases, the matching region extends beyond one end of the 
 
 | Workload | Model | Pairs | Bitfront ns/pair | WFA2 Singletrack ns/pair | WFA2 / Bitfront |
 |---|---|---:|---:|---:|---:|
-| Infix, exact match | Affine | 16 | 303 | 1110 | 3.67× |
-| Infix, 1% edits | Affine | 16 | 6578 | 11398 | 1.73× |
-| Infix, 5% edits | Affine | 16 | 44878 | 65357 | 1.46× |
-| Infix, unrelated target | Affine | 4 | 229864 | 353864 | 1.54× |
-| Global, 1% edits | Affine | 16 | 323 | 447 | 1.38× |
-| Infix, full overlap | Affine | 62 | 4719 | 9072 | 1.92× |
-| Infix, full overlap | Unit cost | 62 | 1419 | 3420 | 2.41× |
-| Infix, partial overlap | Affine | 4 | 92781 | 149531 | 1.61× |
-| Infix, partial overlap | Unit cost | 4 | 44971 | 63172 | 1.40× |
+| Infix, exact match | Affine | 16 | 325 | 1234 | 3.79× |
+| Infix, 1% edits | Affine | 16 | 6966 | 11932 | 1.71× |
+| Infix, 5% edits | Affine | 16 | 46284 | 67604 | 1.46× |
+| Infix, unrelated target | Affine | 4 | 235229 | 361042 | 1.53× |
+| Global, 1% edits | Affine | 16 | 342 | 466 | 1.36× |
+| Infix, full overlap | Affine | 62 | 2914 | 5501 | 1.89× |
+| Infix, full overlap | Unit cost | 62 | 639 | 1828 | 2.86× |
+| Infix, partial overlap | Affine | 4 | 92818 | 146396 | 1.58× |
+| Infix, partial overlap | Unit cost | 4 | 36648 | 50448 | 1.38× |
 
 ## License
 

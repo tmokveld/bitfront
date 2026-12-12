@@ -93,6 +93,10 @@ impl<T: Copy + Eq> Rows<T> {
     }
 
     pub fn at(&self, score: usize) -> Row<'_, T> {
+        // Dense traceback stores every score, including unreachable levels.
+        if let Some(&level) = self.levels.get(score).filter(|l| l.score == score) {
+            return self.view(level);
+        }
         let level = self.levels.binary_search_by_key(&score, |l| l.score)
             .map(|i| self.levels[i]).unwrap_or(Level::EMPTY);
         self.view(level)

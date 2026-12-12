@@ -28,40 +28,9 @@ pub use alignment::{
 /// Required alignment dimensions or buffers cannot be accommodated.
 pub use rust_edlib::AlignError as Error;
 
+pub use global::{distance, distance_at_most};
 pub use rust_edlib::{Cigar, CigarFormat, Location};
 pub use steps::{AlignmentSteps, Step, Steps};
-
-/// Returns the minimum number of single-byte edits transforming `a` into `b`.
-///
-/// # Errors
-/// Returns [`Error::InputTooLong`] if the required Myers dimensions or buffer
-/// sizes cannot be represented. Exceeding the wavefront budget is not an error.
-///
-/// ```
-/// assert_eq!(bitfront::distance(b"kitten", b"sitting")?, 3);
-/// assert_eq!(bitfront::distance(b"\x00\xff", b"\xff")?, 1);
-/// # Ok::<(), bitfront::Error>(())
-/// ```
-pub fn distance(a: &[u8], b: &[u8]) -> Result<usize, Error> {
-    global::distance(a, b)
-}
-
-/// Returns the exact global edit distance if it is at most `k` (inclusive).
-/// `Ok(None)` proves the distance exceeds `k`. At the length gap, checking
-/// whether the shorter input is a subsequence decides both hits and misses.
-///
-/// # Errors
-/// Returns [`Error::InputTooLong`] if the required scoring coordinates or
-/// buffers cannot be accommodated. This is not a bound miss.
-///
-/// ```
-/// assert_eq!(bitfront::distance_at_most(b"kitten", b"sitting", 2)?, None);
-/// assert_eq!(bitfront::distance_at_most(b"kitten", b"sitting", 3)?, Some(3));
-/// # Ok::<(), bitfront::Error>(())
-/// ```
-pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, Error> {
-    global::distance_at_most(a, b, k)
-}
 
 /// Minimum global edit distance from the entire `query` to any prefix of
 /// `target`, including its empty prefix. The unconsumed target suffix is free.

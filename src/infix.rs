@@ -1,4 +1,4 @@
-use crate::dispatch::{self, Probe};
+use crate::dispatch::{self, Endpoint, Probe};
 use crate::wavefront::{self, inline_step, matching_words};
 use crate::Error;
 
@@ -14,6 +14,9 @@ pub(crate) fn search<T>(
     let gap = n.saturating_sub(m);
     if gap > k { return Ok(None); }
     if n == 0 || m == 0 { return hit(n, 0); }
+    // The backend uses linear substring search at zero, even when there
+    // are only a few hundred possible starts with long common prefixes.
+    if k == 0 { return myers(); }
     let budget = dispatch::infix_budget(n.min(m));
     let limit = k.min(n).min(budget);
     if gap > limit || !wavefront::coordinates_fit(n, m) { return myers(); }
@@ -22,16 +25,15 @@ pub(crate) fn search<T>(
     let result = if m - (n - limit) <= slack {
         window(query, target, limit, 0)
     } else {
-        // Keep the backend's linear exact search and one-word Myers scan.
-        if k == 0 || n <= u64::BITS as usize { return myers(); }
+        if n <= u64::BITS as usize { return myers(); }
         seeded(query, target, k, limit, slack)
     };
-    result.finish(k, |(score, end)| hit(score, end), |_| myers())
+    result.finish(k, |end| hit(end.score, end.consumed), |_| myers())
 }
 
 // With s disjoint seeds, at most s-1 edits leave at least one intact,
 // even with indels. Enclose all such hits, not just the most promising one.
-fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> Probe<(usize, usize)> {
+fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> Probe<Endpoint> {
     const STRIDE: usize = size_of::<u64>();
     const SEED: usize = 2 * STRIDE;
     const MAX_SEEDS: usize = 256;
@@ -73,12 +75,13 @@ fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> 
             let Some(j) = (i * STRIDE).checked_sub(id % STRIDE) else { continue };
             if target.get(j..j + SEED) != Some(&query[q..q + SEED]) { continue; }
 
-            // Zero is globally optimal. Verify at most one full candidate
-            // so a repeated prefix can't multiply the scan by query length.
-            if q == 0 && !checked_prefix {
+            // Verify one prefix directly. On a repeat, Myers stops at the
+            // first exact hit without rechecking every candidate in full.
+            if q == 0 {
+                if checked_prefix { return Probe::Switch(None); }
                 checked_prefix = true;
                 if target[j + SEED..].starts_with(&query[SEED..]) {
-                    return Probe::Hit((0, j + query.len()));
+                    return Probe::Hit(Endpoint { score: 0, consumed: j + query.len() });
                 }
             }
             // Drift by at most one per edit in either direction.
@@ -103,7 +106,7 @@ fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> 
         // larger scores. Try a global lower bound before restarting Myers.
         if let Some(d) = substitution_proof(query, target, start) {
             return if d <= k {
-                Probe::Hit((d, start + query.len()))
+                Probe::Hit(Endpoint { score: d, consumed: start + query.len() })
             } else {
                 Probe::Exhausted { through: d - 1 }
             };
@@ -134,7 +137,7 @@ fn substitution_proof(query: &[u8], target: &[u8], start: usize) -> Option<usize
 // At score s, a feasible diagonal z = target - query satisfies
 // -s <= z <= m - n + limit - s. Both edges shift left by one at every
 // edit. Unlike a pinned search, *all* diagonals in row zero are free starts.
-fn window(query: &[u8], target: &[u8], limit: usize, base: usize) -> Probe<(usize, usize)> {
+fn window(query: &[u8], target: &[u8], limit: usize, base: usize) -> Probe<Endpoint> {
     let width = target.len() - (query.len() - limit) + 1;
     let mut offsets = [0; MAX_STARTS];
     let row = &mut offsets[..width];
@@ -142,12 +145,12 @@ fn window(query: &[u8], target: &[u8], limit: usize, base: usize) -> Probe<(usiz
         let matched = matching_words::<false>(query, &target[start..]);
         *slot = (start + matched) as i32;
         if matched == query.len() {
-            return Probe::Hit((0, base + start + matched));
+            return Probe::Hit(Endpoint { score: 0, consumed: base + start + matched });
         }
     }
     for score in 1..=limit as i32 {
         if let Some(consumed) = inline_step::<false>(query, target, score, row) {
-            return Probe::Hit((score as usize, base + consumed as usize));
+            return Probe::Hit(Endpoint { score: score as usize, consumed: base + consumed as usize });
         }
         if score < limit as i32 && dispatch::switch_infix(score, row) {
             return Probe::Switch(None);

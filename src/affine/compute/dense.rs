@@ -2,7 +2,7 @@
 //! Compute all I, D and M seeds for a piece together, then extend M. The
 //! lookups in the vectorizable part don't depend on individual offsets.
 
-use super::{Band, Error, Gap, Hit, Rows, Search, Workspace};
+use super::{Band, Error, Hit, Rows, Scoring, Search, Workspace};
 use crate::wavefront::word_at;
 
 // Negative reaches may be incremented once per score. The dense route only
@@ -64,7 +64,7 @@ impl Strip {
 }
 
 impl Ring {
-    fn reset(&mut self, stride: usize) -> Result<(), Error> {
+    fn ensure_slots(&mut self, stride: usize) -> Result<(), Error> {
         if self.slots.len() < stride {
             self.slots.try_reserve(stride - self.slots.len())?;
             self.slots.resize_with(stride, Strip::default);
@@ -116,9 +116,8 @@ impl Search<'_> {
     /// Price one real script to tighten the return cone on long pinned
     /// searches. A bad guess only widens the cone. Never accept this script
     /// or use its positions as anchors in the exact search.
-    fn global_bound<const N: usize>(
-        &self, first: usize, mismatch: usize, gaps: [Gap; N], limit: usize,
-    ) -> usize {
+    fn global_bound<const N: usize>(&self, first: usize, scoring: &Scoring<N>) -> usize {
+        let Scoring { mismatch, gaps, limit, .. } = *scoring;
         let gap = |len: usize| gaps.iter().map(|g| g.open + len * g.extend).min().unwrap();
         let (mut q, mut t) = (&self.query[first..], &self.target[first..]);
         let mut cost = 0;
@@ -190,13 +189,13 @@ impl Search<'_> {
     }
 }
 
-pub(super) fn guard<const N: usize>(x: usize, gaps: [Gap; N], limit: usize, search: &Search<'_>) -> Option<usize> {
-    let mut pad = x;
-    for g in gaps { pad = pad.max(g.cost(1)?.checked_add(1)?); }
+pub(super) fn guard<const N: usize>(scoring: &Scoring<N>, search: &Search<'_>) -> Option<usize> {
+    let mut pad = scoring.mismatch;
+    for g in scoring.gaps { pad = pad.max(g.cost(1)?.checked_add(1)?); }
     let size = search.query.len() + search.target.len();
     // Leave room for both guards in a signed band width. Even a script
     // paying a separate gap opening per byte must fit the bound arithmetic.
-    (pad <= MAX_LAG && limit < i32::MAX as usize
+    (pad <= MAX_LAG && scoring.limit < i32::MAX as usize
         && size < i32::MAX as usize - 2 * MAX_LAG
         && size <= usize::MAX / MAX_LAG).then_some(pad)
 }
@@ -210,7 +209,7 @@ fn begin(rows: &mut Rows<i32>, score: usize, band: Band, pad: usize) -> Result<(
 
 impl Workspace {
     pub(super) fn dense<const N: usize, const TRACE: bool>(
-        &mut self, search: &Search<'_>, x: usize, gaps: [Gap; N], limit: usize, pad: usize,
+        &mut self, search: &Search<'_>, scoring: Scoring<N>, pad: usize,
         starts: Band, first: i32,
     ) -> Result<Option<Hit>, Error> {
         let (_, initial) = begin(&mut self.matches, 0, starts, pad)?;
@@ -218,32 +217,32 @@ impl Workspace {
         for (k, h) in (starts.lo + 1..).zip(&mut initial[1..]) { *h = k.max(0); }
         if let Some(hit) = search.extend_row(0, starts.lo + 1, &mut initial[1..]) { return Ok(Some(hit)); }
 
+        let Scoring { mismatch, gaps, min_extend, limit } = scoring;
         let limit = if search.starts.lo == search.starts.hi && search.ends.lo == search.ends.hi
             && search.query.len().min(search.target.len()) - first as usize >= 128
             && limit > pad
         {
-            search.global_bound(first as usize, x, gaps, limit)
+            search.global_bound(first as usize, &scoring)
         } else {
             limit
         };
-        let min_extend = gaps.iter().map(|g| g.extend).min().unwrap();
         let openings = gaps.map(|g| g.open + g.extend);
         for (g, ring) in gaps.iter().zip(&mut self.scratch.rings) {
             if (N > 1 || g.open != 0) && g.open + g.extend <= limit {
-                ring.reset(g.extend)?;
+                ring.ensure_slots(g.extend)?;
             }
         }
         // A synthetic substitution row is needed only if a gap can be
-        // opened before score x. Its width can grow by at most two per score.
-        if openings.iter().any(|&c| c < x && c <= limit) {
+        // opened before the first mismatch. Width grows at most two per score.
+        if openings.iter().any(|&c| c < mismatch && c <= limit) {
             let start_width = (starts.hi - starts.lo + 1) as usize;
-            grow(&mut self.scratch.null, start_width + 2 * x)?;
+            grow(&mut self.scratch.null, start_width + 2 * mismatch)?;
         }
         let null = self.scratch.null.as_slice();
         // Bit d-1 marks an input at score s-d. No amount of free extension
         // can create a row without a paid predecessor. Skip unreachable
         // scores (especially before the second piece becomes affordable).
-        let sub_bit = 1u64 << (x - 1);
+        let sub_bit = 1u64 << (mismatch - 1);
         let open_bits = openings.map(|lag| 1u64 << (lag - 1));
         let extend_bits = gaps.map(|g| 1u64 << (g.extend - 1));
         let mut recent = 1u64;
@@ -259,7 +258,7 @@ impl Workspace {
             }.intersect(search.feasible((limit - score) / min_extend));
             let lo = band.lo;
             let level = |lag| self.matches.level((score - retired).wrapping_sub(lag));
-            let sub = level(x);
+            let sub = level(mismatch);
             let opens = openings.map(level);
             let (old, dest) = begin(&mut self.matches, score, band, pad)?;
             let width = dest.len();

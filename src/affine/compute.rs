@@ -35,6 +35,20 @@ pub(super) enum Path {
     SingleGap { query: Range<usize>, target: Range<usize>, prefix: usize },
 }
 
+struct Scoring<const N: usize> {
+    mismatch: usize,
+    gaps: [Gap; N],
+    min_extend: usize,
+    limit: usize,
+}
+
+impl<const N: usize> Scoring<N> {
+    fn new(mismatch: usize, gaps: [Gap; N], limit: usize) -> Self {
+        let min_extend = gaps.iter().map(|g| g.extend).min().unwrap();
+        Self { mismatch, gaps, min_extend, limit }
+    }
+}
+
 struct Search<'a> {
     query: &'a [u8],
     target: &'a [u8],
@@ -130,18 +144,22 @@ impl Aligner {
         // script. Saturation only weakens the bound; actual scores never wrap.
         let paired = query.len().min(target.len());
         let mut limit = cutoff.min(required.saturating_add(self.mismatch.saturating_mul(paired)));
-        // If the free target ends meet (tp + ts >= m), one gap at their
-        // intersection can consume the whole query. Likewise with the axes
-        // reversed. Use only the cost, not the path: optimal ties still matter.
+        // Two opposing gaps always suffice. Without this bound an expensive
+        // substitution can keep every old M row live in a score-only search.
+        let query_gap = gap_cost(query.len()).unwrap_or(usize::MAX);
+        let target_gap = gap_cost(target.len()).unwrap_or(usize::MAX);
+        limit = limit.min(query_gap.saturating_add(target_gap));
+        // If the free ends on one side meet, a single gap on the other
+        // suffices. Use only the cost, not the path: optimal ties still matter.
         if search.starts.hi - search.ends.lo >= query.len() as i32 {
-            limit = limit.min(gap_cost(query.len()).unwrap_or(usize::MAX));
+            limit = limit.min(query_gap);
         }
         if search.ends.hi - search.starts.lo >= target.len() as i32 {
-            limit = limit.min(gap_cost(target.len()).unwrap_or(usize::MAX));
+            limit = limit.min(target_gap);
         }
         match self.second {
-            None => self.workspace.run::<1, TRACE>(&search, self.mismatch, [self.first], limit),
-            Some(gap) => self.workspace.run::<2, TRACE>(&search, self.mismatch, [self.first, gap], limit),
+            None => self.workspace.run::<1, TRACE>(&search, Scoring::new(self.mismatch, [self.first], limit)),
+            Some(gap) => self.workspace.run::<2, TRACE>(&search, Scoring::new(self.mismatch, [self.first, gap], limit)),
         }
     }
 }
@@ -182,14 +200,28 @@ impl Event {
 
 impl Workspace {
     fn run<const N: usize, const TRACE: bool>(
-        &mut self, search: &Search<'_>, mismatch: usize, gaps: [Gap; N], limit: usize,
+        &mut self, search: &Search<'_>, scoring: Scoring<N>,
     ) -> Result<Option<Hit>, Error> {
         self.matches.clear();
         for rows in &mut self.gaps[..N] {
             rows.clear();
         }
-        let min_extend = gaps.iter().map(|g| g.extend).min().unwrap();
+        let Scoring { mismatch, gaps, min_extend, limit } = scoring;
         let starts = search.starts.intersect(search.feasible(limit / min_extend));
+        // If every feasible diagonal spans the whole query, zero cost is
+        // literal substring search in the window of allowed placements.
+        if limit == 0 && starts.lo < starts.hi && starts.lo >= 0
+            && search.last(starts.hi) - starts.hi == search.query.len() as i32
+        {
+            let base = starts.lo as usize;
+            let window = &search.target[base..search.last(starts.hi) as usize];
+            let hit = rust_edlib::infix_locate_at_most(search.query, window, 0)
+                .map_err(|_| Error::InputTooLong)?;
+            return Ok(hit.map(|location| Hit {
+                score: 0,
+                path: Path::Wavefront { query_end: search.query.len(), target_end: base + location.target.end },
+            }));
+        }
         // The first root can finish an exact global call or an empty overlap
         // without growing the workspace. A zero budget never needs history.
         let mut first = starts.lo.max(0);
@@ -199,8 +231,8 @@ impl Workspace {
         if limit == 0 {
             return Ok((starts.lo + 1..=starts.hi).find_map(|k| search.extend(0, k, &mut k.max(0))));
         }
-        if let Some(pad) = dense::guard(mismatch, gaps, limit, search) {
-            return self.dense::<N, TRACE>(search, mismatch, gaps, limit, pad, starts, first);
+        if let Some(pad) = dense::guard(&scoring, search) {
+            return self.dense::<N, TRACE>(search, scoring, pad, starts, first);
         }
         let (_, initial) = self.matches.begin(0, starts, UNREACHABLE)?;
         initial[0] = first;
@@ -215,23 +247,25 @@ impl Workspace {
         let mut extend = [0; N];
         let openings = gaps.map(|g| g.cost(1));
         loop {
-            let x = Event::next(&self.matches, &mut sub, Some(mismatch), limit);
-            let o: [_; N] = std::array::from_fn(|i| {
+            let substitution_event = Event::next(&self.matches, &mut sub, Some(mismatch), limit);
+            let opening_events: [_; N] = std::array::from_fn(|i| {
                 Event::next(&self.matches, &mut open[i], openings[i], limit)
             });
-            let e: [_; N] = std::array::from_fn(|i| {
+            let extension_events: [_; N] = std::array::from_fn(|i| {
                 Event::next(&self.gaps[i], &mut extend[i], Some(gaps[i].extend), limit)
             });
-            let next = x.into_iter().chain(o.into_iter().flatten()).chain(e.into_iter().flatten())
+            let next = substitution_event.into_iter()
+                .chain(opening_events.into_iter().flatten())
+                .chain(extension_events.into_iter().flatten())
                 .map(|event| event.score).min();
             let Some(score) = next else { return Ok(None) };
             let feasible = search.feasible((limit - score) / min_extend);
-            let substitution = Event::consume(x, score, &mut sub);
+            let substitution = Event::consume(substitution_event, score, &mut sub);
             let mut band = substitution.band;
             let mut indels = [Level::EMPTY; N];
             for i in 0..N {
-                let from_m = Event::consume(o[i], score, &mut open[i]);
-                let from_gap = Event::consume(e[i], score, &mut extend[i]);
+                let from_m = Event::consume(opening_events[i], score, &mut open[i]);
+                let from_gap = Event::consume(extension_events[i], score, &mut extend[i]);
                 indels[i] = self.advance_gap(search, i, score, feasible, from_m, from_gap)?;
                 band = band.union(indels[i].band);
             }
