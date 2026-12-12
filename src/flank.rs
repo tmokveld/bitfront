@@ -1,12 +1,11 @@
-use crate::{Error, Location, kernel};
-
-// First progress check, not a hard edit limit.
-pub(crate) const CAP: usize = 16;
+use crate::dispatch::{self, Probe};
+use crate::wavefront::{self, Front, Shape, UNREACHABLE};
+use crate::{Error, Location};
 
 pub(crate) fn trimmed_window<'q, 't, const REVERSE: bool>(
     query: &'q [u8], target: &'t [u8], k: usize,
 ) -> (&'q [u8], &'t [u8]) {
-    let matched = kernel::matching_words::<REVERSE>(query, target);
+    let matched = wavefront::matching_words::<REVERSE>(query, target);
     let n = query.len() - matched;
     let m = target.len() - matched;
     // Deleting the remaining query costs n. Beyond n + min(k, n) target
@@ -47,7 +46,7 @@ pub(crate) fn locate_at_most<const REVERSE: bool>(
         score,
         target: if REVERSE { n - consumed..n } else { 0..consumed },
     };
-    search::<REVERSE, _>(query, target, k, CAP, location, |q, t, pinned| {
+    search::<REVERSE, _>(query, target, k, dispatch::ANCHOR_CHECK, location, |q, t, pinned| {
         let hit = if REVERSE {
             rust_edlib::suffix_locate_at_most(q, t, k)
         } else {
@@ -78,10 +77,69 @@ fn search<const REVERSE: bool, T>(
     if k == 0 {
         return Ok(None); // The first remaining bytes at the pinned end differ.
     }
-    match kernel::anchored::<REVERSE>(q, t, k, checkpoint) {
-        kernel::AnchorProbe::Hit { score, consumed } => Ok(Some(hit(score as usize, pinned + consumed as usize))),
-        kernel::AnchorProbe::Miss => Ok(None),
-        // A speculative probe has not certified a starting cell or spent any of the cutoff.
-        kernel::AnchorProbe::Myers => myers(q, t, pinned),
+    let limit = k.min(q.len());
+    anchored::<REVERSE>(q, t, limit, checkpoint).finish(limit,
+        |(score, consumed)| Ok(Some(hit(score, pinned + consumed))),
+        |_| myers(q, t, pinned),
+    )
+}
+
+// At score s, lo = -s and hi = min(s, end + limit - s). The width
+// never shrinks, so newly exposed slots are still unreachable.
+fn anchored_inline<const REVERSE: bool, const WIDTH: usize>(
+    a: &[u8], b: &[u8], limit: usize,
+) -> Probe<(usize, usize)> {
+    let mut row = [UNREACHABLE; WIDTH];
+    row[0] = 0; // The pinned match was already trimmed.
+    let max_width = b.len() + limit - a.len() + 1;
+    for score in 1..=limit {
+        let width = (2 * score + 1).min(max_width);
+        if let Some(h) = wavefront::inline_step::<REVERSE>(a, b, score as i32, &mut row[..width]) {
+            return Probe::Hit((score, h as usize));
+        }
+    }
+    Probe::Exhausted { through: limit }
+}
+
+/// Both remainders begin at a mismatch in traversal order and the one-sided
+/// length gap fits the limit. Return score and target bytes consumed.
+fn anchored<const REVERSE: bool>(
+    a: &[u8], b: &[u8], limit: usize, checkpoint: usize,
+) -> Probe<(usize, usize)> {
+    const SMALL_WIDTH: usize = 33;
+    const TIGHT_WIDTH: usize = 65;
+    if checkpoint == 0 || !wavefront::coordinates_fit(a.len(), b.len()) {
+        return Probe::Switch(None);
+    }
+    if limit <= SMALL_WIDTH / 2 {
+        return anchored_inline::<REVERSE, SMALL_WIDTH>(a, b, limit);
+    }
+    if limit <= TIGHT_WIDTH / 2 && dispatch::finish_anchor(a.len(), b.len(), limit, checkpoint) {
+        return anchored_inline::<REVERSE, TIGHT_WIDTH>(a, b, limit);
+    }
+    if dispatch::skip_anchor(a.len().saturating_sub(b.len()), limit, checkpoint) {
+        return Probe::Switch(None);
+    }
+    let shape = Shape { n: a.len() as i32, m: b.len() as i32, limit: limit as i32 };
+    let mut through = checkpoint.min(limit) as i32;
+    let mut front = Front::new();
+    let mut first = 1;
+    loop {
+        for score in first..=through {
+            let (lo, hi) = shape.band::<true>(score);
+            match front.step::<true, REVERSE>(a, b, lo, hi, None) {
+                Ok(Some(h)) => return Probe::Hit((score as usize, h as usize)),
+                Ok(None) => {}
+                Err(_) => return Probe::Switch(None),
+            }
+        }
+        if through == shape.limit {
+            return Probe::Exhausted { through: limit };
+        }
+        if dispatch::switch_anchor::<false>(through, front.offsets()) {
+            return Probe::Switch(None);
+        }
+        first = through + 1;
+        through = through.saturating_mul(2).min(shape.limit);
     }
 }

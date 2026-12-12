@@ -9,9 +9,11 @@ impl Mode {
             (Self::Global, None) => bitfront::align(q, t).map(Some),
             (Self::Prefix, None) => bitfront::prefix_align(q, t).map(Some),
             (Self::Suffix, None) => bitfront::suffix_align(q, t).map(Some),
+            (Self::Infix, None) => bitfront::infix_align(q, t).map(Some),
             (Self::Global, Some(k)) => bitfront::align_at_most(q, t, k),
             (Self::Prefix, Some(k)) => bitfront::prefix_align_at_most(q, t, k),
             (Self::Suffix, Some(k)) => bitfront::suffix_align_at_most(q, t, k),
+            (Self::Infix, Some(k)) => bitfront::infix_align_at_most(q, t, k),
         }.expect("Bitfront traceback failed")
     }
 
@@ -20,6 +22,7 @@ impl Mode {
             Self::Global => AlignmentMode::Global,
             Self::Prefix => AlignmentMode::Prefix,
             Self::Suffix => AlignmentMode::Suffix,
+            Self::Infix => AlignmentMode::Infix,
         };
         rust_edlib::align_runs(q, t, mode, k, &[]).expect("rust-edlib traceback failed")
     }
@@ -28,8 +31,8 @@ impl Mode {
 // Check each native representation without expanding runs or requiring tied
 // paths (or endpoints) to be identical. This is never in the timed closure.
 fn replay(mode: Mode, pair: &Pair, span: Range<usize>, ops: impl Iterator<Item = (Op, usize)>) {
-    if mode != Mode::Suffix { assert_eq!(span.start, 0); }
-    if mode != Mode::Prefix { assert_eq!(span.end, pair.target.len()); }
+    if !mode.free_start() { assert_eq!(span.start, 0); }
+    if !mode.free_end() { assert_eq!(span.end, pair.target.len()); }
     let q = &pair.query;
     let t = &pair.target[span];
     let (mut i, mut j, mut edits) = (0, 0, 0);

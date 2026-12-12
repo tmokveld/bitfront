@@ -1,45 +1,15 @@
 use std::mem::size_of;
 
-use crate::kernel::{MIN_BYTES_PER_EDIT, UNREACHABLE, advance, coordinates_fit};
+use crate::dispatch::{self, Probe};
+use crate::wavefront::{Shape, UNREACHABLE, advance, coordinates_fit};
 
 use super::{Alignment, Error, Frame, HISTORY_BYTES, Op, Run, push_run, trace_edit};
-
-pub(super) enum Probe {
-    Hit(Alignment),
-    Miss,
-    /// Optional first Myers band. A miss there does not exhaust the caller's cutoff.
-    Switch(Option<usize>),
-}
 
 const GUARDS: usize = 4;
 const INLINE_SCORE: i32 = 32;
 // Rows 0..=s have at most (s+1)^2 live cells, plus four guards per row.
 const INLINE_REACHES: usize = (INLINE_SCORE as usize + 1) * (INLINE_SCORE as usize + 1 + GUARDS);
 const SPILL_REACHES: usize = HISTORY_BYTES / size_of::<i32>() - INLINE_REACHES;
-const GLOBAL_LEAF_LIMIT: i32 = 16;
-
-#[derive(Clone, Copy)]
-struct Shape {
-    n: i32,
-    m: i32,
-    limit: i32,
-}
-
-impl Shape {
-    #[inline]
-    fn band<const ANCHORED: bool>(self, score: i32) -> (i32, i32) {
-        let end = i64::from(self.m - self.n);
-        let remaining = i64::from(self.limit - score);
-        let mut lo = -score.min(self.n);
-        if !ANCHORED {
-            lo = i64::from(lo).max(end - remaining) as i32;
-        }
-        // Each remaining edit changes the diagonal by at most one. An
-        // anchored endpoint can have any diagonal at or below `end`.
-        let hi = i64::from(score.min(self.m)).min(end + remaining) as i32;
-        (lo, hi)
-    }
-}
 
 fn grow_history(spill: &mut Vec<i32>, prefix: &[i32], end: usize) -> bool {
     if end > SPILL_REACHES {
@@ -103,7 +73,7 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
     t: &[u8],
     limit: usize,
     frame: Frame,
-) -> Result<Probe, Error> {
+) -> Result<Probe<Alignment>, Error> {
     if !coordinates_fit(q.len(), t.len()) {
         return Ok(Probe::Switch(None));
     }
@@ -114,17 +84,16 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
 #[inline(never)]
 fn wavefront<const ANCHORED: bool, const REVERSE: bool>(
     q: &[u8], t: &[u8], mut shape: Shape, frame: Frame,
-) -> Result<Probe, Error> {
+) -> Result<Probe<Alignment>, Error> {
     let end = shape.m - shape.n;
-    let original_limit = shape.limit;
     let gap = if ANCHORED { (-end).max(0) } else { end.abs() };
-    if gap > original_limit {
-        return Ok(Probe::Miss);
+    if gap > shape.limit {
+        return Ok(Probe::Exhausted { through: shape.limit as usize });
     }
-    if !ANCHORED && !global_history_fits(original_limit, gap) {
+    if !ANCHORED && !global_history_fits(shape.limit, gap) {
         // Narrow a loose global cone to a speculative leaf bound. A hit is
         // exact; exhausting a reduced bound only requests a new backend.
-        shape.limit = original_limit.min(GLOBAL_LEAF_LIMIT);
+        shape.limit = shape.limit.min(dispatch::EARLY_CHECK).min(INLINE_SCORE);
         if gap > shape.limit {
             return Ok(Probe::Switch(None));
         }
@@ -133,7 +102,7 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool>(
     let mut spill = Vec::new();
     inline[2] = 0; // The first core bytes differ in traversal order.
     let (mut prev_start, mut prev_lo, mut start) = (0, 0, 1 + GUARDS);
-    let mut checkpoint = 2 * INLINE_SCORE;
+    let mut checkpoint = dispatch::DENSITY_CHECK;
 
     for score in 1..=shape.limit {
         let (lo, hi) = shape.band::<ANCHORED>(score);
@@ -166,13 +135,12 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool>(
             }).map(Probe::Hit);
         }
         if ANCHORED && score == checkpoint && score < shape.limit {
-            let furthest = row.iter().copied().max().unwrap().max(0) as u64;
-            if width >= INLINE_SCORE as usize && furthest < score as u64 * MIN_BYTES_PER_EDIT {
+            if dispatch::switch_anchor::<true>(score, row) {
                 return Ok(Probe::Switch(None));
             }
             checkpoint = checkpoint.saturating_mul(2);
         }
         (prev_start, prev_lo, start) = (start, lo, stop);
     }
-    Ok(if shape.limit == original_limit { Probe::Miss } else { Probe::Switch(None) })
+    Ok(Probe::Exhausted { through: shape.limit as usize })
 }

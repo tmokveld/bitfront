@@ -1,14 +1,22 @@
 use super::{
-    Location, distance, distance_at_most, flank, kernel, prefix_distance, prefix_distance_at_most,
+    Location, distance, distance_at_most, flank, prefix_distance, prefix_distance_at_most,
     prefix_locate, prefix_locate_at_most, suffix_distance, suffix_distance_at_most, suffix_locate,
-    suffix_locate_at_most,
+    suffix_locate_at_most, wavefront,
 };
 
 mod alignment;
 
-// Wagner–Fischer prefix DP, independent of both the diagonal frontier and Myers.
 fn scalar_row(a: &[u8], b: &[u8]) -> Vec<usize> {
-    let mut row: Vec<_> = (0..=b.len()).collect();
+    scalar_from(a, b, (0..=b.len()).collect())
+}
+
+fn scalar_infix(query: &[u8], target: &[u8]) -> usize {
+    // Every start is free in the first row; every end is eligible in the last.
+    scalar_from(query, target, vec![0; target.len() + 1]).into_iter().min().unwrap()
+}
+
+// Wagner–Fischer DP, independent of both the diagonal frontier and Myers.
+fn scalar_from(a: &[u8], b: &[u8], mut row: Vec<usize>) -> Vec<usize> {
     for (i, x) in a.iter().enumerate() {
         let mut diagonal = row[0];
         row[0] = i + 1;
@@ -207,8 +215,8 @@ fn trim_shared_ends_without_overlap() {
     for tail in 0..=129 {
         let padded = |middle: &[u8]| [&flank[1..130 - tail], middle, &flank[..tail]].concat();
         let (a, b) = (padded(x), padded(y));
-        assert_eq!(kernel::trim(&a, &b), (x, y));
-        assert_eq!(kernel::trim(&b, &a), (y, x));
+        assert_eq!(wavefront::trim(&a, &b), (x, y));
+        assert_eq!(wavefront::trim(&b, &a), (y, x));
         check(&a, &b, 2);
         check(&b, &a, 2);
     }
@@ -220,7 +228,7 @@ fn public_answers_after_hit_miss_and_length_gap_skip() {
     let mut near = a.clone();
     near[0] ^= 1;
     near[255] ^= 1;
-    let k = kernel::cap(a.len(), near.len());
+    let k = 16;
     assert_eq!(distance_at_most(&a, &near, k), Ok(Some(2)));
     assert_eq!(distance(&a, &near), Ok(2));
 
@@ -233,7 +241,6 @@ fn public_answers_after_hit_miss_and_length_gap_skip() {
 
     let short = [0xff; 65];
     let long = [0; 192];
-    assert!(long.len() - short.len() > kernel::cap(short.len(), long.len()));
     check(&short, &long, long.len());
     check(&long, &short, long.len());
 }
@@ -329,9 +336,9 @@ fn bounded_global_rows_expand_spill_and_shrink() {
 #[test]
 fn wavefront_coordinate_limit_without_giant_allocations() {
     let max = i32::MAX as usize;
-    assert!(kernel::coordinates_fit(max - 2, 1));
-    assert!(!kernel::coordinates_fit(max - 1, 1));
-    assert!(!kernel::coordinates_fit(usize::MAX, 1));
+    assert!(wavefront::coordinates_fit(max - 2, 1));
+    assert!(!wavefront::coordinates_fit(max - 1, 1));
+    assert!(!wavefront::coordinates_fit(usize::MAX, 1));
 }
 
 #[test]

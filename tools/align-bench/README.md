@@ -1,6 +1,6 @@
 # Running the alignment benchmark
 
-The benchmark compares Bitfront, direct calls to [the same rust-edlib release from crates.io](https://crates.io/crates/rust-edlib), and WFA2-lib on identical byte slices. By default it reports **score** and **path** rows separately for global, prefix and suffix alignment. Use `--task score`, `--task path` or `--task both` to select.
+The benchmark compares Bitfront, direct calls to [the same rust-edlib release from crates.io](https://crates.io/crates/rust-edlib), and WFA2-lib on identical byte slices. By default it reports **score** and **path** rows separately for global, prefix, suffix and infix alignment. Use `--task score`, `--task path` or `--task both` to select.
 
 Score rows request no traceback. Path rows time production and drop of the owned result: Bitfront and rust-edlib both return one optimal target span and coalesced runs (`align_runs` for direct rust-edlib); WFA2 returns a packed SAM CIGAR. The heap comparison uses the same calls. WFA2 reuses one single-threaded `MemoryHigh` aligner per case and task, with heuristics disabled; only path rows use alignment scope. Before timing, each path is replayed against the original query and reported target range, and its edit cost is checked against the unbounded distance. Ties need not choose the same path or span.
 
@@ -24,25 +24,42 @@ The timing and memory tables show the unedited **Template bp**, the actual **Que
 
 On macOS, if `bindgen` cannot find Homebrew LLVM, set `LIBCLANG_PATH="$(brew --prefix llvm)/lib"`.
 
-To time one workload, pass `--case MODE TEMPLATE_BP RATE_BP [CUTOFF]`. `MODE` is `global`, `prefix`, or `suffix`; `TEMPLATE_BP` is the positive unedited length in bases, and `RATE_BP` is the number of edits per 10,000 template bases (0–10000). Omit `CUTOFF` for an unbounded search. For example, this measures traceback on a 10,000 bp template at 1% edits against a 40,000 bp target:
+To time one workload, pass `--case MODE TEMPLATE_BP RATE_BP [CUTOFF]`. `MODE` is `global`, `prefix`, `suffix`, or `infix`; `TEMPLATE_BP` is the positive unedited length in bases, and `RATE_BP` is the number of edits per 10,000 template bases (0–10000). Omit `CUTOFF` for an unbounded search. For example, this measures traceback on a 10,000 bp template at 1% edits against a 40,000 bp target:
 
 ```sh
 sh tools/align-bench/run.sh --task path --case prefix 10000 100 --samples 50
 ```
 
-Custom global cases can add trailing bases to the generated target with `--flank BP` (a nonnegative integer, default 0). Prefix and suffix cases always use a flank three times the template length, placed at the free end. To select the standard flanked global workload:
+Prefix, suffix and infix cases add three times the template length in free target bases. Prefix and suffix cases put them at the free end. Infix splits them evenly between both ends, with any odd base on the right. The same seed gives all three modes the same query and template. To measure both score and path on a 256 bp template with 384 bases on each side:
+
+```sh
+sh tools/align-bench/run.sh --case infix 256 500
+```
+
+Custom global cases can add trailing bases to the generated target with `--flank BP` (a nonnegative integer, default 0). To select the standard flanked global workload:
 
 ```sh
 sh tools/align-bench/run.sh --task path --case global 256 500 --flank 768
 ```
 
-Add `--swap` to a custom global case to exchange its query and target after generation, without changing the seeds. Reports mark these rows as `global (swapped)` and show lengths in the measured orientation. Swapped Criterion IDs add `-swap` before the optional `-path` suffix; unswapped IDs are unchanged. The `--flank` and `--swap` flags may precede or follow `--case`, but cannot be used with `--smoke` or with prefix or suffix cases.
+Add `--swap` to a custom global case to exchange its query and target after generation, without changing the seeds. Reports mark these rows as `global (swapped)` and show lengths in the measured orientation. Swapped Criterion IDs add `-swap` before the optional `-path` suffix; unswapped IDs are unchanged. The `--flank` and `--swap` flags may precede or follow `--case`, but cannot be used with `--smoke` or with prefix, suffix or infix cases.
 
-Numeric bounded `--case` inputs replace selected template bases with `N`, which never occurs in the other input. The standard and smoke panels include hits at `CUTOFF=32` and misses at `31` for all three searches. These prefix and suffix cases use a 256 bp query and a 1,024 bp target.
+Numeric bounded `--case` inputs replace selected template bases with `N`, which never occurs in the other input. The standard and smoke panels include hits at `CUTOFF=32` and misses at `31` for all four searches. These prefix, suffix and infix cases use a 256 bp query and a 1,024 bp target. Both panels also include `--case infix 256 312 7` and `--case infix 256 312 8`: the same eight edits just outside and exactly at the cutoff.
 
 The standard panel also includes a 10,000 bp global miss at `999` and hit at `1000` on the same four pairs. Run `sh tools/align-bench/run.sh --case global 10000 1000 999` (change the last argument for the hit) to get score and owned-path timings and their separate heap tables.
 
-The standard panel (including CI, not `--smoke`) also runs three named 10,000 bp global controls for cutoff regressions. `mixed-below` and `mixed-at` use the **same four** shared-alphabet mixed-indel pairs. For each pair, `d` is its unbounded rust-edlib distance, computed before timing and heap sampling. Its cutoff is `d−1` for the miss or `d` for the hit: a cutoff range in the table is **not one shared bound**. `sparse-loose` has eight dispersed T→A substitutions on each pair and uses a fixed cutoff of `4096`. All three use the normal score, owned-path and heap reports. Run one without the rest of the panel:
+The standard panel (including CI, not `--smoke`) adds named controls. For each pair, `d` is its unbounded rust-edlib distance, computed before timing and heap sampling. A cutoff range in the table is **not one shared bound**.
+
+| `--case` name | What differs |
+|---|---|
+| `mixed-below`, `mixed-at` | Same four 10,000 bp global pairs with shared-alphabet substitutions and indels, at `d−1` and `d`. |
+| `sparse-loose`, `noisy-ends` | 10,000 bp global pairs at `4096`. Eight dispersed substitutions, or 80 substitutions at each end around a seven-base shift with eight interior substitutions. |
+| `infix-early`, `infix-late` | Same 256 bp exact match seven bases from either end of a 16,384 bp target. |
+| `infix-repeat` | Repeating 32 bp motif, eight marked substitutions, cutoff `d−1`. |
+| `infix-unbounded`, `infix-vacuous` | Same 2,048 bp periodic query and one-edit hit after a long unrelated prefix, unbounded or at the query length. |
+| `infix-mixed-below`, `infix-mixed-at` | Same 12.5% nominal rate as the 31/32 controls, but with shared-alphabet substitutions and indels in the flanked 256 bp template, at `d−1` and `d`. |
+
+Run one without the rest of the panel:
 
 ```sh
 sh tools/align-bench/run.sh --case mixed-below   # also: mixed-at, sparse-loose
@@ -58,4 +75,4 @@ RUSTUP_TOOLCHAIN=1.99.1 sh tools/align-bench/run.sh --compare 23f3d9c639a6a9950e
 
 Append `--smoke` or a custom `--case` (including `--flank` and `--swap` for global cases) to use a smaller panel. For example, `sh tools/align-bench/run.sh --compare HEAD --samples 50 --case suffix 256 1250 31` measures a bounded suffix miss. The `previous / Bitfront` column compares median time in the timing table and peak heap in the memory table; above 1× favors the working tree in both. Both versions score the same byte slices in the same release binary. The runner checks each result against the unbounded rust-edlib score for the same search mode before timing. Criterion warms up and measures one engine at a time.
 
-This option requires Python 3 and Git. It resolves `REV` to a full commit ID and loads that source through a local Git dependency, without switching branches or modifying either tracked lockfile. Cargo resolves both versions together in a temporary project seeded with the benchmark lockfile; the chosen commit must have compatible dependencies and expose `distance`, `prefix_distance`, `suffix_distance`, and their `_at_most` variants.
+This option requires Python 3 and Git. It resolves `REV` to a full commit ID and loads that source through a local Git dependency, without switching branches or modifying either tracked lockfile. Cargo resolves both versions together in a temporary project seeded with the benchmark lockfile; the chosen commit must have compatible dependencies and expose `distance`, `prefix_distance`, `suffix_distance`, and their `_at_most` variants. Revisions without `infix_distance` and `infix_distance_at_most` omit infix rows from the standard and smoke panels and reject an explicit `--case infix`.

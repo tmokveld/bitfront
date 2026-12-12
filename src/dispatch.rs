@@ -1,0 +1,220 @@
+//! Search outcomes and cost estimates. A prediction can only select an
+//! algorithm or its first band, never a score or a starting coordinate.
+
+use crate::Error;
+use std::ops::ControlFlow::{self, Break, Continue};
+
+pub(crate) enum Probe<T> {
+    Hit(T),
+    /// No alignment costs `through` or less. This may be a reduced probe bound.
+    Exhausted { through: usize },
+    /// Abandon the probe, optionally suggesting a first Myers band.
+    Switch(Option<usize>),
+}
+
+impl<T> Probe<T> {
+    /// Only exhaustion through the requested inclusive bound proves a miss.
+    /// A restart retains the original inputs and cutoff, even with a hint.
+    #[inline]
+    pub(crate) fn finish<U>(
+        self, limit: usize,
+        hit: impl FnOnce(T) -> Result<Option<U>, Error>,
+        restart: impl FnOnce(Option<usize>) -> Result<Option<U>, Error>,
+    ) -> Result<Option<U>, Error> {
+        match self {
+            Self::Hit(value) => hit(value),
+            Self::Exhausted { through } if through >= limit => Ok(None),
+            Self::Exhausted { .. } => restart(None),
+            Self::Switch(hint) => restart(hint),
+        }
+    }
+}
+
+pub(crate) const ANCHOR_CHECK: usize = 16;
+pub(crate) const EARLY_CHECK: i32 = 16;
+pub(crate) const DENSITY_CHECK: i32 = 64;
+const MIN_BYTES_PER_EDIT: u64 = 12;
+const SMALL_FRONT: usize = 33;
+
+pub(crate) fn initial_budget(shorter: usize) -> usize {
+    match shorter {
+        0..=64 => 3,
+        65..=1024 => 16,
+        _ => 64,
+    }
+}
+
+pub(crate) fn infix_budget(shorter: usize) -> usize {
+    // On long inputs, spending more edits in a localized window can
+    // avoid a multiword pass over the entire target.
+    if shorter >= 8192 { 128 } else { initial_budget(shorter) }
+}
+
+// Leave room for drift, padding at both ends, and the extra start diagonals.
+// This is a work estimate, not the capacity of the infix row.
+pub(crate) fn infix_slack(budget: usize) -> usize {
+    4 * budget
+}
+
+// For short queries, few intact blocks leave little chance of finishing
+// a reduced probe before a cheap Myers restart. Never skip a full cutoff.
+pub(crate) fn skip_infix_window(seeds: usize, hits: usize) -> bool {
+    seeds <= 32 && hits <= seeds / 4
+}
+
+pub(crate) fn switch_infix(score: i32, row: &[i32]) -> bool {
+    // Measure query progress, not the free target prefix.
+    score >= 4 && (score as usize).is_power_of_two() && row.iter().enumerate().all(|(i, &h)| {
+        dense(score, (h + score - i as i32) as u64)
+    })
+}
+
+fn dense(score: i32, reached: u64) -> bool {
+    reached < score as u64 * MIN_BYTES_PER_EDIT
+}
+
+pub(crate) fn first_sample(target: usize, budget: usize) -> usize {
+    // On short cores quadratic frontier work can already cost more than a linear scan.
+    if target < SMALL_FRONT * SMALL_FRONT { budget / 2 } else { budget }
+}
+
+pub(crate) fn global_hint(m: usize, upper: usize, first: usize, score: usize, reached: u64) -> Option<usize> {
+    if !dense(score as i32, reached) { return None; }
+    let s = score as u64;
+    let estimate = (s * m as u64 / reached.max(1)).max(s + 1);
+    // Don't make a long-range prediction from the early half sample.
+    if score < first && estimate > 4 * first as u64 { return None; }
+    // Projected frontier work is about d²/2. Continue while a small
+    // frontier is cheaper than a scan. Give larger estimates headroom.
+    if score < SMALL_FRONT && s * s * m as u64 <= 4 * reached * reached { return None; }
+    let headroom = if score < SMALL_FRONT { 0 } else { estimate / 4 };
+    Some((estimate + headroom).min(16 * s).min(upper as u64) as usize)
+}
+
+// Compare the remaining diagonals in a short anchored search to a Myers pass.
+pub(crate) fn finish_anchor(n: usize, m: usize, limit: usize, checkpoint: usize) -> bool {
+    let s = checkpoint.min(limit);
+    let remaining = (limit - s) * (limit + s + 2);
+    remaining as u64 <= n.div_ceil(u64::BITS as usize) as u64 * m as u64
+}
+
+pub(crate) fn skip_anchor(gap: usize, limit: usize, checkpoint: usize) -> bool {
+    // Even a large gap can be cheap in a narrow deletion strip.
+    gap > checkpoint && limit - gap >= SMALL_FRONT
+}
+
+pub(crate) fn switch_anchor<const TRACE: bool>(score: i32, row: &[i32]) -> bool {
+    let threshold = if TRACE { 32 } else { SMALL_FRONT };
+    row.len() >= threshold && dense(score, row.iter().copied().max().unwrap().max(0) as u64)
+}
+
+// Reserve early handoffs for large near-balanced cores, away from a narrow
+// length-gap cone. A vacuous cutoff keeps the existing unbounded-cost policy.
+pub(crate) fn wide_cutoff(n: usize, m: usize, k: usize) -> bool {
+    let short = n.min(m);
+    let gap = n.abs_diff(m);
+    short >= 1024 && k >= 128 && k < n.max(m) && gap <= short / 4
+        && k.saturating_sub(gap) >= 64 && k >= short.div_ceil(32)
+}
+
+pub(crate) fn switch_bounded(a: &[u8], b: &[u8], limit: usize, s: u64, row: &[i32], wide: &mut bool) -> bool {
+    // Estimated cost of a dense scan, not a band size.
+    let (n, m) = (a.len(), b.len());
+    let scan = limit.min(n).min(m).div_ceil(64) as u64 * n.max(m) as u64;
+    let expensive = s * row.len() as u64 >= scan;
+    if !*wide && !expensive { return false; }
+    let reached = *row.iter().max().unwrap() as u64;
+    if reached >= s * MIN_BYTES_PER_EDIT { return false; }
+    if expensive { return true; }
+    if reached * (limit - limit / 4) as u64 > s * m as u64 { return false; }
+    *wide = false; // Don't rescan after disproving the projection.
+    !uneven_progress(a, b, s, reached)
+}
+
+// A concrete script can disprove the projection, not the cutoff. Dense ends
+// around an easy middle otherwise trigger an expensive early restart.
+fn uneven_progress(a: &[u8], b: &[u8], score: u64, reached: u64) -> bool {
+    let half = score * b.len() as u64 / (2 * reached.max(1));
+    half >= a.len().max(b.len()) as u64 || diagonal_within(a, b, half as usize)
+}
+
+// Substitutions on the common diagonal plus one trailing gap are a concrete
+// global script; stop reading as soon as that script exceeds the budget.
+fn diagonal_within(a: &[u8], b: &[u8], budget: usize) -> bool {
+    let Some(mut budget) = budget.checked_sub(a.len().abs_diff(b.len())) else { return false };
+    for (x, y) in a.chunks(64).zip(b.chunks(64)) {
+        let changed = x.iter().zip(y).filter(|(x, y)| x != y).count();
+        if changed > budget { return false; }
+        budget -= changed;
+    }
+    true
+}
+
+pub(crate) fn skip_checkpoints(n: usize, m: usize) -> bool {
+    let gap = n.abs_diff(m);
+    gap > 32 && gap >= n.min(m).div_ceil(2)
+}
+
+/// Storage owns the actual history limit. Forecasts can bail out earlier,
+/// but can't authorize another allocation or report a cutoff miss.
+pub(crate) struct TracePolicy {
+    limit: usize,
+    history: usize,
+    crossover: usize,
+    wide: bool,
+    forecast: bool,
+}
+
+impl TracePolicy {
+    pub(crate) fn new(n: usize, m: usize, limit: usize, history: usize, wide: bool) -> Self {
+        // Allow six diagonals per Myers block plus a fixed restart cost.
+        let crossover = 128 + 6 * n.max(m).div_ceil(64);
+        // Clipped rows need less work and storage than the full-width model.
+        let forecast = limit > crossover.min(history) && n.min(m) >= history / 2;
+        Self { limit, history, crossover, wide, forecast }
+    }
+
+    pub(crate) fn inspect(&mut self, q: &[u8], t: &[u8], score: usize, reached: u64) -> ControlFlow<Option<usize>> {
+        let s = score as u64;
+        let projected = s * t.len() as u64; // Predicted distance is projected / reached.
+        let far_outside = self.wide && score <= self.limit / 2 && reached < s * MIN_BYTES_PER_EDIT
+            && reached * (self.limit as u64) < projected / 2;
+        if reached < 4 * s || (far_outside && !uneven_progress(q, t, s, reached)) {
+            return Break(None);
+        }
+        if far_outside { self.wide = false; }
+        if !self.forecast { return Continue(()); }
+        let pressure = self.limit > self.history && projected > reached * (self.history + self.history / 4) as u64;
+        let hint = if !pressure && self.crossover < self.history && projected > reached * self.crossover as u64 {
+            let d = (projected / reached).min(self.limit as u64);
+            // Ignore front work already paid for; allow headroom for uneven progress.
+            (d * d > s * s + d * self.crossover as u64).then_some((d + d / 8) as usize)
+        } else { None };
+        if pressure || hint.is_some() {
+            // A shifted diagonal can fit history without fitting the time budget.
+            let budget = if pressure { self.history } else { self.crossover };
+            if !fits_budget(q, t, budget) { return Break(hint); }
+            self.forecast = false;
+        }
+        Continue(())
+    }
+}
+
+// Try one alternative diagonal through a middle seed. Charge both gaps and
+// verify the actual script; the seed alone proves nothing.
+fn fits_budget(q: &[u8], t: &[u8], budget: usize) -> bool {
+    if diagonal_within(q, t, budget) { return true; }
+    const SEED: usize = 16;
+    let mid = q.len() / 2;
+    let Some(seed) = q.get(mid..mid + SEED) else { return false };
+    let matches = |pos: usize| t.get(pos..pos + SEED) == Some(seed);
+    for gap in 1..=budget {
+        if gap <= mid && matches(mid - gap) {
+            return diagonal_within(&q[gap..], t, budget - gap);
+        }
+        if matches(mid + gap) {
+            return diagonal_within(q, &t[gap..], budget - gap);
+        }
+    }
+    false
+}

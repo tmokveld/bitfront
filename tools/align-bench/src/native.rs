@@ -14,6 +14,8 @@ impl Mode {
             (Self::Prefix, Some(k)) => rust_edlib::prefix_distance_at_most(query, target, k),
             (Self::Suffix, None) => rust_edlib::suffix_distance(query, target).map(Some),
             (Self::Suffix, Some(k)) => rust_edlib::suffix_distance_at_most(query, target, k),
+            (Self::Infix, None) => rust_edlib::infix_distance(query, target).map(Some),
+            (Self::Infix, Some(k)) => rust_edlib::infix_distance_at_most(query, target, k),
         }.expect("rust-edlib failed to score benchmark input")
     }
 }
@@ -94,8 +96,11 @@ impl Wfa2 {
         // pause, so keep using the same aligner and its allocated buffers.
         let result = match self.mode {
             Mode::Global => self.aligner.align_end_to_end(query, target),
-            Mode::Prefix => self.aligner.align_ends_free(query, 0, 0, target, 0, target_len),
-            Mode::Suffix => self.aligner.align_ends_free(query, 0, 0, target, target_len, 0),
+            mode => {
+                let start = if mode.free_start() { target_len } else { 0 };
+                let end = if mode.free_end() { target_len } else { 0 };
+                self.aligner.align_ends_free(query, 0, 0, target, start, end)
+            }
         };
         match result.status {
             // The completed unit-edit wavefront score is the nonnegative edit distance.
@@ -119,19 +124,18 @@ impl Wfa2 {
         // WFA2 pads the traceback to both input lengths. With the entire
         // target edge free, a target-only run there is necessarily free:
         // charging any part of that run would contradict optimality.
-        match self.mode {
-            Mode::Global => {}
-            Mode::Prefix => {
-                if let Some((Op::Delete, len)) = cigar.last().copied().map(decode_run) {
-                    let _ = cigar.pop();
-                    target.end -= len;
-                }
+        // Pop the trailing gap first: for an empty infix query there may
+        // be just one target-only run, which must not be stripped twice.
+        if self.mode.free_end() {
+            if let Some((Op::Delete, len)) = cigar.last().copied().map(decode_run) {
+                let _ = cigar.pop();
+                target.end -= len;
             }
-            Mode::Suffix => {
-                if let Some((Op::Delete, len)) = cigar.first().copied().map(decode_run) {
-                    first_run = 1;
-                    target.start = len;
-                }
+        }
+        if self.mode.free_start() {
+            if let Some((Op::Delete, len)) = cigar.first().copied().map(decode_run) {
+                first_run = 1;
+                target.start = len;
             }
         }
         Some(WfaPath { score, target, cigar, first_run })
@@ -161,12 +165,14 @@ mod tests {
     }
 
     #[test]
-    fn anchored_scores_consume_the_query_and_free_only_the_other_end() {
+    fn scores_consume_the_query_and_respect_free_target_ends() {
         let query = b"CAG";
         for (mode, target, distance) in [
             (Mode::Prefix, b"CAGTTT", 0),
             (Mode::Suffix, b"CAGTTT", 3),
             (Mode::Suffix, b"TTTCAG", 0),
+            (Mode::Infix, b"TCAGTT", 0),
+            (Mode::Infix, b"TCGGTT", 1),
         ] {
             assert_eq!(mode.rust_edlib(query, target, None), Some(distance));
             assert_eq!(Wfa2::new(mode, None, Task::Score).score(query, target, None), Some(distance));
@@ -191,6 +197,7 @@ mod tests {
         for (mode, hit, miss, span) in [
             (Mode::Prefix, prefix, suffix, 0..4),
             (Mode::Suffix, suffix, prefix, 3..7),
+            (Mode::Infix, b"CCACGTC", b"CCCCCCC", 2..6),
         ] {
             let mut wfa2 = Wfa2::new(mode, Some(1), Task::Path);
             assert!(wfa2.path(b"ACAT", miss, Some(1)).is_none());
@@ -224,7 +231,7 @@ mod tests {
 
     #[test]
     fn paths_keep_anchor_coordinates_with_empty_inputs() {
-        for (mode, span) in [(Mode::Prefix, 0..0), (Mode::Suffix, 3..3)] {
+        for (mode, span) in [(Mode::Prefix, 0..0), (Mode::Suffix, 3..3), (Mode::Infix, 0..0)] {
             let mut wfa2 = Wfa2::new(mode, None, Task::Path);
             let free = wfa2.path(b"", b"ACG", None).unwrap();
             assert_eq!(free.score, 0);

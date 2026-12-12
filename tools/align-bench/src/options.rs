@@ -3,8 +3,9 @@ use crate::{Mode, Task, workload::{Case, REGRESSIONS, Scenario}};
 pub(super) const USAGE: &str = "Usage: run.sh [--compare REV] [--task score|path|both] [--samples N] \
     [--smoke | --case NAME | --case MODE TEMPLATE_BP RATE_BP [CUTOFF] [--flank BP] [--swap]]\n  \
     --task: defaults to both; --compare supports only score and defaults to it.\n  \
-    NAME: mixed-below, mixed-at or sparse-loose (fixed regression inputs).\n  \
-    MODE: global, prefix or suffix. TEMPLATE_BP: positive unedited length in bases.\n  \
+    NAME: mixed-below, mixed-at, sparse-loose, noisy-ends, infix-early, infix-late,\n  \
+          infix-repeat, infix-unbounded, infix-vacuous, infix-mixed-below, infix-mixed-at.\n  \
+    MODE: global, prefix, suffix or infix. TEMPLATE_BP: positive unedited length in bases.\n  \
     RATE_BP: edits per 10,000 template bases (0–10000).\n  \
     CUTOFF: inclusive maximum distance (0–2147483646).\n  \
     --flank BP: append BP bases to the generated target (custom global cases only; default 0).\n  \
@@ -67,6 +68,7 @@ impl Options {
                         "global" => Mode::Global,
                         "prefix" => Mode::Prefix,
                         "suffix" => Mode::Suffix,
+                        "infix" => Mode::Infix,
                         _ => return Err("unknown search mode or named case"),
                     };
                     let length = args.next().and_then(|s| s.parse().ok())
@@ -128,12 +130,23 @@ mod tests {
     }
 
     #[test]
+    fn infix_places_the_template_between_two_free_flanks() {
+        let case = parse("--case infix 33 0").unwrap().unwrap().case.unwrap();
+        let (q, t) = case.pair(0);
+        assert_eq!(t.len(), 132);
+        let hit = case.mode.bitfront_path(&q, &t, None).unwrap();
+        assert_eq!((hit.score, hit.target), (0, 49..82));
+    }
+
+    #[test]
     fn rejects_invalid_flank_and_swap_options() {
         for args in [
             "--flank 5",
             "--smoke --swap",
             "--case prefix 256 500 --flank 5",
             "--swap --case suffix 256 500",
+            "--case infix 256 500 --flank 5",
+            "--case infix 256 500 --swap",
             "--case global 0 500 --flank 5",
             "--case global 256 500 --flank -1",
             "--case global 256 500 --flank 2147483647",

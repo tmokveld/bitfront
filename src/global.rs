@@ -1,0 +1,209 @@
+//! Global scores on cores with both matching ends removed.
+
+use crate::dispatch::{self, Probe};
+use crate::wavefront::{Front, Shape, coordinates_fit, matching_words, meeting, trim};
+use crate::Error;
+use rust_edlib::GlobalProbe;
+
+pub(crate) fn distance(a: &[u8], b: &[u8]) -> Result<usize, Error> {
+    let (a, b) = trim(a, b);
+    hybrid(a, b)
+}
+
+fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if short.is_empty() || long.len() == 1 {
+        // After trimming, two remaining single bytes necessarily differ.
+        return Ok(long.len());
+    }
+    if short.len() == 1 {
+        return rust_edlib::distance(short, long);
+    }
+    let k = dispatch::initial_budget(short.len());
+    let gap = long.len() - short.len();
+    if gap > k {
+        // A hit at the length gap is exact; a miss rules out only gap-only scripts.
+        if let Some(d) = rust_edlib::distance_at_most(short, long, gap)? {
+            return Ok(d);
+        }
+        // With at least as many insertions as query bytes, a few other edits
+        // can still be cheaper to certify than a multiword Myers pass.
+        if gap >= short.len() && short.len() > u64::BITS as usize {
+            if let Some(extra) = near_subsequence(short, long) {
+                return Ok(gap + extra);
+            }
+        }
+    }
+    if short.len() <= u64::BITS as usize {
+        if gap <= 3 {
+            if let Some(d) = within_three(short, long) {
+                return Ok(d);
+            }
+        }
+        return rust_edlib::distance(short, long);
+    }
+    // If one doubling could cover the gap, the first checkpoint is still a
+    // useful density sample even when it cannot yet reach the endpoint.
+    if gap <= 2 * k && coordinates_fit(a.len(), b.len()) {
+        match bidirectional(a, b, k) {
+            Probe::Hit(d) => return Ok(d),
+            Probe::Switch(Some(hint)) => return rust_edlib::distance_with_hint(a, b, hint),
+            Probe::Switch(None) => {}
+            Probe::Exhausted { .. } => unreachable!("an unbounded search cannot miss"),
+        }
+    }
+    rust_edlib::distance(a, b)
+}
+
+/// Both ends mismatch after trimming. A script of two or three edits must
+/// edit each end, with at most one edit between the two resulting match runs.
+/// All three possibilities for an end fit in registers; no wavefront rows.
+fn within_three(a: &[u8], b: &[u8]) -> Option<usize> {
+    fn reaches<const REV: bool>(a: &[u8], b: &[u8], gap: i32) -> [usize; 3] {
+        let (x, y) = if REV {
+            (&a[..a.len() - 1], &b[..b.len() - 1])
+        } else {
+            (&a[1..], &b[1..])
+        };
+        // A deletion needs gap + 1 insertions; a substitution still needs
+        // gap insertions. Don't extend edits that cannot fit in three steps.
+        let del = if gap <= 1 { matching_words::<REV>(x, b) } else { 0 };
+        let sub = if gap <= 2 { 1 + matching_words::<REV>(x, y) } else { 0 };
+        [del, sub, 1 + matching_words::<REV>(a, y)]
+    }
+    let gap = (b.len() - a.len()) as i32;
+    let [ld, ls, li] = reaches::<false>(a, b, gap);
+    let [rd, rs, ri] = reaches::<true>(a, b, gap);
+    // Maximum target bytes covered by two ends with net diagonal z.
+    let span = |z| match z {
+        -1 => (ld + rs).max(ls + rd),
+        0 => (ld + ri).max(ls + rs).max(li + rd),
+        1 => (ls + ri).max(li + rs),
+        2 => li + ri,
+        _ => 0,
+    };
+    let two = span(gap);
+    if two >= b.len() {
+        return Some(2);
+    }
+    // A middle substitution or insertion consumes a target byte; deletion does not.
+    (two.max(span(gap - 1)) + 1 >= b.len() || span(gap + 1) >= b.len()).then_some(3)
+}
+
+/// With the mandatory gap subtracted, insertions are free, substitutions cost
+/// one and deletions cost two. Keep the earliest target end for each budget:
+/// an earlier end can always skip forward, so it dominates every later end.
+fn near_subsequence(short: &[u8], long: &[u8]) -> Option<usize> {
+    let miss = long.len() + 1;
+    let mut ends = [0; 3];
+    for &byte in short {
+        let [p0, p1, p2] = ends;
+        let sub = |p: usize| (p + 1).min(miss);
+        let advance = |p: usize, alternative: usize| {
+            // A match must finish strictly before the substitution or deletion
+            // to improve it. With no alternative, search to the target end.
+            let stop = alternative.saturating_sub(1);
+            if p < stop {
+                long[p..stop].iter().position(|&b| b == byte).map_or(alternative, |i| p + i + 1)
+            } else {
+                alternative
+            }
+        };
+        ends = [advance(p0, miss), advance(p1, sub(p0)), advance(p2, sub(p1).min(p0))];
+        if ends[2] == miss {
+            return None;
+        }
+    }
+    ends.iter().position(|&p| p != miss)
+}
+
+fn bidirectional(a: &[u8], b: &[u8], first: usize) -> Probe<usize> {
+    let (mut f, mut r) = (Front::new(), Front::new());
+    let (mut left, mut right) = (0, 0);
+    let m = b.len() as i32;
+    let end = m - a.len() as i32;
+    let mut checkpoint = dispatch::first_sample(b.len(), first);
+    let upper = a.len().max(b.len());
+    for score in 1..upper {
+        let step = if score % 2 == 1 {
+            f.expand::<false>(a, b, (score / 2 + 1) as i32, Some(&mut left))
+        } else {
+            r.expand::<true>(a, b, (score / 2) as i32, Some(&mut right))
+        };
+        if step.is_err() {
+            return Probe::Switch(None); // Myers has independent scratch storage.
+        }
+        if left >= m - right && meeting(&f, &r, end, m).is_some() {
+            return Probe::Hit(score);
+        }
+        if score == checkpoint {
+            checkpoint *= 2;
+            let reached = f.furthest() as u64 + r.furthest() as u64;
+            if let Some(hint) = dispatch::global_hint(b.len(), upper, first, score, reached) {
+                return Probe::Switch(Some(hint));
+            }
+        }
+    }
+    // Every smaller score failed; substitutions plus the length gap attain this bound.
+    Probe::Hit(upper)
+}
+
+pub(crate) fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, Error> {
+    let gap = a.len().abs_diff(b.len());
+    if k < gap {
+        return Ok(None);
+    }
+    if k == gap {
+        return rust_edlib::distance_at_most(a, b, k);
+    }
+    let (a, b) = trim(a, b);
+    if k >= a.len().max(b.len()) {
+        return hybrid(a, b).map(Some);
+    }
+    if !coordinates_fit(a.len(), b.len()) {
+        return rust_edlib::distance_at_most(a, b, k);
+    }
+    let mut diagonal = None;
+    bounded(a, b, k, &mut diagonal).finish(k, |d| Ok(Some(d)), |_| match diagonal {
+        Some(probe) => probe.distance_at_most(k),
+        None => rust_edlib::distance_at_most(a, b, k),
+    })
+}
+
+fn bounded<'a>(a: &'a [u8], b: &'a [u8], k: usize, diagonal: &mut Option<GlobalProbe<'a>>) -> Probe<usize> {
+    let (n, m, limit) = (a.len() as i32, b.len() as i32, k as i32);
+    let shape = Shape { n, m, limit };
+    let end = m - n;
+    let mut wide = dispatch::wide_cutoff(a.len(), b.len(), k);
+    let mut front = Front::new();
+    // Before this score, |z| <= score implies |z - end| <= limit - score.
+    let full_through = (limit - end.abs()) / 2;
+    let mut checkpoint = if wide { dispatch::EARLY_CHECK } else { dispatch::DENSITY_CHECK };
+    for score in 1..=limit {
+        let (lo, hi) = if score <= full_through {
+            (-score.min(n), score.min(m))
+        } else {
+            shape.band::<false>(score)
+        };
+        if front.step::<false, false>(a, b, lo, hi, None).is_err() {
+            return Probe::Switch(None);
+        }
+        if (lo..=hi).contains(&end) && front.offsets()[(end - lo) as usize] == m {
+            return Probe::Hit(score as usize);
+        }
+        if score == checkpoint {
+            if score == dispatch::EARLY_CHECK && n == m {
+                let probe = GlobalProbe::new(a, b);
+                if let Some(d) = probe.diagonal_score() {
+                    return if d <= k { Probe::Hit(d) } else { Probe::Exhausted { through: k } };
+                }
+                *diagonal = Some(probe);
+            }
+            checkpoint = checkpoint.saturating_mul(2);
+            if checkpoint <= limit && dispatch::switch_bounded(a, b, k, score as u64, front.offsets(), &mut wide) {
+                return Probe::Switch(None);
+            }
+        }
+    }
+    Probe::Exhausted { through: k }
+}

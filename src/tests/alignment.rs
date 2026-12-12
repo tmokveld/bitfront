@@ -1,8 +1,8 @@
-use super::{scalar, scalar_row};
+use super::{scalar, scalar_infix, scalar_row};
 use crate::{
-    Alignment, Error, Op, align, align_at_most, infix_align, infix_align_at_most, infix_distance,
-    infix_distance_at_most, infix_locate, infix_locate_at_most, prefix_align, prefix_align_at_most,
-    suffix_align, suffix_align_at_most,
+    Alignment, AlignmentSteps, Error, Op, Step, align, align_at_most, infix_align, infix_align_at_most,
+    infix_distance, infix_distance_at_most, infix_locate, infix_locate_at_most, prefix_align,
+    prefix_align_at_most, suffix_align, suffix_align_at_most,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -33,7 +33,11 @@ fn replay(anchor: Anchor, mut query: &[u8], target: &[u8], path: &Alignment, opt
 
     let mut cost = 0;
     let mut previous = None;
+    let query_len = query.len();
+    let mut steps = path.steps();
     for run in &path.runs {
+        let q = query_len - query.len();
+        let t = path.target.end - span.len();
         let (op, len) = (run.op, run.len);
         assert!(len > 0, "empty {op:?} run");
         assert_ne!(previous, Some(op), "adjacent {op:?} runs are not coalesced");
@@ -54,10 +58,14 @@ fn replay(anchor: Anchor, mut query: &[u8], target: &[u8], path: &Alignment, opt
                 take(&mut span, len);
             }
         }
+        assert_eq!(steps.next(), Some(Step {
+            op, query: q..query_len - query.len(), target: t..path.target.end - span.len(),
+        }));
         if op != Op::Match {
             cost += len;
         }
     }
+    assert_eq!(steps.next(), None);
     assert!(query.is_empty(), "unconsumed query bytes");
     assert!(span.is_empty(), "unconsumed bytes in the aligned target range");
     assert_eq!(cost, path.score, "script disagrees with the reported score");
@@ -149,8 +157,125 @@ fn run_cigar_formats_only_the_selected_span() {
     assert_eq!(Cigar::from_runs(&hit.runs, CigarFormat::Standard).to_string(), "6M");
 }
 
+fn check_infix(query: &[u8], target: &[u8]) {
+    let d = scalar_infix(query, target);
+    let check = |hit: crate::Location| {
+        assert_eq!(hit.score, d);
+        assert_eq!(scalar(query, &target[hit.target]), d);
+    };
+    assert_eq!(infix_distance(query, target).unwrap(), d);
+    check(infix_locate(query, target).unwrap());
+    let cutoffs = [0, d.saturating_sub(1), d, d + 1, usize::MAX];
+    for k in cutoffs {
+        assert_eq!(infix_distance_at_most(query, target, k).unwrap(), (d <= k).then_some(d));
+        let hit = infix_locate_at_most(query, target, k).unwrap();
+        assert_eq!(hit.is_some(), d <= k);
+        if let Some(hit) = hit { check(hit); }
+    }
+    check_paths(Anchor::Infix, query, target, d, &cutoffs);
+}
+
 #[test]
-fn infix_locations_across_word_and_cutoff_boundaries() {
+fn infix_indels_move_both_edges_of_the_candidate_window() {
+    let query: Vec<u8> = (0..192).collect();
+    // Only one intact 16-byte block. Inserting before or after it can
+    // require the full cutoff on either side of the inferred diagonal.
+    for intact in [0, 5, 11] {
+        let mut target = vec![253; 191];
+        for (i, block) in query.chunks_exact(16).enumerate() {
+            target.extend_from_slice(&block[..8]);
+            if i != intact { target.push(255); }
+            target.extend_from_slice(&block[8..]);
+        }
+        target.extend_from_slice(&[254; 253]);
+        check_infix(&query, &target);
+    }
+    // A shorter target leaves a single feasible start at the length gap.
+    let shorter = [&query[..81], &query[84..]].concat();
+    check_infix(&query, &shorter);
+    check_infix(&query, &[&[255; 23][..], &shorter, &[254; 17]].concat());
+}
+
+#[test]
+fn infix_restarts_keep_all_starts_and_the_original_cutoff() {
+    let query: Vec<u8> = (0..192).collect();
+    let mut dense = query.clone();
+    dense[..24].fill(255);
+    check_infix(&query, &dense);
+    // Every block is disrupted. A miss at a smaller probe bound cannot
+    // rule out the optimum at the caller's bound.
+    let mut core = query.clone();
+    for byte in core.iter_mut().step_by(16) { *byte = 255; }
+    check_infix(&query, &[&[254; 211][..], &core, &[253; 97]].concat());
+    // Two separated clusters: the first is close, the last is better.
+    let target = [&dense[..], &[254; 321], &query[..]].concat();
+    check_infix(&query, &target);
+}
+
+#[test]
+fn infix_keeps_the_only_intact_seed_at_every_target_word_phase() {
+    // Every seed shares its first word. Only the first seed survives, so
+    // overwriting a colliding entry can incorrectly reject the inclusive hit.
+    let query: Vec<_> = (0..128).map(|i| if i % 16 < 8 { 0 } else { i as u8 }).collect();
+    let mut core = query.clone();
+    for i in (26..128).step_by(16) { core[i] = 255; }
+    for phase in 0..8 {
+        let mut target = vec![253; 184 + phase];
+        target.extend_from_slice(&core);
+        target.extend_from_slice(&[254; 163]);
+        check_infix(&query, &target);
+    }
+}
+
+#[test]
+fn infix_substitution_bound_must_cover_bytes_outside_the_seed_window() {
+    let core: Vec<u8> = (1..=192).collect();
+    let mut query = core.clone();
+    for i in (0..160).step_by(5) { query[i] = if i % 2 == 0 { 0 } else { 255 }; }
+    let mut target = [&[253; 153][..], &core, &[253; 201]].concat();
+    check_infix(&query, &target);
+    // The first candidate needs 32 substitutions. The better placement
+    // contains both missing symbols, but has no intact 16-byte seed.
+    let mut better = query.clone();
+    for i in (7..192).step_by(16) { better[i] = 254; }
+    target.extend_from_slice(&better);
+    check_infix(&query, &target);
+}
+
+#[test]
+fn infix_full_width_and_one_more_start_preserve_inclusive_hits() {
+    for (n, d) in [(1024, 16), (1025, 64), (8192, 128)] {
+        let mut state = 0x0866_8df1_8276_773bu64;
+        let core: Vec<u8> = (0..n).map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 251) as u8
+        }).collect();
+        let mut query = core.clone();
+        // Each 255 is absent from every possible target span. Substituting
+        // them on the core attains the lower bound without a quadratic oracle.
+        for i in 0..d { query[i * n / d] = 255; }
+        for padding in [3 * d, 3 * d + 1] {
+            let mut target = vec![254; padding];
+            target.extend_from_slice(&core);
+            let cutoffs = [d - 1, d, n, usize::MAX];
+            for k in cutoffs {
+                let expected = (k >= d).then_some(d);
+                assert_eq!(infix_distance_at_most(&query, &target, k).unwrap(), expected);
+                let location = infix_locate_at_most(&query, &target, k).unwrap();
+                assert_eq!(location.as_ref().map(|h| h.score), expected);
+                if let Some(hit) = location {
+                    assert_eq!(crate::distance(&query, &target[hit.target]), Ok(d));
+                }
+            }
+            check_paths(Anchor::Infix, &query, &target, d, &cutoffs);
+        }
+    }
+}
+
+#[test]
+fn infix_across_word_and_cutoff_boundaries() {
     for len in [63, 64, 65, 127, 128, 129, 257] {
         let query: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         for stride in [1, 3, 37] {
@@ -161,17 +286,7 @@ fn infix_locations_across_word_and_cutoff_boundaries() {
             // A poorer earlier match, then two tied copies of the edited core.
             let target = [[255; 31].as_slice(), &query[..len / 3], &[254; 67], &core, &[255; 19], &core].concat();
             for (q, t) in [(query.as_slice(), target.as_slice()), (target.as_slice(), query.as_slice())] {
-                let d = infix_distance(q, t).unwrap();
-                let check = |hit: crate::Location| {
-                    assert_eq!(hit.score, d);
-                    assert_eq!(scalar(q, &t[hit.target]), d);
-                };
-                check(infix_locate(q, t).unwrap());
-                for k in [d.saturating_sub(1), d, usize::MAX] {
-                    let hit = infix_locate_at_most(q, t, k).unwrap();
-                    assert_eq!(hit.is_some(), d <= k);
-                    if let Some(hit) = hit { check(hit); }
-                }
+                check_infix(q, t);
             }
         }
     }
@@ -216,7 +331,7 @@ fn suffix_indels_replay_in_forward_order() {
 fn check_with_free_flanks(query: &[u8], core: &[u8], score: usize) {
     let flank = [b'G'; 4096];
     let target = [&flank[..], core, &flank].concat();
-    let cutoffs = [score - 1, score];
+    let cutoffs = [score - 1, score, query.len(), usize::MAX];
     check_paths(Anchor::Global, query, core, score, &cutoffs);
     check_paths(Anchor::Prefix, query, &target[flank.len()..], score, &cutoffs);
     check_paths(Anchor::Suffix, query, &target[..flank.len() + core.len()], score, &cutoffs);

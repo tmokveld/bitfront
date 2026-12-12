@@ -1,0 +1,236 @@
+//! Exact affine and two-piece affine alignment of arbitrary byte slices.
+//!
+//! Configure penalties once, then reuse the [`Aligner`] across pairs and modes.
+//! Scores are costs to minimize. Matches are free. A nonempty gap of length `n`
+//! costs `open + n * extend`, or the cheaper of the two such costs for that run.
+//!
+//! ```
+//! use bitfront::affine::{Aligner, Gap, Mode};
+//! use bitfront::CigarFormat;
+//!
+//! let mut a = Aligner::new(2, 5, 1)?;
+//! let hit = a.summary(b"ACGT", b"__ACCT__", Mode::Infix)?;
+//! assert_eq!((hit.score, hit.matches, hit.target), (2, 3, 2..6));
+//! assert_eq!(a.score_at_most(b"ACGT", b"ACCT", Mode::Global, 1)?, None);
+//!
+//! let mut dual = Aligner::two_piece(
+//!     4, Gap { open: 6, extend: 2 }, Gap { open: 24, extend: 1 },
+//! )?;
+//! let mode = Mode::EndsFree {
+//!     query_prefix: 2, query_suffix: 0, target_prefix: 0, target_suffix: 2,
+//! };
+//! let path = dual.align(b"TTACGT", b"ACGTAA", mode)?;
+//! assert_eq!(path.cigar(CigarFormat::Extended).to_string(), "4=");
+//! assert_eq!((path.score, path.query, path.target), (0, 2..6, 0..4));
+//! # Ok::<(), bitfront::affine::Error>(())
+//! ```
+
+use crate::{Cigar, CigarFormat, Run};
+use std::{collections::TryReserveError, fmt, ops::Range};
+
+mod compute;
+mod trace;
+mod wavefront;
+
+#[cfg(test)]
+mod tests;
+
+/// Penalties for a contiguous insertion or deletion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gap {
+    /// Charged once per gap. May be zero.
+    pub open: usize,
+    /// Charged for every byte, including the first. Must be positive.
+    pub extend: usize,
+}
+
+impl Gap {
+    fn cost(self, len: usize) -> Option<usize> {
+        self.open.checked_add(self.extend.checked_mul(len)?)
+    }
+}
+
+/// Which overhangs can be left out of an alignment, at no cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Consume both inputs in full.
+    #[default]
+    Global,
+    /// Consume the entire query and a prefix of the target.
+    Prefix,
+    /// Consume the entire query and a suffix of the target.
+    Suffix,
+    /// Consume the entire query and a substring of the target. Among optimal
+    /// placements, prefer the earliest target end (the first exact occurrence).
+    Infix,
+    /// Maximum free bytes at each end. Each limit must fit its own input.
+    /// At least one range must start at zero and at least one must reach the
+    /// end of its input. These may be different inputs, as in an overlap.
+    /// Empty ranges are legal, even on both sides if the limits permit it.
+    EndsFree {
+        /// Maximum uncharged bytes before the query range.
+        query_prefix: usize,
+        /// Maximum uncharged bytes after the query range.
+        query_suffix: usize,
+        /// Maximum uncharged bytes before the target range.
+        target_prefix: usize,
+        /// Maximum uncharged bytes after the target range.
+        target_suffix: usize,
+    },
+}
+
+/// A failed request. Exceeding an inclusive cost bound is `Ok(None)`, not an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// A mismatch or gap extension costs zero.
+    InvalidPenalties,
+    /// A free prefix or suffix exceeds the length of its input.
+    InvalidFreeEnds,
+    /// The wavefront coordinates or required buffers cannot be accommodated.
+    InputTooLong,
+    /// The exact cost of an unbounded alignment exceeds `usize::MAX`.
+    ScoreOverflow,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidPenalties => "mismatch and gap-extension penalties must be positive",
+            Self::InvalidFreeEnds => "a free-end limit exceeds the input length",
+            Self::InputTooLong => "alignment dimensions or buffers are too large",
+            Self::ScoreOverflow => "alignment cost exceeds usize::MAX",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<TryReserveError> for Error {
+    fn from(_: TryReserveError) -> Self {
+        Self::InputTooLong
+    }
+}
+
+/// Statistics of the same optimal path as [`Aligner::align`], without storing runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    /// Minimum cost, not the number of edits.
+    pub score: usize,
+    /// Half-open byte range in the original query, excluding free overhangs.
+    pub query: Range<usize>,
+    /// Half-open byte range in the original target, excluding free overhangs.
+    pub target: Range<usize>,
+    /// Number of equal byte pairs on this path, not maximized separately.
+    pub matches: usize,
+}
+
+/// An owned optimal path, independent of the aligner's scratch space.
+/// Use [`crate::AlignmentSteps`] to walk the path in input coordinates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alignment {
+    /// Minimum cost, not the number of edits.
+    pub score: usize,
+    /// Half-open byte range in the original query, excluding free overhangs.
+    pub query: Range<usize>,
+    /// Half-open byte range in the original target, excluding free overhangs.
+    pub target: Range<usize>,
+    /// Coalesced runs covering exactly the reported ranges, in forward order.
+    /// [`crate::Op::Insert`] consumes query bytes; [`crate::Op::Delete`] consumes target bytes.
+    pub runs: Vec<Run>,
+}
+
+impl Alignment {
+    /// Format the aligned runs directly, without padding for free overhangs.
+    pub fn cigar(&self, format: CigarFormat) -> Cigar<'_> {
+        Cigar::from_runs(&self.runs, format)
+    }
+}
+
+/// A fixed scoring scheme with reusable wavefront storage.
+///
+/// Score-only calls keep rolling wavefronts. Summaries and paths both retain
+/// match wavefronts for Singletrack traceback. They choose the same path on
+/// ties, including when a successful cutoff is supplied. The number of matches
+/// can differ between equally optimal paths.
+///
+/// All searches reject invalid free-end limits and unrepresentable dimensions
+/// or buffers. Unbounded searches also report [`Error::ScoreOverflow`] if the
+/// minimum cost cannot fit in `usize`.
+pub struct Aligner {
+    mismatch: usize,
+    first: Gap,
+    second: Option<Gap>,
+    workspace: compute::Workspace,
+}
+
+impl fmt::Debug for Aligner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Aligner")
+            .field("mismatch", &self.mismatch)
+            .field("first", &self.first)
+            .field("second", &self.second)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Aligner {
+    /// One gap cost `open + n * extend`. Rejects zero `mismatch` or `extend`.
+    pub fn new(mismatch: usize, open: usize, extend: usize) -> Result<Self, Error> {
+        if mismatch == 0 || extend == 0 {
+            return Err(Error::InvalidPenalties);
+        }
+        Ok(Self { mismatch, first: Gap { open, extend }, second: None, workspace: Default::default() })
+    }
+
+    /// Charge the cheaper of `first` and `second` for each whole gap.
+    /// Rejects zero mismatch or extension penalties. Either piece may be cheaper.
+    pub fn two_piece(mismatch: usize, first: Gap, second: Gap) -> Result<Self, Error> {
+        let mut aligner = Self::new(mismatch, first.open, first.extend)?;
+        if second.extend == 0 {
+            return Err(Error::InvalidPenalties);
+        }
+        aligner.second = Some(second);
+        Ok(aligner)
+    }
+
+    /// Minimum cost, without traceback. See [`Aligner`] for errors.
+    pub fn score(&mut self, query: &[u8], target: &[u8], mode: Mode) -> Result<usize, Error> {
+        self.score_at_most(query, target, mode, usize::MAX)?.ok_or(Error::ScoreOverflow)
+    }
+
+    /// Like [`Self::score`], returning `None` only if the cost exceeds `k`.
+    pub fn score_at_most(
+        &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
+    ) -> Result<Option<usize>, Error> {
+        Ok(self.search::<false>(query, target, mode, k)?.map(|hit| hit.score))
+    }
+
+    /// Cost, ranges and matching byte count, without allocating runs. See [`Aligner`] for errors.
+    pub fn summary(&mut self, query: &[u8], target: &[u8], mode: Mode) -> Result<Summary, Error> {
+        self.summary_at_most(query, target, mode, usize::MAX)?.ok_or(Error::ScoreOverflow)
+    }
+
+    /// Like [`Self::summary`], returning `None` only if the cost exceeds `k`.
+    pub fn summary_at_most(
+        &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
+    ) -> Result<Option<Summary>, Error> {
+        let Some(hit) = self.search::<true>(query, target, mode, k)? else { return Ok(None) };
+        self.trace(query, target, hit, None).map(Some)
+    }
+
+    /// Return one optimal alignment with its runs. See [`Aligner`] for errors.
+    pub fn align(&mut self, query: &[u8], target: &[u8], mode: Mode) -> Result<Alignment, Error> {
+        self.align_at_most(query, target, mode, usize::MAX)?.ok_or(Error::ScoreOverflow)
+    }
+
+    /// Like [`Self::align`], returning `None` only if the cost exceeds `k`.
+    pub fn align_at_most(
+        &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
+    ) -> Result<Option<Alignment>, Error> {
+        let Some(hit) = self.search::<true>(query, target, mode, k)? else { return Ok(None) };
+        let mut runs = Vec::new();
+        let Summary { score, query, target, .. } = self.trace(query, target, hit, Some(&mut runs))?;
+        runs.reverse();
+        Ok(Some(Alignment { score, query, target, runs }))
+    }
+}

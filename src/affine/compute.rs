@@ -1,0 +1,299 @@
+//! At diagonal k = target - query, store the furthest consumed target offset.
+//! Each gap piece has its own insertion and deletion reaches. Only M (after
+//! extending equal bytes) is needed outside the forward recurrence.
+
+use super::wavefront::{Band, Level, Rows};
+use super::{Aligner, Error, Gap, Mode};
+use crate::wavefront::{UNREACHABLE, coordinates_fit, matching_ends, matching_words};
+use std::ops::Range;
+
+mod dense;
+
+#[derive(Default)]
+pub(super) struct Workspace {
+    pub matches: Rows<i32>,
+    gaps: [Rows<Indels>; 2],
+    scratch: dense::Scratch,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Indels {
+    insert: i32,
+    delete: i32,
+}
+
+const EMPTY: Indels = Indels { insert: UNREACHABLE, delete: UNREACHABLE };
+
+pub(super) struct Hit {
+    pub score: usize,
+    pub path: Path,
+}
+
+pub(super) enum Path {
+    Wavefront { query_end: usize, target_end: usize },
+    // All of the shorter span matched around one mandatory length difference.
+    SingleGap { query: Range<usize>, target: Range<usize>, prefix: usize },
+}
+
+struct Search<'a> {
+    query: &'a [u8],
+    target: &'a [u8],
+    starts: Band,
+    ends: Band,
+}
+
+impl<'a> Search<'a> {
+    fn new(query: &'a [u8], target: &'a [u8], mode: Mode) -> Result<Self, Error> {
+        let (n, m) = (query.len(), target.len());
+        let (qp, qs, tp, ts) = match mode {
+            Mode::Global => (0, 0, 0, 0),
+            Mode::Prefix => (0, 0, 0, m),
+            Mode::Suffix => (0, 0, m, 0),
+            Mode::Infix => (0, 0, m, m),
+            Mode::EndsFree { query_prefix, query_suffix, target_prefix, target_suffix } => {
+                (query_prefix, query_suffix, target_prefix, target_suffix)
+            }
+        };
+        if qp.max(qs) > n || tp.max(ts) > m {
+            return Err(Error::InvalidFreeEnds);
+        }
+        if !coordinates_fit(n, m) {
+            return Err(Error::InputTooLong);
+        }
+        // Each legal start is on an axis, each legal end on the last row or
+        // column. There is exactly one of each per eligible diagonal.
+        let end = m as i32 - n as i32;
+        Ok(Self {
+            query, target,
+            starts: Band { lo: -(qp as i32), hi: tp as i32 },
+            ends: Band { lo: end - ts as i32, hi: end + qs as i32 },
+        })
+    }
+
+    #[inline]
+    fn last(&self, k: i32) -> i32 {
+        (self.target.len() as i32).min(self.query.len() as i32 + k)
+    }
+
+    // Even an already-open gap must pay at least one extension per diagonal.
+    fn feasible(&self, steps: usize) -> Band {
+        let slack = steps.min(i32::MAX as usize) as i32;
+        Band {
+            lo: self.ends.lo.saturating_sub(slack).max(-(self.query.len() as i32)),
+            hi: self.ends.hi.saturating_add(slack).min(self.target.len() as i32),
+        }
+    }
+
+    /// Extend M in ascending diagonal order. At a fixed cost this visits
+    /// eligible ends by increasing target end, then decreasing query end.
+    #[inline]
+    fn extend(&self, score: usize, k: i32, offset: &mut i32) -> Option<Hit> {
+        let q = (*offset - k) as usize;
+        let t = *offset as usize;
+        let count = matching_words::<false>(&self.query[q..], &self.target[t..]);
+        *offset += count as i32;
+        if self.ends.contains(k) && *offset == self.last(k) {
+            Some(Hit { score, path: Path::Wavefront { query_end: q + count, target_end: t + count } })
+        } else {
+            None
+        }
+    }
+}
+
+impl Aligner {
+    pub(super) fn search<const TRACE: bool>(
+        &mut self, query: &[u8], target: &[u8], mode: Mode, cutoff: usize,
+    ) -> Result<Option<Hit>, Error> {
+        let search = Search::new(query, target, mode)?;
+        // The closest pair of legal diagonals needs the fewest gap bytes.
+        // A single gap is cheapest for that length, even with two pieces:
+        // splitting it cannot reduce the smallest slope among its parts.
+        let end = search.starts.lo.clamp(search.ends.lo, search.ends.hi);
+        let start = end.clamp(search.starts.lo, search.starts.hi);
+        let gap = start.abs_diff(end) as usize;
+        let gap_cost = |len| self.first.cost(len).into_iter()
+            .chain(self.second.and_then(|g| g.cost(len))).min();
+        let mut required = 0;
+        if gap != 0 {
+            let Some(cost) = gap_cost(gap).filter(|&cost| cost <= cutoff) else { return Ok(None) };
+            required = cost;
+            let h = search.last(end);
+            let q = (-start).max(0) as usize..(h - end) as usize;
+            let t = start.max(0) as usize..h as usize;
+            let (prefix, suffix) = matching_ends(&query[q.clone()], &target[t.clone()]);
+            if prefix + suffix == q.len().min(t.len()) {
+                let path = Path::SingleGap { query: q, target: t, prefix };
+                return Ok(Some(Hit { score: cost, path }));
+            }
+        }
+        // Substituting every paired byte and paying that one gap is a legal
+        // script. Saturation only weakens the bound; actual scores never wrap.
+        let paired = query.len().min(target.len());
+        let mut limit = cutoff.min(required.saturating_add(self.mismatch.saturating_mul(paired)));
+        // If the free target ends meet (tp + ts >= m), one gap at their
+        // intersection can consume the whole query. Likewise with the axes
+        // reversed. Use only the cost, not the path: optimal ties still matter.
+        if search.starts.hi - search.ends.lo >= query.len() as i32 {
+            limit = limit.min(gap_cost(query.len()).unwrap_or(usize::MAX));
+        }
+        if search.ends.hi - search.starts.lo >= target.len() as i32 {
+            limit = limit.min(gap_cost(target.len()).unwrap_or(usize::MAX));
+        }
+        match self.second {
+            None => self.workspace.run::<1, TRACE>(&search, self.mismatch, [self.first], limit),
+            Some(gap) => self.workspace.run::<2, TRACE>(&search, self.mismatch, [self.first, gap], limit),
+        }
+    }
+}
+
+// Each transition reads its source rows once, in order, with a constant
+// score lag. Merge these sorted streams rather than walking empty scores
+// or sizing a ring by a potentially enormous user-supplied penalty.
+#[derive(Clone, Copy)]
+struct Event {
+    score: usize,
+    source: Level,
+}
+
+impl Event {
+    fn next<T: Copy + Eq>(
+        rows: &Rows<T>, cursor: &mut usize, cost: Option<usize>, limit: usize,
+    ) -> Option<Self> {
+        let source = rows.level(*cursor)?;
+        if let Some(score) = cost.and_then(|c| source.score.checked_add(c)).filter(|&s| s <= limit) {
+            Some(Self { score, source })
+        } else {
+            // No later row can afford this transition either. Do not let an
+            // unused penalty pin otherwise dead rows in a rolling search.
+            *cursor = rows.len();
+            None
+        }
+    }
+
+    fn consume(event: Option<Self>, score: usize, cursor: &mut usize) -> Level {
+        if let Some(e) = event.filter(|e| e.score == score) {
+            *cursor += 1;
+            e.source
+        } else {
+            Level::EMPTY
+        }
+    }
+}
+
+impl Workspace {
+    fn run<const N: usize, const TRACE: bool>(
+        &mut self, search: &Search<'_>, mismatch: usize, gaps: [Gap; N], limit: usize,
+    ) -> Result<Option<Hit>, Error> {
+        self.matches.clear();
+        for rows in &mut self.gaps[..N] {
+            rows.clear();
+        }
+        let min_extend = gaps.iter().map(|g| g.extend).min().unwrap();
+        let starts = search.starts.intersect(search.feasible(limit / min_extend));
+        // The first root can finish an exact global call or an empty overlap
+        // without growing the workspace. A zero budget never needs history.
+        let mut first = starts.lo.max(0);
+        if let Some(hit) = search.extend(0, starts.lo, &mut first) {
+            return Ok(Some(hit));
+        }
+        if limit == 0 {
+            return Ok((starts.lo + 1..=starts.hi).find_map(|k| search.extend(0, k, &mut k.max(0))));
+        }
+        if let Some(pad) = dense::guard(mismatch, gaps, limit, search) {
+            return self.dense::<N, TRACE>(search, mismatch, gaps, limit, pad, starts, first);
+        }
+        let (_, initial) = self.matches.begin(0, starts, UNREACHABLE)?;
+        initial[0] = first;
+        for (k, h) in (starts.lo + 1..=starts.hi).zip(&mut initial[1..]) {
+            *h = k.max(0);
+            if let Some(hit) = search.extend(0, k, h) {
+                return Ok(Some(hit));
+            }
+        }
+        let mut sub = 0;
+        let mut open = [0; N];
+        let mut extend = [0; N];
+        let openings = gaps.map(|g| g.cost(1));
+        loop {
+            let x = Event::next(&self.matches, &mut sub, Some(mismatch), limit);
+            let o: [_; N] = std::array::from_fn(|i| {
+                Event::next(&self.matches, &mut open[i], openings[i], limit)
+            });
+            let e: [_; N] = std::array::from_fn(|i| {
+                Event::next(&self.gaps[i], &mut extend[i], Some(gaps[i].extend), limit)
+            });
+            let next = x.into_iter().chain(o.into_iter().flatten()).chain(e.into_iter().flatten())
+                .map(|event| event.score).min();
+            let Some(score) = next else { return Ok(None) };
+            let feasible = search.feasible((limit - score) / min_extend);
+            let substitution = Event::consume(x, score, &mut sub);
+            let mut band = substitution.band;
+            let mut indels = [Level::EMPTY; N];
+            for i in 0..N {
+                let from_m = Event::consume(o[i], score, &mut open[i]);
+                let from_gap = Event::consume(e[i], score, &mut extend[i]);
+                indels[i] = self.advance_gap(search, i, score, feasible, from_m, from_gap)?;
+                band = band.union(indels[i].band);
+            }
+            let band = band.intersect(feasible);
+            if band.lo <= band.hi {
+                let inputs: [_; N] = std::array::from_fn(|i| self.gaps[i].view(indels[i]));
+                let (old, dest) = self.matches.begin(score, band, UNREACHABLE)?;
+                let previous = substitution.view(old);
+                for (k, h) in (band.lo..=band.hi).zip(dest) {
+                    let mut best = bounded(previous.get(k, UNREACHABLE) + 1, search.last(k));
+                    for row in inputs {
+                        let gap = row.get(k, EMPTY);
+                        best = best.max(gap.insert).max(gap.delete);
+                    }
+                    *h = best;
+                    if best >= 0 && let Some(hit) = search.extend(score, k, h) {
+                        return Ok(Some(hit));
+                    }
+                }
+                self.matches.seal(UNREACHABLE);
+            }
+            for (i, cursor) in extend.iter_mut().enumerate() {
+                *cursor -= self.gaps[i].retire(*cursor);
+            }
+            if !TRACE {
+                let count = self.matches.retire(open.iter().copied().fold(sub, usize::min));
+                sub -= count;
+                for cursor in &mut open {
+                    *cursor -= count;
+                }
+            }
+        }
+    }
+
+    fn advance_gap(
+        &mut self, search: &Search<'_>, piece: usize, score: usize, feasible: Band,
+        from_m: Level, from_gap: Level,
+    ) -> Result<Level, Error> {
+        let source = from_m.band.union(from_gap.band);
+        let band = Band { lo: source.lo - 1, hi: source.hi + 1 }.intersect(feasible);
+        if band.lo > band.hi {
+            return Ok(Level::EMPTY);
+        }
+        let open = self.matches.view(from_m);
+        let rows = &mut self.gaps[piece];
+        let (old, dest) = rows.begin(score, band, EMPTY)?;
+        let extend = from_gap.view(old);
+        for (k, cell) in (band.lo..=band.hi).zip(dest) {
+            let last = search.last(k);
+            // Insert consumes only query, delete only target. Discard moves
+            // leaving the rectangle before choosing the furthest valid move.
+            let insert = bounded(open.get(k + 1, UNREACHABLE), last)
+                .max(bounded(extend.get(k + 1, EMPTY).insert, last));
+            let delete = bounded(open.get(k - 1, UNREACHABLE) + 1, last)
+                .max(bounded(extend.get(k - 1, EMPTY).delete + 1, last));
+            *cell = Indels { insert, delete };
+        }
+        Ok(rows.seal(EMPTY))
+    }
+}
+
+#[inline]
+fn bounded(offset: i32, last: i32) -> i32 {
+    if offset as u32 <= last as u32 { offset } else { UNREACHABLE }
+}

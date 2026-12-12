@@ -12,7 +12,9 @@ ROOT = BENCH.parents[1]
 USAGE = (
     "Usage: run.sh --compare REV [--task score] [--samples N] "
     "[--smoke | --case NAME | --case MODE TEMPLATE_BP RATE_BP [CUTOFF] [--flank BP] [--swap]]\n"
-    "  Named cases: mixed-below, mixed-at, sparse-loose.\n"
+    "  Named cases: mixed-below, mixed-at, sparse-loose, noisy-ends, infix-early, infix-late,\n"
+    "    infix-repeat, infix-unbounded, infix-vacuous, infix-mixed-below, infix-mixed-at.\n"
+    "  Modes: global, prefix, suffix, infix (if supported by REV).\n"
     "  --flank BP adds trailing target bases; --swap exchanges the generated query and target.\n"
     "  Both flags apply only to a custom global --case and can precede or follow it."
 )
@@ -32,6 +34,10 @@ def main(args):
     if ref.returncode:
         return ref.returncode
     commit = ref.stdout.strip()
+    # Older releases have no infix symbols. Both the original re-exports
+    # and the native implementation expose these names in the crate root.
+    lib = subprocess.check_output(["git", "-C", ROOT, "show", f"{commit}:src/lib.rs"])
+    has_infix = b"infix_distance_at_most" in lib
 
     with tempfile.TemporaryDirectory(prefix="bitfront-compare-") as temp:
         project = Path(temp)
@@ -45,6 +51,10 @@ edition = "2024"
 publish = false
 
 [workspace]
+
+[features]
+default = {json.dumps(["infix"] if has_infix else [])}
+infix = []
 
 [[bench]]
 name = "bitfront-revision-bench"

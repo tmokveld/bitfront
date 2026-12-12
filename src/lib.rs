@@ -1,5 +1,9 @@
-//! Exact unit-cost Levenshtein scores and alignments on bytes. All modes consume
-//! the entire query. Global alignment consumes the entire target, prefix and
+//! Exact byte alignments. Use [`affine`] for affine or two-piece gap penalties
+//! and configurable free ends. Import [`AlignmentSteps`] to walk either kind
+//! of path in original query and target coordinates.
+//!
+//! The unit-cost Levenshtein functions below consume the entire query.
+//! Global alignment consumes the entire target, prefix and
 //! suffix alignment pin one end, and infix alignment allows any contiguous
 //! target substring, including an empty one. Use [`distance`], [`prefix_distance`],
 //! [`suffix_distance`], or [`infix_distance`] for a score without constructing a
@@ -7,9 +11,14 @@
 //! also return one optimal target range without constructing an edit path.
 #![forbid(unsafe_code)]
 
+pub mod affine;
 mod alignment;
+mod dispatch;
 mod flank;
-mod kernel;
+mod global;
+mod infix;
+mod steps;
+mod wavefront;
 
 pub use alignment::{
     Alignment, Op, Run, align, align_at_most, infix_align, infix_align_at_most, prefix_align,
@@ -19,10 +28,8 @@ pub use alignment::{
 /// Required alignment dimensions or buffers cannot be accommodated.
 pub use rust_edlib::AlignError as Error;
 
-pub use rust_edlib::{
-    Cigar, CigarFormat, Location, infix_distance, infix_distance_at_most, infix_locate,
-    infix_locate_at_most,
-};
+pub use rust_edlib::{Cigar, CigarFormat, Location};
+pub use steps::{AlignmentSteps, Step, Steps};
 
 /// Returns the minimum number of single-byte edits transforming `a` into `b`.
 ///
@@ -36,8 +43,7 @@ pub use rust_edlib::{
 /// # Ok::<(), bitfront::Error>(())
 /// ```
 pub fn distance(a: &[u8], b: &[u8]) -> Result<usize, Error> {
-    let (a, b) = kernel::trim(a, b);
-    kernel::hybrid(a, b)
+    global::distance(a, b)
 }
 
 /// Returns the exact global edit distance if it is at most `k` (inclusive).
@@ -54,15 +60,7 @@ pub fn distance(a: &[u8], b: &[u8]) -> Result<usize, Error> {
 /// # Ok::<(), bitfront::Error>(())
 /// ```
 pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, Error> {
-    let gap = a.len().abs_diff(b.len());
-    if k < gap {
-        return Ok(None);
-    }
-    if k == gap {
-        return rust_edlib::distance_at_most(a, b, k);
-    }
-    let (a, b) = kernel::trim(a, b);
-    kernel::distance_at_most(a, b, k)
+    global::distance_at_most(a, b, k)
 }
 
 /// Minimum global edit distance from the entire `query` to any prefix of
@@ -78,7 +76,7 @@ pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, E
 /// # Ok::<(), bitfront::Error>(())
 /// ```
 pub fn prefix_distance(query: &[u8], target: &[u8]) -> Result<usize, Error> {
-    flank::with_cap::<false>(query, target, flank::CAP)
+    flank::with_cap::<false>(query, target, dispatch::ANCHOR_CHECK)
 }
 
 /// Returns the exact [`prefix_distance`] if it is at most `k` (inclusive).
@@ -94,7 +92,7 @@ pub fn prefix_distance(query: &[u8], target: &[u8]) -> Result<usize, Error> {
 /// # Ok::<(), bitfront::Error>(())
 /// ```
 pub fn prefix_distance_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<usize>, Error> {
-    flank::at_most::<false>(query, target, k, flank::CAP)
+    flank::at_most::<false>(query, target, k, dispatch::ANCHOR_CHECK)
 }
 
 /// Returns the score and one optimal target prefix as a half-open range,
@@ -131,7 +129,7 @@ pub fn prefix_locate_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Op
 /// # Ok::<(), bitfront::Error>(())
 /// ```
 pub fn suffix_distance(query: &[u8], target: &[u8]) -> Result<usize, Error> {
-    flank::with_cap::<true>(query, target, flank::CAP)
+    flank::with_cap::<true>(query, target, dispatch::ANCHOR_CHECK)
 }
 
 /// Returns the exact [`suffix_distance`] if it is at most `k` (inclusive).
@@ -146,7 +144,7 @@ pub fn suffix_distance(query: &[u8], target: &[u8]) -> Result<usize, Error> {
 /// # Ok::<(), bitfront::Error>(())
 /// ```
 pub fn suffix_distance_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<usize>, Error> {
-    flank::at_most::<true>(query, target, k, flank::CAP)
+    flank::at_most::<true>(query, target, k, dispatch::ANCHOR_CHECK)
 }
 
 /// Returns the score and one optimal target suffix in forward, half-open byte
@@ -170,6 +168,61 @@ pub fn suffix_locate(query: &[u8], target: &[u8]) -> Result<Location, Error> {
 /// ```
 pub fn suffix_locate_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<Location>, Error> {
     flank::locate_at_most::<true>(query, target, k)
+}
+
+/// Minimum distance from the entire `query` to any contiguous substring of
+/// `target`, including the empty one. Both target flanks are free.
+///
+/// # Errors
+/// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
+///
+/// ```
+/// assert_eq!(bitfront::infix_distance(b"abc", b"__axc__")?, 1);
+/// assert_eq!(bitfront::infix_distance(b"abc", b"")?, 3);
+/// # Ok::<(), bitfront::Error>(())
+/// ```
+pub fn infix_distance(query: &[u8], target: &[u8]) -> Result<usize, Error> {
+    Ok(infix_distance_at_most(query, target, query.len())?.expect("the empty substring is within the bound"))
+}
+
+/// Returns the exact [`infix_distance`] if it is at most `k` (inclusive).
+/// `Ok(None)` means every target substring costs more.
+///
+/// # Errors
+/// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
+pub fn infix_distance_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<usize>, Error> {
+    infix::search(query, target, k, |score, _| Ok(Some(score)), || {
+        rust_edlib::infix_distance_at_most(query, target, k)
+    })
+}
+
+/// Returns the score and one optimal half-open range in the original target,
+/// without traceback. The range can be empty; ties are not canonical.
+///
+/// # Errors
+/// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
+pub fn infix_locate(query: &[u8], target: &[u8]) -> Result<Location, Error> {
+    Ok(infix_locate_at_most(query, target, query.len())?.expect("the empty substring is within the bound"))
+}
+
+/// Returns one [`infix_locate`] hit at or below `k` (inclusive), or `None` if every substring costs more.
+///
+/// # Errors
+/// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
+///
+/// ```
+/// let hit = bitfront::infix_locate_at_most(b"abc", b"axc__abc", 1)?.unwrap();
+/// assert_eq!((hit.score, hit.target), (0, 5..8));
+/// # Ok::<(), bitfront::Error>(())
+/// ```
+pub fn infix_locate_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<Location>, Error> {
+    infix::search(query, target, k, |score, end| {
+        if score == 0 {
+            return Ok(Some(Location { score, target: end - query.len()..end }));
+        }
+        // Fixing an optimal end turns start recovery into a suffix search.
+        suffix_locate_at_most(query, &target[..end], score)
+    }, || rust_edlib::infix_locate_at_most(query, target, k))
 }
 
 #[cfg(test)]

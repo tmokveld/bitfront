@@ -2,9 +2,10 @@
 //! thereafter save every sixteenth row from each end. Once the fronts meet,
 //! only a cone of at most 2 * STRIDE + 1 diagonals needs replay per checkpoint.
 
-use super::trace::Probe;
 use super::{Alignment, Error, Frame, HISTORY_BYTES, Op, Run, push_run, trace_edit};
-use crate::kernel::{Front, MIN_BYTES_PER_EDIT, UNREACHABLE, advance, diagonal_within, meeting, uneven_progress};
+use crate::dispatch::{self, Probe, TracePolicy};
+use crate::wavefront::{Front, UNREACHABLE, advance, meeting};
+use std::ops::ControlFlow::Break;
 
 const STRIDE: usize = 16;
 const EARLY: usize = 2 * STRIDE;
@@ -25,27 +26,6 @@ const FULL_DEPTH: usize = {
     d
 };
 const HISTORY_SCORE: usize = 2 * FULL_DEPTH;
-
-// Noisy ends can hide an easy middle. Try a concrete edit script along the
-// main diagonal or, for indels, one alternative diagonal through a middle
-// seed. Charge the leading and trailing gaps. A seed match alone proves
-// nothing; verify at most one alternative, even on repetitive inputs.
-fn fits_budget(q: &[u8], t: &[u8], budget: usize) -> bool {
-    if diagonal_within(q, t, budget) { return true; }
-    const SEED: usize = 16;
-    let mid = q.len() / 2;
-    let seed = &q[mid..mid + SEED]; // Both dimensions are at least FULL_DEPTH.
-    let matches = |pos: usize| t.get(pos..pos + SEED) == Some(seed);
-    for gap in 1..=budget {
-        if gap <= mid && matches(mid - gap) {
-            return diagonal_within(&q[gap..], t, budget - gap);
-        }
-        if matches(mid + gap) {
-            return diagonal_within(q, &t[gap..], budget - gap);
-        }
-    }
-    false
-}
 
 // Score d has at most 2*d+1 offsets and four guard slots. The first d
 // guarded rows occupy d*(d+4) slots, even when a rectangle clips their ends.
@@ -71,7 +51,7 @@ impl Trail {
         Self { front: Front::new(), history, depth: 0, upper: 0 }
     }
 
-    fn step<const REVERSE: bool>(&mut self, q: &[u8], t: &[u8]) -> Result<bool, Error> {
+    fn step<const REVERSE: bool>(&mut self, q: &[u8], t: &[u8]) -> bool {
         // Save on departure: the last saved depth is strictly below the
         // eventual split depth, including when we meet exactly on a checkpoint.
         let depth = self.depth as usize;
@@ -85,19 +65,18 @@ impl Trail {
             let len = saved.len();
             let need = len + row.len();
             if need > PER_END {
-                return Ok(false);
+                return false;
             }
             if need > saved.capacity() {
                 let capacity = need.max(2 * saved.capacity()).min(PER_END);
                 if saved.try_reserve_exact(capacity - len).is_err() || saved.capacity() > PER_END {
-                    return Ok(false);
+                    return false;
                 }
             }
             saved.extend_from_slice(row);
         }
         self.depth += 1;
-        self.front.expand::<REVERSE>(q, t, self.depth, Some(&mut self.upper))?;
-        Ok(true)
+        self.front.expand::<REVERSE>(q, t, self.depth, Some(&mut self.upper)).is_ok()
     }
 }
 
@@ -157,18 +136,13 @@ fn replay<const REVERSE: bool>(
     Ok(())
 }
 
-pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, mut wide: bool, frame: Frame) -> Result<Probe, Error> {
+pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame) -> Result<Probe<Alignment>, Error> {
     let (n, m) = (q.len() as i32, t.len() as i32);
     let (mut f, mut r) = (Trail::new(), Trail::new());
-    let mut inspect = 64usize;
-    // The front visits about d²/2 diagonals. Myers' band work is proportional
-    // to d times the number of 64-byte blocks. In the same work units, allow
-    // six diagonals per block plus a fixed restart cost for shorter inputs.
-    let crossover = 128 + 6 * q.len().max(t.len()).div_ceil(64);
-    // Clipped rows need less work and storage than the full-width model.
-    let mut forecast = limit > crossover.min(HISTORY_SCORE) && q.len().min(t.len()) >= FULL_DEPTH;
+    let mut inspect = dispatch::DENSITY_CHECK as usize;
+    let mut policy = TracePolicy::new(q.len(), t.len(), limit, HISTORY_SCORE, wide);
     for score in 1..=limit {
-        let room = if score % 2 == 1 { f.step::<false>(q, t)? } else { r.step::<true>(q, t)? };
+        let room = if score % 2 == 1 { f.step::<false>(q, t) } else { r.step::<true>(q, t) };
         if !room {
             return Ok(Probe::Switch(None));
         }
@@ -187,40 +161,13 @@ pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, mut wide: bool, frame: Fra
         }
         if score == inspect && score < limit {
             let reached = f.front.furthest() as u64 + r.front.furthest() as u64;
-            let s = score as u64;
-            // A near-bound hit benefits from retained history. The caller's
-            // original cutoff goes to Myers; a projection never proves a miss.
-            let far_outside = wide && score <= limit / 2 && reached < s * MIN_BYTES_PER_EDIT
-                && reached * (limit as u64) < s * m as u64 / 2;
-            if reached < 4 * s || (far_outside && !uneven_progress(q, t, s, reached)) {
-                return Ok(Probe::Switch(None));
-            }
-            if far_outside { wide = false; }
-            if forecast {
-                let projected = s * m as u64; // Projected final score is projected / reached.
-                let history_pressure = limit > HISTORY_SCORE
-                    && projected > reached * (HISTORY_SCORE + HISTORY_SCORE / 4) as u64;
-                let runtime_hint = if !history_pressure && crossover < HISTORY_SCORE
-                    && projected > reached * crossover as u64 {
-                    let d = (projected / reached).min(limit as u64);
-                    // Ignore the front work already paid for. If restarting wins,
-                    // give Myers an initial band with headroom for uneven progress.
-                    (d * d > s * s + d * crossover as u64).then_some((d + d / 8) as usize)
-                } else { None };
-                if history_pressure || runtime_hint.is_some() {
-                    // Disprove the forecast that actually fired. A shifted
-                    // diagonal can fit history without fitting the time budget.
-                    let budget = if history_pressure { HISTORY_SCORE } else { crossover };
-                    if !fits_budget(q, t, budget) {
-                        return Ok(Probe::Switch(runtime_hint));
-                    }
-                    forecast = false; // Progress at the ends overestimated the cost.
-                }
+            if let Break(hint) = policy.inspect(q, t, score, reached) {
+                return Ok(Probe::Switch(hint));
             }
             inspect = inspect.saturating_mul(2);
         }
     }
-    Ok(Probe::Miss)
+    Ok(Probe::Exhausted { through: limit })
 }
 
 #[cfg(test)]
@@ -251,6 +198,6 @@ mod tests {
     fn exhausted_bound_is_a_miss_even_at_a_density_checkpoint() {
         let (q, t) = ([b'A'; 1024], [b'C'; 1024]);
         let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
-        assert!(matches!(probe(&q, &t, 64, false, frame), Ok(Probe::Miss)));
+        assert!(matches!(probe(&q, &t, 64, false, frame), Ok(Probe::Exhausted { through: 64 })));
     }
 }

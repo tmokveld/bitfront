@@ -1,4 +1,5 @@
-use crate::{Error, flank, kernel};
+use crate::dispatch::{self, Probe};
+use crate::{Error, flank, infix, wavefront};
 use rust_edlib::{AlignmentMode, GlobalProbe};
 use std::ops::Range;
 
@@ -14,6 +15,7 @@ pub use rust_edlib::Run;
 
 /// One optimal alignment of the entire query. Tied paths and target spans are
 /// not canonical. An empty target span can still have query-only operations.
+/// Use [`crate::AlignmentSteps`] to walk the path in input coordinates.
 pub use rust_edlib::RunAlignment as Alignment;
 
 /// Aligns the entire query to the entire target. For a score alone, use [`crate::distance`].
@@ -86,8 +88,7 @@ pub fn suffix_align_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Opt
 /// # Errors
 /// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
 pub fn infix_align(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
-    Ok(rust_edlib::align_runs(query, target, AlignmentMode::Infix, None, &[])?
-        .expect("an unbounded alignment has a path"))
+    Ok(infix_path(query, target, None)?.expect("an unbounded alignment has a path"))
 }
 
 /// Returns an optimal [`infix_align`] path if its score is at most `k`
@@ -102,7 +103,18 @@ pub fn infix_align(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
 /// # Ok::<(), bitfront::Error>(())
 /// ```
 pub fn infix_align_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<Alignment>, Error> {
-    rust_edlib::align_runs(query, target, AlignmentMode::Infix, Some(k), &[])
+    infix_path(query, target, Some(k))
+}
+
+fn infix_path(query: &[u8], target: &[u8], cutoff: Option<usize>) -> Result<Option<Alignment>, Error> {
+    // The empty substring always fits at the query length. Let Myers grow
+    // a narrow band rather than asking it to start at the full width.
+    let cutoff = cutoff.filter(|&k| k < query.len());
+    // Only the winning endpoint needs traceback. A suffix of this prefix
+    // already uses the original target coordinates, including both free ends.
+    infix::search(query, target, cutoff.unwrap_or(query.len()), |score, end| {
+        suffix_align_at_most(query, &target[..end], score)
+    }, || rust_edlib::align_runs(query, target, AlignmentMode::Infix, cutoff, &[]))
 }
 
 fn unbounded<const ANCHORED: bool, const REVERSE: bool>(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
@@ -111,7 +123,7 @@ fn unbounded<const ANCHORED: bool, const REVERSE: bool>(query: &[u8], target: &[
 
 const HISTORY_BYTES: usize = 256 * 1024;
 
-fn push_run(runs: &mut Vec<Run>, op: Op, len: usize) -> Result<(), Error> {
+pub(crate) fn push_run(runs: &mut Vec<Run>, op: Op, len: usize) -> Result<(), Error> {
     if len != 0 {
         if let Some(last) = runs.last_mut().filter(|r| r.op == op) {
             last.len += len;
@@ -231,7 +243,7 @@ fn search<const ANCHORED: bool, const REVERSE: bool>(
         if REVERSE { frame.suffix = pinned } else { frame.prefix = pinned }
         (q, t)
     } else {
-        (frame.prefix, frame.suffix) = kernel::matching_ends(query, target);
+        (frame.prefix, frame.suffix) = wavefront::matching_ends(query, target);
         (&query[frame.prefix..query.len() - frame.suffix], &target[frame.prefix..target.len() - frame.suffix])
     };
     // A depleted flank query has an empty window. Any other empty side costs
@@ -247,42 +259,45 @@ fn search<const ANCHORED: bool, const REVERSE: bool>(
     }
     let upper = if ANCHORED { query.len() } else { query.len().max(target.len()) };
     let limit = k.min(upper);
-    let mut native = trace::probe::<ANCHORED, REVERSE>(query, target, limit, frame)?;
+    let leaf = trace::probe::<ANCHORED, REVERSE>(query, target, limit, frame)?;
+    leaf.finish(limit, |hit| Ok(Some(hit)), |_| {
+        // Trimmed matches cost nothing. A bound covering every possible
+        // core score is vacuous, even if it was restrictive before trimming.
+        longer_path::<ANCHORED, REVERSE>(query, target, frame, limit, cutoff.filter(|&k| k < upper))
+    })
+}
+
+fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
+    query: &[u8], target: &[u8], frame: Frame, limit: usize, cutoff: Option<usize>,
+) -> Result<Option<Alignment>, Error> {
+    let (n, m) = (query.len(), target.len());
     let mut global = None;
-    if !ANCHORED && matches!(native, trace::Probe::Switch(_)) {
-        // Keep the cheap inline leaf above, especially for tight cutoffs.
-        // Wider skews go directly to the backend rather than building both
-        // checkpoint fronts just to cover the mandatory gap.
-        let skewed = gap > 32 && gap >= query.len().min(target.len()).div_ceil(2);
-        if !skewed && kernel::coordinates_fit(query.len(), target.len()) {
-            let wide = kernel::wide_cutoff(query.len(), target.len(), limit);
-            global = wide.then(|| GlobalProbe::new(query, target));
-            if let Some(probe) = global.as_ref().filter(|probe| probe.diagonal_score().is_some()) {
-                return frame.restore::<REVERSE>(probe.align_runs(Some(limit))?);
-            }
-            native = checkpoint::probe(query, target, limit, wide, frame)?;
+    let native = if !ANCHORED && !dispatch::skip_checkpoints(n, m) && wavefront::coordinates_fit(n, m) {
+        let wide = dispatch::wide_cutoff(n, m, limit);
+        global = wide.then(|| GlobalProbe::new(query, target));
+        if let Some(probe) = global.as_ref().filter(|probe| probe.diagonal_score().is_some()) {
+            return frame.restore::<REVERSE>(probe.align_runs(Some(limit))?);
         }
-    }
-    match native {
-        trace::Probe::Hit(hit) => Ok(Some(hit)),
-        trace::Probe::Miss => Ok(None),
-        trace::Probe::Switch(hint) => {
-            let restart = |bound| {
-                if let Some(probe) = &global {
-                    probe.align_runs(bound)
-                } else {
-                    let mode = if REVERSE { AlignmentMode::Suffix } else if ANCHORED { AlignmentMode::Prefix } else { AlignmentMode::Global };
-                    rust_edlib::align_runs(query, target, mode, bound, &[])
-                }
-            };
-            // A hit at a tighter bound is optimal. On a miss the original
-            // cutoff still applies; don't try two bands of nearly equal width.
-            if let Some(k) = hint.filter(|&k| k <= limit / 2) {
-                if let Some(hit) = restart(Some(k))? {
-                    return frame.restore::<REVERSE>(Some(hit));
-                }
+        checkpoint::probe(query, target, limit, wide, frame)?
+    } else {
+        Probe::Switch(None)
+    };
+    native.finish(limit, |hit| Ok(Some(hit)), |hint| {
+        let restart = |bound| {
+            if let Some(probe) = &global {
+                probe.align_runs(bound)
+            } else {
+                let mode = if REVERSE { AlignmentMode::Suffix } else if ANCHORED { AlignmentMode::Prefix } else { AlignmentMode::Global };
+                rust_edlib::align_runs(query, target, mode, bound, &[])
             }
-            frame.restore::<REVERSE>(restart(cutoff)?)
+        };
+        // A hit at a tighter bound is optimal. On a miss the original
+        // cutoff still applies; don't try two bands of nearly equal width.
+        if let Some(k) = hint.filter(|&k| k <= limit / 2) {
+            if let Some(hit) = restart(Some(k))? {
+                return frame.restore::<REVERSE>(Some(hit));
+            }
         }
-    }
+        frame.restore::<REVERSE>(restart(cutoff)?)
+    })
 }

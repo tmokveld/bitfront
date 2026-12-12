@@ -27,11 +27,25 @@ pub enum Mode {
     Global,
     Prefix,
     Suffix,
+    Infix,
 }
 
 impl Mode {
     fn name(self) -> &'static str {
-        match self { Self::Global => "global", Self::Prefix => "prefix", Self::Suffix => "suffix" }
+        match self {
+            Self::Global => "global",
+            Self::Prefix => "prefix",
+            Self::Suffix => "suffix",
+            Self::Infix => "infix",
+        }
+    }
+
+    fn free_start(self) -> bool {
+        matches!(self, Self::Suffix | Self::Infix)
+    }
+
+    fn free_end(self) -> bool {
+        matches!(self, Self::Prefix | Self::Infix)
     }
 
     fn bitfront(self, query: &[u8], target: &[u8], cutoff: Option<usize>) -> Option<usize> {
@@ -42,6 +56,8 @@ impl Mode {
             (Self::Prefix, Some(k)) => bitfront::prefix_distance_at_most(query, target, k),
             (Self::Suffix, None) => bitfront::suffix_distance(query, target).map(Some),
             (Self::Suffix, Some(k)) => bitfront::suffix_distance_at_most(query, target, k),
+            (Self::Infix, None) => bitfront::infix_distance(query, target).map(Some),
+            (Self::Infix, Some(k)) => bitfront::infix_distance_at_most(query, target, k),
         }
         .expect("bitfront failed to score benchmark input")
     }
@@ -119,30 +135,40 @@ fn write_bounds(out: &mut impl Write, (low, high): (usize, usize)) -> io::Result
     }
 }
 
-fn compare(
-    criterion: &mut Criterion, report: Option<&mut Markdown>, case: &Case, pairs: &[Pair], task: Task,
-    previous: Option<(&str, &impl Fn(Mode, &[u8], &[u8], Option<usize>) -> Option<usize>)>,
-) -> io::Result<()> {
-    let count = pairs.len();
-    let mut wfa2 = Wfa2::new(case.mode, pairs[0].cutoff, task);
+type Score = fn(Mode, &[u8], &[u8], Option<usize>) -> Option<usize>;
+
+fn validated_aligner(
+    mode: Mode, pairs: &[Pair], task: Task,
+    previous: Option<impl Fn(Mode, &[u8], &[u8], Option<usize>) -> Option<usize>>,
+) -> Wfa2 {
+    let mut wfa2 = Wfa2::new(mode, pairs[0].cutoff, task);
     for (i, pair) in pairs.iter().enumerate() {
         let k = pair.cutoff;
         let expected = k.is_none_or(|k| pair.distance <= k).then_some(pair.distance);
         match task {
             Task::Score => {
                 let (q, t) = (&pair.query, &pair.target);
-                assert_eq!(case.mode.bitfront(q, t, k), expected, "Bitfront, pair {i}");
+                assert_eq!(mode.bitfront(q, t, k), expected, "Bitfront, pair {i}");
                 assert_eq!(wfa2.score(q, t, k), expected, "WFA2, pair {i}");
                 if k.is_some() {
-                    assert_eq!(case.mode.rust_edlib(q, t, k), expected, "rust-edlib, pair {i}");
+                    assert_eq!(mode.rust_edlib(q, t, k), expected, "rust-edlib, pair {i}");
                 }
-                if let Some((_, score)) = previous {
-                    assert_eq!(score(case.mode, q, t, k), expected, "previous Bitfront, pair {i}");
+                if let Some(score) = &previous {
+                    assert_eq!(score(mode, q, t, k), expected, "previous Bitfront, pair {i}");
                 }
             }
-            Task::Path => path::validate(case.mode, pair, expected, &mut wfa2),
+            Task::Path => path::validate(mode, pair, expected, &mut wfa2),
         }
     }
+    wfa2
+}
+
+fn compare(
+    criterion: &mut Criterion, report: Option<&mut Markdown>, case: &Case, pairs: &[Pair], task: Task,
+    previous: Option<(&str, &impl Fn(Mode, &[u8], &[u8], Option<usize>) -> Option<usize>)>,
+) -> io::Result<()> {
+    let count = pairs.len();
+    let mut wfa2 = validated_aligner(case.mode, pairs, task, previous.map(|(_, score)| score));
 
     let mode = case.mode.name();
     // Keep the original template-first ID even when swapping puts the edited,
@@ -202,18 +228,18 @@ fn compare(
 }
 
 pub fn run() {
-    type Score = fn(Mode, &[u8], &[u8], Option<usize>) -> Option<usize>;
-    run_panel(None::<(&str, Score)>).expect("alignment benchmark failed");
+    run_panel(None::<(&str, Score)>, true).expect("alignment benchmark failed");
 }
 
 pub fn run_with_revision(
-    revision: &str, score: impl Fn(Mode, &[u8], &[u8], Option<usize>) -> Option<usize>,
+    revision: &str, has_infix: bool, score: impl Fn(Mode, &[u8], &[u8], Option<usize>) -> Option<usize>,
 ) {
-    run_panel(Some((revision, score))).expect("revision benchmark failed");
+    run_panel(Some((revision, score)), has_infix).expect("revision benchmark failed");
 }
 
 fn run_panel(
     previous: Option<(&str, impl Fn(Mode, &[u8], &[u8], Option<usize>) -> Option<usize>)>,
+    has_infix: bool,
 ) -> io::Result<()> {
     let summary = std::env::var_os("BITFRONT_BENCH_SUMMARY");
     let options = if let Some(path) = &summary {
@@ -234,7 +260,18 @@ fn run_panel(
     }
     let samples = options.samples();
     let (pairs, warm_up_ms, measurement_ms) = if options.smoke { (1, 5, 20) } else { (4, 100, 250) };
-    let cases = options.case.map_or_else(|| workload::cases(options.smoke), |case| vec![case]);
+    let cases = if let Some(case) = options.case {
+        if !has_infix && case.mode == Mode::Infix {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "previous Bitfront lacks infix scoring"));
+        }
+        vec![case]
+    } else {
+        let mut cases = workload::cases(options.smoke);
+        if !has_infix {
+            cases.retain(|case| case.mode != Mode::Infix);
+        }
+        cases
+    };
     let previous = previous.as_ref().map(|(rev, score)| (*rev, score));
     if heap::in_worker() {
         return memory::report(&mut io::stdout().lock(), &cases, pairs, tasks, previous);
@@ -261,6 +298,9 @@ fn run_panel(
             before taking the range. A cutoff range gives the minimum and maximum per-pair cutoffs.\n")?;
         let (extra_columns, extra_alignment) = if let Some((rev, _)) = &previous {
             writeln!(out, "Bitfront is the current working tree; previous is `{rev}`.\n")?;
+            if !has_infix {
+                writeln!(out, "Infix rows omitted: the previous revision lacks infix scoring.\n")?;
+            }
             (" previous ns/pair | previous / Bitfront |", "---:|---:|")
         } else {
             ("", "")
@@ -307,6 +347,43 @@ mod tests {
         }
         for sparse in pairs(Scenario::SparseLoose) {
             assert_eq!((sparse.distance, sparse.cutoff), (8, Some(4096)));
+        }
+    }
+
+    #[test]
+    fn infix_controls_preserve_inputs_when_only_the_cutoff_changes() {
+        let pairs = |scenario| {
+            let case = workload::REGRESSIONS.into_iter().find(|c| c.scenario == scenario).unwrap();
+            case_pairs(&case, workload::HELD_OUT.len())
+        };
+        for (early, late) in pairs(Scenario::InfixEarly).iter().zip(pairs(Scenario::InfixLate)) {
+            assert_eq!(early.query, late.query);
+            assert_eq!(early.query, early.target[7..7 + early.query.len()]);
+            let end = late.target.len() - 7;
+            assert_eq!(late.query, late.target[end - late.query.len()..end]);
+        }
+        for (a, b) in pairs(Scenario::InfixUnbounded).iter().zip(pairs(Scenario::InfixVacuous)) {
+            assert!(a.query == b.query && a.target == b.target);
+            assert_eq!((a.cutoff, b.cutoff, b.distance), (None, Some(a.query.len()), 1));
+        }
+        for (miss, hit) in pairs(Scenario::InfixMixedBelow).iter().zip(pairs(Scenario::InfixMixedAt)) {
+            assert!(miss.query == hit.query && miss.target == hit.target);
+            assert_eq!((miss.cutoff, hit.cutoff), (Some(hit.distance - 1), Some(hit.distance)));
+        }
+        for miss in pairs(Scenario::InfixRepeat) {
+            assert_eq!((miss.distance, miss.cutoff), (8, Some(7)));
+        }
+    }
+
+    #[test]
+    fn dispatch_controls_score_and_replay_in_all_three_engines() {
+        for case in workload::cases(false).into_iter().filter(|case| {
+            case.scenario == Scenario::NoisyEnds || (case.mode == Mode::Infix && case.length <= 2048)
+        }) {
+            let pairs = case_pairs(&case, workload::HELD_OUT.len());
+            for task in [super::Task::Score, super::Task::Path] {
+                super::validated_aligner(case.mode, &pairs, task, None::<super::Score>);
+            }
         }
     }
 

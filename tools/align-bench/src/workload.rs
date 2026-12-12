@@ -22,6 +22,14 @@ pub(crate) enum Scenario {
     MixedBelow,
     MixedAt,
     SparseLoose,
+    NoisyEnds,
+    InfixEarly,
+    InfixLate,
+    InfixRepeat,
+    InfixUnbounded,
+    InfixVacuous,
+    InfixMixedBelow,
+    InfixMixedAt,
 }
 
 impl Scenario {
@@ -31,15 +39,27 @@ impl Scenario {
             Self::MixedBelow => Some("mixed-below"),
             Self::MixedAt => Some("mixed-at"),
             Self::SparseLoose => Some("sparse-loose"),
+            Self::NoisyEnds => Some("noisy-ends"),
+            Self::InfixEarly => Some("infix-early"),
+            Self::InfixLate => Some("infix-late"),
+            Self::InfixRepeat => Some("infix-repeat"),
+            Self::InfixUnbounded => Some("infix-unbounded"),
+            Self::InfixVacuous => Some("infix-vacuous"),
+            Self::InfixMixedBelow => Some("infix-mixed-below"),
+            Self::InfixMixedAt => Some("infix-mixed-at"),
         }
     }
 
     pub(crate) fn cutoff(self, distance: usize) -> Option<usize> {
         match self {
             Self::Seeded(k) => k,
-            Self::MixedBelow => Some(distance.checked_sub(1).expect("boundary miss needs a nonzero distance")),
-            Self::MixedAt => Some(distance),
-            Self::SparseLoose => Some(4_096),
+            Self::MixedBelow | Self::InfixMixedBelow | Self::InfixRepeat => {
+                Some(distance.checked_sub(1).expect("boundary miss needs a nonzero distance"))
+            }
+            Self::MixedAt | Self::InfixMixedAt => Some(distance),
+            Self::SparseLoose | Self::NoisyEnds => Some(4_096),
+            Self::InfixEarly | Self::InfixLate | Self::InfixUnbounded => None,
+            Self::InfixVacuous => Some(RESTART_LENGTH),
         }
     }
 }
@@ -47,10 +67,19 @@ impl Scenario {
 pub(crate) const MIXED_AT: Case = Case::control(Scenario::MixedAt, 1000);
 pub(crate) const SPARSE_LOOSE: Case =
     Case::control(Scenario::SparseLoose, (SPARSE_EDITS * 10_000 / CONTROL_LENGTH) as u32);
-pub(crate) const REGRESSIONS: [Case; 3] = [
+const RESTART_LENGTH: usize = 2048;
+pub(crate) const REGRESSIONS: [Case; 11] = [
     Case::control(Scenario::MixedBelow, 1000),
     MIXED_AT,
     SPARSE_LOOSE,
+    Case::control(Scenario::NoisyEnds, 182),
+    Case::infix(Scenario::InfixEarly, 256, 0, 16_384),
+    Case::infix(Scenario::InfixLate, 256, 0, 16_384),
+    Case::infix(Scenario::InfixRepeat, 256, 312, 1024),
+    Case::infix(Scenario::InfixUnbounded, RESTART_LENGTH, 5, 8192),
+    Case::infix(Scenario::InfixVacuous, RESTART_LENGTH, 5, 8192),
+    Case::infix(Scenario::InfixMixedBelow, 256, BOUNDED_RATE_BP, 1024),
+    Case::infix(Scenario::InfixMixedAt, 256, BOUNDED_RATE_BP, 1024),
 ];
 
 pub(crate) struct Case {
@@ -78,11 +107,15 @@ pub(crate) fn cases(smoke: bool) -> Vec<Case> {
     }
 
     // Only the query contains N. Each of its N bytes costs exactly one edit.
-    for mode in [Mode::Global, Mode::Prefix, Mode::Suffix] {
+    for mode in [Mode::Global, Mode::Prefix, Mode::Suffix, Mode::Infix] {
         let flank = if mode == Mode::Global { 0 } else { 3 * BOUNDED_LENGTH };
         for k in [BOUNDED_EDITS, BOUNDED_EDITS - 1] {
             cases.push(Case::seeded(mode, BOUNDED_LENGTH, BOUNDED_RATE_BP, flank, Some(k)));
         }
+    }
+    // Bracket a smaller optimum on the same target lengths as the 31/32 controls.
+    for k in [7, 8] {
+        cases.push(Case::seeded(Mode::Infix, 256, 312, 768, Some(k)));
     }
     if !smoke {
         let (length, rate_bp) = (10_000, 1_000);
@@ -99,7 +132,7 @@ pub(crate) fn cases(smoke: bool) -> Vec<Case> {
             if length == 256 {
                 cases.push(Case::seeded(Mode::Global, length, rate_bp, 3 * length, None));
             }
-            for mode in [Mode::Prefix, Mode::Suffix] {
+            for mode in [Mode::Prefix, Mode::Suffix, Mode::Infix] {
                 cases.push(Case::seeded(mode, length, rate_bp, 3 * length, None));
             }
         }
@@ -116,19 +149,51 @@ impl Case {
         Self { mode: Mode::Global, length: CONTROL_LENGTH, rate_bp, flank: 0, scenario, swap: false }
     }
 
+    const fn infix(scenario: Scenario, length: usize, rate_bp: u32, target: usize) -> Self {
+        Self { mode: Mode::Infix, length, rate_bp, flank: target - length, scenario, swap: false }
+    }
+
     pub(crate) fn pair(&self, index: usize) -> (Vec<u8>, Vec<u8>) {
         let (index, marked) = match self.scenario {
             Scenario::Seeded(cutoff) => (index, cutoff.is_some()),
-            Scenario::MixedBelow | Scenario::MixedAt => (HELD_OUT[index], false),
-            Scenario::SparseLoose => {
+            Scenario::MixedBelow | Scenario::MixedAt | Scenario::InfixMixedBelow | Scenario::InfixMixedAt
+            | Scenario::InfixEarly | Scenario::InfixLate => (HELD_OUT[index], false),
+            Scenario::InfixRepeat => {
+                let mut rng = SplitMix64::held_out(index);
+                let motif = rng.sequence(32, DNA);
+                let target: Vec<_> = motif.into_iter().cycle().take(self.length + self.flank).collect();
+                let query = self.edit_query(&target[..self.length], rng, true);
+                return (query, target);
+            }
+            Scenario::InfixUnbounded | Scenario::InfixVacuous => {
+                // Identical pairs, including the long unrelated prefix. Repeating
+                // one seed leaves the multiword search to the backend.
+                let motif = SplitMix64::held_out(index).sequence(16, b"ACG");
+                let query: Vec<_> = motif.into_iter().cycle().take(self.length).collect();
+                let mut target = vec![b'T'; self.flank];
+                target.extend_from_slice(&query);
+                target[self.flank + self.length / 2] = b'T';
+                return (query, target);
+            }
+            Scenario::SparseLoose | Scenario::NoisyEnds => {
                 let mut rng = SplitMix64::held_out(index);
                 let mut target = rng.sequence(self.length, DNA);
                 let mut query = target.clone();
-                // Eight T→A substitutions, including both ends; both bytes also occur unchanged.
-                for j in 0..SPARSE_EDITS {
-                    let site = j * (self.length - 1) / (SPARSE_EDITS - 1);
+                let mut change = |site| {
                     target[site] = b'T';
                     query[site] = b'A';
+                };
+                if self.scenario == Scenario::NoisyEnds {
+                    // A shifted middle keeps a substitution-only diagonal
+                    // from resolving this case before the progress checks.
+                    for i in (0..400).step_by(5) {
+                        change(i);
+                        change(self.length - 1 - i);
+                    }
+                    for i in 1..=SPARSE_EDITS { change(i * self.length / (SPARSE_EDITS + 1)); }
+                    target[400..self.length - 400].rotate_left(7);
+                } else {
+                    for j in 0..SPARSE_EDITS { change(j * (self.length - 1) / (SPARSE_EDITS - 1)); }
                 }
                 return (query, target);
             }
@@ -140,10 +205,16 @@ impl Case {
         let mut flank_rng = SplitMix64(seeds.next());
         let edit_rng = SplitMix64(seeds.next());
 
-        let leading = if self.mode == Mode::Suffix {
-            self.flank
-        } else {
-            0
+        // Keep the same template and total target length for all free-end
+        // modes. For infix the extra base of an odd flank goes on the right.
+        let leading = match self.mode {
+            Mode::Global | Mode::Prefix => 0,
+            Mode::Suffix => self.flank,
+            Mode::Infix => match self.scenario {
+                Scenario::InfixEarly => 7,
+                Scenario::InfixLate => self.flank - 7,
+                _ => self.flank / 2,
+            },
         };
         let trailing = self.flank - leading;
         let source_end = leading + self.length;
