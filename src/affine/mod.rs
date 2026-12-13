@@ -176,6 +176,9 @@ impl Alignment {
 /// or buffers. Unbounded searches also report [`Error::ScoreOverflow`] if the
 /// minimum cost cannot fit in `usize`.
 pub struct Aligner {
+    // All internal scores, including split costs and traceback offsets into
+    // history, use this common unit. Convert only at the public boundary.
+    unit: usize,
     mismatch: usize,
     first: Gap,
     second: Option<Gap>,
@@ -184,10 +187,11 @@ pub struct Aligner {
 
 impl fmt::Debug for Aligner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let original = |g: Gap| Gap { open: g.open * self.unit, extend: g.extend * self.unit };
         f.debug_struct("Aligner")
-            .field("mismatch", &self.mismatch)
-            .field("first", &self.first)
-            .field("second", &self.second)
+            .field("mismatch", &(self.mismatch * self.unit))
+            .field("first", &original(self.first))
+            .field("second", &self.second.map(original))
             .finish_non_exhaustive()
     }
 }
@@ -195,21 +199,30 @@ impl fmt::Debug for Aligner {
 impl Aligner {
     /// One gap cost `open + n * extend`. Rejects zero `mismatch` or `extend`.
     pub fn new(mismatch: usize, open: usize, extend: usize) -> Result<Self, Error> {
-        if mismatch == 0 || extend == 0 {
-            return Err(Error::InvalidPenalties);
-        }
-        Ok(Self { mismatch, first: Gap { open, extend }, second: None, workspace: Default::default() })
+        Self::with_gaps(mismatch, Gap { open, extend }, None)
     }
 
     /// Charge the cheaper of `first` and `second` for each whole gap.
     /// Rejects zero mismatch or extension penalties. Either piece may be cheaper.
     pub fn two_piece(mismatch: usize, first: Gap, second: Gap) -> Result<Self, Error> {
-        let mut aligner = Self::new(mismatch, first.open, first.extend)?;
-        if second.extend == 0 {
-            return Err(Error::InvalidPenalties);
+        Self::with_gaps(mismatch, first, Some(second))
+    }
+
+    fn with_gaps(mismatch: usize, first: Gap, second: Option<Gap>) -> Result<Self, Error> {
+        fn gcd(mut a: usize, mut b: usize) -> usize {
+            while b != 0 { (a, b) = (b, a % b); }
+            a
         }
-        aligner.second = Some(second);
-        Ok(aligner)
+        let mut unit = mismatch;
+        for g in std::iter::once(first).chain(second) {
+            if mismatch == 0 || g.extend == 0 { return Err(Error::InvalidPenalties); }
+            unit = gcd(unit, gcd(g.open, g.extend));
+        }
+        let reduced = |g: Gap| Gap { open: g.open / unit, extend: g.extend / unit };
+        Ok(Self {
+            unit, mismatch: mismatch / unit, first: reduced(first), second: second.map(reduced),
+            workspace: Default::default(),
+        })
     }
 
     /// Minimum cost, without traceback. See [`Aligner`] for errors.
@@ -221,7 +234,9 @@ impl Aligner {
     pub fn score_at_most(
         &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
     ) -> Result<Option<usize>, Error> {
-        Ok(self.search::<false>(query, target, mode, k)?.map(|hit| hit.score))
+        // Rounding down keeps the cutoff inclusive. Every returned cost
+        // is at most k / unit, so conversion back cannot overflow.
+        Ok(self.search::<false>(query, target, mode, k / self.unit)?.map(|hit| hit.score * self.unit))
     }
 
     /// Minimum cost and aligned ranges, without counting matches or tracing a path.
@@ -258,7 +273,9 @@ impl Aligner {
     pub fn locate_at_most(
         &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
     ) -> Result<Option<Location>, Error> {
-        self.location(query, target, mode, k)
+        let Some(mut hit) = self.location(query, target, mode, k / self.unit)? else { return Ok(None) };
+        hit.score *= self.unit;
+        Ok(Some(hit))
     }
 
     /// Cost, ranges and matching byte count, without allocating runs. See [`Aligner`] for errors.
@@ -270,8 +287,10 @@ impl Aligner {
     pub fn summary_at_most(
         &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
     ) -> Result<Option<Summary>, Error> {
-        let Some(hit) = self.search::<true>(query, target, mode, k)? else { return Ok(None) };
-        self.trace(query, target, hit, None).map(Some)
+        let Some(hit) = self.search::<true>(query, target, mode, k / self.unit)? else { return Ok(None) };
+        let mut summary = self.trace(query, target, hit, None)?;
+        summary.score *= self.unit;
+        Ok(Some(summary))
     }
 
     /// Return one optimal alignment with its runs. See [`Aligner`] for errors.
@@ -283,10 +302,10 @@ impl Aligner {
     pub fn align_at_most(
         &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
     ) -> Result<Option<Alignment>, Error> {
-        let Some(hit) = self.search::<true>(query, target, mode, k)? else { return Ok(None) };
+        let Some(hit) = self.search::<true>(query, target, mode, k / self.unit)? else { return Ok(None) };
         let mut runs = Vec::new();
         let Summary { score, query, target, .. } = self.trace(query, target, hit, Some(&mut runs))?;
         runs.reverse();
-        Ok(Some(Alignment { score, query, target, runs }))
+        Ok(Some(Alignment { score: score * self.unit, query, target, runs }))
     }
 }

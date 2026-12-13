@@ -151,6 +151,18 @@ struct Kernel<'a> {
 }
 
 impl Kernel<'_> {
+    // A paid step advances the target by at most one. The leftmost
+    // diagonal has the nearest edge, so one test can clear a whole row.
+    #[inline(always)]
+    fn update(self, subs: &[i32], dest: &mut [i32], merge: bool, upper: i32) {
+        match (merge, upper < self.search.last(self.lo)) {
+            (false, true) => self.apply::<false, true>(subs, dest),
+            (false, false) => self.apply::<false, false>(subs, dest),
+            (true, true) => self.apply::<true, true>(subs, dest),
+            (true, false) => self.apply::<true, false>(subs, dest),
+        }
+    }
+
     #[inline(always)]
     fn apply<const MERGE: bool, const INTERIOR: bool>(self, subs: &[i32], dest: &mut [i32]) {
         let width = dest.len();
@@ -192,12 +204,62 @@ struct Bound {
 }
 
 impl Search<'_> {
+    // Price a legal script near the overlap of the two edges or between
+    // their nearest tips. Only the cost is usable: even an optimal trial
+    // can miss the preferred endpoint, and a miss proves nothing.
+    fn trial_band(&self, steps: usize) -> Option<Band> {
+        let n = self.query.len().min(self.target.len());
+        let margin = (n.isqrt() / 4).max(8);
+        let a = self.starts.lo.max(self.ends.lo);
+        let b = self.starts.hi.min(self.ends.hi);
+        let width = 1 + a.abs_diff(b) as usize + 2 * margin;
+        (width <= (n / 8).min(steps / 4)).then(|| Band {
+            lo: a.min(b).saturating_sub(margin as i32),
+            hi: a.max(b).saturating_add(margin as i32),
+        })
+    }
+
     // Reachable from an allowed start, still able to pay for an allowed end.
     fn band(&self, starts: Band, radius: i32, remaining: usize) -> Band {
         Band {
             lo: starts.lo.saturating_sub(radius),
             hi: starts.hi.saturating_add(radius),
         }.intersect(self.feasible(remaining))
+    }
+
+    // Infix consumes every query byte. To disrupt r >= 2 disjoint seeds,
+    // one query-only gap must consume at least 2 + (r - 2) * LEN bytes:
+    // one from each outer seed and all the ones in between. A mismatch
+    // or a target-only gap disrupts at most one. Thus each piece pays at
+    // least `price` per disrupted seed, even for a gap across a boundary.
+    fn seed_band<const LEN: usize, const N: usize>(
+        &self, scoring: &Scoring<N>, through: usize,
+    ) -> Option<(Band, usize)> {
+        let count = (self.query.len() / LEN).min(64);
+        let mut price = scoring.mismatch;
+        for g in scoring.gaps {
+            price = price.min(g.open / 2 + g.extend).min(LEN * g.extend);
+        }
+        let budget = count * price - 1;
+        if budget <= through { return None; }
+        // Every qualifying path crosses a seed diagonal and can move by
+        // at most `drift` in total. Use the same window with or without
+        // a caller cutoff so it cannot change the traceback strategy.
+        let drift = scoring.radius(budget);
+        let delta = self.delta();
+        let max_width = (delta / 2).min(512);
+        if 2 * drift > max_width { return None; }
+        let mut clip = Band::EMPTY;
+        let complete = crate::seed::scan::<LEN>(self.query, self.target, count, |q, j| {
+            let k = j as i32 - q as i32;
+            let band = Band { lo: k - drift, hi: k.saturating_add(drift) };
+            if band.hi >= 0 && band.lo <= delta {
+                clip = clip.union(band);
+                if clip.hi.abs_diff(clip.lo) > max_width as u32 { return false; }
+            }
+            true
+        });
+        complete.then_some((clip, budget.min(scoring.limit)))
     }
 
     /// Price one real script from a pinned start to tighten the return
@@ -269,10 +331,14 @@ impl Search<'_> {
         Bound { limit, likely_tight }
     }
 
-    // A mismatching word cannot reach either end. Only long matches and
-    // cells next to an edge need the full extension and termination logic.
+    // A mismatch in the first word advances by at most seven bytes after
+    // a paid step. Only the slow path can increase this upper bound more.
+    // Rolling fronts used for meetings need an exact maximum instead.
     #[inline]
-    fn extend_row<const REVERSE: bool>(&self, score: usize, lo: i32, row: &mut [i32]) -> Option<Hit> {
+    fn extend_row<const REVERSE: bool>(
+        &self, score: usize, lo: i32, row: &mut [i32], mut upper: Option<&mut i32>,
+    ) -> Option<Hit> {
+        if let Some(high) = upper.as_deref_mut() { *high = high.saturating_add(8); }
         for (k, h) in (lo..).zip(row) {
             // Subtracting a negative sentinel from a slice length can overflow.
             if REVERSE && *h < 0 { continue; }
@@ -288,6 +354,7 @@ impl Search<'_> {
             if *h >= 0 && let Some(hit) = self.extend::<REVERSE>(score, k, h) {
                 return Some(hit);
             }
+            if let Some(high) = upper.as_deref_mut() { *high = (*high).max(*h); }
         }
         None
     }
@@ -361,20 +428,7 @@ impl Workspace {
         &mut self, search: &Search<'_>, mut scoring: Scoring<N>, pad: usize,
     ) -> Result<Option<Hit>, Error> {
         let fits = |cost| trace_cells(search, cost, scoring.min_extend, pad, 0) <= TRACE_CELLS;
-        // Price a legal alignment near the overlap of the two edges, or
-        // between their nearest tips. A hit is only an upper bound: even
-        // at the optimal cost the preferred endpoint may be outside.
-        let n = search.query.len().min(search.target.len());
-        let margin = (n.isqrt() / 4).max(8);
-        let a = search.starts.lo.max(search.ends.lo);
-        let b = search.starts.hi.min(search.ends.hi);
-        let width = 1 + a.abs_diff(b) as usize + 2 * margin;
-        let steps = scoring.limit / scoring.min_extend;
-        if width <= (n / 8).min(steps / 4) {
-            let clip = Band {
-                lo: a.min(b).saturating_sub(margin as i32),
-                hi: a.max(b).saturating_add(margin as i32),
-            };
+        if let Some(clip) = search.trial_band(scoring.limit / scoring.min_extend) {
             let history = History { pad, max_cells: usize::MAX, clip };
             if let Some(hit) = self.clipped::<N, false>(search, scoring, history)? {
                 scoring.limit = hit.score;
@@ -419,6 +473,33 @@ impl Workspace {
         let anchored = !REVERSE && search.starts.lo == search.starts.hi;
         let global = anchored && search.ends.lo == search.ends.hi;
         let recovering = search.goal == Goal::Recover;
+        let (n, m) = (search.query.len() as i32, search.target.len() as i32);
+        if !REVERSE && n >= 32 && m - n >= 256.max(n / 2)
+            && search.starts.lo == 0 && search.starts.hi == m && search.ends.lo == -n && search.ends.hi == m - n
+        {
+            // Probe one word per eight target bytes first. Denser seeds
+            // can certify a larger budget if the cheap scan falls short.
+            let mut through = 0;
+            for coarse in [true, false] {
+                let window = if coarse {
+                    search.seed_band::<16, N>(&scoring, through)
+                } else {
+                    search.seed_band::<8, N>(&scoring, through)
+                };
+                let Some((clip, budget)) = window else { break };
+                if clip.lo <= clip.hi {
+                    let width = (clip.hi - clip.lo + 1) as usize + 2 * pad;
+                    let max_cells = (budget + 1) * width;
+                    debug_assert!(max_cells <= TRACE_CELLS);
+                    let history = History { pad, max_cells, clip };
+                    let trial = Scoring { limit: budget, ..scoring };
+                    if let Some(hit) = self.clipped::<N, TRACE>(search, trial, history)? { return Ok(Some(hit)); }
+                    self.matches.clear();
+                }
+                if budget == limit { return Ok(None); }
+                through = budget;
+            }
+        }
         if TRACE && recovering {
             if let Some(hit) = self.retrace(search, scoring, pad)? { return Ok(Some(hit)); }
             self.matches.clear();
@@ -443,12 +524,21 @@ impl Workspace {
                 let opposite = reverse.starts.intersect(reverse.feasible(steps));
                 let width = (starts.hi - starts.lo) as usize;
                 let other = (opposite.hi - opposite.lo) as usize;
+                // When the opposite edge is broad, bounding one rolling front
+                // can be cheaper than seeding and joining two. Amortize the
+                // ring setup and trial on sufficiently long inputs only.
+                if other > steps / 2 && search.query.len().min(search.target.len()) >= (64 * pad).max(512)
+                    && let Some(clip) = search.trial_band(steps)
+                {
+                    return bidirectional::bounded::<N, REVERSE>(
+                        &mut self.scratch.rings, search, scoring, pad, first, clip,
+                    );
+                }
                 // A broad second edge can cost more to seed and sweep than
                 // finishing from the first. Very short needles in long
                 // haystacks also gain little from halving the search depth.
                 if other <= width + steps / 2 && width / 2 <= steps {
-                    let forward = if REVERSE { &reverse } else { search };
-                    return bidirectional::free_score(&mut self.scratch.rings, forward, &scoring, pad);
+                    return bidirectional::free_score::<N, REVERSE>(&mut self.scratch.rings, search, &scoring, pad);
                 }
             }
         }
@@ -481,7 +571,7 @@ impl Workspace {
         }
 
         let max_cells = if !TRACE { usize::MAX } else if N == 2 || !global { cells(limit) } else { TRACE_CELLS };
-        let history = History { pad, max_cells, clip: Band { lo: i32::MIN, hi: i32::MAX } };
+        let history = History { pad, max_cells, clip: Band::ALL };
         self.forward::<N, TRACE, REVERSE>(search, Scoring { limit, ..scoring }, starts, first, history)
     }
 
@@ -493,7 +583,10 @@ impl Workspace {
         let (_, initial) = begin(&mut self.matches, 0, starts, pad, max_cells)?;
         initial[0] = first;
         for (k, h) in (starts.lo + 1..).zip(&mut initial[1..]) { *h = k.max(0); }
-        if let Some(hit) = search.extend_row::<REVERSE>(0, starts.lo + 1, &mut initial[1..]) { return Ok(Some(hit)); }
+        let mut upper = first.max(starts.hi);
+        if let Some(hit) = search.extend_row::<REVERSE>(0, starts.lo + 1, &mut initial[1..], Some(&mut upper)) {
+            return Ok(Some(hit));
+        }
 
         let openings = gaps.map(|g| g.open + g.extend);
         for (g, ring) in gaps.iter().zip(&mut self.scratch.rings) {
@@ -555,11 +648,7 @@ impl Workspace {
                     };
                     let out = ring.next.write(lo, width, gap.extend + 1, None)?;
                     let kernel = Kernel { search, lo, source, ins, del, out };
-                    if seeded {
-                        kernel.apply::<true, false>(subs, dest);
-                    } else {
-                        kernel.apply::<false, false>(subs, dest);
-                    }
+                    kernel.update(subs, dest, seeded, upper);
                     std::mem::swap(prev, &mut ring.next);
                 }
                 seeded = true;
@@ -574,7 +663,9 @@ impl Workspace {
                         *h = legal(subs[i] + 1, search.last(lo + i as i32));
                     }
                 }
-                if let Some(hit) = search.extend_row::<REVERSE>(score, lo, dest) { return Ok(Some(hit)); }
+                if let Some(hit) = search.extend_row::<REVERSE>(score, lo, dest, Some(&mut upper)) {
+                    return Ok(Some(hit));
+                }
             }
             if !TRACE && score - retired >= 2 * pad {
                 retired += self.matches.retire(score - retired + 1 - pad);

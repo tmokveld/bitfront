@@ -319,7 +319,7 @@ fn global_meetings_match_complete_gap_dp_across_score_lags() {
 fn traceback_splices_one_gap_even_when_the_fronts_overlap_inside_a_repeat() {
     // The two incompatible end bytes rule out the one-gap shortcut. In
     // the repeat the fronts can pass each other by the whole matching run.
-    let costs = Costs { mismatch: 8, gaps: &[(10, 6)] };
+    let costs = Costs { mismatch: 9, gaps: &[(10, 6)] };
     let mut a = costs.aligner();
     let short = [b"X".as_slice(), &[b'A'; 64], b"Y"].concat();
     for len in [1201, 1202] {
@@ -344,7 +344,7 @@ fn traceback_splices_one_gap_even_when_the_fronts_overlap_inside_a_repeat() {
 fn equal_lengths_can_still_require_a_split_inside_a_gap() {
     // Two query-only flanks balance the long target-only middle. The A
     // and C runs force its two boundaries, even without any net drift.
-    let costs = Costs { mismatch: 60, gaps: &[(5, 20)] };
+    let costs = Costs { mismatch: 61, gaps: &[(5, 20)] };
     let mut a = costs.aligner();
     let q = [[0; 128].as_slice(), &[b'A'; 32], &[b'C'; 32], &[1; 128]].concat();
     let t = [[b'A'; 32].as_slice(), &[2; 256], &[b'C'; 32]].concat();
@@ -367,7 +367,7 @@ fn two_piece_traceback_keeps_the_whole_gap_across_a_split() {
     // eleven, pricing the two halves independently would pick the other
     // piece. Long flanks force a split even after accounting for the
     // mandatory length change. The last pair has no net length change.
-    let costs = Costs { mismatch: 60, gaps: &[(40, 16), (4, 20)] };
+    let costs = Costs { mismatch: 61, gaps: &[(40, 16), (4, 20)] };
     let mut a = costs.aligner();
     for (flank, len) in [(768, 8), (768, 9), (768, 10), (768, 11), (128, 256)] {
         let q = [&vec![0; flank][..], &[b'A'; 32], &[b'C'; 32], &vec![1; flank]].concat();
@@ -411,7 +411,7 @@ fn two_piece_traceback_recovers_when_a_piece_leaves_the_diagonal_band() {
 
 #[test]
 fn two_piece_traceback_reuses_history_across_nested_splits_and_ties() {
-    let costs = Costs { mismatch: 64, gaps: &[(0, 32), (32, 24)] };
+    let costs = Costs { mismatch: 64, gaps: &[(0, 32), (31, 24)] };
     let mut a = costs.aligner();
     // Opposing gaps tie in either order. The optimum moves across the
     // history budget while the unbounded estimate stays above it.
@@ -438,7 +438,8 @@ fn traceback_ties_are_independent_of_cutoff_and_workspace_reuse() {
     // Each mismatch ties two opposing gaps. The script charges for the
     // last partial word, putting its bound over budget even when the
     // exact cost still fits. Alternate both sides of that boundary.
-    let costs = Costs { mismatch: 64, gaps: &[(0, 32)] };
+    // The dominated piece keeps the score unit at one without changing ties.
+    let costs = Costs { mismatch: 64, gaps: &[(0, 32), (1, 32)] };
     let mut a = costs.aligner();
     for n in [167, 165, 166, 168] {
         let q = [0; 168];
@@ -498,22 +499,8 @@ fn global_script_estimate_never_fixes_the_path_or_the_cutoff() {
              &block[46..], b"TAACTA"].concat();
     for costs in [WGS, DUAL] {
         let mut a = costs.aligner();
-        // Uniform scaling leaves optimal-path ties unchanged. The scaled
-        // search uses sparse scores and no script-based pruning.
-        let scaled = |g: (usize, usize)| Gap { open: g.0 * 97, extend: g.1 * 97 };
-        let mut reference = match costs.gaps {
-            &[g] => Aligner::new(costs.mismatch * 97, g.0 * 97, g.1 * 97),
-            &[g, h] => Aligner::two_piece(costs.mismatch * 97, scaled(g), scaled(h)),
-            _ => unreachable!(),
-        }.unwrap();
         for (q, t) in [(&q, &t), (&t, &q)] {
-            let mut expected = reference.align(q, t, Mode::Global).unwrap();
-            expected.score /= 97;
-            let k = expected.score;
-            assert_eq!(a.score(q, t, Mode::Global), Ok(k));
-            assert_eq!(a.align(q, t, Mode::Global).unwrap(), expected);
-            assert_eq!(a.align_at_most(q, t, Mode::Global, k - 1), Ok(None));
-            assert_eq!(a.align_at_most(q, t, Mode::Global, k), Ok(Some(expected)));
+            check(&mut a, q, t, Mode::Global, costs);
         }
     }
 }
@@ -553,8 +540,8 @@ fn free_traceback_keeps_only_the_outer_overhangs_across_nested_splits() {
     let prefix = [&core[..], b"___"].concat();
     let overlap = Mode::EndsFree { query_prefix: 3, query_suffix: 50, target_prefix: 2, target_suffix: 1 };
     for (costs, len) in [
-        (Costs { mismatch: 64, gaps: &[(16, 32)] }, 360),
-        (Costs { mismatch: 64, gaps: &[(16, 32), (32, 16)] }, 768),
+        (Costs { mismatch: 63, gaps: &[(16, 32)] }, 360),
+        (Costs { mismatch: 63, gaps: &[(16, 32), (32, 16)] }, 768),
     ] {
         let q = [&core[..16], &vec![0; len], &core[16..32], &vec![1; len], &core[32..]].concat();
         let mut a = costs.aligner();
@@ -589,7 +576,7 @@ fn free_traceback_keeps_only_the_outer_overhangs_across_nested_splits() {
 fn large_free_traceback_ranks_tied_ends_before_splitting() {
     // Consuming the last query byte as a substitution ties leaving it
     // free and paying for a target-only byte. Prefer the later query end.
-    let costs = Costs { mismatch: 32, gaps: &[(0, 32)] };
+    let costs = Costs { mismatch: 32, gaps: &[(0, 32), (1, 32)] };
     let mut a = costs.aligner();
     let q = [b"A".as_slice(), &[0; 480], b"BX"].concat();
     let t = b"__ABY";
@@ -649,13 +636,34 @@ fn a_free_end_bound_does_not_choose_the_endpoint_or_reject_a_cutoff() {
 }
 
 #[test]
+fn free_scoring_proves_the_trial_cost_or_finds_a_better_placement() {
+    // The narrow trial can only substitute through the middle, but paying
+    // for a single gap restores both long matches. Reverse the pinned end
+    // and vary the budget around the exact cost on the same scratch space.
+    let q = [&[b'A'; 128][..], &[0; 320], &[b'C'; 2048]].concat();
+    let t = [&[b'A'; 128][..], &[b'C'; 2048], &[1; 320]].concat();
+    let reversed = |s: &[u8]| s.iter().rev().copied().collect::<Vec<_>>();
+    let (rq, rt) = (reversed(&q), reversed(&t));
+    for costs in [WGS, DUAL] {
+        let mut a = costs.aligner();
+        let k = costs.gap(320);
+        for (mode, q, t) in [(Mode::Prefix, &q, &t), (Mode::Suffix, &rq, &rt), (Mode::Infix, &rq, &rt)] {
+            assert_eq!(a.score(q, t, mode), Ok(k));
+            assert_eq!(a.score_at_most(q, t, mode, k - 1), Ok(None));
+            assert_eq!(a.score_at_most(q, t, mode, k), Ok(Some(k)));
+            assert_eq!(a.score_at_most(q, t, mode, 2 * k), Ok(Some(k)));
+        }
+    }
+}
+
+#[test]
 fn free_traceback_splits_a_narrow_replay_and_retries_a_displaced_one() {
     // Both costs exceed the history budget even in a narrow band. In the
     // second alignment the only matching island is 300 diagonals away.
     let free = Mode::EndsFree { query_prefix: 0, query_suffix: 0, target_prefix: 2, target_suffix: 2 };
     for costs in [
-        Costs { mismatch: 64, gaps: &[(16, 32)] },
-        Costs { mismatch: 64, gaps: &[(4, 48), (16, 32)] },
+        Costs { mismatch: 64, gaps: &[(15, 32)] },
+        Costs { mismatch: 64, gaps: &[(4, 48), (15, 32)] },
     ] {
         let mut a = costs.aligner();
         for (left, right, k) in [(150, 150, 300 * costs.mismatch), (300, 0, 2 * costs.gap(300))] {
@@ -668,6 +676,56 @@ fn free_traceback_splits_a_narrow_replay_and_retries_a_displaced_one() {
             assert_eq!(a.summary_at_most(&q, &t, free, k), Ok(Some(summary)));
             assert_eq!(a.align_at_most(&q, &t, free, k + 1), Ok(Some(path)));
         }
+    }
+}
+
+#[test]
+fn infix_seeds_keep_ties_and_the_only_intact_word_at_every_phase() {
+    let q: Vec<u8> = (1..=64).collect();
+    let mut core = q.clone();
+    for i in [5, 21, 37] { core[i] = 255; }
+    for costs in [WGS, DUAL] {
+        let mut a = costs.aligner();
+        let k = 3 * costs.mismatch;
+        let mut t = [0; 768];
+        for start in 256..264 {
+            t.fill(0);
+            // The last 16-byte seed is the only one left in either copy.
+            for j in [start, start + 96] { t[j..j + q.len()].copy_from_slice(&core); }
+            let expected = Location { score: k, query: 0..q.len(), target: start..start + q.len() };
+            assert_eq!(a.locate_at_most(&q, &t, Mode::Infix, k), Ok(Some(expected)));
+            let path = a.align(&q, &t, Mode::Infix).unwrap();
+            assert_eq!(path.target, start..start + q.len());
+            let summary = replay(&q, &t, Mode::Infix, costs, &path);
+            assert_eq!(a.summary_at_most(&q, &t, Mode::Infix, k), Ok(Some(summary)));
+            assert_eq!(a.score_at_most(&q, &t, Mode::Infix, k - 1), Ok(None));
+            assert_eq!(a.score(&q, &t, Mode::Infix), Ok(k));
+        }
+    }
+}
+
+#[test]
+fn infix_seed_budget_charges_whole_gaps_and_allows_drift() {
+    let q: Vec<u8> = (1..=64).collect();
+    // Four two-byte gaps each straddle two seeds. One long gap can
+    // instead touch all eight. Neither leaves an intact eight-byte seed.
+    let pairs: Vec<_> = q.chunks_exact(16).flat_map(|s| s[..7].iter().chain(&s[9..])).copied().collect();
+    let middle = [&q[..7], &q[63..]].concat();
+    for (costs, core, k) in [
+        (Costs { mismatch: 10, gaps: &[(2, 1)] }, &pairs[..], 16),
+        (Costs { mismatch: 32, gaps: &[(2, 20), (30, 1)] }, &middle, 86),
+        // Both outer gaps move the endpoints off the surviving seeds' diagonal.
+        (UNIT, &q[3..60], 7),
+    ] {
+        let mut a = costs.aligner();
+        let t = [&[0; 419][..], core, &[255; 113]].concat();
+        assert_eq!(a.score(&q, &t, Mode::Infix), Ok(k));
+        assert_eq!(a.score_at_most(&q, &t, Mode::Infix, k - 1), Ok(None));
+        let path = a.align(&q, &t, Mode::Infix).unwrap();
+        assert_eq!((path.score, path.target.end), (k, 419 + core.len()));
+        let summary = replay(&q, &t, Mode::Infix, costs, &path);
+        assert_eq!(a.summary_at_most(&q, &t, Mode::Infix, k), Ok(Some(summary)));
+        assert_eq!(a.align_at_most(&q, &t, Mode::Infix, k + 1), Ok(Some(path)));
     }
 }
 
@@ -832,6 +890,31 @@ fn invalid_parameters_are_not_cutoff_misses() {
         assert_eq!(a.align_at_most(b"ab", b"abc", mode, 0), Err(Error::InvalidFreeEnds));
         assert_eq!(a.locate(b"ab", b"abc", mode), Err(Error::InvalidFreeEnds));
         assert_eq!(a.locate_at_most(b"ab", b"abc", mode, 0), Err(Error::InvalidFreeEnds));
+    }
+}
+
+#[test]
+fn common_units_preserve_inclusive_cutoffs_and_overflow() {
+    // The closest representable multiple is below MAX. One more paid
+    // byte must miss even at MAX, not wrap back into the accepted range.
+    let unit = usize::MAX / 4;
+    for mut a in [
+        Aligner::new(2 * unit, 0, unit).unwrap(),
+        Aligner::two_piece(2 * unit, Gap { open: 0, extend: 2 * unit }, Gap { open: unit, extend: unit }).unwrap(),
+    ] {
+        let k = 4 * unit;
+        let (q, t) = (b"ABCD", b"AXCY");
+        assert_eq!(a.score_at_most(q, t, Mode::Global, k - 1), Ok(None));
+        assert_eq!(a.locate_at_most(q, t, Mode::Global, k + 1).unwrap().unwrap().score, k);
+        let path = a.align(q, t, Mode::Global).unwrap();
+        assert_eq!(path.score, k);
+        assert_eq!(a.align_at_most(q, t, Mode::Global, k), Ok(Some(path)));
+        assert_eq!(a.summary_at_most(q, t, Mode::Global, k - 1), Ok(None));
+        assert_eq!(a.summary(q, t, Mode::Global).unwrap().score, k);
+        assert_eq!(a.score(b"ABC", b"XYZ", Mode::Global), Err(Error::ScoreOverflow));
+        assert_eq!(a.align_at_most(b"ABC", b"XYZ", Mode::Global, usize::MAX), Ok(None));
+        assert_eq!(a.locate(b"ABC", b"XYZ", Mode::Global), Err(Error::ScoreOverflow));
+        assert_eq!(a.summary(b"ABC", b"XYZ", Mode::Global), Err(Error::ScoreOverflow));
     }
 }
 

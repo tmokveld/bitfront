@@ -17,6 +17,7 @@ mod dispatch;
 mod flank;
 mod global;
 mod infix;
+mod seed;
 mod steps;
 mod wavefront;
 

@@ -34,67 +34,38 @@ pub(crate) fn search<T>(
 // With s disjoint seeds, at most s-1 edits leave at least one intact,
 // even with indels. Enclose all such hits, not just the most promising one.
 fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> Probe<Endpoint> {
-    const STRIDE: usize = size_of::<u64>();
-    const SEED: usize = 2 * STRIDE;
-    const MAX_SEEDS: usize = 256;
-    const HASH_BITS: usize = 10;
-    fn bucket(bytes: &[u8]) -> usize {
-        let word = u64::from_le_bytes(*bytes.first_chunk().unwrap());
-        (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - HASH_BITS)) as usize
-    }
-
-    // Every intact seed contains a full target word starting at a multiple
-    // of eight. Index its eight possible phases so we scan one word per
-    // eight target bytes. Chain collisions; dropping one could lose a hit.
-    let count = (query.len() / SEED).min(limit + 1).min(MAX_SEEDS);
+    const SEED: usize = 16;
+    let count = (query.len() / SEED).min(limit + 1).min(crate::seed::MAX_SEEDS);
     let limit = count - 1;
-    let mut heads = [0u16; 1 << HASH_BITS];
-    let mut next = [0u16; MAX_SEEDS * STRIDE];
-    for (i, seed) in query.chunks_exact(SEED).take(count).enumerate() {
-        for phase in 0..STRIDE {
-            let head = &mut heads[bucket(&seed[phase..])];
-            let id = i * STRIDE + phase;
-            next[id] = *head;
-            *head = (id + 1) as u16;
-        }
-    }
     let shortest = query.len() - limit;
     let (mut lo, mut hi) = (target.len(), 0);
     let mut start = 0;
     let mut hits = 0;
     let mut checked_prefix = false;
-    let mut work = target.len(); // Bound chain walks even on repetitive inputs.
-    for (i, word) in target.chunks_exact(STRIDE).enumerate() {
-        let mut link = heads[bucket(word)];
-        while link != 0 {
-            if work == 0 { return Probe::Switch(None); }
-            work -= 1;
-            let id = link as usize - 1;
-            link = next[id];
-            let q = id / STRIDE * SEED;
-            let Some(j) = (i * STRIDE).checked_sub(id % STRIDE) else { continue };
-            if target.get(j..j + SEED) != Some(&query[q..q + SEED]) { continue; }
-
-            // Verify one prefix directly. On a repeat, Myers stops at the
-            // first exact hit without rechecking every candidate in full.
-            if q == 0 {
-                if checked_prefix { return Probe::Switch(None); }
-                checked_prefix = true;
-                if target[j + SEED..].starts_with(&query[SEED..]) {
-                    return Probe::Hit(Endpoint { score: 0, consumed: j + query.len() });
-                }
+    let mut exact = None;
+    let complete = crate::seed::scan::<SEED>(query, target, count, |q, j| {
+        // Verify one prefix directly. On a repeat, Myers stops at the
+        // first exact hit without rechecking every candidate in full.
+        if q == 0 {
+            if checked_prefix { return false; }
+            checked_prefix = true;
+            if target[j + SEED..].starts_with(&query[SEED..]) {
+                exact = Some(Endpoint { score: 0, consumed: j + query.len() });
+                return false;
             }
-            // Drift by at most one per edit in either direction.
-            let left = j.saturating_sub(q + limit);
-            let right = target.len().min(j + (query.len() - q) + limit);
-            if right - left < shortest { continue; }
-            start = j.saturating_sub(q);
-            hits += 1;
-            lo = lo.min(left);
-            hi = hi.max(right);
-            if hi - lo > shortest + slack { return Probe::Switch(None); }
         }
-    }
+        // Drift by at most one per edit in either direction.
+        let left = j.saturating_sub(q + limit);
+        let right = target.len().min(j + (query.len() - q) + limit);
+        if right - left < shortest { return true; }
+        start = j.saturating_sub(q);
+        hits += 1;
+        lo = lo.min(left);
+        hi = hi.max(right);
+        hi - lo <= shortest + slack
+    });
+    if let Some(hit) = exact { return Probe::Hit(hit); }
+    if !complete { return Probe::Switch(None); }
     if hi == 0 { return Probe::Exhausted { through: limit }; }
     let result = if limit < k && dispatch::skip_infix_window(count, hits) {
         Probe::Switch(None)

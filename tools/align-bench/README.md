@@ -71,7 +71,7 @@ sh tools/align-bench/run.sh --case mixed-below   # also: mixed-at, sparse-loose
 cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench affine
 ```
 
-This compares Bitfront's `score`, `locate`, `summary` and `align`. Affine costs are 2 for a mismatch and `5 + n` for a gap. Two-piece costs are 4 and `min(6 + 2n, 24 + n)`. The ×32 rows scale all penalties equally to exercise sparse score levels without changing optimal placements.
+This compares Bitfront's `score`, `locate`, `summary` and `align`. Affine costs are 2 for a mismatch and `5 + n` for a gap. Two-piece costs are 4 and `min(6 + 2n, 24 + n)`. The ×32 rows measure the cost of scaling all penalties equally. This changes the reported scores but leaves the optimal placements unchanged.
 
 Each row uses four fixed-seed pairs. Rates are planted edit rates on the template. Global templates have 512 bytes; the 96-byte gaps are added after 1% edits. Prefix, suffix and 5% infix use a 128-byte template in 1,024 bytes. The exact and one-edit infix cases use 64 in 4,096. The repeat uses an eight-byte motif, eight marked substitutions and a 1,024-byte target. The overlap allows 16 free bytes at each end of both inputs. Bounded infix reuses the same pairs at each pair's optimum and one below it.
 

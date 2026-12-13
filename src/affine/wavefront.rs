@@ -12,6 +12,7 @@ pub(super) struct Band {
 
 impl Band {
     pub const EMPTY: Self = Self { lo: i32::MAX, hi: i32::MIN };
+    pub const ALL: Self = Self { lo: i32::MIN, hi: i32::MAX };
 
     pub fn union(self, other: Self) -> Self {
         Self { lo: self.lo.min(other.lo), hi: self.hi.max(other.hi) }

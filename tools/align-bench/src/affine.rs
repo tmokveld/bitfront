@@ -326,10 +326,10 @@ fn operations(probe: Option<&heap::Probe>, unit: &str) {
     println!("\n### Affine {unit}\n");
     println!("| Model | Workload | score | locate | summary | align |");
     println!("|---|---|---:|---:|---:|---:|");
-    let sparse: Model = || Aligner::new(64, 160, 32).unwrap();
-    let sparse_dual: Model = || Aligner::two_piece(128, Gap { open: 192, extend: 64 }, Gap { open: 768, extend: 32 }).unwrap();
+    let scaled: Model = || Aligner::new(64, 160, 32).unwrap();
+    let scaled_dual: Model = || Aligner::two_piece(128, Gap { open: 192, extend: 64 }, Gap { open: 768, extend: 32 }).unwrap();
     for (model, make) in [
-        ("Affine", AFFINE), ("Two-piece", TWO_PIECE), ("Affine ×32", sparse), ("Two-piece ×32", sparse_dual),
+        ("Affine", AFFINE), ("Two-piece", TWO_PIECE), ("Affine ×32", scaled), ("Two-piece ×32", scaled_dual),
     ] {
         let row = |name: &str, mode, inputs: &[Pair]| {
             let values = match probe {
