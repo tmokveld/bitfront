@@ -252,6 +252,33 @@ fn infix_keeps_the_only_intact_seed_at_every_target_word_phase() {
 }
 
 #[test]
+fn infix_regions_rank_equal_and_improving_distant_windows() {
+    let query: Vec<u8> = (0..112).collect();
+    let mut t = [254; 1450];
+    for edits in [2, 3, 1] {
+        for start in [35, 921] { t[start..start + query.len()].copy_from_slice(&query); }
+        for i in 0..edits { t[35 + i * 16 + 1] = 255; }
+        // The later copy keeps more distinct seeds when the two tie.
+        t[921 + 6..921 + 8].fill(255);
+        let expected = if edits <= 2 { 35 } else { 921 };
+        check_infix(&query, &t);
+        assert_eq!(infix_locate(&query, &t).unwrap().target.start, expected);
+    }
+}
+
+#[test]
+fn infix_only_the_seed_beyond_the_support_mask_survives() {
+    let query: Vec<u8> = (0..65 * 16).map(|i| (i / 16 * 3 + i % 16) as u8).collect();
+    let mut core = query.clone();
+    for i in 0..64 { core[16 * i + 1] = 255; }
+    let t = [&query[..16], &[254; 1024], &core].concat();
+    assert_eq!(infix_distance_at_most(&query, &t, 63), Ok(None));
+    let hit = infix_align_at_most(&query, &t, 64).unwrap().unwrap();
+    assert_eq!(hit.target, t.len() - core.len()..t.len());
+    replay(Anchor::Infix, &query, &t, &hit, 64);
+}
+
+#[test]
 fn infix_substitution_bound_must_cover_bytes_outside_the_seed_window() {
     let core: Vec<u8> = (1..=192).collect();
     let mut query = core.clone();

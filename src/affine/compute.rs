@@ -3,17 +3,23 @@
 //! extending equal bytes) is needed outside the forward recurrence.
 
 use super::wavefront::{Band, Level, Rows};
-use super::{Aligner, Error, Gap, Location, Mode};
+use super::{Aligner, Error, Gap, Location, Mode, SecondPiece};
 use crate::wavefront::{UNREACHABLE, coordinates_fit, matching_ends, matching_words};
-use std::ops::Range;
+use std::ops::{ControlFlow::Break, Range};
 
 mod dense;
+mod proof;
 
 #[derive(Default)]
 pub(super) struct Workspace {
-    pub matches: Rows<i32>,
     gaps: [Rows<Indels>; 2],
     scratch: dense::Scratch,
+    pub reduced: bool,
+}
+
+pub(super) enum TraceRows<'a> {
+    Compact(&'a Rows<i16>),
+    Wide(&'a Rows<i32>),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -32,6 +38,8 @@ pub(super) struct Hit {
 pub(super) enum Path {
     // A free-end meeting certifies a cost, not a preferred endpoint.
     ScoreOnly,
+    // The lower bound excludes gaps on every optimal path.
+    Substitutions { start: usize },
     Wavefront { query_end: usize, target_end: usize },
     // Only the left child inherits free starts. The right child ends at
     // the selected endpoint; neither pays for the whole gap between them.
@@ -211,6 +219,9 @@ impl Aligner {
             };
             let (q, t) = match path {
                 Path::SingleGap { query, target, .. } => return Ok(Some(Location { score, query, target })),
+                Path::Substitutions { start } => return Ok(Some(Location {
+                    score, query: 0..query.len(), target: start..start + query.len(),
+                })),
                 Path::Wavefront { query_end, target_end } => (query_end, target_end),
                 Path::Split { .. } | Path::ScoreOnly => unreachable!("locations require an endpoint"),
             };
@@ -233,7 +244,7 @@ impl Aligner {
         let (n, m) = match path {
             Path::SingleGap { query, target, .. } => (query.end, target.end),
             Path::Wavefront { query_end, target_end } => (query_end, target_end),
-            Path::Split { .. } | Path::ScoreOnly => unreachable!("locations require an endpoint"),
+            Path::Split { .. } | Path::ScoreOnly | Path::Substitutions { .. } => unreachable!("reverse endpoint"),
         };
         Ok(Some(Location { score, query: q - n..q, target: t - m..t }))
     }
@@ -263,6 +274,13 @@ impl Aligner {
         &mut self, search: &Search<'_>, cutoff: usize,
     ) -> Result<Option<Hit>, Error> {
         let (query, target) = (search.query, search.target);
+        // At the first legal diagonal no other zero-cost end can rank
+        // earlier. Avoid setting up either scoring scheme on equal inputs.
+        if search.starts.lo == 0 && query == target {
+            return Ok(Some(Hit {
+                score: 0, path: Path::Wavefront { query_end: query.len(), target_end: target.len() },
+            }));
+        }
         // The closest pair of legal diagonals needs the fewest gap bytes.
         // A single gap is cheapest for that length, even with two pieces:
         // splitting it cannot reduce the smallest slope among its parts.
@@ -270,7 +288,7 @@ impl Aligner {
         let start = end.clamp(search.starts.lo, search.starts.hi);
         let gap = start.abs_diff(end) as usize;
         let gap_cost = |len| self.first.cost(len).into_iter()
-            .chain(self.second.and_then(|g| g.cost(len))).min();
+            .chain(self.second.and_then(|s| s.gap.cost(len))).min();
         let mut required = 0;
         if gap != 0 {
             let Some(cost) = gap_cost(gap).filter(|&cost| cost <= cutoff) else { return Ok(None) };
@@ -298,12 +316,37 @@ impl Aligner {
         let (query_span, target_span) = search.spans();
         if target_span <= 0 { limit = limit.min(query_gap); }
         if query_span <= 0 { limit = limit.min(target_gap); }
-        match self.second {
-            None => self.workspace.run::<1, TRACE, REVERSE>(search, Scoring::new(self.mismatch, [self.first], limit), cutoff),
-            Some(gap) => self.workspace.run::<2, TRACE, REVERSE>(
-                search, Scoring::new(self.mismatch, [self.first, gap], limit), cutoff,
-            ),
+        if !REVERSE && cutoff != 0 && search.is_infix() && let Break(result) = self.proof(search, cutoff) {
+            return Ok(result);
         }
+        if TRACE { self.workspace.reduced = false; }
+        let Some(SecondPiece { gap: other, reduction }) = self.second else {
+            return self.workspace.run::<1, TRACE, REVERSE>(search, Scoring::new(self.mismatch, [self.first], limit), cutoff);
+        };
+        let full = Scoring::new(self.mismatch, [self.first, other], limit);
+        let budget = limit.min(cutoff);
+        let displacement = search.ends.hi.abs_diff(search.starts.lo)
+            .max(search.starts.hi.abs_diff(search.ends.lo)) as usize;
+        let through = reduction.through(budget, query.len().max(target.len()), displacement, gap_cost);
+        let unit = reduction.unit;
+        let trial = Scoring::new(self.mismatch / unit, [reduction.gap], through / unit);
+        // A miss on a smaller bound needs a full restart. Keep probes
+        // short and skip them when the requested bound is already within
+        // one mismatch of the crossover (especially tight indel cutoffs).
+        let speculate = trial.limit <= 48 && paired <= 512 && required <= through
+            && budget - through > self.mismatch;
+        if (through == budget || speculate) && (!TRACE || (search.goal != Goal::Recover
+            && dense::singletrack(search, &full, through) && dense::singletrack(search, &trial, trial.limit)))
+        {
+            if let Some(mut hit) = self.workspace.run::<1, TRACE, REVERSE>(search, trial, trial.limit)? {
+                debug_assert!(!matches!(hit.path, Path::Split { .. }));
+                if TRACE { self.workspace.reduced = true; }
+                hit.score *= unit;
+                return Ok(Some(hit));
+            }
+            if through == budget { return Ok(None); }
+        }
+        self.workspace.run::<2, TRACE, REVERSE>(search, full, cutoff)
     }
 }
 
@@ -345,10 +388,6 @@ impl Workspace {
     fn run<const N: usize, const TRACE: bool, const REVERSE: bool>(
         &mut self, search: &Search<'_>, scoring: Scoring<N>, cutoff: usize,
     ) -> Result<Option<Hit>, Error> {
-        self.matches.clear();
-        for rows in &mut self.gaps[..N] {
-            rows.clear();
-        }
         let Scoring { mismatch, gaps, min_extend, .. } = scoring;
         let limit = scoring.limit.min(cutoff);
         let starts = search.starts.intersect(search.feasible(limit / min_extend));
@@ -381,7 +420,10 @@ impl Workspace {
         if let Some(pad) = dense::guard(&scoring, search, max_score) {
             return self.dense::<N, TRACE, REVERSE>(search, Scoring { limit, ..scoring }, pad, starts, first);
         }
-        let (_, initial) = self.matches.begin(0, starts, UNREACHABLE)?;
+        let matches = self.scratch.sparse();
+        matches.clear();
+        for rows in &mut self.gaps[..N] { rows.clear(); }
+        let (_, initial) = matches.begin(0, starts, UNREACHABLE)?;
         initial[0] = first;
         for (k, h) in (starts.lo + 1..=starts.hi).zip(&mut initial[1..]) {
             *h = k.max(0);
@@ -394,9 +436,9 @@ impl Workspace {
         let mut extend = [0; N];
         let openings = gaps.map(|g| g.cost(1));
         loop {
-            let substitution_event = Event::next(&self.matches, &mut sub, Some(mismatch), limit);
+            let substitution_event = Event::next(matches, &mut sub, Some(mismatch), limit);
             let opening_events: [_; N] = std::array::from_fn(|i| {
-                Event::next(&self.matches, &mut open[i], openings[i], limit)
+                Event::next(matches, &mut open[i], openings[i], limit)
             });
             let extension_events: [_; N] = std::array::from_fn(|i| {
                 Event::next(&self.gaps[i], &mut extend[i], Some(gaps[i].extend), limit)
@@ -413,13 +455,13 @@ impl Workspace {
             for i in 0..N {
                 let from_m = Event::consume(opening_events[i], score, &mut open[i]);
                 let from_gap = Event::consume(extension_events[i], score, &mut extend[i]);
-                indels[i] = self.advance_gap(search, i, score, feasible, from_m, from_gap)?;
+                indels[i] = Self::advance_gap(search, matches, &mut self.gaps[i], score, feasible, from_m, from_gap)?;
                 band = band.union(indels[i].band);
             }
             let band = band.intersect(feasible);
             if band.lo <= band.hi {
                 let inputs: [_; N] = std::array::from_fn(|i| self.gaps[i].view(indels[i]));
-                let (old, dest) = self.matches.begin(score, band, UNREACHABLE)?;
+                let (old, dest) = matches.begin(score, band, UNREACHABLE)?;
                 let previous = substitution.view(old);
                 for (k, h) in (band.lo..=band.hi).zip(dest) {
                     let mut best = bounded(previous.get(k, UNREACHABLE) + 1, search.last(k));
@@ -432,13 +474,13 @@ impl Workspace {
                         return Ok(Some(hit));
                     }
                 }
-                self.matches.seal(UNREACHABLE);
+                matches.seal(UNREACHABLE);
             }
             for (i, cursor) in extend.iter_mut().enumerate() {
                 *cursor -= self.gaps[i].retire(*cursor);
             }
             if !TRACE {
-                let count = self.matches.retire(open.iter().copied().fold(sub, usize::min));
+                let count = matches.retire(open.iter().copied().fold(sub, usize::min));
                 sub -= count;
                 for cursor in &mut open {
                     *cursor -= count;
@@ -448,7 +490,7 @@ impl Workspace {
     }
 
     fn advance_gap(
-        &mut self, search: &Search<'_>, piece: usize, score: usize, feasible: Band,
+        search: &Search<'_>, matches: &Rows<i32>, rows: &mut Rows<Indels>, score: usize, feasible: Band,
         from_m: Level, from_gap: Level,
     ) -> Result<Level, Error> {
         let source = from_m.band.union(from_gap.band);
@@ -456,8 +498,7 @@ impl Workspace {
         if band.lo > band.hi {
             return Ok(Level::EMPTY);
         }
-        let open = self.matches.view(from_m);
-        let rows = &mut self.gaps[piece];
+        let open = matches.view(from_m);
         let (old, dest) = rows.begin(score, band, EMPTY)?;
         let extend = from_gap.view(old);
         for (k, cell) in (band.lo..=band.hi).zip(dest) {

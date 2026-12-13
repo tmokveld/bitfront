@@ -6,10 +6,12 @@ use super::{Band, Error, Goal, Hit, Path, Rows, Scoring, Search, Workspace};
 use crate::wavefront::word_at;
 
 mod bidirectional;
+mod offsets;
+mod regions;
 
-// Negative reaches may be incremented once per score. The dense route only
-// accepts scores < i32::MAX, so an unreachable reach stays negative.
-const NIL: i32 = i32::MIN;
+use offsets::{Offset, Storage};
+pub(super) use offsets::Scratch;
+
 const MAX_LAG: usize = u64::BITS as usize;
 
 // Budget the retained M offsets, not the rolling fronts or the output.
@@ -30,6 +32,14 @@ fn trace_cells(search: &Search<'_>, score: usize, extend: usize, pad: usize, dri
     (score + 1).saturating_mul(1 + 2 * pad + span)
 }
 
+// A different lag, penalty unit or extension can change where traceback
+// splits. Reduce only if both searches would retain the whole winning
+// history. Sparse event searches never split.
+pub(super) fn singletrack<const N: usize>(search: &Search<'_>, scoring: &Scoring<N>, cost: usize) -> bool {
+    guard(scoring, search, scoring.limit)
+        .is_none_or(|pad| trace_cells(search, cost, scoring.min_extend, pad, 0) <= TRACE_CELLS)
+}
+
 struct History {
     pad: usize,
     max_cells: usize,
@@ -37,43 +47,44 @@ struct History {
 }
 
 #[derive(Default)]
-pub(super) struct Scratch {
-    null: Vec<i32>,
-    rings: [Ring; 2],
+struct Buffers<T> {
+    matches: Rows<T>,
+    null: Vec<T>,
+    rings: [Ring<T>; 2],
 }
 
 #[derive(Default)]
-struct Ring {
-    slots: Vec<Strip>,
-    next: Strip,
+struct Ring<T> {
+    slots: Vec<Strip<T>>,
+    next: Strip<T>,
 }
 
 #[derive(Default)]
-struct Strip {
+struct Strip<T> {
     lo: i32,
     stride: usize,
-    cells: Vec<i32>,
+    cells: Vec<T>,
 }
 
-fn grow(cells: &mut Vec<i32>, n: usize) -> Result<(), Error> {
+fn grow<T: Offset>(cells: &mut Vec<T>, n: usize) -> Result<(), Error> {
     if cells.len() < n {
         cells.try_reserve(n - cells.len())?;
-        cells.resize(n, NIL);
+        cells.resize(n, T::NIL);
     }
     Ok(())
 }
 
 // A band expands by at most one diagonal per unit cost. Padding by the
 // reader's lag plus its neighbor displacement covers every future window.
-fn live(row: &mut [i32], guard: usize) -> &mut [i32] {
+fn live<T: Offset>(row: &mut [T], guard: usize) -> &mut [T] {
     let (left, rest) = row.split_at_mut(guard);
     let (body, right) = rest.split_at_mut(rest.len() - guard);
-    left.fill(NIL);
-    right.fill(NIL);
+    left.fill(T::NIL);
+    right.fill(T::NIL);
     body
 }
 
-impl Strip {
+impl<T: Offset> Strip<T> {
     fn prepare(&mut self, lo: i32, width: usize, guard: usize, rows: usize) -> Result<(), Error> {
         self.lo = lo - guard as i32;
         self.stride = width + 2 * guard;
@@ -85,7 +96,7 @@ impl Strip {
     #[inline(always)]
     fn write<'a>(
         &'a mut self, lo: i32, width: usize, guard: usize, trace: Option<(&'a Self, usize)>,
-    ) -> Result<Output<'a>, Error> {
+    ) -> Result<Output<'a, T>, Error> {
         self.prepare(lo, width, guard, if trace.is_some() { 4 } else { 2 })?;
         let (offsets, extra) = self.cells.split_at_mut(2 * self.stride);
         let (i, d) = offsets.split_at_mut(self.stride);
@@ -93,7 +104,7 @@ impl Strip {
             let (ins, del) = prev.read_pair(lo, width, 2);
             let (i, d) = extra.split_at_mut(self.stride);
             Origins {
-                before: before as i32, ins, del,
+                before: T::store(before as i32), ins, del,
                 out_i: &mut i[guard..][..width], out_d: &mut d[guard..][..width],
             }
         });
@@ -101,14 +112,14 @@ impl Strip {
     }
 
     // The origin pair follows the reach pair and shifts by the same diagonals.
-    fn read_pair(&self, lo: i32, width: usize, row: usize) -> (&[i32], &[i32]) {
+    fn read_pair(&self, lo: i32, width: usize, row: usize) -> (&[T], &[T]) {
         let first = (lo - self.lo) as usize;
         let (i, d) = self.cells[row * self.stride..].split_at(self.stride);
         (&i[first+1..][..width], &d[first-1..][..width])
     }
 }
 
-impl Ring {
+impl<T: Offset> Ring<T> {
     fn ensure_slots(&mut self, stride: usize) -> Result<(), Error> {
         if self.slots.len() < stride {
             self.slots.try_reserve(stride - self.slots.len())?;
@@ -119,42 +130,45 @@ impl Ring {
 }
 
 #[inline(always)]
-fn legal(h: i32, edge: i32) -> i32 {
-    if h <= edge { h } else { NIL }
+fn legal<T: Offset>(h: T, edge: T) -> T {
+    if h <= edge { h } else { T::NIL }
 }
 
-struct Output<'a> {
-    insert: &'a mut [i32],
-    delete: &'a mut [i32],
-    origins: Option<Origins<'a>>,
+struct Output<'a, T> {
+    insert: &'a mut [T],
+    delete: &'a mut [T],
+    origins: Option<Origins<'a, T>>,
 }
 
 // Track the M score immediately before each open gap, only in the rolling
 // gap rows. A new gap takes `before`; an extension inherits its origin.
-struct Origins<'a> {
-    before: i32,
-    ins: &'a [i32],
-    del: &'a [i32],
-    out_i: &'a mut [i32],
-    out_d: &'a mut [i32],
+struct Origins<'a, T> {
+    before: T,
+    ins: &'a [T],
+    del: &'a [T],
+    out_i: &'a mut [T],
+    out_d: &'a mut [T],
 }
 
 // Keep the substitution input and the merge into a previous piece in
 // separate monomorphizations, so neither loop has a conditional load of M.
-struct Kernel<'a> {
+struct Kernel<'a, T> {
     search: &'a Search<'a>,
     lo: i32,
-    source: &'a [i32],
-    ins: &'a [i32],
-    del: &'a [i32],
-    out: Output<'a>,
+    source: &'a [T],
+    ins: &'a [T],
+    del: &'a [T],
+    out: Output<'a, T>,
 }
 
-impl Kernel<'_> {
+impl<T: Offset> Kernel<'_, T> {
     // A paid step advances the target by at most one. The leftmost
     // diagonal has the nearest edge, so one test can clear a whole row.
-    #[inline(always)]
-    fn update(self, subs: &[i32], dest: &mut [i32], merge: bool, upper: i32) {
+    // Share the vector loops across direction, piece count and history
+    // policy. Keep the no-origins case static so LLVM can vectorize it.
+    #[inline(never)]
+    fn update<const ORIGINS: bool>(mut self, subs: &[T], dest: &mut [T], merge: bool, upper: i32) {
+        if !ORIGINS { self.out.origins = None; }
         match (merge, upper < self.search.last(self.lo)) {
             (false, true) => self.apply::<false, true>(subs, dest),
             (false, false) => self.apply::<false, false>(subs, dest),
@@ -164,7 +178,7 @@ impl Kernel<'_> {
     }
 
     #[inline(always)]
-    fn apply<const MERGE: bool, const INTERIOR: bool>(self, subs: &[i32], dest: &mut [i32]) {
+    fn apply<const MERGE: bool, const INTERIOR: bool>(self, subs: &[T], dest: &mut [T]) {
         let width = dest.len();
         let source = &self.source[..width + 2];
         let ins = &self.ins[..width];
@@ -174,16 +188,16 @@ impl Kernel<'_> {
         let mut origins = self.out.origins;
         let subs = &subs[..width];
         for i in 0..width {
-            let edge = if INTERIOR { i32::MAX } else { self.search.last(self.lo + i as i32) };
+            let edge = if INTERIOR { T::MAX } else { T::store(self.search.last(self.lo + i as i32)) };
             let insert = legal(source[i + 2], edge).max(legal(ins[i], edge));
-            let delete = legal(source[i] + 1, edge).max(legal(del[i] + 1, edge));
+            let delete = legal(source[i] + T::ONE, edge).max(legal(del[i] + T::ONE, edge));
             out_i[i] = insert;
             out_d[i] = delete;
             if let Some(o) = &mut origins {
                 o.out_i[i] = std::hint::select_unpredictable(insert == source[i + 2], o.before, o.ins[i]);
-                o.out_d[i] = std::hint::select_unpredictable(delete == source[i] + 1, o.before, o.del[i]);
+                o.out_d[i] = std::hint::select_unpredictable(delete == source[i] + T::ONE, o.before, o.del[i]);
             }
-            let other = if MERGE { dest[i] } else { legal(subs[i] + 1, edge) };
+            let other = if MERGE { dest[i] } else { legal(subs[i] + T::ONE, edge) };
             dest[i] = insert.max(delete).max(other);
         }
     }
@@ -225,41 +239,6 @@ impl Search<'_> {
             lo: starts.lo.saturating_sub(radius),
             hi: starts.hi.saturating_add(radius),
         }.intersect(self.feasible(remaining))
-    }
-
-    // Infix consumes every query byte. To disrupt r >= 2 disjoint seeds,
-    // one query-only gap must consume at least 2 + (r - 2) * LEN bytes:
-    // one from each outer seed and all the ones in between. A mismatch
-    // or a target-only gap disrupts at most one. Thus each piece pays at
-    // least `price` per disrupted seed, even for a gap across a boundary.
-    fn seed_band<const LEN: usize, const N: usize>(
-        &self, scoring: &Scoring<N>, through: usize,
-    ) -> Option<(Band, usize)> {
-        let count = (self.query.len() / LEN).min(64);
-        let mut price = scoring.mismatch;
-        for g in scoring.gaps {
-            price = price.min(g.open / 2 + g.extend).min(LEN * g.extend);
-        }
-        let budget = count * price - 1;
-        if budget <= through { return None; }
-        // Every qualifying path crosses a seed diagonal and can move by
-        // at most `drift` in total. Use the same window with or without
-        // a caller cutoff so it cannot change the traceback strategy.
-        let drift = scoring.radius(budget);
-        let delta = self.delta();
-        let max_width = (delta / 2).min(512);
-        if 2 * drift > max_width { return None; }
-        let mut clip = Band::EMPTY;
-        let complete = crate::seed::scan::<LEN>(self.query, self.target, count, |q, j| {
-            let k = j as i32 - q as i32;
-            let band = Band { lo: k - drift, hi: k.saturating_add(drift) };
-            if band.hi >= 0 && band.lo <= delta {
-                clip = clip.union(band);
-                if clip.hi.abs_diff(clip.lo) > max_width as u32 { return false; }
-            }
-            true
-        });
-        complete.then_some((clip, budget.min(scoring.limit)))
     }
 
     /// Price one real script from a pinned start to tighten the return
@@ -335,26 +314,29 @@ impl Search<'_> {
     // a paid step. Only the slow path can increase this upper bound more.
     // Rolling fronts used for meetings need an exact maximum instead.
     #[inline]
-    fn extend_row<const REVERSE: bool>(
-        &self, score: usize, lo: i32, row: &mut [i32], mut upper: Option<&mut i32>,
+    fn extend_row<const REVERSE: bool, T: Offset>(
+        &self, score: usize, lo: i32, row: &mut [T], mut upper: Option<&mut i32>,
     ) -> Option<Hit> {
         if let Some(high) = upper.as_deref_mut() { *high = high.saturating_add(8); }
-        for (k, h) in (lo..).zip(row) {
+        for (k, slot) in (lo..).zip(row) {
+            let mut h = (*slot).into();
             // Subtracting a negative sentinel from a slice length can overflow.
-            if REVERSE && *h < 0 { continue; }
-            if let (Some(a), Some(b)) = (word_at::<REVERSE>(self.query, h.wrapping_sub(k)), word_at::<REVERSE>(self.target, *h)) {
+            if REVERSE && h < 0 { continue; }
+            if let (Some(a), Some(b)) = (word_at::<REVERSE>(self.query, h.wrapping_sub(k)), word_at::<REVERSE>(self.target, h)) {
                 let diff = a ^ b;
                 if diff != 0 {
                     let bits = if REVERSE { diff.leading_zeros() } else { diff.trailing_zeros() };
-                    *h += (bits / 8) as i32;
+                    *slot = T::store(h + (bits / 8) as i32);
                     continue;
                 }
-                *h += 8;
+                h += 8;
             }
-            if *h >= 0 && let Some(hit) = self.extend::<REVERSE>(score, k, h) {
+            if h >= 0 && let Some(hit) = self.extend::<REVERSE>(score, k, &mut h) {
+                *slot = T::store(h);
                 return Some(hit);
             }
-            if let Some(high) = upper.as_deref_mut() { *high = (*high).max(*h); }
+            *slot = T::store(h);
+            if let Some(high) = upper.as_deref_mut() { *high = (*high).max(h); }
         }
         None
     }
@@ -372,11 +354,11 @@ pub(super) fn guard<const N: usize>(scoring: &Scoring<N>, search: &Search<'_>, m
 }
 
 #[inline]
-fn begin(
-    rows: &mut Rows<i32>, score: usize, band: Band, pad: usize, max_cells: usize,
-) -> Result<(&[i32], &mut [i32]), Error> {
+fn begin<T: Offset>(
+    rows: &mut Rows<T>, score: usize, band: Band, pad: usize, max_cells: usize,
+) -> Result<(&[T], &mut [T]), Error> {
     let padded = Band { lo: band.lo - pad as i32, hi: band.hi + pad as i32 };
-    let (old, dest) = rows.begin_capped(score, padded, NIL, max_cells)?;
+    let (old, dest) = rows.begin_capped(score, padded, T::NIL, max_cells)?;
     Ok((old, live(dest, pad)))
 }
 
@@ -413,9 +395,7 @@ impl Workspace {
             // Even the trial history is too large. Restrict both rolling
             // fronts instead, keeping the original free starts for the child.
             let bound = Bound { limit: scoring.limit, likely_tight: false };
-            return bidirectional::search::<N, true, true>(
-                &mut self.scratch.rings, search, &scoring, bound, None, drift + margin,
-            );
+            return self.scratch.meet::<N, true, true>(search, &scoring, bound, None, drift + margin);
         }
         let clip = Band {
             lo: start.min(end).saturating_sub(margin as i32),
@@ -455,14 +435,16 @@ impl Workspace {
         };
         // Base the choice on the optimum, not the caller's cutoff. Small
         // alignments must follow the same unrestricted Singletrack ties.
-        let pinned;
-        let problem = if fits(limit) {
-            search
-        } else {
-            pinned = Search::pinned(&search.query[..q], &search.target[..t], search.starts);
-            &pinned
-        };
-        self.run::<N, true, false>(problem, Scoring { limit, ..scoring }, limit)
+        let exact = Scoring { limit, ..scoring };
+        if fits(limit) { return self.run::<N, true, false>(search, exact, limit); }
+        self.recover_endpoint(search, exact, q, t)
+    }
+
+    fn recover_endpoint<const N: usize>(
+        &mut self, search: &Search<'_>, exact: Scoring<N>, q: usize, t: usize,
+    ) -> Result<Option<Hit>, Error> {
+        let pinned = Search::pinned(&search.query[..q], &search.target[..t], search.starts);
+        self.run::<N, true, false>(&pinned, exact, exact.limit)
     }
 
     pub(super) fn dense<const N: usize, const TRACE: bool, const REVERSE: bool>(
@@ -474,35 +456,13 @@ impl Workspace {
         let global = anchored && search.ends.lo == search.ends.hi;
         let recovering = search.goal == Goal::Recover;
         let (n, m) = (search.query.len() as i32, search.target.len() as i32);
-        if !REVERSE && n >= 32 && m - n >= 256.max(n / 2)
-            && search.starts.lo == 0 && search.starts.hi == m && search.ends.lo == -n && search.ends.hi == m - n
+        if !REVERSE && n >= 32 && m - n >= 256.max(n / 2) && search.is_infix()
+            && let std::ops::ControlFlow::Break(result) = self.seeded::<N, TRACE>(search, scoring, pad)?
         {
-            // Probe one word per eight target bytes first. Denser seeds
-            // can certify a larger budget if the cheap scan falls short.
-            let mut through = 0;
-            for coarse in [true, false] {
-                let window = if coarse {
-                    search.seed_band::<16, N>(&scoring, through)
-                } else {
-                    search.seed_band::<8, N>(&scoring, through)
-                };
-                let Some((clip, budget)) = window else { break };
-                if clip.lo <= clip.hi {
-                    let width = (clip.hi - clip.lo + 1) as usize + 2 * pad;
-                    let max_cells = (budget + 1) * width;
-                    debug_assert!(max_cells <= TRACE_CELLS);
-                    let history = History { pad, max_cells, clip };
-                    let trial = Scoring { limit: budget, ..scoring };
-                    if let Some(hit) = self.clipped::<N, TRACE>(search, trial, history)? { return Ok(Some(hit)); }
-                    self.matches.clear();
-                }
-                if budget == limit { return Ok(None); }
-                through = budget;
-            }
+            return Ok(result);
         }
         if TRACE && recovering {
             if let Some(hit) = self.retrace(search, scoring, pad)? { return Ok(Some(hit)); }
-            self.matches.clear();
         }
         let bound = if anchored && (global || TRACE) && !recovering && limit > pad
             && search.query.len().min(search.target.len()) - first as usize >= 128
@@ -514,9 +474,7 @@ impl Workspace {
         let mut limit = bound.limit;
         if !TRACE && limit >= 64.max(4 * pad) {
             if global {
-                return bidirectional::search::<N, false, false>(
-                    &mut self.scratch.rings, search, &scoring, bound, Some(first), limit,
-                );
+                return self.scratch.meet::<N, false, false>(search, &scoring, bound, Some(first), limit);
             }
             if search.goal == Goal::Score {
                 let steps = limit / min_extend;
@@ -530,15 +488,13 @@ impl Workspace {
                 if other > steps / 2 && search.query.len().min(search.target.len()) >= (64 * pad).max(512)
                     && let Some(clip) = search.trial_band(steps)
                 {
-                    return bidirectional::bounded::<N, REVERSE>(
-                        &mut self.scratch.rings, search, scoring, pad, first, clip,
-                    );
+                    return self.scratch.free::<N, REVERSE>(search, scoring, pad, first, Some(clip));
                 }
                 // A broad second edge can cost more to seed and sweep than
                 // finishing from the first. Very short needles in long
                 // haystacks also gain little from halving the search depth.
                 if other <= width + steps / 2 && width / 2 <= steps {
-                    return bidirectional::free_score::<N, REVERSE>(&mut self.scratch.rings, search, &scoring, pad);
+                    return self.scratch.free::<N, REVERSE>(search, scoring, pad, first, None);
                 }
             }
         }
@@ -548,14 +504,13 @@ impl Workspace {
             if !global && !recovering {
                 return self.free_trace(search, Scoring { limit, ..scoring }, pad);
             }
-            let rings = &mut self.scratch.rings;
             let root = global.then_some(first);
             // A large mandatory length change often puts the midpoint
             // in a gap. Otherwise defer the two origin streams per piece.
             let hit = if delta * min_extend >= limit.div_ceil(2) {
-                bidirectional::search::<N, true, true>(rings, search, &scoring, bound, root, limit)
+                self.scratch.meet::<N, true, true>(search, &scoring, bound, root, limit)
             } else {
-                bidirectional::search::<N, true, false>(rings, search, &scoring, bound, root, limit)
+                self.scratch.meet::<N, true, false>(search, &scoring, bound, root, limit)
             };
             let Some(hit) = hit? else { return Ok(None) };
             // A loose bound may have sent a small problem here. Decide by
@@ -566,7 +521,7 @@ impl Workspace {
                 // Only a gap won, and its origins were deferred. Recover
                 // them with the now exact bound, reusing the same rings.
                 let exact = Bound { limit, likely_tight: true };
-                return bidirectional::search::<N, true, true>(rings, search, &scoring, exact, root, limit);
+                return self.scratch.meet::<N, true, true>(search, &scoring, exact, root, limit);
             }
         }
 
@@ -578,18 +533,30 @@ impl Workspace {
     fn forward<const N: usize, const TRACE: bool, const REVERSE: bool>(
         &mut self, search: &Search<'_>, scoring: Scoring<N>, starts: Band, first: i32, history: History,
     ) -> Result<Option<Hit>, Error> {
+        match self.scratch.select(search, scoring.limit) {
+            Storage::Compact(b) => b.forward::<N, TRACE, REVERSE>(search, scoring, starts, first, history),
+            Storage::Wide(b) => b.forward::<N, TRACE, REVERSE>(search, scoring, starts, first, history),
+        }
+    }
+}
+
+impl<T: Offset> Buffers<T> {
+    fn forward<const N: usize, const TRACE: bool, const REVERSE: bool>(
+        &mut self, search: &Search<'_>, scoring: Scoring<N>, starts: Band, first: i32, history: History,
+    ) -> Result<Option<Hit>, Error> {
+        self.matches.clear();
         let Scoring { mismatch, gaps, min_extend, limit } = scoring;
         let History { pad, max_cells, clip } = history;
         let (_, initial) = begin(&mut self.matches, 0, starts, pad, max_cells)?;
-        initial[0] = first;
-        for (k, h) in (starts.lo + 1..).zip(&mut initial[1..]) { *h = k.max(0); }
+        initial[0] = T::store(first);
+        for (k, h) in (starts.lo + 1..).zip(&mut initial[1..]) { *h = T::store(k.max(0)); }
         let mut upper = first.max(starts.hi);
-        if let Some(hit) = search.extend_row::<REVERSE>(0, starts.lo + 1, &mut initial[1..], Some(&mut upper)) {
+        if let Some(hit) = search.extend_row::<REVERSE, T>(0, starts.lo + 1, &mut initial[1..], Some(&mut upper)) {
             return Ok(Some(hit));
         }
 
         let openings = gaps.map(|g| g.open + g.extend);
-        for (g, ring) in gaps.iter().zip(&mut self.scratch.rings) {
+        for (g, ring) in gaps.iter().zip(&mut self.rings) {
             if (N > 1 || g.open != 0) && g.open + g.extend <= limit {
                 ring.ensure_slots(g.extend)?;
             }
@@ -598,9 +565,9 @@ impl Workspace {
         // opened before the first mismatch. Width grows at most two per score.
         if openings.iter().any(|&c| c < mismatch && c <= limit) {
             let start_width = (starts.hi - starts.lo + 1) as usize;
-            grow(&mut self.scratch.null, start_width + 2 * mismatch)?;
+            grow(&mut self.null, start_width + 2 * mismatch)?;
         }
-        let null = self.scratch.null.as_slice();
+        let null = self.null.as_slice();
         // Bit d-1 marks an input at score s-d. No amount of free extension
         // can create a row without a paid predecessor. Skip unreachable
         // scores (especially before the second piece becomes affordable).
@@ -632,12 +599,12 @@ impl Workspace {
                 if N == 1 && gap.open == 0 {
                     // With no opening cost, M already dominates both gap states.
                     for i in 0..width {
-                        let edge = search.last(lo + i as i32);
-                        dest[i] = legal(source[i + 2], edge).max(legal(source[i] + 1, edge))
-                            .max(legal(subs[i] + 1, edge));
+                        let edge = T::store(search.last(lo + i as i32));
+                        dest[i] = legal(source[i + 2], edge).max(legal(source[i] + T::ONE, edge))
+                            .max(legal(subs[i] + T::ONE, edge));
                     }
                 } else {
-                    let ring = &mut self.scratch.rings[j];
+                    let ring = &mut self.rings[j];
                     let prev = &mut ring.slots[score % gap.extend];
                     let (ins, del) = if extend {
                         prev.read_pair(lo, width, 0)
@@ -648,7 +615,7 @@ impl Workspace {
                     };
                     let out = ring.next.write(lo, width, gap.extend + 1, None)?;
                     let kernel = Kernel { search, lo, source, ins, del, out };
-                    kernel.update(subs, dest, seeded, upper);
+                    kernel.update::<false>(subs, dest, seeded, upper);
                     std::mem::swap(prev, &mut ring.next);
                 }
                 seeded = true;
@@ -656,14 +623,14 @@ impl Workspace {
             let active = seeded || recent & sub_bit != 0;
             recent = (recent << 1) | u64::from(active);
             if !active {
-                dest.fill(NIL);
+                dest.fill(T::NIL);
             } else {
                 if !seeded {
                     for (i, h) in dest.iter_mut().enumerate() {
-                        *h = legal(subs[i] + 1, search.last(lo + i as i32));
+                        *h = legal(subs[i] + T::ONE, T::store(search.last(lo + i as i32)));
                     }
                 }
-                if let Some(hit) = search.extend_row::<REVERSE>(score, lo, dest, Some(&mut upper)) {
+                if let Some(hit) = search.extend_row::<REVERSE, T>(score, lo, dest, Some(&mut upper)) {
                     return Ok(Some(hit));
                 }
             }

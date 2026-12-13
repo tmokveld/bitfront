@@ -52,6 +52,61 @@ impl Gap {
     }
 }
 
+fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 { (a, b) = (b, a % b); }
+    a
+}
+
+#[derive(Clone, Copy)]
+struct SecondPiece {
+    gap: Gap,
+    reduction: Reduction,
+}
+
+// The selected piece wins or ties through `length` bytes. `cost` is the
+// first strict improvement in common units, or None for dominance or
+// overflow. Only `gap` is priced in the further reduced history unit.
+#[derive(Clone, Copy)]
+struct Reduction {
+    gap: Gap,
+    unit: usize,
+    length: usize,
+    cost: Option<usize>,
+}
+
+impl Reduction {
+    fn new(mismatch: usize, a: Gap, b: Gap) -> Self {
+        let (steep, flat) = if a.extend >= b.extend { (a, b) } else { (b, a) };
+        let slope = steep.extend - flat.extend;
+        let intercept = flat.open.saturating_sub(steep.open);
+        // Compare at length one, not zero. Avoid forming either first-byte
+        // cost: even both overflowing doesn't imply equal penalties.
+        let (gap, length, cost) = if intercept <= slope {
+            (flat, usize::MAX, None)
+        } else if slope == 0 {
+            (steep, usize::MAX, None)
+        } else {
+            let length = intercept / slope;
+            (steep, length, length.checked_add(1).and_then(|n| flat.cost(n)))
+        };
+        let unit = gcd(mismatch, gcd(gap.open, gap.extend));
+        Self { gap: Gap { open: gap.open / unit, extend: gap.extend / unit }, unit, length, cost }
+    }
+
+    // Inclusive budget for which the selected piece suffices. A cheaper
+    // long gap must also pay back any excess over the permitted net drift
+    // with gaps in the opposite direction.
+    fn through(
+        self, budget: usize, max_len: usize, displacement: usize, gap_cost: impl FnOnce(usize) -> Option<usize>,
+    ) -> usize {
+        let Some(cost) = self.cost.filter(|&c| c <= budget) else { return budget };
+        if self.length >= max_len { return budget; }
+        let back = (self.length + 1).saturating_sub(displacement);
+        let extra = if back == 0 { 0 } else { gap_cost(back).unwrap_or(usize::MAX) };
+        budget.min((cost - 1).saturating_add(extra))
+    }
+}
+
 /// Which overhangs can be left out of an alignment, at no cost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -176,12 +231,13 @@ impl Alignment {
 /// or buffers. Unbounded searches also report [`Error::ScoreOverflow`] if the
 /// minimum cost cannot fit in `usize`.
 pub struct Aligner {
-    // All internal scores, including split costs and traceback offsets into
-    // history, use this common unit. Convert only at the public boundary.
+    // One common unit is `unit` caller penalty units. Hits and split costs
+    // use common units. A reduced search indexes history in multiples of
+    // `Reduction::unit` common units; traceback converts the hit back to them.
     unit: usize,
     mismatch: usize,
     first: Gap,
-    second: Option<Gap>,
+    second: Option<SecondPiece>,
     workspace: compute::Workspace,
 }
 
@@ -191,7 +247,7 @@ impl fmt::Debug for Aligner {
         f.debug_struct("Aligner")
             .field("mismatch", &(self.mismatch * self.unit))
             .field("first", &original(self.first))
-            .field("second", &self.second.map(original))
+            .field("second", &self.second.map(|s| original(s.gap)))
             .finish_non_exhaustive()
     }
 }
@@ -209,18 +265,16 @@ impl Aligner {
     }
 
     fn with_gaps(mismatch: usize, first: Gap, second: Option<Gap>) -> Result<Self, Error> {
-        fn gcd(mut a: usize, mut b: usize) -> usize {
-            while b != 0 { (a, b) = (b, a % b); }
-            a
-        }
         let mut unit = mismatch;
         for g in std::iter::once(first).chain(second) {
             if mismatch == 0 || g.extend == 0 { return Err(Error::InvalidPenalties); }
             unit = gcd(unit, gcd(g.open, g.extend));
         }
         let reduced = |g: Gap| Gap { open: g.open / unit, extend: g.extend / unit };
+        let (mismatch, first, second) = (mismatch / unit, reduced(first), second.map(reduced));
         Ok(Self {
-            unit, mismatch: mismatch / unit, first: reduced(first), second: second.map(reduced),
+            unit, mismatch, first,
+            second: second.map(|gap| SecondPiece { gap, reduction: Reduction::new(mismatch, first, gap) }),
             workspace: Default::default(),
         })
     }

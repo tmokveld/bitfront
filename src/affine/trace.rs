@@ -1,12 +1,19 @@
 //! Visit splits right to left, tracing each leaf with Singletrack.
 //! All pieces share the same scratch space and optional reverse run list.
 
-use super::compute::{Hit, Path};
-use super::wavefront::Band;
-use super::{Aligner, Error, Summary};
+use super::compute::{Hit, Path, TraceRows};
+use super::wavefront::{Band, Rows};
+use super::{Aligner, Error, Gap, Summary};
 use crate::alignment::push_run;
-use crate::wavefront::{UNREACHABLE, matching_words};
+use crate::wavefront::matching_words;
 use crate::{Op, Run};
+
+// All three costs are in the selected leaf's history units.
+struct Traceback {
+    remaining: usize,
+    mismatch: usize,
+    gaps: [Option<Gap>; 2],
+}
 
 struct Step {
     op: Op,
@@ -49,6 +56,7 @@ impl Aligner {
     fn singletrack(
         &self, query: &[u8], target: &[u8], hit: Hit, mut runs: Option<&mut Vec<Run>>,
     ) -> Result<Summary, Error> {
+        let record = runs.is_some();
         let mut emit = |op, len| {
             if let Some(runs) = &mut runs {
                 push_run(runs, op, len).map_err(|_| Error::InputTooLong)?;
@@ -65,33 +73,65 @@ impl Aligner {
                 emit(Op::Match, prefix)?;
                 return Ok(Summary { score, query, target, matches });
             }
+            Path::Substitutions { start } => {
+                if record {
+                    let mut end = query.len();
+                    while end != 0 {
+                        let same = matching_words::<true>(&query[..end], &target[start..start + end]);
+                        emit(Op::Match, same)?;
+                        end -= same;
+                        if end == 0 { break; }
+                        emit(Op::Mismatch, 1)?;
+                        end -= 1;
+                    }
+                }
+                let matches = query.len() - score / self.mismatch;
+                return Ok(Summary { score, query: 0..query.len(), target: start..start + query.len(), matches });
+            }
             Path::Wavefront { query_end, target_end } => (query_end, target_end),
             Path::Split { .. } | Path::ScoreOnly => unreachable!("leaf traceback requires an endpoint"),
         };
-        let (mut q, mut t) = (query_end, target_end);
-        let mut remaining = score;
+        let trace = if let Some(second) = self.second.filter(|_| self.workspace.reduced) {
+            let r = second.reduction;
+            Traceback { remaining: score / r.unit, mismatch: self.mismatch / r.unit, gaps: [Some(r.gap), None] }
+        } else {
+            Traceback { remaining: score, mismatch: self.mismatch, gaps: [Some(self.first), self.second.map(|s| s.gap)] }
+        };
+        let (q, t) = (&query[..query_end], &target[..target_end]);
+        let (start_q, start_t, matches) = match self.workspace.history() {
+            TraceRows::Compact(rows) => trace.walk(rows, i16::MIN, q, t, emit)?,
+            TraceRows::Wide(rows) => trace.walk(rows, i32::MIN, q, t, emit)?,
+        };
+        Ok(Summary { score, query: start_q..query_end, target: start_t..target_end, matches })
+    }
+}
+
+impl Traceback {
+    fn walk<T: Copy + Eq + Into<i32>>(
+        mut self, history: &Rows<T>, nil: T, query: &[u8], target: &[u8],
+        mut emit: impl FnMut(Op, usize) -> Result<(), Error>,
+    ) -> Result<(usize, usize, usize), Error> {
+        let (mut q, mut t) = (query.len(), target.len());
         let mut matches = 0;
-        while remaining != 0 {
-            let step = self.predecessor(remaining, &query[..q], &target[..t]);
+        while self.remaining != 0 {
+            let step = self.predecessor(history, nil, &query[..q], &target[..t]);
             emit(Op::Match, step.matches)?;
             emit(step.op, step.len)?;
             matches += step.matches;
             q -= step.matches + if step.op == Op::Delete { 0 } else { step.len };
             t -= step.matches + if step.op == Op::Insert { 0 } else { step.len };
-            remaining = step.previous_score;
+            self.remaining = step.previous_score;
         }
         // Score zero consists of matches back to an axis, never free gaps
         // on both inputs. What remains on that axis is outside the path.
         let first = q.min(t);
         emit(Op::Match, first)?;
-        Ok(Summary {
-            score, query: q - first..query_end, target: t - first..target_end,
-            matches: matches + first,
-        })
+        Ok((q - first, t - first, matches + first))
     }
 
-    fn predecessor(&self, score: usize, query: &[u8], target: &[u8]) -> Step {
-        let history = &self.workspace.matches;
+    fn predecessor<T: Copy + Eq + Into<i32>>(
+        &self, history: &Rows<T>, nil: T, query: &[u8], target: &[u8],
+    ) -> Step {
         let (q, t) = (query.len(), target.len());
         let k = t as i32 - q as i32;
         // Only verify matches between a candidate edit and the current cell.
@@ -110,8 +150,8 @@ impl Aligner {
         };
         // An earlier M cell is fully extended, so if both inputs have a
         // byte left at that cell, those bytes differ.
-        if let Some(previous_score) = score.checked_sub(self.mismatch)
-            && let Some(matches) = suffix(history.at(previous_score).get(k, UNREACHABLE), 1)
+        if let Some(previous_score) = self.remaining.checked_sub(self.mismatch)
+            && let Some(matches) = suffix(history.at(previous_score).get(k, nil).into(), 1)
         {
             return Step { op: Op::Mismatch, len: 1, matches, previous_score };
         }
@@ -119,16 +159,16 @@ impl Aligner {
         // before query-only (WFA's insertion is a SAM deletion).
         for len in 1..=q.max(t) {
             let mut affordable = false;
-            for gap in std::iter::once(self.first).chain(self.second) {
-                let Some(previous_score) = gap.cost(len).and_then(|cost| score.checked_sub(cost)) else {
+            for gap in self.gaps.into_iter().flatten() {
+                let Some(previous_score) = gap.cost(len).and_then(|cost| self.remaining.checked_sub(cost)) else {
                     continue;
                 };
                 affordable = true;
                 let row = history.at(previous_score);
-                if len <= t && let Some(matches) = suffix(row.get(k - len as i32, UNREACHABLE), len) {
+                if len <= t && let Some(matches) = suffix(row.get(k - len as i32, nil).into(), len) {
                     return Step { op: Op::Delete, len, matches, previous_score };
                 }
-                if len <= q && let Some(matches) = suffix(row.get(k + len as i32, UNREACHABLE), 0) {
+                if len <= q && let Some(matches) = suffix(row.get(k + len as i32, nil).into(), 0) {
                     return Step { op: Op::Insert, len, matches, previous_score };
                 }
             }

@@ -2,6 +2,18 @@ use super::{Aligner, Alignment, Error, Gap, Location, Mode, Summary};
 use crate::{AlignmentSteps, CigarFormat, Op, Step};
 use std::{cmp::Reverse, ops::Range};
 
+mod regions;
+mod specialization;
+
+fn random_byte(mut state: u32) -> impl FnMut() -> u8 {
+    move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as u8
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Costs {
     mismatch: usize,
@@ -376,7 +388,7 @@ fn two_piece_traceback_keeps_the_whole_gap_across_a_split() {
         for (q, t, gap) in [(&q, &t, Op::Delete), (&t, &q, Op::Insert)] {
             let path = a.align(q, t, Mode::Global).unwrap();
             assert_eq!(path.score, k);
-            assert!(a.workspace.matches.len() < k, "retained the entire traceback history");
+            assert!(a.workspace.history_len() < k, "retained the entire traceback history");
             let summary = replay(q, t, Mode::Global, costs, &path);
             assert_eq!(summary.matches, 64);
             assert!(path.runs.iter().any(|r| r.op == gap && r.len == len));
@@ -554,7 +566,7 @@ fn free_traceback_keeps_only_the_outer_overhangs_across_nested_splits() {
         ] {
             let path = a.align(q, t, mode).unwrap();
             assert_eq!(path.score, k);
-            assert!(a.workspace.matches.len() < k, "retained the entire free-end history");
+            assert!(a.workspace.history_len() < k, "retained the entire free-end history");
             let (short, long) = if gap == Op::Insert {
                 (&path.target, &path.query)
             } else {
@@ -811,10 +823,10 @@ fn unaffordable_substitutions_do_not_pin_score_history() {
     let mut a = Aligner::new(usize::MAX, 0, 1).unwrap();
     let (q, t) = ([0; 256], [1; 256]);
     assert_eq!(a.score(&q, &t, Mode::Global), Ok(512));
-    assert!(a.workspace.matches.len() < q.len(), "score-only search kept the full history");
+    assert!(a.workspace.history_len() < q.len(), "score-only search kept the full history");
     assert_eq!(a.score_at_most(&q, &t, Mode::Global, 511), Ok(None));
     assert_eq!(a.locate(&q, &t, Mode::Suffix).unwrap().target, t.len()..t.len());
-    assert!(a.workspace.matches.len() < q.len(), "location kept the full history");
+    assert!(a.workspace.history_len() < q.len(), "location kept the full history");
     assert_eq!(a.score(&q, &q, Mode::Global), Ok(0));
 }
 

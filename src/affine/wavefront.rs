@@ -49,7 +49,7 @@ impl Level {
     }
 
     #[inline]
-    pub fn window(self, cells: &[i32], lo: i32, width: usize) -> &[i32] {
+    pub fn window<T>(self, cells: &[T], lo: i32, width: usize) -> &[T] {
         let start = self.base + (lo - self.band.lo) as usize;
         debug_assert!(start + width <= self.end());
         &cells[start..start + width]
