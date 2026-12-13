@@ -162,9 +162,13 @@ impl Alignment {
 
 /// A fixed scoring scheme with reusable wavefront storage.
 ///
-/// Scores and locations use rolling wavefronts. Summaries and paths retain
-/// match wavefronts for Singletrack traceback. They choose the same path on
-/// ties, including when a successful cutoff is supplied. The number of matches
+/// Scores and locations use rolling wavefronts. With either gap model,
+/// score-only searches can meet in the middle even with free ends.
+/// Large alignments with short score lags can split traceback bidirectionally.
+/// With free ends, a narrow search can bound the cost but cannot choose the
+/// endpoint. Once the exact cost and end are known, traceback can use a narrow
+/// band and retry without it if necessary. Summaries and alignments choose the same path
+/// on ties, even with a successful cutoff. The number of matches
 /// can differ between equally optimal paths. Scratch capacity is reused across
 /// calls; use a fresh aligner to release a previous search's high-water mark.
 ///

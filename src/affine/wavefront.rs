@@ -1,5 +1,5 @@
 //! Score-ordered sparse rows. Each row stores only its active diagonal range.
-//! Traceback retains all M rows. In rolling storage, readers advance in score
+//! Singletrack retains all M rows. In rolling storage, readers advance in score
 //! order, so the prefix before the oldest reader can be reclaimed together.
 
 use super::Error;
@@ -105,12 +105,26 @@ impl<T: Copy + Eq> Rows<T> {
     /// Return disjoint predecessor storage and a destination to overwrite.
     /// Never reserve according to a numeric penalty or a caller's cutoff.
     pub fn begin(&mut self, score: usize, band: Band, missing: T) -> Result<(&[T], &mut [T]), Error> {
+        self.begin_capped(score, band, missing, usize::MAX)
+    }
+
+    pub fn begin_capped(
+        &mut self, score: usize, band: Band, missing: T, max_cells: usize,
+    ) -> Result<(&[T], &mut [T]), Error> {
         debug_assert!(band.lo <= band.hi);
         let base = self.levels.last().map_or(0, |l| l.end());
         let level = Level { score, band, base };
         let end = level.end();
+        debug_assert!(end <= max_cells);
         if end > self.cells.len() {
-            self.cells.try_reserve(end - self.cells.len())?;
+            // Grow on demand as usual, but don't let the final doubling
+            // overshoot a bounded traceback's entire offset budget.
+            let capacity = self.cells.capacity();
+            if end > capacity && capacity > max_cells / 2 {
+                self.cells.try_reserve_exact(max_cells - self.cells.len())?;
+            } else {
+                self.cells.try_reserve(end - self.cells.len())?;
+            }
             self.cells.resize(end, missing);
         }
         self.levels.try_reserve(1)?;

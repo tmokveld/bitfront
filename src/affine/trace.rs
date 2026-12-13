@@ -1,7 +1,8 @@
-//! Singletrack traceback from match-extended offsets alone. No I/D history,
-//! backpointers, per-byte operations or padding for free overhangs.
+//! Visit splits right to left, tracing each leaf with Singletrack.
+//! All pieces share the same scratch space and optional reverse run list.
 
 use super::compute::{Hit, Path};
+use super::wavefront::Band;
 use super::{Aligner, Error, Summary};
 use crate::alignment::push_run;
 use crate::wavefront::{UNREACHABLE, matching_words};
@@ -16,6 +17,36 @@ struct Step {
 
 impl Aligner {
     pub(super) fn trace(
+        &mut self, query: &[u8], target: &[u8], hit: Hit, mut runs: Option<&mut Vec<Run>>,
+    ) -> Result<Summary, Error> {
+        if let Path::Split { query: q, target: t, left, right, starts, query_end, target_end } = hit.path {
+            // The split owns no rows. Finish one child before reusing the
+            // workspace for its sibling, and merge runs across both seams.
+            let suffix = self.piece(
+                &query[q.end..query_end], &target[t.end..target_end], Band { lo: 0, hi: 0 }, right, runs.as_deref_mut(),
+            )?;
+            if let Some(out) = &mut runs && (!q.is_empty() || !t.is_empty()) {
+                let op = if q.is_empty() { Op::Delete } else { Op::Insert };
+                push_run(out, op, q.len() + t.len()).map_err(|_| Error::InputTooLong)?;
+            }
+            let prefix = self.piece(&query[..q.start], &target[..t.start], starts, left, runs)?;
+            return Ok(Summary {
+                score: hit.score, query: prefix.query.start..query_end, target: prefix.target.start..target_end,
+                matches: prefix.matches + suffix.matches,
+            });
+        }
+        self.singletrack(query, target, hit, runs)
+    }
+
+    fn piece(
+        &mut self, query: &[u8], target: &[u8], starts: Band, score: usize, runs: Option<&mut Vec<Run>>,
+    ) -> Result<Summary, Error> {
+        let hit = self.search_piece(query, target, starts, score)?;
+        debug_assert_eq!(hit.score, score);
+        self.trace(query, target, hit, runs)
+    }
+
+    fn singletrack(
         &self, query: &[u8], target: &[u8], hit: Hit, mut runs: Option<&mut Vec<Run>>,
     ) -> Result<Summary, Error> {
         let mut emit = |op, len| {
@@ -35,6 +66,7 @@ impl Aligner {
                 return Ok(Summary { score, query, target, matches });
             }
             Path::Wavefront { query_end, target_end } => (query_end, target_end),
+            Path::Split { .. } | Path::ScoreOnly => unreachable!("leaf traceback requires an endpoint"),
         };
         let (mut q, mut t) = (query_end, target_end);
         let mut remaining = score;

@@ -24,7 +24,7 @@ impl WfaPath {
     }
 }
 
-fn decode_run(word: u32) -> (Op, usize) {
+pub(super) fn decode_run(word: u32) -> (Op, usize) {
     let op = match word & 0xf {
         1 => Op::Insert,
         2 => Op::Delete,

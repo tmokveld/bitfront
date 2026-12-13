@@ -8,7 +8,7 @@ Bitfront is a Rust library for exact pairwise alignment of byte slices. It suppo
 
 Both scoring models support global, prefix, suffix and infix alignment. All searches support an optional inclusive cutoff.
 
-Bitfront uses a wavefront search inspired by [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib). Each wavefront tracks how far the alignment can advance at a given cost, skipping over runs of matching bytes. For Levenshtein distance, Bitfront can switch to [rust-edlib's](https://github.com/tmokveld/rust-edlib) bit-parallel Myers scorer when edits are dense. For affine alignment, Bitfront uses [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) traceback to recover the alignment path while storing only the match wavefronts.
+Bitfront uses a wavefront search inspired by [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib). Each wavefront tracks how far the alignment can advance at a given cost, skipping over runs of matching bytes. For Levenshtein distance, Bitfront can switch to [rust-edlib's](https://github.com/tmokveld/rust-edlib) bit-parallel Myers scorer when edits are dense. For affine alignment, Bitfront combines bidirectional search with [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) traceback.
 
 ## Add to your project
 
@@ -147,12 +147,24 @@ fn main() -> Result<(), bitfront::affine::Error> {
 |---|---|---|
 | Minimum cost | `score` | Rolling wavefronts |
 | Cost and both ranges | `locate` | Rolling wavefronts, no traceback |
-| Ranges and number of matched bytes | `summary` | Match history for traceback |
-| Edit runs, CIGAR or coordinate mapping | `align` | Match history and owned runs |
+| Ranges and number of matched bytes | `summary` | Traceback workspace, no runs |
+| Edit runs, CIGAR or coordinate mapping | `align` | Traceback workspace and owned runs |
 
 Each `_at_most` variant takes an inclusive limit in penalty units after the mode. Reusing an aligner also reuses capacity from earlier calls, including traceback storage.
 
-`locate` searches forward from a pinned start or backward from a pinned end. When neither is pinned, it finds the optimal end first, then searches backward with the known score as a cutoff. It prefers the earliest target end, then the latest query end, just like `summary` and `align`. If several starts still tie, `locate` prefers the latest target start, then the earliest query start. Traceback chooses by edit operation instead, so use `summary` if you need the exact ranges `align` would return.
+With either gap model, `score` can search from one end or both in every mode. A gap spanning the meeting point pays one opening cost, using the cheaper penalty for the whole gap. For global alignment, `locate` can use the same search because both endpoints are known.
+
+With free ends, `score` can start from the narrower set of allowed positions. For example, a suffix search can work backwards from the pinned end. When both ends are wide, Bitfront can first try a smaller cost limit to rule out distant starting positions. If that search misses, it widens the limit until it finds the exact minimum or exhausts the caller’s cutoff. `locate` keeps its endpoint tie rules by searching one direction at a time.
+
+In every mode, `align` and `summary` use Singletrack when the estimated match history fits in 12 MiB. Larger searches split the path where two wavefronts meet and reuse that space for one subproblem at a time. A gap crossing the split stays one run, even when its two halves would favor different penalties. The budget covers match offsets, not rolling wavefronts, row metadata or the returned runs.
+
+For free ends, Bitfront can try a narrow band to find an upper bound. It then searches all placements that can tie or beat that cost. If the history still won’t fit, a rolling search selects the preferred endpoint before traceback. A suffix search can work backwards from its fixed end. Only the leftmost piece can skip a free prefix. Overhangs appear in neither the runs nor the match count.
+
+Once the endpoint and minimum cost are known, either gap model can recover the path in a narrow band. If the band misses the optimum, Bitfront retries without that restriction. Even a banded search can split to stay within the history budget. For fixed penalties, the rolling workspace grows linearly with the score and the width of the allowed positions.
+
+Penalties too large for the dense wavefronts still use Singletrack for the whole path. On ties, `summary` and `align` choose the same path with or without a successful cutoff.
+
+With one end pinned, `locate` searches from that end. When neither is pinned, it finds the optimal end first, then searches backward with the known score as a cutoff. It prefers the earliest target end, then the latest query end, just like `summary` and `align`. If several starts still tie, `locate` prefers the latest target start, then the earliest query start. Traceback chooses by edit operation instead, so use `summary` if you need the exact ranges `align` would return.
 
 ### Aligning an overlap
 

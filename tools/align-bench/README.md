@@ -77,6 +77,55 @@ Each row uses four fixed-seed pairs. Rates are planted edit rates on the templat
 
 The runner checks scores and warms a separate aligner per operation before timing. It rotates the order over nine rounds and reports median ns/pair including result destruction. A separate process with the same heap hooks as above measures peak live bytes over two sweeps, starting with a fresh aligner **per operation and workload**. This includes growth, retained scratch space and owned results, but excludes inputs and buffers from other operations.
 
+For an exact end-to-end comparison with the pinned WFA2-lib, pass `--case global TEMPLATE_BP RATE_BP`. Both WFA2 modes use one thread with heuristics off. The default `--task score` compares Bitfront `score` with `MemoryHigh` and `MemoryUltraLow` (BiWFA) in score-only scope, without retaining traceback history.
+
+```sh
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench affine -- --case global 100000 500
+```
+
+Add `--two-piece` to use Bitfront `Aligner::two_piece` and WFA2 `gap_affine_2p` on the same four seeded pairs. Matches are free. Each mismatch costs 4 and each whole insertion or deletion of length `n` costs `min(6 + 2n, 24 + n)`. Without this flag, mismatches cost 2 and gaps cost `5 + n`.
+
+```sh
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench affine -- --two-piece --case global 10000 500
+```
+
+For **free-end searches**, replace `global` with `prefix`, `suffix` or `infix`. These searches consume the whole query. Prefix leaves the target suffix free, suffix leaves the target prefix free, and infix leaves both target ends free. `--flank BP` sets the **total** number of random bases added to the target (default `3 × TEMPLATE_BP`). They go on the free end or, for infix, half on each side with any odd base on the right. Changing the flank does not change the query or template.
+
+```sh
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench affine -- --case prefix 256 500 --flank 768
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench affine -- --two-piece --case suffix 256 500 --flank 768
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench affine -- --case infix 256 500 --flank 24
+```
+
+For **four free ends**, add `--free-ends BP` to `--case infix`. This keeps the same inputs but replaces the unrestricted target ends with a maximum of `BP` free bases at **each** end of **both** inputs. The limit must fit every generated query and target; indels can shorten the query. This example adds 12 random bases on either side of the template and allows up to 16 free bases per end:
+
+```sh
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench affine -- --case infix 256 500 --flank 24 --free-ends 16
+```
+
+Both scoring models support all four free-end searches. The runner checks both native scores against Bitfront before timing. Affine comparisons take no cutoff. Start with short templates and flanks: wide free ends can require substantial WFA2 memory even in score-only scope. Use the pinned fork for free-end BiWFA; upstream WFA2-lib v2.3.6 exits on these requests.
+
+Add `--task path` to any of these cases, with either scoring model, to compare Bitfront `align` with `MemorySingletrack` and `MemoryUltraLow` (BiWFA) in alignment scope on the same four pairs as `--task score`. Timing and peak heap include producing and dropping owned, coalesced runs: Bitfront returns `Run` values and WFA2 returns a packed SAM CIGAR distinguishing matches from mismatches.
+
+Before timing, the runner checks each score against Bitfront’s unbounded score and replays each path with the selected penalties. It checks Bitfront’s reported spans against the free-end limits. WFA2 pads its CIGAR to both input lengths, so the runner exempts only the allowed part of each terminal gap and charges any remainder. Tied paths and spans can differ.
+
+```sh
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench affine -- --task path --case global 10000 100
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench affine -- --task path --case infix 256 500 --flank 24
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench affine -- --task path --two-piece --case infix 256 500 --flank 24 --free-ends 16
+```
+
+Use lengths `10000`, `20000`, `50000` or `100000` and rates `100` (1%) or `500` (5%) for long-read comparisons. **Start small:** Singletrack retains traceback history that can grow quadratically with the score. Long, dense cases such as 100,000 bp at 5% can require substantial RAM; avoid running those cases in parallel.
+
 ## Compare with a previous Bitfront commit
 
 Pass `--compare REV` first to add the specified revision to both the timing and memory tables for **score rows only**. Older revisions need not provide a path interface. `REV` is a commit, tag, or branch in this local Git repository. For example, compare the current working tree (including uncommitted changes) with the initial release:
