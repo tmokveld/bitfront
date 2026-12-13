@@ -5,6 +5,7 @@ use super::{
 };
 
 mod alignment;
+mod mapping;
 
 fn scalar_row(a: &[u8], b: &[u8]) -> Vec<usize> {
     scalar_from(a, b, (0..=b.len()).collect())

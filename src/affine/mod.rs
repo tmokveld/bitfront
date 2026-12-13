@@ -3,6 +3,8 @@
 //! Configure penalties once, then reuse the [`Aligner`] across pairs and modes.
 //! Scores are costs to minimize. Matches are free. A nonempty gap of length `n`
 //! costs `open + n * extend`, or the cheaper of the two such costs for that run.
+//! Use [`Aligner::score`] for cost alone, [`Aligner::locate`] for the aligned
+//! ranges, [`Aligner::summary`] to count matches or [`Aligner::align`] for runs.
 //!
 //! ```
 //! use bitfront::affine::{Aligner, Gap, Mode};
@@ -111,6 +113,18 @@ impl From<TryReserveError> for Error {
     }
 }
 
+/// Minimum cost and one optimal placement, without traceback. See
+/// [`Aligner::locate`] for the tie order. Either range may be empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Location {
+    /// Minimum cost, not the number of edits.
+    pub score: usize,
+    /// Half-open byte range in the original query, excluding free overhangs.
+    pub query: Range<usize>,
+    /// Half-open byte range in the original target, excluding free overhangs.
+    pub target: Range<usize>,
+}
+
 /// Statistics of the same optimal path as [`Aligner::align`], without storing runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
@@ -148,10 +162,11 @@ impl Alignment {
 
 /// A fixed scoring scheme with reusable wavefront storage.
 ///
-/// Score-only calls keep rolling wavefronts. Summaries and paths both retain
+/// Scores and locations use rolling wavefronts. Summaries and paths retain
 /// match wavefronts for Singletrack traceback. They choose the same path on
 /// ties, including when a successful cutoff is supplied. The number of matches
-/// can differ between equally optimal paths.
+/// can differ between equally optimal paths. Scratch capacity is reused across
+/// calls; use a fresh aligner to release a previous search's high-water mark.
 ///
 /// All searches reject invalid free-end limits and unrepresentable dimensions
 /// or buffers. Unbounded searches also report [`Error::ScoreOverflow`] if the
@@ -203,6 +218,43 @@ impl Aligner {
         &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
     ) -> Result<Option<usize>, Error> {
         Ok(self.search::<false>(query, target, mode, k)?.map(|hit| hit.score))
+    }
+
+    /// Minimum cost and aligned ranges, without counting matches or tracing a path.
+    /// With a pinned start or end this takes one rolling search. Otherwise a
+    /// second search works backwards from the optimal end, bounded by the score.
+    ///
+    /// Like [`Self::align`], prefer the earliest target end, then the latest
+    /// query end. For that endpoint prefer the latest target start, then the
+    /// earliest query start. On tied starts this can differ from traceback,
+    /// which breaks ties by edit operation. See [`Aligner`] for errors.
+    ///
+    /// ```
+    /// use bitfront::affine::{Aligner, Location, Mode};
+    /// let mut a = Aligner::new(2, 3, 1)?;
+    /// let hit = a.locate(b"ACGTAC", b"TTACGATACGG", Mode::Infix)?;
+    /// assert_eq!(hit, Location { score: 4, query: 0..6, target: 2..9 });
+    /// # Ok::<(), bitfront::affine::Error>(())
+    /// ```
+    pub fn locate(&mut self, query: &[u8], target: &[u8], mode: Mode) -> Result<Location, Error> {
+        self.locate_at_most(query, target, mode, usize::MAX)?.ok_or(Error::ScoreOverflow)
+    }
+
+    /// Like [`Self::locate`], with an inclusive penalty cutoff. Returns `None`
+    /// only when the minimum cost exceeds `k`, even if it exceeds `usize::MAX`.
+    ///
+    /// ```
+    /// use bitfront::affine::{Aligner, Mode};
+    /// let mut a = Aligner::new(2, 5, 1)?;
+    /// assert_eq!(a.locate_at_most(b"ACGT", b"__ACCT", Mode::Suffix, 1)?, None);
+    /// let hit = a.locate_at_most(b"ACGT", b"__ACCT", Mode::Suffix, 2)?.unwrap();
+    /// assert_eq!((hit.score, hit.target), (2, 2..6));
+    /// # Ok::<(), bitfront::affine::Error>(())
+    /// ```
+    pub fn locate_at_most(
+        &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
+    ) -> Result<Option<Location>, Error> {
+        self.location(query, target, mode, k)
     }
 
     /// Cost, ranges and matching byte count, without allocating runs. See [`Aligner`] for errors.

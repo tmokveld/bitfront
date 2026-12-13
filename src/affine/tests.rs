@@ -1,5 +1,6 @@
-use super::{Aligner, Alignment, Error, Gap, Mode, Summary};
+use super::{Aligner, Alignment, Error, Gap, Location, Mode, Summary};
 use crate::{AlignmentSteps, CigarFormat, Op, Step};
+use std::{cmp::Reverse, ops::Range};
 
 #[derive(Clone, Copy, Debug)]
 struct Costs {
@@ -41,45 +42,56 @@ fn allowances(mode: Mode, m: usize) -> [usize; 4] {
 }
 
 // Scalar DP over complete gaps of every possible length, independent of
-// wavefronts, gap states, and traceback. Break endpoint ties by earliest
-// target end, then furthest query end.
-fn optimum(q: &[u8], t: &[u8], mode: Mode, costs: Costs) -> (usize, usize, usize) {
+// wavefronts, gap states, and traceback. Carry the preferred starting pair
+// forward in each cell. Rank ends before starts when selecting the winner.
+fn optimum(q: &[u8], t: &[u8], mode: Mode, costs: Costs) -> Location {
     let (n, m) = (q.len(), t.len());
     let [qp, qs, tp, ts] = allowances(mode, m);
     let idx = |i: usize, j: usize| i * (m + 1) + j;
-    let mut dp = vec![0; (n + 1) * (m + 1)];
-    let mut best = (usize::MAX, usize::MAX, usize::MAX);
+    let gaps: Vec<_> = (0..=n.max(m)).map(|len| costs.gap(len)).collect();
+    let mut dp = vec![(usize::MAX, Reverse(0), 0); (n + 1) * (m + 1)];
+    let mut best = (usize::MAX, 0, Reverse(0), Reverse(0), 0);
     for i in 0..=n {
         for j in 0..=m {
-            let mut cost = if (i == 0 && j <= tp) || (j == 0 && i <= qp) {
-                0
+            let from = |i, j, penalty| {
+                let (cost, start_t, start_q) = dp[idx(i, j)];
+                (cost + penalty, start_t, start_q)
+            };
+            let mut cell = if (i == 0 && j <= tp) || (j == 0 && i <= qp) {
+                (0, Reverse(j), i)
             } else if i != 0 && j != 0 {
-                dp[idx(i - 1, j - 1)] + usize::from(q[i - 1] != t[j - 1]) * costs.mismatch
+                from(i - 1, j - 1, usize::from(q[i - 1] != t[j - 1]) * costs.mismatch)
             } else {
-                usize::MAX
+                (usize::MAX, Reverse(0), 0)
             };
             for h in 0..i {
-                cost = cost.min(dp[idx(h, j)] + costs.gap(i - h));
+                cell = cell.min(from(h, j, gaps[i - h]));
             }
             for h in 0..j {
-                cost = cost.min(dp[idx(i, h)] + costs.gap(j - h));
+                cell = cell.min(from(i, h, gaps[j - h]));
             }
-            dp[idx(i, j)] = cost;
+            dp[idx(i, j)] = cell;
             if (i == n && j >= m - ts) || (j == m && i >= n - qs) {
-                best = best.min((cost, j, n - i));
+                best = best.min((cell.0, j, Reverse(i), cell.1, cell.2));
             }
         }
     }
-    (best.0, n - best.2, best.1)
+    let (score, end_t, Reverse(end_q), Reverse(start_t), start_q) = best;
+    Location { score, query: start_q..end_q, target: start_t..end_t }
+}
+
+fn legal(n: usize, m: usize, mode: Mode, a: &Range<usize>, b: &Range<usize>) {
+    let [qp, qs, tp, ts] = allowances(mode, m);
+    assert!(a.start <= a.end && a.end <= n && b.start <= b.end && b.end <= m);
+    assert!(a.start == 0 || b.start == 0);
+    assert!(a.start <= qp && b.start <= tp);
+    assert!(a.end == n || b.end == m);
+    assert!(n - a.end <= qs && m - b.end <= ts);
 }
 
 fn replay(q: &[u8], t: &[u8], mode: Mode, costs: Costs, path: &Alignment) -> Summary {
-    let [qp, qs, tp, ts] = allowances(mode, t.len());
     let (a, b) = (&path.query, &path.target);
-    assert!(a.start == 0 || b.start == 0);
-    assert!(a.start <= qp && b.start <= tp);
-    assert!(a.end == q.len() || b.end == t.len());
-    assert!(q.len() - a.end <= qs && t.len() - b.end <= ts);
+    legal(q.len(), t.len(), mode, a, b);
     let (mut q, mut t) = (&q[a.clone()], &t[b.clone()]);
     let (mut score, mut matches) = (0, 0);
     let mut previous = None;
@@ -113,9 +125,18 @@ fn replay(q: &[u8], t: &[u8], mode: Mode, costs: Costs, path: &Alignment) -> Sum
 }
 
 fn check(aligner: &mut Aligner, q: &[u8], t: &[u8], mode: Mode, costs: Costs) {
-    let (k, end_q, end_t) = optimum(q, t, mode, costs);
+    let expected = optimum(q, t, mode, costs);
+    let (k, end_q, end_t) = (expected.score, expected.query.end, expected.target.end);
     assert_eq!(aligner.score(q, t, mode), Ok(k), "{q:?} {t:?} {mode:?} {costs:?}");
+    let hit = aligner.locate(q, t, mode).unwrap();
+    assert_eq!(hit, expected, "{q:?} {t:?} {mode:?} {costs:?}");
+    legal(q.len(), t.len(), mode, &hit.query, &hit.target);
+    if mode != Mode::Global {
+        let global = optimum(&q[hit.query.clone()], &t[hit.target.clone()], Mode::Global, costs);
+        assert_eq!(global.score, hit.score);
+    }
     if k > 0 {
+        assert_eq!(aligner.locate_at_most(q, t, mode, k - 1), Ok(None));
         assert_eq!(aligner.align_at_most(q, t, mode, k - 1), Ok(None));
         assert_eq!(aligner.summary_at_most(q, t, mode, k - 1), Ok(None));
         assert_eq!(aligner.score_at_most(q, t, mode, k - 1), Ok(None));
@@ -127,6 +148,9 @@ fn check(aligner: &mut Aligner, q: &[u8], t: &[u8], mode: Mode, costs: Costs) {
     assert_eq!(aligner.score_at_most(q, t, mode, k), Ok(Some(k)));
     assert_eq!(aligner.summary_at_most(q, t, mode, k), Ok(Some(summary)));
     assert_eq!(aligner.align_at_most(q, t, mode, k), Ok(Some(path)));
+    for cutoff in [k, k + 1] {
+        assert_eq!(aligner.locate_at_most(q, t, mode, cutoff).unwrap().as_ref(), Some(&hit));
+    }
 }
 
 #[test]
@@ -136,6 +160,9 @@ fn all_four_allowances_on_small_binary_inputs() {
         let mut a = costs.aligner();
         for &q in words {
             for &t in words {
+                for mode in [Mode::Global, Mode::Prefix, Mode::Suffix, Mode::Infix] {
+                    check(&mut a, q, t, mode, costs);
+                }
                 for query_prefix in 0..=q.len() {
                     for query_suffix in 0..=q.len() {
                         for target_prefix in 0..=t.len() {
@@ -166,10 +193,11 @@ fn reuse_across_misses_different_widths_and_sparse_scores() {
         Costs { mismatch: 64, gaps: &[(0, 7), (8, 3)] },
         Costs { mismatch: 5, gaps: &[(61, 2), (1, 5)] },
         Costs { mismatch: 65, gaps: &[(2, 4)] },
+        Costs { mismatch: 68, gaps: &[(102, 34), (408, 17)] },
     ] {
         let mut a = costs.aligner();
-        for i in 0..96 {
-            let (n, m) = (sample(15), sample(18));
+        for i in 0..102 {
+            let (n, m) = if i < 96 { (sample(15), sample(18)) } else { (32 + sample(33), 32 + sample(49)) };
             let alphabet = [0, 255, b'!', b'?'];
             let size = 2 + i % 3;
             let q: Vec<_> = (0..n).map(|_| alphabet[sample(size)]).collect();
@@ -186,6 +214,24 @@ fn reuse_across_misses_different_widths_and_sparse_scores() {
             };
             check(&mut a, &q, &t, mode, costs);
         }
+    }
+}
+
+#[test]
+fn location_ranks_endpoints_before_starts_and_not_by_traceback_edits() {
+    for costs in [UNIT, Costs { mismatch: 97, gaps: &[(0, 97), (100, 96)] }] {
+        let mut a = costs.aligner();
+        // "xb" (substitution) and "b" (query-only a) end together.
+        // Traceback takes the substitution; locate takes the later start.
+        for (mode, t) in [(Mode::Suffix, b"xb".as_slice()), (Mode::Infix, b"xb__xb")] {
+            let expected = Location { score: costs.mismatch, query: 0..2, target: 1..2 };
+            assert_eq!(a.locate(b"ab", t, mode).unwrap(), expected);
+            assert_eq!(a.align(b"ab", t, mode).unwrap().target, 0..2);
+            check(&mut a, b"ab", t, mode, costs);
+        }
+        let free = Mode::EndsFree { query_prefix: 1, query_suffix: 0, target_prefix: 0, target_suffix: 0 };
+        assert_eq!(a.locate(b"xb", b"ab", free).unwrap().query, 0..2);
+        check(&mut a, b"xb", b"ab", free, costs);
     }
 }
 
@@ -278,6 +324,8 @@ fn unaffordable_substitutions_do_not_pin_score_history() {
     assert_eq!(a.score(&q, &t, Mode::Global), Ok(512));
     assert!(a.workspace.matches.len() < q.len(), "score-only search kept the full history");
     assert_eq!(a.score_at_most(&q, &t, Mode::Global, 511), Ok(None));
+    assert_eq!(a.locate(&q, &t, Mode::Suffix).unwrap().target, t.len()..t.len());
+    assert!(a.workspace.matches.len() < q.len(), "location kept the full history");
     assert_eq!(a.score(&q, &q, Mode::Global), Ok(0));
 }
 
@@ -288,16 +336,19 @@ fn zero_cost_infix_uses_the_first_eligible_exact_match() {
     q[8192] = b'B';
     let mut t = vec![b'A'; 16384];
     assert_eq!(a.score_at_most(&q, &t, Mode::Infix, 0), Ok(None));
+    assert_eq!(a.locate_at_most(&q, &t, Mode::Infix, 0), Ok(None));
     t.push(b'B');
     t.extend_from_slice(&q);
     let hit = a.align_at_most(&q, &t, Mode::Infix, 0).unwrap().unwrap();
     assert_eq!(hit.target, 8192..16385);
+    assert_eq!(a.locate_at_most(&q, &t, Mode::Infix, 0).unwrap().unwrap().target, hit.target);
     assert_eq!(replay(&q, &t, Mode::Infix, WGS, &hit).matches, q.len());
     let mode = Mode::EndsFree {
         query_prefix: 0, query_suffix: 0, target_prefix: 16385, target_suffix: 1,
     };
     let last = a.summary_at_most(&q, &t, mode, 0).unwrap().unwrap();
     assert_eq!(last.target, 16385..t.len());
+    assert_eq!(a.locate_at_most(&q, &t, mode, 0).unwrap().unwrap().target, last.target);
 }
 
 #[test]
@@ -347,6 +398,8 @@ fn invalid_parameters_are_not_cutoff_misses() {
     ] {
         let mode = Mode::EndsFree { query_prefix, query_suffix, target_prefix, target_suffix };
         assert_eq!(a.align_at_most(b"ab", b"abc", mode, 0), Err(Error::InvalidFreeEnds));
+        assert_eq!(a.locate(b"ab", b"abc", mode), Err(Error::InvalidFreeEnds));
+        assert_eq!(a.locate_at_most(b"ab", b"abc", mode, 0), Err(Error::InvalidFreeEnds));
     }
 }
 
@@ -361,7 +414,18 @@ fn penalties_and_cutoffs_can_reach_the_integer_limit() {
     assert_eq!(a.score(b"", b"a", Mode::Global), Ok(max));
     assert_eq!(a.align(b"ab", b"cd", Mode::Global), Err(Error::ScoreOverflow));
     assert_eq!(a.summary_at_most(b"ab", b"cd", Mode::Global, max), Ok(None));
+    for mode in [Mode::Global, Mode::Prefix, Mode::Suffix, Mode::Infix] {
+        assert_eq!(a.locate(b"a", b"b", mode).unwrap().score, max);
+        assert_eq!(a.locate_at_most(b"a", b"b", mode, max - 1), Ok(None));
+        assert_eq!(a.locate(b"ab", b"cd", mode), Err(Error::ScoreOverflow));
+        assert_eq!(a.locate_at_most(b"ab", b"cd", mode, max), Ok(None));
+    }
+    let hit = Location { score: max, query: 0..2, target: 0..1 };
+    assert_eq!(a.locate_at_most(b"ab", b"ac", Mode::Infix, max), Ok(Some(hit)));
     let mut a = Aligner::two_piece(7, Gap { open: max, extend: 1 }, Gap { open: 1, extend: 1 }).unwrap();
     assert_eq!(a.score(b"a", b"b", Mode::Global), Ok(4));
     assert_eq!(a.align(b"abc", b"", Mode::Global).unwrap().score, 4);
+    // Skipping to the final c and paying for "ab" beats two opposing gaps.
+    assert_eq!(a.locate(b"abc", b"__axc", Mode::Suffix).unwrap(),
+               Location { score: 3, query: 0..3, target: 4..5 });
 }

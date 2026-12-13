@@ -171,17 +171,20 @@ impl Search<'_> {
     // A mismatching word cannot reach either end. Only long matches and
     // cells next to an edge need the full extension and termination logic.
     #[inline]
-    fn extend_row(&self, score: usize, lo: i32, row: &mut [i32]) -> Option<Hit> {
+    fn extend_row<const REVERSE: bool>(&self, score: usize, lo: i32, row: &mut [i32]) -> Option<Hit> {
         for (k, h) in (lo..).zip(row) {
-            if let (Some(a), Some(b)) = (word_at::<false>(self.query, h.wrapping_sub(k)), word_at::<false>(self.target, *h)) {
+            // Subtracting a negative sentinel from a slice length can overflow.
+            if REVERSE && *h < 0 { continue; }
+            if let (Some(a), Some(b)) = (word_at::<REVERSE>(self.query, h.wrapping_sub(k)), word_at::<REVERSE>(self.target, *h)) {
                 let diff = a ^ b;
                 if diff != 0 {
-                    *h += (diff.trailing_zeros() / 8) as i32;
+                    let bits = if REVERSE { diff.leading_zeros() } else { diff.trailing_zeros() };
+                    *h += (bits / 8) as i32;
                     continue;
                 }
                 *h += 8;
             }
-            if *h >= 0 && let Some(hit) = self.extend(score, k, h) {
+            if *h >= 0 && let Some(hit) = self.extend::<REVERSE>(score, k, h) {
                 return Some(hit);
             }
         }
@@ -208,17 +211,17 @@ fn begin(rows: &mut Rows<i32>, score: usize, band: Band, pad: usize) -> Result<(
 }
 
 impl Workspace {
-    pub(super) fn dense<const N: usize, const TRACE: bool>(
+    pub(super) fn dense<const N: usize, const TRACE: bool, const REVERSE: bool>(
         &mut self, search: &Search<'_>, scoring: Scoring<N>, pad: usize,
         starts: Band, first: i32,
     ) -> Result<Option<Hit>, Error> {
         let (_, initial) = begin(&mut self.matches, 0, starts, pad)?;
         initial[0] = first;
         for (k, h) in (starts.lo + 1..).zip(&mut initial[1..]) { *h = k.max(0); }
-        if let Some(hit) = search.extend_row(0, starts.lo + 1, &mut initial[1..]) { return Ok(Some(hit)); }
+        if let Some(hit) = search.extend_row::<REVERSE>(0, starts.lo + 1, &mut initial[1..]) { return Ok(Some(hit)); }
 
         let Scoring { mismatch, gaps, min_extend, limit } = scoring;
-        let limit = if search.starts.lo == search.starts.hi && search.ends.lo == search.ends.hi
+        let limit = if !REVERSE && search.starts.lo == search.starts.hi && search.ends.lo == search.ends.hi
             && search.query.len().min(search.target.len()) - first as usize >= 128
             && limit > pad
         {
@@ -310,7 +313,7 @@ impl Workspace {
                         *h = legal(subs[i] + 1, search.last(lo + i as i32));
                     }
                 }
-                if let Some(hit) = search.extend_row(score, lo, dest) { return Ok(Some(hit)); }
+                if let Some(hit) = search.extend_row::<REVERSE>(score, lo, dest) { return Ok(Some(hit)); }
             }
             if !TRACE && score - retired >= 2 * pad {
                 retired += self.matches.retire(score - retired + 1 - pad);

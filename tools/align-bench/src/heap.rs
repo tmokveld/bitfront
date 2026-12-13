@@ -1,4 +1,4 @@
-use std::{env, ffi::OsString, fs::File, io::{self, Write}, process::Command};
+use std::{env, ffi::OsString, io::{self, Write}, process::{Command, Stdio}};
 
 const WORKER: &str = "BITFRONT_BENCH_HEAP_WORKER";
 
@@ -8,7 +8,7 @@ pub(super) fn in_worker() -> bool {
 
 /// Re-exec the same benchmark (including --compare) with allocation hooks only in the child.
 /// Its stdout shares the flushed timing report's file offset; Criterion never loads the probe.
-pub(super) fn append_tables(mut output: File) -> io::Result<()> {
+pub(super) fn append_tables(mut output: impl Write + Into<Stdio>) -> io::Result<()> {
     let loader = if cfg!(target_os = "macos") {
         "DYLD_INSERT_LIBRARIES"
     } else if cfg!(all(target_os = "linux", target_env = "gnu")) {

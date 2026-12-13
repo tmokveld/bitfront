@@ -1,3 +1,5 @@
+mod affine;
+pub use affine::run_affine;
 mod heap;
 mod memory;
 mod native;

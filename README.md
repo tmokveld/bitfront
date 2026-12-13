@@ -99,6 +99,29 @@ fn main() -> Result<(), bitfront::Error> {
 
 Use `align`, `prefix_align` or `suffix_align` for the other modes. Like the distance and location functions, each has an `_at_most` variant.
 
+### Mapping bytes and ranges
+
+Import `AlignmentSteps` to map coordinates on either a Levenshtein or an affine path. In `3=1D3=`, query byte 3 pairs with reference byte 6. Reference byte 5 sits in the gap just before query byte 3.
+
+```rust
+use bitfront::{AlignmentSteps, MappedPosition::{Byte, Gap}};
+
+fn main() -> Result<(), bitfront::Error> {
+    let hit = bitfront::infix_align(b"ACGTAC", b"TTACGATACGG")?;
+
+    assert_eq!(hit.query_to_target(3), Some(Byte(6)));
+    assert_eq!(hit.target_to_query(5), Some(Gap(3)));
+    assert_eq!(hit.target_to_query(1), None); // free overhang
+    assert_eq!(hit.project_query_range(2..4), Some(4..7));
+    assert_eq!(hit.project_target_range(5..6), Some(3..3));
+    Ok(())
+}
+```
+
+Positions are zero-based in the original inputs. Matches and mismatches map to `Byte`. An insertion or deletion maps to `Gap(i)`, the boundary before byte `i`, including `0` and the input length. Free overhangs and out-of-bounds positions return `None`.
+
+A half-open range includes the columns from its first through its last byte. This includes gaps between those bytes, but no extra columns at either edge. A range inside one gap projects to an empty range at its boundary. Empty, reversed and partially unaligned source ranges return `None`. Each lookup scans runs up to the answer without allocating. For many ordered lookups, walk `steps()` once instead.
+
 ## Affine gap penalties
 
 Levenshtein distance counts a gap of six bases as six edits, just like six separate one-base gaps. With affine penalties, you pay to open each gap, then to extend it by each base. A gap of length `n` costs `open + n * extend`.
@@ -113,13 +136,23 @@ fn main() -> Result<(), bitfront::affine::Error> {
     let read = b"ACGTAC";
 
     assert_eq!(aligner.score(read, b"ACGATAC", Mode::Global)?, 4);
-    let hit = aligner.summary(read, b"TTACGATACGG", Mode::Infix)?;
-    assert_eq!((hit.score, hit.matches, hit.target), (4, 6, 2..9));
+    let hit = aligner.locate(read, b"TTACGATACGG", Mode::Infix)?;
+    assert_eq!((hit.score, hit.query, hit.target), (4, 0..6, 2..9));
+    assert_eq!(aligner.locate_at_most(read, b"TTACGATACGG", Mode::Infix, 3)?, None);
     Ok(())
 }
 ```
 
-Use `score` for the cost alone. It keeps a rolling set of wavefronts and skips traceback. Use `summary` for both ranges and the match count, or `align` for the full path. Affine paths support the same `cigar()` and `steps()` methods. The `_at_most` variants take a limit in penalty units after the mode.
+| If you need | Method | Workspace |
+|---|---|---|
+| Minimum cost | `score` | Rolling wavefronts |
+| Cost and both ranges | `locate` | Rolling wavefronts, no traceback |
+| Ranges and number of matched bytes | `summary` | Match history for traceback |
+| Edit runs, CIGAR or coordinate mapping | `align` | Match history and owned runs |
+
+Each `_at_most` variant takes an inclusive limit in penalty units after the mode. Reusing an aligner also reuses capacity from earlier calls, including traceback storage.
+
+`locate` searches forward from a pinned start or backward from a pinned end. When neither is pinned, it finds the optimal end first, then searches backward with the known score as a cutoff. It prefers the earliest target end, then the latest query end, just like `summary` and `align`. If several starts still tie, `locate` prefers the latest target start, then the earliest query start. Traceback chooses by edit operation instead, so use `summary` if you need the exact ranges `align` would return.
 
 ### Aligning an overlap
 
@@ -224,7 +257,9 @@ Timings include constructing and dropping the result. The runner checks scores a
 
 ### Affine
 
-The affine benchmark used `-C target-cpu=native`. WFA2 used `MemoryHigh` for score-only calls and `MemorySingletrack` for traceback. Both libraries reused their aligners across pairs. The runner rotated the execution order over nine rounds.
+For a direct comparison of `score`, `locate`, `summary` and `align`, run the [affine time and heap benchmark](tools/align-bench/README.md#affine-searches).
+
+The WFA2 comparison below used `-C target-cpu=native`. WFA2 used `MemoryHigh` for score-only calls and `MemorySingletrack` for traceback. Both libraries reused their aligners across pairs. The runner rotated the execution order over nine rounds.
 
 Reads for the tandem repeat and both overlap workloads came from the TRGT example.
 

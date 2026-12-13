@@ -1,6 +1,6 @@
 //! Exact byte alignments. Use [`affine`] for affine or two-piece gap penalties
 //! and configurable free ends. Import [`AlignmentSteps`] to walk either kind
-//! of path in original query and target coordinates.
+//! of path or map bytes and ranges between the original inputs.
 //!
 //! The unit-cost Levenshtein functions below consume the entire query.
 //! Global alignment consumes the entire target, prefix and
@@ -30,7 +30,7 @@ pub use rust_edlib::AlignError as Error;
 
 pub use global::{distance, distance_at_most};
 pub use rust_edlib::{Cigar, CigarFormat, Location};
-pub use steps::{AlignmentSteps, Step, Steps};
+pub use steps::{AlignmentSteps, MappedPosition, Step, Steps};
 
 /// Minimum global edit distance from the entire `query` to any prefix of
 /// `target`, including its empty prefix. The unconsumed target suffix is free.

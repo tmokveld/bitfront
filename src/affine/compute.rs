@@ -3,7 +3,7 @@
 //! extending equal bytes) is needed outside the forward recurrence.
 
 use super::wavefront::{Band, Level, Rows};
-use super::{Aligner, Error, Gap, Mode};
+use super::{Aligner, Error, Gap, Location, Mode};
 use crate::wavefront::{UNREACHABLE, coordinates_fit, matching_ends, matching_words};
 use std::ops::Range;
 
@@ -84,6 +84,22 @@ impl<'a> Search<'a> {
         })
     }
 
+    // A start on diagonal s becomes an end on diagonal (t - q) - s
+    // when reading both prefixes backwards. Clip allowances to the prefixes:
+    // the chosen end can precede some of the original legal starts.
+    fn backwards(&self, q: usize, t: usize) -> Self {
+        let k = t as i32 - q as i32;
+        Self {
+            query: &self.query[..q],
+            target: &self.target[..t],
+            starts: Band { lo: 0, hi: 0 },
+            ends: Band {
+                lo: (k - self.starts.hi).max(-(q as i32)),
+                hi: (k - self.starts.lo).min(t as i32),
+            },
+        }
+    }
+
     #[inline]
     fn last(&self, k: i32) -> i32 {
         (self.target.len() as i32).min(self.query.len() as i32 + k)
@@ -100,11 +116,15 @@ impl<'a> Search<'a> {
 
     /// Extend M in ascending diagonal order. At a fixed cost this visits
     /// eligible ends by increasing target end, then decreasing query end.
-    #[inline]
-    fn extend(&self, score: usize, k: i32, offset: &mut i32) -> Option<Hit> {
+    // Keep the offset in a register: sparse rows call this on every live diagonal.
+    #[inline(always)]
+    fn extend<const REVERSE: bool>(&self, score: usize, k: i32, offset: &mut i32) -> Option<Hit> {
         let q = (*offset - k) as usize;
         let t = *offset as usize;
-        let count = matching_words::<false>(&self.query[q..], &self.target[t..]);
+        let count = matching_words::<REVERSE>(
+            span::<REVERSE>(self.query, q..self.query.len()),
+            span::<REVERSE>(self.target, t..self.target.len()),
+        );
         *offset += count as i32;
         if self.ends.contains(k) && *offset == self.last(k) {
             Some(Hit { score, path: Path::Wavefront { query_end: q + count, target_end: t + count } })
@@ -114,11 +134,66 @@ impl<'a> Search<'a> {
     }
 }
 
+// Keep the bytes in input order; only match extension reads them backwards.
+#[inline]
+fn span<const REVERSE: bool>(input: &[u8], range: Range<usize>) -> &[u8] {
+    if REVERSE {
+        &input[input.len() - range.end..input.len() - range.start]
+    } else {
+        &input[range]
+    }
+}
+
 impl Aligner {
+    pub(super) fn location(
+        &mut self, query: &[u8], target: &[u8], mode: Mode, cutoff: usize,
+    ) -> Result<Option<Location>, Error> {
+        let search = Search::new(query, target, mode)?;
+        let pinned_start = search.starts.lo == search.starts.hi;
+        let (q, t, limit) = if !pinned_start && search.ends.lo == search.ends.hi {
+            // Suffix and equivalent free-end searches can start at the known end.
+            (query.len(), target.len(), cutoff)
+        } else {
+            let Some(Hit { score, path }) = self.solve::<false, false>(&search, cutoff)? else {
+                return Ok(None);
+            };
+            let (q, t) = match path {
+                Path::SingleGap { query, target, .. } => return Ok(Some(Location { score, query, target })),
+                Path::Wavefront { query_end, target_end } => (query_end, target_end),
+            };
+            if pinned_start || score == 0 {
+                // Exact matches reach back to the first input axis.
+                let paired = q.min(t);
+                let query = if pinned_start { 0 } else { q - paired }..q;
+                let target = if pinned_start { 0 } else { t - paired }..t;
+                return Ok(Some(Location { score, query, target }));
+            }
+            (q, t, score)
+        };
+
+        // Reversal preserves the cost of every gap. With the end fixed the
+        // first optimal reverse end chooses the largest original start diagonal.
+        let reverse = search.backwards(q, t);
+        let Some(Hit { score, path }) = self.solve::<false, true>(&reverse, limit)? else {
+            return Ok(None);
+        };
+        let (n, m) = match path {
+            Path::SingleGap { query, target, .. } => (query.end, target.end),
+            Path::Wavefront { query_end, target_end } => (query_end, target_end),
+        };
+        Ok(Some(Location { score, query: q - n..q, target: t - m..t }))
+    }
+
     pub(super) fn search<const TRACE: bool>(
         &mut self, query: &[u8], target: &[u8], mode: Mode, cutoff: usize,
     ) -> Result<Option<Hit>, Error> {
-        let search = Search::new(query, target, mode)?;
+        self.solve::<TRACE, false>(&Search::new(query, target, mode)?, cutoff)
+    }
+
+    fn solve<const TRACE: bool, const REVERSE: bool>(
+        &mut self, search: &Search<'_>, cutoff: usize,
+    ) -> Result<Option<Hit>, Error> {
+        let (query, target) = (search.query, search.target);
         // The closest pair of legal diagonals needs the fewest gap bytes.
         // A single gap is cheapest for that length, even with two pieces:
         // splitting it cannot reduce the smallest slope among its parts.
@@ -134,7 +209,7 @@ impl Aligner {
             let h = search.last(end);
             let q = (-start).max(0) as usize..(h - end) as usize;
             let t = start.max(0) as usize..h as usize;
-            let (prefix, suffix) = matching_ends(&query[q.clone()], &target[t.clone()]);
+            let (prefix, suffix) = matching_ends(span::<REVERSE>(query, q.clone()), span::<REVERSE>(target, t.clone()));
             if prefix + suffix == q.len().min(t.len()) {
                 let path = Path::SingleGap { query: q, target: t, prefix };
                 return Ok(Some(Hit { score: cost, path }));
@@ -158,8 +233,8 @@ impl Aligner {
             limit = limit.min(target_gap);
         }
         match self.second {
-            None => self.workspace.run::<1, TRACE>(&search, Scoring::new(self.mismatch, [self.first], limit)),
-            Some(gap) => self.workspace.run::<2, TRACE>(&search, Scoring::new(self.mismatch, [self.first, gap], limit)),
+            None => self.workspace.run::<1, TRACE, REVERSE>(search, Scoring::new(self.mismatch, [self.first], limit)),
+            Some(gap) => self.workspace.run::<2, TRACE, REVERSE>(search, Scoring::new(self.mismatch, [self.first, gap], limit)),
         }
     }
 }
@@ -199,7 +274,7 @@ impl Event {
 }
 
 impl Workspace {
-    fn run<const N: usize, const TRACE: bool>(
+    fn run<const N: usize, const TRACE: bool, const REVERSE: bool>(
         &mut self, search: &Search<'_>, scoring: Scoring<N>,
     ) -> Result<Option<Hit>, Error> {
         self.matches.clear();
@@ -210,7 +285,7 @@ impl Workspace {
         let starts = search.starts.intersect(search.feasible(limit / min_extend));
         // If every feasible diagonal spans the whole query, zero cost is
         // literal substring search in the window of allowed placements.
-        if limit == 0 && starts.lo < starts.hi && starts.lo >= 0
+        if !REVERSE && limit == 0 && starts.lo < starts.hi && starts.lo >= 0
             && search.last(starts.hi) - starts.hi == search.query.len() as i32
         {
             let base = starts.lo as usize;
@@ -225,20 +300,20 @@ impl Workspace {
         // The first root can finish an exact global call or an empty overlap
         // without growing the workspace. A zero budget never needs history.
         let mut first = starts.lo.max(0);
-        if let Some(hit) = search.extend(0, starts.lo, &mut first) {
+        if let Some(hit) = search.extend::<REVERSE>(0, starts.lo, &mut first) {
             return Ok(Some(hit));
         }
         if limit == 0 {
-            return Ok((starts.lo + 1..=starts.hi).find_map(|k| search.extend(0, k, &mut k.max(0))));
+            return Ok((starts.lo + 1..=starts.hi).find_map(|k| search.extend::<REVERSE>(0, k, &mut k.max(0))));
         }
         if let Some(pad) = dense::guard(&scoring, search) {
-            return self.dense::<N, TRACE>(search, scoring, pad, starts, first);
+            return self.dense::<N, TRACE, REVERSE>(search, scoring, pad, starts, first);
         }
         let (_, initial) = self.matches.begin(0, starts, UNREACHABLE)?;
         initial[0] = first;
         for (k, h) in (starts.lo + 1..=starts.hi).zip(&mut initial[1..]) {
             *h = k.max(0);
-            if let Some(hit) = search.extend(0, k, h) {
+            if let Some(hit) = search.extend::<REVERSE>(0, k, h) {
                 return Ok(Some(hit));
             }
         }
@@ -281,7 +356,7 @@ impl Workspace {
                         best = best.max(gap.insert).max(gap.delete);
                     }
                     *h = best;
-                    if best >= 0 && let Some(hit) = search.extend(score, k, h) {
+                    if best >= 0 && let Some(hit) = search.extend::<REVERSE>(score, k, h) {
                         return Ok(Some(hit));
                     }
                 }
