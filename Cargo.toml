@@ -8,4 +8,10 @@ description = "Exact Levenshtein, affine and two-piece affine alignments for byt
 include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
 
 [dependencies]
-rust-edlib = { version = "0.7.1", features = ["avx512"] }
+memchr = "2"
+rayon = "1.11"
+rust-edlib = { version = "0.8.0", features = ["avx512"] }
+
+[workspace]
+members = ["cli"]
+default-members = [".", "cli"]

@@ -6,7 +6,7 @@ Times are medians per pair over four fixed-seed DNA pairs per workload. Edit rat
 
 ## Levenshtein
 
-The [Levenshtein benchmark](../tools/align-bench/README.md) uses 30 Criterion samples per engine. On ARM64, Bitfront's Myers fallback and [rust-edlib 0.7.1](https://crates.io/crates/rust-edlib/0.7.1) use the portable kernel. WFA2 uses `MemoryHigh`.
+These [Levenshtein results](../tools/align-bench/README.md) used 30 Criterion samples per engine on ARM64. Bitfront's Myers fallback and the direct comparison both used the portable kernel from [rust-edlib 0.7.1](https://crates.io/crates/rust-edlib/0.7.1). WFA2 used `MemoryHigh`.
 
 Times are in **ns/pair**. Ratios in parentheses use unrounded times. For the 1,024 bp targets, the extra 768 bases follow the template for global and prefix, precede it for suffix, and split evenly between both ends for infix.
 

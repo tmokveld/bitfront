@@ -1,0 +1,573 @@
+use clap::ValueEnum;
+use fasta::Decode;
+use flate2::bufread::MultiGzDecoder;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::Path;
+use std::sync::mpsc::sync_channel;
+use std::thread;
+
+mod fasta;
+
+const BATCH_BYTES: usize = 1024 * 1024;
+const LONG_BATCH_BYTES: usize = 4 * BATCH_BYTES;
+const BATCH_RECORDS: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum Format {
+    Auto,
+    Fasta,
+    Fastq,
+    Text,
+}
+
+#[derive(Default)]
+pub struct Record {
+    pub id: String,
+    pub data: Vec<u8>,
+    pub raw: Vec<u8>,
+    /// Coalesced A/C/G/T spans proven during decoding, in data coordinates.
+    pub clean: Vec<std::ops::Range<usize>>,
+}
+
+impl Record {
+    // Only extend a batch that starts with a sequence large enough for
+    // text-parallel search. A recycled allocation isn't evidence of that.
+    fn batch_limit(&self) -> usize {
+        if self.data.len() > 128 * 1024 {
+            LONG_BATCH_BYTES
+        } else {
+            BATCH_BYTES
+        }
+    }
+
+    // Charge allocated space, not length: otherwise different slots can
+    // each retain the largest read from a different batch.
+    fn storage(&self) -> usize {
+        self.id.capacity()
+            + self.data.capacity()
+            + self.raw.capacity()
+            + self.clean.capacity() * size_of::<std::ops::Range<usize>>()
+    }
+
+    // Reuse initialized storage across long sequences, but don't keep a
+    // chromosome-sized buffer around once we're back to short reads.
+    fn release_excess(&mut self) {
+        let capacity = self.storage();
+        if capacity >= BATCH_BYTES
+            && self.data.len() + self.raw.len() + self.id.len() + size_of_val(&self.clean[..]) < capacity / 4
+        {
+            *self = Self::default();
+        }
+    }
+}
+
+pub struct Records {
+    reader: Box<dyn BufRead + Send>,
+    regular: bool,
+    prefetch: bool,
+    pub format: Format,
+    line: Vec<u8>,
+    number: usize,
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn content(line: &[u8]) -> &[u8] {
+    match line.strip_suffix(b"\n") {
+        Some(s) => s.strip_suffix(b"\r").unwrap_or(s),
+        None => line,
+    }
+}
+
+impl Records {
+    pub fn open(path: &Path, format: Format) -> io::Result<Self> {
+        let (mut source, size): (Box<dyn Read + Send>, Option<u64>) = if path == Path::new("-") {
+            (Box::new(io::stdin()), None)
+        } else {
+            let file = File::open(path)?;
+            let size = file.metadata().ok().filter(|m| m.is_file()).map(|m| m.len());
+            (Box::new(file), size)
+        };
+        // A pipe can split the gzip signature across reads. Replay the prefix
+        // without seeking so concatenated gzip members and stdin work alike.
+        let mut prefix = Vec::with_capacity(2);
+        source.by_ref().take(2).read_to_end(&mut prefix)?;
+        let compressed = prefix == [0x1f, 0x8b];
+        let fasta = format == Format::Fasta || (format == Format::Auto && prefix.first() == Some(&b'>'));
+        let prefetch = fasta && !compressed && size.is_some_and(|n| n > (2 * fasta::BUFFER) as u64);
+        let capacity = if prefetch { fasta::BUFFER } else { 64 * 1024 };
+        let input = BufReader::with_capacity(capacity, io::Cursor::new(prefix).chain(source));
+        let mut reader: Box<dyn BufRead + Send> = if compressed {
+            Box::new(BufReader::with_capacity(64 * 1024, MultiGzDecoder::new(input)))
+        } else {
+            Box::new(input)
+        };
+        let format = if format == Format::Auto {
+            match reader.fill_buf()?.first() {
+                Some(b'>') => Format::Fasta,
+                Some(b'@') => Format::Fastq,
+                _ => Format::Text,
+            }
+        } else {
+            format
+        };
+        Ok(Self {
+            reader,
+            regular: size.is_some(),
+            prefetch,
+            format,
+            line: Vec::new(),
+            number: 0,
+        })
+    }
+
+    fn line(&mut self, record: &mut Record, preserve: bool) -> io::Result<bool> {
+        self.line.clear();
+        if self.reader.read_until(b'\n', &mut self.line)? == 0 {
+            return Ok(false);
+        }
+        self.number += 1;
+        if preserve {
+            record.raw.extend_from_slice(&self.line);
+        }
+        Ok(true)
+    }
+
+    pub fn for_each_batch(
+        mut self,
+        preserve: bool,
+        fold: bool,
+        parallel: bool,
+        classify: bool,
+        mut visit: impl FnMut(&mut [Record]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let parallel = parallel && self.regular && self.format != Format::Text;
+        let mode = Decode {
+            fold,
+            parallel,
+            classify: fold && classify,
+        };
+        if !parallel {
+            let mut record = Record::default();
+            while self.read_record(&mut record, preserve, mode)? {
+                visit(std::slice::from_mut(&mut record))?;
+                record.release_excess();
+            }
+            return Ok(());
+        }
+
+        thread::scope(move |scope| {
+            if self.prefetch {
+                self.reader = fasta::prefetch(scope, self.reader)?;
+            }
+            // Two batches total: one being searched and one being filled.
+            // Dropping both caller-side endpoints on error unblocks the parser.
+            let (send, ready) = sync_channel(1);
+            let (recycle, returned) = sync_channel(1);
+            let parser = thread::Builder::new().spawn_scoped(scope, move || {
+                let buffers = [Vec::new(), Vec::new()];
+                for mut batch in buffers.into_iter().chain(returned) {
+                    let more = self.fill_batch(&mut batch, preserve, mode);
+                    // Deliver the valid prefix before reporting EOF or a parse error.
+                    if !batch.is_empty() && send.send(batch).is_err() {
+                        break;
+                    }
+                    if !more? {
+                        break;
+                    }
+                }
+                Ok(())
+            })?;
+            for mut batch in ready {
+                let limit = batch[0].batch_limit();
+                if let Some((last, prefix)) = batch.split_last_mut()
+                    && !prefix.is_empty()
+                    && last.storage() >= limit
+                {
+                    // The next length isn't known until decoded. Search an
+                    // oversized tail alone and never recycle it in a later slot.
+                    visit(prefix)?;
+                    visit(std::slice::from_mut(last))?;
+                    batch.pop();
+                } else {
+                    visit(&mut batch)?;
+                }
+                if limit == LONG_BATCH_BYTES || batch.len() == 1 {
+                    for record in &mut batch {
+                        record.release_excess();
+                    }
+                }
+                // The parser may already have reached EOF or an input error.
+                let _ = recycle.send(batch);
+            }
+            parser.join().unwrap()
+        })
+    }
+
+    fn fill_batch(&mut self, batch: &mut Vec<Record>, preserve: bool, mode: Decode) -> io::Result<bool> {
+        let mut bytes = 0;
+        for i in 0..BATCH_RECORDS {
+            if i == batch.len() {
+                batch.push(Record::default());
+            }
+            let record = &mut batch[i];
+            match self.read_record(record, preserve, mode) {
+                Ok(true) => bytes += record.storage(),
+                end => {
+                    batch.truncate(i);
+                    return end;
+                }
+            }
+            if bytes >= BATCH_BYTES
+                && (record.batch_limit() == BATCH_BYTES || bytes >= batch[0].batch_limit())
+            {
+                batch.truncate(i + 1);
+                break;
+            }
+        }
+        Ok(true)
+    }
+
+    // Reuse buffers across records. Only filtering needs the original FASTX
+    // layout, including wrapping, quality, descriptions and line endings.
+    pub fn next(&mut self, record: &mut Record, preserve: bool) -> io::Result<bool> {
+        self.read_record(record, preserve, Decode::default())
+    }
+
+    fn read_record(&mut self, record: &mut Record, preserve: bool, mode: Decode) -> io::Result<bool> {
+        // FASTQ qualities and text lines can be as large as a whole sequence.
+        if self.line.capacity() >= BATCH_BYTES
+            && self.line.len().max(record.data.len()) < self.line.capacity() / 4
+        {
+            self.line = Vec::new();
+        }
+        record.id.clear();
+        record.raw.clear();
+        record.clean.clear();
+        if self.format != Format::Fasta {
+            record.data.clear();
+        }
+        if !self.line(record, preserve)? {
+            return Ok(false);
+        }
+        if self.format == Format::Text {
+            write!(record.id, "{}", self.number).unwrap();
+            std::mem::swap(&mut record.data, &mut self.line);
+            record.data.truncate(content(&record.data).len());
+            if mode.fold {
+                record.data.make_ascii_uppercase();
+            }
+            return Ok(true);
+        }
+
+        let marker = if self.format == Format::Fasta { b'>' } else { b'@' };
+        let id = self
+            .line
+            .strip_prefix(&[marker])
+            .and_then(|s| s.trim_ascii_start().split(u8::is_ascii_whitespace).next())
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                invalid(format!(
+                    "line {}: expected {} followed by a record ID",
+                    self.number, marker as char
+                ))
+            })?;
+        record.id.push_str(
+            std::str::from_utf8(id)
+                .map_err(|_| invalid(format!("line {}: invalid UTF-8 record ID", self.number)))?,
+        );
+        if self.format == Format::Fasta {
+            self.number += fasta::read(self.reader.as_mut(), record, preserve, mode)?;
+        } else {
+            loop {
+                if !self.line(record, preserve)? {
+                    return Err(invalid(format!("{}: missing FASTQ + separator", record.id)));
+                }
+                if self.line.starts_with(b"+") {
+                    break;
+                }
+                record.data.extend_from_slice(content(&self.line));
+            }
+            let mut remaining = record.data.len();
+            loop {
+                if !self.line(record, preserve)? {
+                    return Err(invalid(format!("{}: truncated FASTQ quality", record.id)));
+                }
+                remaining = remaining
+                    .checked_sub(content(&self.line).len())
+                    .ok_or_else(|| invalid(format!("{}: FASTQ quality longer than sequence", record.id)))?;
+                if remaining == 0 {
+                    break;
+                }
+            }
+            if mode.fold {
+                record.data.make_ascii_uppercase();
+            }
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn records(format: Format, input: impl AsRef<[u8]> + Send + 'static, capacity: usize) -> Records {
+        Records {
+            reader: Box::new(BufReader::with_capacity(capacity, io::Cursor::new(input))),
+            regular: true,
+            prefetch: false,
+            format,
+            line: Vec::new(),
+            number: 0,
+        }
+    }
+
+    #[test]
+    fn fasta_boundaries_preserve_headers_and_split_crlf() {
+        let input = b">a desc\r\nag\r\n\r\r\n\nt>t\n>empty\n>last\ncc\r";
+        for capacity in 1..=input.len() {
+            let mut reader = records(Format::Fasta, input, capacity);
+            let mut record = Record::default();
+            assert!(reader.next(&mut record, true).unwrap());
+            assert_eq!(record.id, "a");
+            assert_eq!(record.data, b"ag\rt>t");
+            assert_eq!(record.raw, b">a desc\r\nag\r\n\r\r\n\nt>t\n");
+            assert!(reader.next(&mut record, true).unwrap());
+            assert_eq!(record.id, "empty");
+            assert!(record.data.is_empty());
+            assert_eq!(record.raw, b">empty\n");
+            assert!(reader.next(&mut record, true).unwrap());
+            assert_eq!(record.id, "last");
+            assert_eq!(record.data, b"cc\r");
+            assert_eq!(record.raw, b">last\ncc\r");
+            assert!(!reader.next(&mut record, true).unwrap());
+        }
+    }
+
+    #[test]
+    fn hidden_lf_at_an_unexpected_column_invalidates_the_row_layout() {
+        // All predicted terminators still line up. The extra LF changes
+        // both sequence offsets and the physical line of the next header.
+        let mut raw = b">test\n".to_vec();
+        raw.extend_from_slice(&b"acgtacgt\n".repeat(1024));
+        raw[6 + 901 * 9 + 2] = b'\n';
+        let mut want = b"ACGTACGT".repeat(1024);
+        want.remove(901 * 8 + 2);
+        raw.extend_from_slice(b"> \n");
+        let reader = records(Format::Fasta, raw, 16384);
+        let mut seen = false;
+        let err = reader
+            .for_each_batch(false, true, false, true, |batch| {
+                assert_eq!(batch.len(), 1);
+                assert_eq!(batch[0].data, want);
+                seen = true;
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(seen);
+        assert_eq!(err.to_string(), "line 1027: expected > followed by a record ID");
+    }
+
+    #[test]
+    fn prefetched_crlf_and_canonical_hints_survive_partial_rows_and_reuse() {
+        let mut raw = b">one\n".to_vec();
+        raw.extend_from_slice(&b"acgtACGT\r\n".repeat(600));
+        // Force a raw read boundary between CR and LF.
+        let mut tail = raw.split_off(raw.len() - 1);
+        tail.extend_from_slice(b">two\nacng\r\n>three\nA\r");
+        let reader = Records {
+            reader: Box::new(io::Cursor::new(raw).chain(io::Cursor::new(tail))),
+            regular: true,
+            prefetch: true,
+            format: Format::Fasta,
+            line: Vec::new(),
+            number: 0,
+        };
+        let mut decoded = Vec::new();
+        reader
+            .for_each_batch(true, true, true, true, |batch| {
+                for r in batch {
+                    for span in &r.clean {
+                        assert!(r.data[span.clone()].iter().all(|b| b"ACGT".contains(b)));
+                    }
+                    decoded.push((r.id.clone(), r.data.clone()));
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            decoded,
+            [
+                ("one".to_owned(), b"ACGTACGT".repeat(600)),
+                ("two".to_owned(), b"ACNG".to_vec()),
+                ("three".to_owned(), b"A\r".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn read_ahead_delivers_prior_records_before_a_parse_error() {
+        let reader = records(Format::Fasta, b">a\nac\n>b\nac\n>c\nac\n> \n", 3);
+        let mut ids = String::new();
+        let err = reader
+            .for_each_batch(true, true, true, true, |batch| {
+                assert_eq!(batch.len(), 3);
+                for record in batch {
+                    ids.push_str(&record.id);
+                    assert_eq!(record.data, b"AC");
+                    assert!(record.raw.ends_with(b"\nac\n"));
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(ids, "abc");
+        assert_eq!(err.to_string(), "line 7: expected > followed by a record ID");
+    }
+
+    #[test]
+    fn visitor_error_stops_read_ahead() {
+        let mut reader = records(Format::Fasta, b">a\nac\n".repeat(3 * BATCH_RECORDS), 5);
+        reader.prefetch = true;
+        let err = reader
+            .for_each_batch(false, false, true, false, |batch| {
+                assert_eq!(batch[0].id, "a");
+                assert_eq!(batch[0].data, b"ac");
+                assert!(batch[0].raw.is_empty());
+                Err(io::ErrorKind::BrokenPipe.into())
+            })
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn folding_leaves_wrapped_fastq_and_quality_intact() {
+        let input = b"@ab desc\r\nat\r\ng\r\n+ab\r\nx\r\nyz";
+        let reader = records(Format::Fastq, input, 2);
+        let mut count = 0;
+        reader
+            .for_each_batch(true, true, false, true, |batch| {
+                count += 1;
+                assert_eq!(batch.len(), 1);
+                assert_eq!(batch[0].id, "ab");
+                assert_eq!(batch[0].data, b"ATG");
+                assert_eq!(batch[0].raw, input);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn fastq_reuses_batches_and_reports_truncated_quality_after_the_valid_prefix() {
+        let mut input = b"@a\nat\n+\nxy\n".repeat(2 * BATCH_RECORDS);
+        input.extend_from_slice(b"@b\ng\n+\nz\n@c\nag\n+\nx\n");
+        let mut sizes = Vec::new();
+        let err = records(Format::Fastq, input, 71)
+            .for_each_batch(true, true, true, false, |batch| {
+                sizes.push(batch.len());
+                for record in batch {
+                    if record.id == "a" {
+                        assert_eq!(record.data, b"AT");
+                        assert_eq!(record.raw, b"@a\nat\n+\nxy\n");
+                    } else {
+                        assert_eq!(record.id, "b");
+                        assert_eq!(record.data, b"G");
+                        assert_eq!(record.raw, b"@b\ng\n+\nz\n");
+                    }
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(sizes, [BATCH_RECORDS, BATCH_RECORDS, 1]);
+        assert_eq!(err.to_string(), "c: truncated FASTQ quality");
+    }
+
+    #[test]
+    fn mixed_lengths_isolate_oversized_records_then_resume_batching() {
+        let mut input = b">a\nac\n".to_vec();
+        for _ in 0..3 {
+            input.extend_from_slice(b">long\n");
+            input.extend(std::iter::repeat_n(b'g', LONG_BATCH_BYTES + 1));
+            input.push(b'\n');
+        }
+        input.extend_from_slice(b">b\nct\n>c\nag\n>d\ntg\n>e\naa\n");
+        let mut ids = String::new();
+        let mut grouped = false;
+        records(Format::Fasta, input, 65536)
+            .for_each_batch(false, true, true, true, |batch| {
+                grouped |= batch.len() > 1;
+                for record in batch.iter() {
+                    ids.push_str(&record.id);
+                    if record.id == "long" {
+                        assert_eq!(batch.len(), 1);
+                        assert_eq!(record.data.len(), LONG_BATCH_BYTES + 1);
+                        assert!(record.data.iter().all(|&b| b == b'G'));
+                    } else {
+                        assert_eq!(record.data.len(), 2);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(ids, "alonglonglongbcde");
+        assert!(grouped);
+    }
+
+    #[test]
+    fn parallel_fasta_groups_megabase_records_before_an_oversized_tail() {
+        let mut input = Vec::new();
+        for (header, len) in [
+            (b">a\n", BATCH_BYTES),
+            (b">b\n", BATCH_BYTES),
+            (b">c\n", LONG_BATCH_BYTES),
+        ] {
+            input.extend_from_slice(header);
+            input.extend(std::iter::repeat_n(b'a', len));
+            input.push(b'\n');
+        }
+        input.extend_from_slice(b">d\nat\n>e\ncg\n");
+        let mut batches = Vec::new();
+        records(Format::Fasta, input, fasta::BUFFER)
+            .for_each_batch(false, false, true, false, |batch| {
+                batches.push(batch.iter().map(|r| r.id.as_str()).collect::<String>());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(batches, ["ab", "c", "de"]);
+    }
+
+    #[test]
+    fn streams_and_serial_search_stop_before_the_next_read() {
+        struct UnexpectedRead;
+        impl Read for UnexpectedRead {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("read past the first record")
+            }
+        }
+
+        for (regular, parallel) in [(false, true), (true, false)] {
+            let input = b"@a\nac\n+\nxy\n".as_slice().chain(UnexpectedRead);
+            let reader = Records {
+                reader: Box::new(BufReader::new(input)),
+                regular,
+                prefetch: false,
+                format: Format::Fastq,
+                line: Vec::new(),
+                number: 0,
+            };
+            let err = reader
+                .for_each_batch(false, false, parallel, false, |batch| {
+                    assert_eq!(batch.len(), 1);
+                    assert_eq!(batch[0].data, b"ac");
+                    Err(io::ErrorKind::BrokenPipe.into())
+                })
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        }
+    }
+}

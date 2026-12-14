@@ -1,4 +1,6 @@
-//! Exact byte alignments. Use [`affine`] for affine or two-piece gap penalties
+//! Exact byte alignments. Use [`search`] for compiled multi-pattern and DNA
+//! searches with strand selection, clipping and alternative paths.
+//! Use [`affine`] for affine or two-piece gap penalties
 //! and configurable free ends. Import [`AlignmentSteps`] to walk either kind
 //! of path or map bytes and ranges between the original inputs.
 //!
@@ -14,9 +16,11 @@
 pub mod affine;
 mod alignment;
 mod dispatch;
+mod endpoints;
 mod flank;
 mod global;
 mod infix;
+pub mod search;
 mod seed;
 mod steps;
 mod wavefront;
@@ -29,6 +33,7 @@ pub use alignment::{
 /// Required alignment dimensions or buffers cannot be accommodated.
 pub use rust_edlib::AlignError as Error;
 
+pub use endpoints::{InfixBatch, infix_endpoints_at_most, infix_pair_endpoints_at_most};
 pub use global::{distance, distance_at_most};
 pub use rust_edlib::{Cigar, CigarFormat, Location};
 pub use steps::{AlignmentSteps, MappedPosition, Step, Steps};

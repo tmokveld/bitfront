@@ -1,0 +1,392 @@
+use super::*;
+use crate::CigarFormat;
+
+#[test]
+fn panel_preserves_indices_orientation_and_order_across_records() {
+    let q = Searcher::new(&[b"aac", b"AT", b"AAC"], 0, Options::default()).unwrap();
+    let hits = q
+        .search_many(&[b"gttAAC".as_slice(), b"", b"at", b"AAN"])
+        .unwrap();
+    let got: Vec<_> = hits
+        .into_iter()
+        .map(|h| (h.text_index, h.pattern_index, h.strand, h.alignment.target))
+        .collect();
+    use Strand::{Forward, Reverse};
+    assert_eq!(
+        got,
+        [
+            (0, 0, Forward, 3..6),
+            (0, 0, Reverse, 0..3),
+            (0, 2, Forward, 3..6),
+            (0, 2, Reverse, 0..3),
+            (2, 1, Forward, 0..2)
+        ]
+    );
+    assert_eq!(q.pattern(0, Reverse), Some(b"GTT".as_slice()));
+    assert_eq!(q.pattern(1, Reverse), None);
+    assert!(q.contains(b"aarc").unwrap());
+    assert!(!q.contains(b"NNNN").unwrap());
+    let literal = Searcher::new(&[b"a\0\xff"], 0, Options::literal()).unwrap();
+    assert!(literal.contains(b"a\0\xff").unwrap());
+    assert!(!literal.contains(b"A\0\xff").unwrap());
+}
+
+#[test]
+fn rejects_bad_panel_settings_without_searching() {
+    let opts = Options::default();
+    assert!(Searcher::new(&[], 0, opts).is_err());
+    assert!(Searcher::new(&[b"AAA", b"T"], 1, opts).is_err());
+    assert!(Searcher::new(&[b"AT!"], 0, opts).is_err());
+    assert!(
+        Searcher::new(
+            &[b"AT!"],
+            0,
+            Options {
+                alphabet: Alphabet::Literal,
+                ..opts
+            }
+        )
+        .is_err()
+    );
+    for cost in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+        let overhang = Some(Overhang { cost, max: None });
+        assert!(Searcher::new(&[b"A"], 0, Options { overhang, ..opts }).is_err());
+        assert!(
+            Searcher::new(
+                &[b"A"],
+                0,
+                Options {
+                    max_n_frac: cost,
+                    ..opts
+                }
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn clipped_modes_merge_plateaus_and_preserve_real_coordinates() {
+    let options = Options {
+        overhang: Some(Overhang {
+            cost: 0.49,
+            max: Some(2),
+        }),
+        ..Options::literal()
+    };
+    let panel = Searcher::new(&[b"TTACGGT"], 0, options).unwrap();
+    let hits = panel.search(b"ACG").unwrap();
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(hit.pattern, 2..5);
+    assert_eq!(hit.alignment.target, 0..3);
+    assert_eq!(hit.alignment.score, 0);
+    assert_eq!(hit.alignment.cigar(CigarFormat::Extended).to_string(), "3=");
+    assert!(!panel.contains(b"").unwrap());
+    assert!(!panel.contains(b"AC").unwrap());
+    // A single plateau from the left edge through the interior to two virtual ends.
+    for (mode, expected) in [
+        (Mode::Minima, vec![(5..6, 0..1)]),
+        (Mode::Best, vec![(0..1, 2..3)]),
+        (
+            Mode::All,
+            vec![
+                (0..1, 2..3),
+                (0..2, 1..3),
+                (0..3, 0..3),
+                (1..4, 0..3),
+                (2..5, 0..3),
+                (3..6, 0..3),
+                (4..6, 0..2),
+                (5..6, 0..1),
+            ],
+        ),
+    ] {
+        let panel = Searcher::new(&[b"AAA"], 0, Options { mode, ..options }).unwrap();
+        let hits: Vec<_> = panel
+            .search(b"AAAAAA")
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.alignment.target, m.pattern))
+            .collect();
+        assert_eq!(hits, expected);
+    }
+}
+
+// Compare against the streaming path: it scores the two boundaries with
+// scalar columns and searches the interior one pattern at a time.
+fn compare_clipped(panel: &Searcher<'_>, records: &[&[u8]], buffers: &mut Buffers) {
+    let plan = panel.plan(Some(panel.options.mode));
+    let mut expected = Vec::new();
+    let mut present = Vec::new();
+    for (i, record) in records.iter().enumerate() {
+        let found = plan
+            .deliver(&plan.target(record), None, |hit| {
+                expected.push((i, hit.lane / 2, Strand::from_lane(hit.lane), hit.end, hit.score));
+                Ok(())
+            })
+            .unwrap();
+        present.push((i, found));
+    }
+    let mut actual = Vec::new();
+    for detail in [Detail::Endpoints, Detail::Presence] {
+        let mut ends = Vec::new();
+        panel
+            .visit_batch(records, buffers, detail, |i, event| {
+                match event {
+                    Event::Endpoint {
+                        pattern_index,
+                        strand,
+                        end,
+                        right_clip,
+                        score,
+                    } => {
+                        assert_eq!(detail, Detail::Endpoints);
+                        assert_eq!(end, (end + right_clip).min(records[i].len()));
+                        actual.push((i, pattern_index, strand, end + right_clip, score));
+                    }
+                    Event::End { found } => ends.push((i, found)),
+                    Event::Match(_) => panic!("unexpected traceback"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(ends, present);
+    }
+    assert_eq!(actual, expected, "{:?}", panel.options);
+}
+
+#[test]
+fn clipped_panels_match_streaming_across_modes_and_reused_worker_slots() {
+    let queries: &[&[u8]] = &[b"AACA", b"ACGT", b"ARYA", b"ATA", b"AACA", b"AA", &[b'A'; 65]];
+    let samples: &[&[u8]] = &[
+        b"",
+        b"AC",
+        b"NR",
+        b"CA",
+        b"NNN",
+        b"NAA",
+        b"AAN",
+        b"TTGTT",
+        b"ACGTAACAYA",
+    ];
+    let dense = [b'A'; 320];
+    let mut records = samples.repeat(3);
+    records.push(&dense);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(3).build().unwrap();
+    pool.install(|| {
+        let mut buffers = Buffers::default();
+        for (cost, max, max_n_frac) in [
+            (0.0, None, 0.0),
+            (0.49, Some(2), 0.25),
+            (0.75, None, 1.0),
+            (1.0, Some(3), 0.5),
+        ] {
+            for mode in [Mode::Minima, Mode::All, Mode::Best] {
+                let options = Options {
+                    overhang: Some(Overhang { cost, max }),
+                    max_n_frac,
+                    mode,
+                    ..Options::default()
+                };
+                let panel = Searcher::new(queries, 1, options).unwrap();
+                compare_clipped(&panel, &records, &mut buffers);
+                let short = Searcher::new(&[b"A"], 0, options).unwrap();
+                compare_clipped(&short, &records, &mut buffers);
+            }
+        }
+    });
+}
+
+#[test]
+fn real_and_virtual_ends_belong_to_exactly_one_chunk() {
+    let mut text = vec![b'G'; 2 * hits::CHUNK + 61];
+    let q = b"CCGGATCCGAGAGCTTAAGGCTA";
+    let n = text.len();
+    text[..q.len() - 3].copy_from_slice(&q[3..]);
+    for pos in [hits::CHUNK - 10, 2 * hits::CHUNK - 10] {
+        text[pos..pos + q.len()].copy_from_slice(q);
+    }
+    text[n - 13..].copy_from_slice(&q[..13]);
+    let options = Options {
+        mode: Mode::All,
+        overhang: Some(Overhang {
+            cost: 0.25,
+            max: None,
+        }),
+        ..Options::default()
+    };
+    let panel = Searcher::new(&[q, q, &[b'T'; 64]], 3, options).unwrap();
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap()
+        .install(|| {
+            let mut buffers = Buffers::default();
+            for record in [&text[..], &text[..hits::CHUNK + 2], &text[..8]] {
+                compare_clipped(&panel, &[record], &mut buffers);
+            }
+        });
+}
+
+#[test]
+fn prepared_and_folded_search_agree_with_streamed_alternatives() {
+    let panel = Searcher::new(
+        &[b"ACAG", b"ATAG", b"CAGG"],
+        1,
+        Options {
+            mode: Mode::Alignments,
+            max_n_frac: 0.25,
+            overhang: Some(Overhang {
+                cost: 0.5,
+                max: Some(2),
+            }),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let raw: &[&[u8]] = &[b"NtAg", b"ctg", b"acag", b"cagn", b"nnn", b""];
+    let upper: Vec<_> = raw.iter().map(|s| s.to_ascii_uppercase()).collect();
+    let key = |i, hit: Match| {
+        (
+            i,
+            hit.pattern_index,
+            hit.strand,
+            hit.pattern,
+            hit.alignment.cigar(CigarFormat::Extended).to_string(),
+            hit.alignment.target,
+            hit.alignment.score,
+        )
+    };
+    let expected: Vec<_> = raw
+        .iter()
+        .enumerate()
+        .flat_map(|(i, text)| {
+            panel
+                .search_all_alignments(text)
+                .unwrap()
+                .into_iter()
+                .map(move |hit| key(i, hit))
+        })
+        .collect();
+    for results in [
+        panel.search_many(raw).unwrap(),
+        panel.search_prepared(&upper).unwrap(),
+    ] {
+        let actual: Vec<_> = results.into_iter().map(|hit| key(hit.text_index, hit)).collect();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn scoped_pruning_and_global_stop_survive_record_and_strand_dispatch() {
+    let panel = Searcher::new(&[b"GATTC", b"GATTC"], 1, Options::literal()).unwrap();
+    let mut paths = Vec::new();
+    let outcome = panel
+        .visit_alignments(b"GATC", true, |complete, m| {
+            if !complete && m.pattern == (3..5) && m.alignment.target == (2..4) {
+                return Continuation::Prune;
+            }
+            if complete {
+                paths.push((
+                    m.pattern_index,
+                    m.alignment.cigar(CigarFormat::Extended).to_string(),
+                ));
+                return Continuation::Break;
+            }
+            Continuation::Continue
+        })
+        .unwrap();
+    assert!(outcome.is_break());
+    assert_eq!(paths, [(0, "3=1I1=".to_owned())]);
+    assert_eq!(panel.search_all_alignments(b"GATC").unwrap().len(), 4);
+}
+
+#[test]
+fn alternative_spans_are_filtered_individually_in_both_entry_points() {
+    let options = Options {
+        mode: Mode::Alignments,
+        reverse_complement: false,
+        max_n_frac: 0.0,
+        ..Options::default()
+    };
+    let panel = Searcher::new(&[b"ACA", b"ACA"], 1, options).unwrap();
+    let hits = panel.search(b"nca").unwrap();
+    assert_eq!(hits.len(), 2);
+    for (i, h) in hits.iter().enumerate() {
+        assert_eq!(
+            (h.pattern_index, h.alignment.score, h.alignment.target.clone()),
+            (i, 1, 1..3)
+        );
+    }
+    assert!(panel.contains(b"NCA").unwrap());
+    assert!(!panel.contains(b"NNN").unwrap());
+    let panel = Searcher::new(
+        &[b"AGTTCG"],
+        0,
+        Options {
+            mode: Mode::Alignments,
+            overhang: Some(Overhang {
+                cost: 0.4,
+                max: Some(2),
+            }),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let hits = panel.search_all_alignments(b"CGAA").unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].pattern, 2..6);
+    assert_eq!(hits[0].strand, Strand::Reverse);
+}
+
+#[test]
+fn reusable_streaming_buffers_never_replay_old_winners_or_swallow_errors() {
+    let mut buffers = Buffers::default();
+    let records = [b"ACGACG".as_slice()];
+    for (mode, expected) in [
+        (Mode::Best, vec![3]),
+        (Mode::Minima, vec![3, 6]),
+        (Mode::All, vec![3, 6]),
+    ] {
+        let panel = Searcher::new(
+            &[b"ACG", b"TTT"],
+            0,
+            Options {
+                mode,
+                ..Options::literal()
+            },
+        )
+        .unwrap();
+        let mut ends = Vec::new();
+        panel
+            .visit_batch(&records, &mut buffers, Detail::Endpoints, |_, event| {
+                match event {
+                    Event::Endpoint { end, .. } => ends.push(end),
+                    Event::End { found } => assert!(found),
+                    _ => panic!("unexpected traceback"),
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(ends, expected);
+    }
+    let mut calls = 0;
+    let panel = Searcher::new(
+        &[b"ACG"],
+        0,
+        Options {
+            mode: Mode::Alignments,
+            ..Options::literal()
+        },
+    )
+    .unwrap();
+    let err = panel
+        .visit_batch(&records, &mut buffers, Detail::Alignments, |_, _| {
+            calls += 1;
+            Err(io::ErrorKind::BrokenPipe.into())
+        })
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(calls, 1);
+}

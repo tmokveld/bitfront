@@ -1,0 +1,269 @@
+#![forbid(unsafe_code)]
+
+mod args;
+mod input;
+mod render;
+
+use args::{Cli, Color, Command, Input, Pattern, Search, at};
+use bitfront::search::{Alphabet, Buffers, Detail, Event, Options, Overhang, PreparedText, Searcher, Strand};
+use clap::Parser;
+use input::{Format, Record, Records};
+use std::fs::File;
+use std::io::{self, BufWriter, IsTerminal, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+impl PreparedText for Record {
+    fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    fn canonical_spans(&self) -> &[std::ops::Range<usize>] {
+        &self.clean
+    }
+}
+
+type Sink = BufWriter<Box<dyn Write>>;
+
+fn sink(path: &Path) -> io::Result<Sink> {
+    let out: Box<dyn Write> = if path == Path::new("-") {
+        Box::new(io::stdout())
+    } else {
+        Box::new(File::create_new(path).map_err(|e| at(path, e))?)
+    };
+    Ok(BufWriter::new(out))
+}
+
+struct Writer {
+    display: BufWriter<io::Stderr>,
+    context: Option<usize>,
+    color: bool,
+    tsv: Option<Sink>,
+    sam: bool,
+    records: Option<Sink>,
+    invert: bool,
+    counts: Option<Vec<u64>>,
+    selected: bool,
+}
+
+impl Writer {
+    fn detail(&self) -> Detail {
+        if self.context.is_some() || self.tsv.is_some() {
+            Detail::Alignments
+        } else if self.counts.is_some() {
+            Detail::Endpoints
+        } else {
+            Detail::Presence
+        }
+    }
+
+    fn event(
+        &mut self,
+        record: &Record,
+        searcher: &Searcher<'_>,
+        patterns: &[Pattern],
+        original: &[u8],
+        event: Event,
+    ) -> io::Result<()> {
+        let score = match event {
+            Event::End { found } => {
+                if found != self.invert {
+                    if let Some(records) = &mut self.records {
+                        records.write_all(&record.raw)?;
+                    }
+                    self.selected = true;
+                }
+                return Ok(());
+            }
+            Event::Endpoint { score, .. } => score,
+            Event::Match(m) => {
+                let pattern = searcher.pattern(m.pattern_index, Strand::Forward).unwrap();
+                let (strand, oriented) = match m.strand {
+                    Strand::Forward => ('+', &pattern[m.pattern.clone()]),
+                    Strand::Reverse => {
+                        let reverse = searcher.pattern(m.pattern_index, Strand::Reverse).unwrap();
+                        (
+                            '-',
+                            &reverse[pattern.len() - m.pattern.end..pattern.len() - m.pattern.start],
+                        )
+                    }
+                };
+                let hit = render::Hit {
+                    pattern_id: &patterns[m.pattern_index].id,
+                    record_id: &record.id,
+                    pattern,
+                    span: m.pattern,
+                    oriented,
+                    strand,
+                    text: original,
+                    alignment: &m.alignment,
+                };
+                if let Some(context) = self.context {
+                    hit.grep(&mut self.display, context, self.color)?;
+                }
+                if let Some(tsv) = &mut self.tsv {
+                    hit.tsv(tsv, self.sam)?;
+                }
+                m.alignment.score
+            }
+        };
+        if let Some(counts) = &mut self.counts {
+            counts[score] += 1;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<bool> {
+        for mut out in [self.tsv, self.records].into_iter().flatten() {
+            out.flush()?;
+        }
+        if let Some(histogram) = self.counts {
+            render::statistics(&mut self.display, &histogram)?;
+        }
+        self.display.flush()?;
+        Ok(self.selected)
+    }
+}
+
+fn run(cli: Cli) -> io::Result<bool> {
+    let mut context = None;
+    let mut color = false;
+    let mut search = match cli.command {
+        Command::Search(mut search) => {
+            search.matches.get_or_insert_with(|| "-".into());
+            search
+        }
+        Command::Grep {
+            search,
+            context: flank,
+            color: choice,
+        } => {
+            context = Some(flank);
+            color = match choice {
+                Color::Always => true,
+                Color::Never => false,
+                Color::Auto => io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+            };
+            search
+        }
+        Command::Filter(mut search) => {
+            search.selection.output.get_or_insert_with(|| "-".into());
+            search
+        }
+        Command::Agrep {
+            pattern,
+            k,
+            ignore_case,
+            mut selection,
+            paths,
+        } => {
+            selection.output.get_or_insert_with(|| "-".into());
+            Search {
+                input: Input::text(pattern, k, ignore_case, paths),
+                hits: Default::default(),
+                selection,
+                matches: None,
+                sam: false,
+            }
+        }
+    };
+    let records = search.selection.output.as_deref();
+    let matches = search.matches.as_deref();
+    if search.selection.invert && records.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--invert requires filtered record output (-o)",
+        ));
+    }
+    if matches.is_some() && matches == records {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "use different destinations for --matches and --output",
+        ));
+    }
+    let input = &mut search.input;
+    let patterns = input.patterns()?;
+    let threads = cli.threads.map_or_else(
+        || std::thread::available_parallelism().map_or(1, usize::from),
+        usize::from,
+    );
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global()
+        .map_err(io::Error::other)?;
+    let mut writer = Writer {
+        display: BufWriter::new(io::stderr()),
+        context,
+        color,
+        tsv: matches.map(sink).transpose()?,
+        sam: search.sam,
+        records: records.map(sink).transpose()?,
+        invert: search.selection.invert,
+        counts: (!cli.no_stats).then(|| vec![0; input.k + 1]),
+        selected: false,
+    };
+    if let Some(tsv) = &mut writer.tsv {
+        render::header(tsv)?;
+    }
+    let bytes: Vec<_> = patterns.iter().map(|q| q.bytes.as_slice()).collect();
+    let detail = writer.detail();
+    let mut buffers = Buffers::default();
+    for path in &input.paths {
+        let reader = Records::open(path, input.format).map_err(|e| at(path, e))?;
+        let sequence = reader.format != Format::Text;
+        let fold = sequence || input.ignore_case;
+        let alphabet = if sequence {
+            input.alphabet
+        } else {
+            Alphabet::Literal
+        };
+        let options = Options {
+            alphabet,
+            reverse_complement: sequence && !input.no_rc,
+            ignore_case: fold,
+            max_n_frac: input.max_n_frac,
+            mode: search.hits.mode(),
+            overhang: input.overhang.map(|cost| Overhang {
+                cost,
+                max: input.max_overhang,
+            }),
+        };
+        let searcher = Searcher::new(&bytes, input.k, options)?;
+        let classify = searcher.uses_canonical_spans();
+        let preserve = writer.records.is_some() || (!sequence && fold);
+        let prefix = (input.paths.len() > 1 && (writer.context.is_some() || writer.tsv.is_some()))
+            .then(|| format!("{}:", path.display()));
+        let parallel = threads > 1 && path != Path::new("-");
+        reader
+            .for_each_batch(preserve, fold, parallel, classify, |records| {
+                if let Some(prefix) = &prefix {
+                    for record in records.iter_mut() {
+                        record.id.insert_str(0, prefix);
+                    }
+                }
+                searcher.visit_batch(records, &mut buffers, detail, |index, event| {
+                    let record = &records[index];
+                    let original = if !sequence && fold {
+                        &record.raw[..record.data.len()]
+                    } else {
+                        &record.data
+                    };
+                    writer.event(record, &searcher, &patterns, original, event)
+                })
+            })
+            .map_err(|e| at(path, e))?;
+    }
+    writer.finish()
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("bitfront: {e}");
+            ExitCode::from(2)
+        }
+    }
+}

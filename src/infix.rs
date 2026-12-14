@@ -6,7 +6,7 @@ use crate::Error;
 // Fixed scratch capacity, independent of the speculative score budget.
 const MAX_STARTS: usize = 513;
 const SEED: usize = 16;
-const MIN_INDEX: usize = 256;
+pub(crate) const MIN_INDEX: usize = 256;
 const TILE: usize = 64 * 1024;
 
 pub(crate) fn search<T>(
@@ -37,12 +37,15 @@ pub(crate) fn search<T>(
         if m >= MIN_INDEX && n >= 8 * count {
             // The disjoint seeds cover the full cutoff, even when the
             // speculative wavefront budget for a short query is smaller.
-            // Repartition constant seeds to avoid bursts of identical hits.
-            if n >= 9 * count && !query.chunks_exact(9).take(count).any(|s| s[1..] == s[..8]) {
+            if crate::seed::prefer_nine(query, count) {
                 short_stream::<9>(query, target, k)?
             } else {
                 short_stream::<8>(query, target, k)?
             }
+        } else if m >= MIN_INDEX && k <= 3 && n >= 5 * count {
+            // Short seeds occur frequently. Merge their candidate intervals
+            // and score each with a single word instead of one wavefront per hit.
+            crate::endpoints::short_best(query, target, k)?
         } else if n >= 8 * count {
             short_seeds::<8>(query, target, k)
         } else if k <= 3 && n >= 6 * count {

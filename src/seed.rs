@@ -113,6 +113,13 @@ impl Regions {
 
 const WORD: usize = size_of::<u64>();
 
+// Eight-byte partitions sometimes break up a constant nine-byte seed
+// that would otherwise trigger a burst of verifications in repetitive text.
+pub(crate) fn prefer_nine(query: &[u8], count: usize) -> bool {
+    let seeds = query.as_chunks::<9>().0;
+    seeds.len() >= count && !seeds[..count].iter().any(|s| s[1..] == s[..8])
+}
+
 // The query index is independent of the target and its tile boundaries.
 // Short queries need only a few links, even with a large bucket table.
 pub(crate) struct Index<
@@ -120,6 +127,7 @@ pub(crate) struct Index<
     const LINKS: usize = { MAX_SEEDS * WORD },
 > {
     pub(crate) query: &'a [u8],
+    longer: usize,
     heads: [u16; BUCKETS],
     next: [u16; LINKS],
 }
@@ -131,10 +139,22 @@ impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: 
     // on a probe. A nine-byte seed permits four phases of a six-byte key.
     fn stride() -> usize { (LEN - KEY + 1).min(WORD) }
 
+    // For short, common seeds distribute the spare bytes to the first
+    // seeds. Every phase still fits in the shortest one. In particular,
+    // 23 bytes at k=3 give 6+6+6+5 rather than four truncated seeds.
+    fn bounds(&self, seed: usize) -> std::ops::Range<usize> {
+        let start = seed * LEN;
+        if LEN >= WORD { return start..start + LEN; }
+        let start = start + seed.min(self.longer);
+        start..start + LEN + usize::from(seed < self.longer)
+    }
+
     fn bucket(bytes: &[u8]) -> usize {
-        const { assert!(BUCKETS.is_power_of_two() && BUCKETS > 1 && (KEY == 6 || KEY == WORD)); }
+        const { assert!(BUCKETS.is_power_of_two() && BUCKETS > 1 && matches!(KEY, 4 | 6 | WORD)); }
         let word = if KEY == WORD {
             u64::from_le_bytes(*bytes.first_chunk().unwrap())
+        } else if KEY == 4 {
+            u64::from(u32::from_le_bytes(*bytes.first_chunk().unwrap()))
         } else {
             // The last key can end exactly at the end of the target.
             let lo = u32::from_le_bytes(*bytes.first_chunk().unwrap());
@@ -148,8 +168,10 @@ impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: 
     pub(crate) fn new(query: &'a [u8], count: usize) -> Self {
         let stride = Self::stride();
         debug_assert!(count * stride <= LINKS);
-        let mut index = Self { query, heads: [0; BUCKETS], next: [0; LINKS] };
-        for (i, seed) in query.chunks_exact(LEN).take(count).enumerate() {
+        let longer = if LEN < WORD { (query.len() - LEN * count).min(count) } else { 0 };
+        let mut index = Self { query, longer, heads: [0; BUCKETS], next: [0; LINKS] };
+        for i in 0..count {
+            let seed = &query[index.bounds(i)];
             for phase in 0..stride {
                 let head = &mut index.heads[Self::bucket(&seed[phase..])];
                 let id = i * stride + phase;
@@ -172,9 +194,9 @@ impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: 
                 work -= 1;
                 let id = link as usize - 1;
                 link = self.next[id];
-                let q = id / stride * LEN;
+                let q = self.bounds(id / stride);
                 let Some(j) = (i * stride).checked_sub(id % stride) else { continue };
-                if target.get(j..j + LEN) == Some(&self.query[q..q + LEN]) && !visit(q, j) {
+                if target.get(j..j + q.len()) == Some(&self.query[q.clone()]) && !visit(q.start, j) {
                     return false;
                 }
             }
