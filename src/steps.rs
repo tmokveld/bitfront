@@ -1,4 +1,4 @@
-use crate::{Alignment, Op, Run, affine};
+use crate::{Alignment, Op, Run, affine, local};
 use std::{ops::Range, slice};
 
 /// The half-open byte ranges consumed by one run. An insertion has an empty
@@ -21,7 +21,7 @@ pub enum MappedPosition {
     Gap(usize),
 }
 
-/// Walk or project a Levenshtein or affine path in zero-based, original input
+/// Walk or project an alignment path in zero-based, original input
 /// coordinates. Free overhangs are excluded. Paid terminal gaps are ordinary
 /// steps. Each lookup scans only as far as necessary, at most once per run,
 /// with constant space and no allocation.
@@ -85,6 +85,18 @@ impl AlignmentSteps for Alignment {
 }
 
 impl AlignmentSteps for affine::Alignment {
+    fn steps(&self) -> Steps<'_> {
+        Steps::from_runs(&self.runs, self.query.start, self.target.start)
+    }
+}
+
+impl AlignmentSteps for local::Alignment {
+    fn steps(&self) -> Steps<'_> {
+        Steps::from_runs(&self.runs, self.query.start, self.target.start)
+    }
+}
+
+impl AlignmentSteps for local::AffineAlignment {
     fn steps(&self) -> Steps<'_> {
         Steps::from_runs(&self.runs, self.query.start, self.target.start)
     }

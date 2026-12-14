@@ -6,7 +6,7 @@
 
 Bitfront is a [Rust library](#rust-api) for exact pairwise alignment and [approximate search](docs/search.md), with a [command-line tool](docs/cli.md) for FASTA, FASTQ and plain text. Use Levenshtein distance to count edits. With [affine and two-piece affine gap penalties](#affine-gap-penalties), you can set separate costs for opening a gap and extending it.
 
-All three scoring models support [global, prefix, suffix and infix alignment](#choosing-an-alignment-mode) with an optional inclusive cutoff. Both affine models also let you [set a free overhang at each end](#aligning-an-overlap).
+All three cost models support [global, prefix, suffix and infix alignment](#choosing-an-alignment-mode) with an optional inclusive cutoff. Both affine models also let you [set a free overhang at each end](#aligning-an-overlap). For a region shared by two inputs, [local alignment](#aligning-two-substrings) maximizes similarity and can leave both ends of both inputs unaligned.
 
 Bitfront uses a wavefront search inspired by [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib). Each wavefront tracks how far the alignment can advance at a given cost, skipping runs of matching bytes. When the inputs differ in many places, Bitfront can switch to the bit-parallel Myers algorithm from [rust-edlib](https://github.com/tmokveld/rust-edlib) to compute Levenshtein distance. For affine alignment, it can combine [bidirectional wavefront search (BiWFA)](https://doi.org/10.1093/bioinformatics/btad074) with [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) traceback.
 
@@ -31,6 +31,7 @@ For one alignment, pass two byte slices (`&[u8]`), query first and target second
 | --- | --- | --- |
 | [Count edits](#comparing-a-read-with-a-reference) | `bitfront::distance(query, target)` | Minimum edits across both full inputs |
 | [Locate a substring](#finding-the-read-in-a-longer-reference) | `bitfront::infix_locate(query, target)` | Score and one optimal target range |
+| [Align two substrings](#aligning-two-substrings) | `bitfront::local::locate(query, target)` | Maximum similarity, both ranges and their edit distance |
 | [Get the edit path](#reading-the-edit-path) | `bitfront::align(query, target)` | Score, target range and edit runs for a global alignment |
 | [Find overlapping hits](#finding-the-read-in-a-longer-reference) | `bitfront::infix_endpoints_at_most(query, target, k, visit)` | Calls `visit(end, score)` for each qualifying end |
 
@@ -77,6 +78,46 @@ The read `GATTACA` appears in the middle of the reference `CCGATTACAGGG`. All fo
 Prefix alignment counts the two leading `C`s and skips the three trailing `G`s. Suffix alignment does the reverse.
 
 If the read extends beyond the reference, you can leave part of the read unaligned too. Use [`Mode::EndsFree`](#aligning-an-overlap) with either affine model.
+
+## Aligning two substrings
+
+Use `local` when neither input has to align in full. A match scores +2, a mismatch −1, and each gap byte −2. Clipped ends score zero. In this example, six matches and a one-byte gap score 10:
+
+```rust
+use bitfront::{local, CigarFormat};
+
+fn main() -> Result<(), bitfront::Error> {
+    let (q, t) = (b"xxABCDEFy", b"zABC!DEFww");
+    let hit = local::align_at_least(q, t, 10)?.unwrap();
+    assert_eq!((&hit.query, &hit.target), (&(2..8), &(1..8)));
+    assert_eq!((hit.score, hit.edits), (10, 1));
+    assert_eq!(hit.cigar(CigarFormat::Extended).to_string(), "3=1D3=");
+    assert_eq!(local::score_at_least(q, t, 11)?, None);
+    Ok(())
+}
+```
+
+`local::score` returns the maximum similarity. `local::locate` also gives both half-open byte ranges and the exact edit distance between them. `local::align` adds the runs. All three accept an inclusive minimum similarity via `_at_least`. If no bytes match, the optimum is zero with two empty ranges at the origin. Tied placements are not canonical.
+
+Local alignment starts with a wavefront for similar inputs and can switch to SIMD Smith–Waterman for long flanks or many edits. Both find the exact optimum, with quadratic time in the worst case. `locate` needs only linear scratch space; `align` reconstructs a path on the selected substrings. If the entire query must match somewhere in a long target, use `infix_locate` instead.
+
+### Choosing affine local scores
+
+Use `local::Aligner::new(reward, mismatch, open, extend)` to set the scoring scheme once and reuse it. A match adds `reward`, a mismatch subtracts `mismatch`, and a gap of `n` bytes subtracts `open + n * extend`. All four arguments are positive integers except `open`, which can be zero. In this example a single missing byte costs 8, so 12 matches and one gap score 16:
+
+```rust
+use bitfront::{local, CigarFormat};
+
+fn main() -> Result<(), local::AffineError> {
+    let mut a = local::Aligner::new(2, 6, 5, 3)?;
+    let hit = a.align(b"xABCDEFGHIJKLy", b"zABCDEF!GHIJKLw")?;
+    assert_eq!((hit.score, &hit.query, &hit.target), (16, &(1..13), &(1..14)));
+    assert_eq!(hit.cigar(CigarFormat::Extended).to_string(), "6=1D6=");
+    Ok(())
+}
+```
+
+`score`, `locate` and `align` have the same inclusive `_at_least` variants as the free functions. Affine results report similarity rather than an edit count. `AlignmentSteps` maps the path in the original inputs.
 
 ## Comparing a read with a reference
 
@@ -164,7 +205,7 @@ For the other modes, use `align`, `prefix_align` or `suffix_align`. All four ali
 
 ### Mapping bytes and ranges
 
-Import `AlignmentSteps` to translate positions between the query and target in either a Levenshtein or an affine alignment. Positions start at zero in each original input.
+Import `AlignmentSteps` to translate positions between the query and target in a Levenshtein, affine or local alignment. Positions start at zero in each original input.
 
 In `3=1D3=`, query byte 3 lines up with reference byte 6. Reference byte 5 is the missing base. It maps to the gap just before query byte 3.
 

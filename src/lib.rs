@@ -1,8 +1,8 @@
 //! Exact byte alignments. Use [`search`] for compiled multi-pattern and DNA
 //! searches with strand selection, clipping and alternative paths.
-//! Use [`affine`] for affine or two-piece gap penalties
-//! and configurable free ends. Import [`AlignmentSteps`] to walk either kind
-//! of path or map bytes and ranges between the original inputs.
+//! Use [`affine`] for affine or two-piece gap penalties and configurable free
+//! ends, or [`local`] to maximize similarity between two substrings. Import
+//! [`AlignmentSteps`] to walk paths or map positions in the original inputs.
 //!
 //! The unit-cost Levenshtein functions below consume the entire query.
 //! Global alignment consumes the entire target, prefix and
@@ -15,8 +15,7 @@
 //! Cutoffs are inclusive. A miss is `Ok(None)`, not an error. Tied unit-cost
 //! paths and spans are not canonical, even between bounded and unbounded calls.
 //! [`Alignment`] and [`Location`] own their results, independent of the
-//! scoring backend. [`Cigar`] and [`Steps`] borrow runs from either a
-//! Levenshtein or an affine path.
+//! scoring backend. [`Cigar`] and [`Steps`] borrow runs from any of the paths.
 #![forbid(unsafe_code)]
 
 pub mod affine;
@@ -26,6 +25,7 @@ mod endpoints;
 mod flank;
 mod global;
 mod infix;
+pub mod local;
 mod path;
 pub mod search;
 mod seed;

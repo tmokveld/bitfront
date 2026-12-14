@@ -95,6 +95,62 @@ Each row also records `peak_heap_bytes`. A separate process on macOS or glibc Li
 
 Every panel replays the paths before timing. Tied alignments can use different starts or edit operations.
 
+## Local alignment
+
+```sh
+cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench local
+```
+
+The panel times Bitfront's `score`, `locate` and `align` separately. **SW score** is a scalar, rolling-row Smith–Waterman baseline for `score` only, using identical scoring (+2 match, −1 mismatch, −2 per gap byte). Before timing, the runner checks the three similarities against Smith–Waterman, verifies the located spans' edit distance and replays each path. Times are median ns/pair over nine rotating rounds. A separate process measures peak live heap in bytes, including owned results but excluding inputs and stack storage.
+
+`Template bp` is the unedited core. Four fixed-seed pairs share the same template and planted edit sites when only the flanks change. `Q clip` and `T clip` are incompatible bytes added **per end** of the query and target. Additional core bytes may also be clipped by the optimum. `Penalty` is the observed range of combined input lengths minus maximum similarity, including all clips and three units per internal edit.
+
+To run one case, pass `--case TEMPLATE_BP RATE_BP QUERY_CLIP TARGET_CLIP`. For example, plant 1% edits in a 1,000 bp core and add 32 bytes on each of the four ends:
+
+```sh
+cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench local -- --case 1000 100 32 32
+```
+
+### Parasail SIMD comparison
+
+The optional `parasail` benchmark feature adds [Parasail 2.6.2](https://github.com/jeffdaily/parasail/releases/tag/v2.6.2) striped, prefix-scan and diagonal Smith–Waterman to the same local panel. Build the static library once in the benchmark target directory, or set `PARASAIL_LIB_DIR` to the absolute directory containing `libparasail.a`.
+
+```sh
+dir=tools/align-bench/target
+git clone --depth 1 --branch v2.6.2 https://github.com/jeffdaily/parasail.git "$dir/parasail-2.6.2"
+cmake -S "$dir/parasail-2.6.2" -B "$dir/parasail-build" -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=OFF -DWITH_OPENMP=OFF
+cmake --build "$dir/parasail-build" --target parasail --parallel
+cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --features parasail --bench local
+```
+
+Append the same `-- --case` arguments for a single workload. Use nonempty inputs up to 16,382 bytes each. The runner checks that the 16-bit dispatchers return SIMD results without saturation. The default matrix scores matches +2 and mismatches −1, including distinct `X` and `Y` flank symbols.
+
+For affine local alignment, pass `--affine MATCH MISMATCH OPEN EXTEND` before the optional `--case`. For example, to use the paper's scoring:
+
+```sh
+cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --features parasail --bench local -- --affine 2 6 5 3
+```
+
+Bitfront charges `OPEN + n * EXTEND` per gap. Parasail charges opening **instead of** extension for the first byte, so this example passes Parasail `open=8, extend=3`. `Penalty` is `MATCH * (query length + target length) − 2 * similarity`, halved for even match rewards. The scalar baseline uses the affine Smith–Waterman recurrence. The runner checks both located ranges with a global affine reference and replays each path using the original scores. Each Bitfront task reuses its own aligner; heap measurements include scratch growth from a fresh aligner. Omit `--features parasail` to run the same panel without the native library.
+
+Compare `score` with the three Parasail score columns, and `align` with the three path columns. Parasail score calls also report ends, not starting positions. Path calls include native traceback and owned packed CIGAR extraction. All paths are replayed before timing, allowing different optimal spans. Matrix construction is outside timing and heap sampling; query profile creation, result allocation and destruction are included per pair.
+
+### Local wavefront comparison
+
+The `lwfa` feature adds the [authors’ C++ lWFA and lBiWFA kernels](https://github.com/ljw20180420/wavefront_local/tree/c9a1b4c5740ffe8005f588c7cc02c864ea44454e/cpp/src) to the same panel. It selects `--affine 2 6 5 3` and rejects other scoring schemes. Use a C++23 compiler and either set `LWFA_INCLUDE_DIR` to the checkout's `cpp/src` or run:
+
+```sh
+dir=tools/align-bench/target/wavefront_local
+git clone https://github.com/ljw20180420/wavefront_local.git "$dir"
+git -C "$dir" checkout --detach c9a1b4c5740ffe8005f588c7cc02c864ea44454e
+cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --features lwfa --bench local
+```
+
+Use `--features lwfa,parasail` to include Parasail, or append `-- --case 1000 100 0 0` for one workload. The upstream `bowtie_wfa` template uses doubled penalties (mismatch 16, opening 10, extension 8, clip 2). `lWFA score` skips traceback but still keeps the wave history. `lWFA path` includes `track` and reversal. lBiWFA has no score-only entry point: `lBiWFA path` includes its native path and `eval_score`. Each task reuses its own buffers. Native paths use one byte per column including clips, not Bitfront runs. Before timing, the runner checks scores against the scalar oracle and replays paths on both inputs, including clipping and affine gap charges.
+
+The upstream headers are unmodified. The harness reserves extra diagonal space in both bidirectional tables for the stopping rule's extra score levels. It builds with `-fwrapv` for unused empty-row index arithmetic and `-ftrivial-auto-var-init=zero` for unused coordinates from unsuccessful overlaps. Combined input length is limited to 32,767 bytes for signed wave-history indexes. lWFA memory can grow quadratically with clipping and edits; use `--case` to start small.
+
 ## Affine searches
 
 ```sh

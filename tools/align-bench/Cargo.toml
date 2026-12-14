@@ -20,6 +20,11 @@ path = "affine.rs"
 harness = false
 
 [[bench]]
+name = "local"
+path = "local.rs"
+harness = false
+
+[[bench]]
 name = "figures"
 path = "figures.rs"
 harness = false
@@ -27,6 +32,8 @@ required-features = ["figures"]
 
 [features]
 figures = ["dep:sassy", "dep:pa-types", "rust-wfa2/native"]
+parasail = []
+lwfa = []
 
 [dependencies]
 bitfront = { path = "../.." }

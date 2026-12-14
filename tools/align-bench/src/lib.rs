@@ -1,5 +1,7 @@
 mod affine;
 pub use affine::run_affine;
+mod local;
+pub use local::run_local;
 #[cfg(feature = "figures")]
 mod figures;
 #[cfg(feature = "figures")]

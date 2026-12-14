@@ -73,6 +73,19 @@ fn project_both_paths_in_original_coordinates() {
 }
 
 #[test]
+fn project_local_paths_with_two_internal_origins() {
+    for (q, t) in [
+        (b"xxABCDEFy".as_slice(), b"zABC!DEFww".as_slice()),
+        (b"xACGTy", b"zATGTw"), (b"AAA", b"TTT"),
+    ] {
+        for (a, b) in [(q, t), (t, q)] {
+            let hit = crate::local::align(a, b).unwrap();
+            check(&hit, &hit.runs, hit.query.start, hit.target.start);
+        }
+    }
+}
+
+#[test]
 fn opposing_gaps_and_partial_runs_at_both_boundaries() {
     use Op::*;
     // Fix the path rather than requiring any particular traceback through ties.

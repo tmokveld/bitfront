@@ -6,6 +6,7 @@ use super::{
 
 mod alignment;
 mod endpoints;
+pub(crate) mod local;
 mod mapping;
 mod oracle;
 

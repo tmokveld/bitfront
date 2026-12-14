@@ -3,8 +3,8 @@
 
 use std::{collections::TryReserveError, fmt, ops::Range};
 
-/// Failure to compute a Levenshtein alignment. Exceeding an inclusive
-/// edit bound is a successful search with no result, not an error.
+/// Failure to compute a Levenshtein or local alignment. Missing an inclusive
+/// score cutoff is a successful search with no result, not an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// The required dimensions, band arithmetic or buffers cannot be accommodated.
@@ -120,7 +120,7 @@ pub enum CigarFormat {
     Extended,
 }
 
-/// A borrowed CIGAR formatter for either scoring model. Formatting writes
+/// A borrowed CIGAR formatter for an alignment path. Formatting writes
 /// directly to the destination in one pass over the runs, with no allocation.
 #[derive(Clone, Copy, Debug)]
 pub struct Cigar<'a> {
