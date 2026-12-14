@@ -5,6 +5,9 @@ use crate::{Error, Location};
 pub(crate) fn trimmed_window<'q, 't, const REVERSE: bool>(
     query: &'q [u8], target: &'t [u8], k: usize,
 ) -> (&'q [u8], &'t [u8]) {
+    // A span shorter than the pinned match costs more on length alone
+    // than stopping at that match. In every longer span, cancelling the
+    // identical pinned bytes preserves its global distance.
     let matched = wavefront::matching_words::<REVERSE>(query, target);
     let n = query.len() - matched;
     let m = target.len() - matched;
@@ -34,7 +37,7 @@ pub(crate) fn at_most<const REVERSE: bool>(
             rust_edlib::suffix_distance_at_most(q, t, k)
         } else {
             rust_edlib::prefix_distance_at_most(q, t, k)
-        }
+        }.map_err(Error::from_edlib)
     })
 }
 
@@ -51,7 +54,7 @@ pub(crate) fn locate_at_most<const REVERSE: bool>(
             rust_edlib::suffix_locate_at_most(q, t, k)
         } else {
             rust_edlib::prefix_locate_at_most(q, t, k)
-        }?;
+        }.map_err(Error::from_edlib)?;
         Ok(hit.map(|h| location(h.score, pinned + h.target.len())))
     })
 }
@@ -67,7 +70,8 @@ fn search<const REVERSE: bool, T>(
     }
     if gap != 0 && k == gap {
         // A shorter span would already exceed k on length alone.
-        return Ok(rust_edlib::distance_at_most(query, target, k)?.map(|d| hit(d, target.len())));
+        let score = rust_edlib::distance_at_most(query, target, k).map_err(Error::from_edlib)?;
+        return Ok(score.map(|d| hit(d, target.len())));
     }
     let (q, t) = trimmed_window::<REVERSE>(query, target, k);
     let pinned = query.len() - q.len();

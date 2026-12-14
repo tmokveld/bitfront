@@ -338,6 +338,18 @@ fn operations(probe: Option<&heap::Probe>, unit: &str) {
             for i in (7..256).step_by(32) { p.query[i] = b'N'; }
         }
         row("Infix repeat", Mode::Infix, &repeats);
+        // Each phase-aligned start agrees until the last byte. Transposing
+        // the containment must not turn the same miss into a scan per start.
+        for p in &mut repeats {
+            p.query.copy_from_slice(&p.target[..256]);
+            p.query[255] = b'N';
+            p.cutoff = Some(0);
+        }
+        row("Infix repeat at zero", Mode::Infix, &repeats);
+        for p in &mut repeats { std::mem::swap(&mut p.query, &mut p.target); }
+        let n = repeats[0].query.len();
+        let transposed = Mode::EndsFree { query_prefix: n, query_suffix: n, target_prefix: 0, target_suffix: 0 };
+        row("Transposed repeat at zero", transposed, &repeats);
         let mut bounded = pairs(Template::Infix, 128, 500, 896);
         row("Infix 5%", Mode::Infix, &bounded);
         let mut a = make();

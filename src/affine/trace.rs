@@ -64,7 +64,7 @@ impl Aligner {
             Ok::<_, Error>(())
         };
         let score = hit.score;
-        let (query_end, target_end) = match hit.path {
+        let (query_end, target_end, reduced) = match hit.path {
             Path::SingleGap { query, target, prefix } => {
                 let matches = query.len().min(target.len());
                 let gap = if query.len() > target.len() { Op::Insert } else { Op::Delete };
@@ -88,10 +88,10 @@ impl Aligner {
                 let matches = query.len() - score / self.mismatch;
                 return Ok(Summary { score, query: 0..query.len(), target: start..start + query.len(), matches });
             }
-            Path::Wavefront { query_end, target_end } => (query_end, target_end),
+            Path::Wavefront { query_end, target_end, reduced } => (query_end, target_end, reduced),
             Path::Split { .. } | Path::ScoreOnly => unreachable!("leaf traceback requires an endpoint"),
         };
-        let trace = if let Some(second) = self.second.filter(|_| self.workspace.reduced) {
+        let trace = if let Some(second) = self.second.filter(|_| reduced) {
             let r = second.reduction;
             Traceback { remaining: score / r.unit, mismatch: self.mismatch / r.unit, gaps: [Some(r.gap), None] }
         } else {

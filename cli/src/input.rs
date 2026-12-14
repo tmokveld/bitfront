@@ -69,7 +69,8 @@ pub struct Records {
     prefetch: bool,
     pub format: Format,
     line: Vec<u8>,
-    number: usize,
+    // Streaming input can contain more than usize::MAX lines on 32-bit hosts.
+    number: u64,
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -107,10 +108,14 @@ impl Records {
             Box::new(input)
         };
         let format = if format == Format::Auto {
-            match reader.fill_buf()?.first() {
-                Some(b'>') => Format::Fasta,
-                Some(b'@') => Format::Fastq,
-                _ => Format::Text,
+            loop {
+                match reader.fill_buf() {
+                    Ok([b'>', ..]) => break Format::Fasta,
+                    Ok([b'@', ..]) => break Format::Fastq,
+                    Ok(_) => break Format::Text,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
             }
         } else {
             format
@@ -347,6 +352,36 @@ mod tests {
             assert_eq!(record.raw, b">last\ncc\r");
             assert!(!reader.next(&mut record, true).unwrap());
         }
+    }
+
+    #[test]
+    fn interrupted_fasta_read_preserves_split_crlf_and_physical_line_numbers() {
+        struct InterruptOnce(bool);
+        impl Read for InterruptOnce {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if std::mem::take(&mut self.0) {
+                    Err(io::ErrorKind::Interrupted.into())
+                } else {
+                    Ok(0)
+                }
+            }
+        }
+
+        let input = b">a\nac\r".as_slice().chain(InterruptOnce(true)).chain(b"\n> \n".as_slice());
+        let mut reader = Records {
+            reader: Box::new(BufReader::new(input)),
+            regular: false,
+            prefetch: false,
+            format: Format::Fasta,
+            line: Vec::new(),
+            number: u64::from(u32::MAX) - 1,
+        };
+        let mut record = Record::default();
+        assert!(reader.next(&mut record, true).unwrap());
+        assert_eq!(record.data, b"ac");
+        assert_eq!(record.raw, b">a\nac\r\n");
+        let err = reader.next(&mut record, true).unwrap_err();
+        assert_eq!(err.to_string(), "line 4294967297: expected > followed by a record ID");
     }
 
     #[test]

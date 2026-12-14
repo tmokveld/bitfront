@@ -111,7 +111,7 @@ fn streamed<const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINK
             Probe::Switch(_) if tile.len() == target.len() => return Ok(Probe::Switch(None)),
             // Only a dense tile needs Myers. Keep the endpoint in the same
             // coordinates as a wavefront hit until we add the tile offset.
-            Probe::Switch(_) => rust_edlib::infix_locate_at_most(query, tile, limit)?
+            Probe::Switch(_) => rust_edlib::infix_locate_at_most(query, tile, limit).map_err(Error::from_edlib)?
                 .map(|hit| Endpoint { score: hit.score, consumed: hit.target.end }),
         };
         if let Some(mut hit) = found {
@@ -343,6 +343,11 @@ fn substitution_proof(query: &[u8], target: &[u8], start: usize) -> Option<usize
 // At score s, a feasible diagonal z = target - query satisfies
 // -s <= z <= m - n + limit - s. Both edges shift left by one at every
 // edit. Unlike a pinned search, *all* diagonals in row zero are free starts.
+//
+// The full-target path caps m - n + limit at the available slack. For
+// a region spanning r diagonals we add at most two drift margins to m,
+// so the row needs at most r + 3*limit + 1 slots. Collection caps r at
+// slack - 3*limit; single-seed windows have r = 0 and limit <= 128.
 fn window(query: &[u8], target: &[u8], limit: usize, base: usize, allow_switch: bool) -> Probe<Endpoint> {
     let width = target.len() - (query.len() - limit) + 1;
     let mut offsets = [0; MAX_STARTS];

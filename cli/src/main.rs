@@ -41,6 +41,7 @@ struct Writer {
     tsv: Option<Sink>,
     sam: bool,
     records: Option<Sink>,
+    pending_eol: &'static [u8],
     invert: bool,
     counts: Option<Vec<u64>>,
     selected: bool,
@@ -69,7 +70,18 @@ impl Writer {
             Event::End { found } => {
                 if found != self.invert {
                     if let Some(records) = &mut self.records {
+                        // A file can end mid-line. Terminate it only if another
+                        // selected record follows, or we'd change the final record.
+                        if !self.pending_eol.is_empty() {
+                            records.write_all(self.pending_eol)?;
+                        }
                         records.write_all(&record.raw)?;
+                        self.pending_eol = match record.raw.last() {
+                            Some(b'\n') => b"",
+                            // A bare CR was data; appending just LF would lose it.
+                            Some(b'\r') => b"\r\n",
+                            _ => b"\n",
+                        };
                     }
                     self.selected = true;
                 }
@@ -183,6 +195,16 @@ fn run(cli: Cli) -> io::Result<bool> {
     }
     let input = &mut search.input;
     let patterns = input.patterns()?;
+    // create_new protects existing inputs, but creating a missing input as
+    // an output would let a later iteration read back our own writes. Check
+    // existence before creating either file, including through path aliases.
+    if [matches, records].into_iter().flatten().any(|p| p != Path::new("-")) {
+        for path in &input.paths {
+            if path != Path::new("-") {
+                path.metadata().map_err(|e| at(path, e))?;
+            }
+        }
+    }
     let threads = cli.threads.map_or_else(
         || std::thread::available_parallelism().map_or(1, usize::from),
         usize::from,
@@ -198,6 +220,7 @@ fn run(cli: Cli) -> io::Result<bool> {
         tsv: matches.map(sink).transpose()?,
         sam: search.sam,
         records: records.map(sink).transpose()?,
+        pending_eol: b"",
         invert: search.selection.invert,
         counts: (!cli.no_stats).then(|| vec![0; input.k + 1]),
         selected: false,
@@ -249,7 +272,8 @@ fn run(cli: Cli) -> io::Result<bool> {
                         &record.data
                     };
                     writer.event(record, &searcher, &patterns, original, event)
-                })
+                })?;
+                Ok(())
             })
             .map_err(|e| at(path, e))?;
     }
@@ -262,7 +286,8 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::from(1),
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("bitfront: {e}");
+            // The original failure may itself be a write error on stderr.
+            let _ = render::diagnostic(&e);
             ExitCode::from(2)
         }
     }

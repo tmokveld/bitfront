@@ -66,7 +66,10 @@ pub fn infix_pair_endpoints_at_most(
         }
         return Ok(());
     }
-    let profiles = [InfixQuery::new(queries[0])?, InfixQuery::new(queries[1])?];
+    let profiles = [
+        InfixQuery::new(queries[0]).map_err(Error::from_edlib)?,
+        InfixQuery::new(queries[1]).map_err(Error::from_edlib)?,
+    ];
     indexed(queries, profiles, target, k, |i, end, score| {
         visit(i, end, score);
         Continue(())
@@ -98,9 +101,9 @@ fn scan(
 ) -> Result<(), Error> {
     let n = query.len();
     if n.saturating_sub(target.len()) > k { return Ok(()); }
-    let mut prepared = InfixQuery::new(query)?;
+    let mut prepared = InfixQuery::new(query).map_err(Error::from_edlib)?;
     if k >= n {
-        return prepared.endpoints_at_most(target, k, visit).map(|_| ());
+        return prepared.endpoints_at_most(target, k, visit).map(|_| ()).map_err(Error::from_edlib);
     }
 
     indexed([query], [prepared], target, k, |_, end, score| visit(end, score))
@@ -126,7 +129,7 @@ fn indexed<const N: usize>(
     } else {
         ranges(queries[0], target, k, &mut |first, last| verify(0, first, last));
     }
-    flow.map(|_| ())
+    flow.map(|_| ()).map_err(Error::from_edlib)
 }
 
 fn ranges(query: &[u8], target: &[u8], k: usize, verify: &mut Verify<'_>) {
@@ -148,10 +151,19 @@ fn ranges(query: &[u8], target: &[u8], k: usize, verify: &mut Verify<'_>) {
     }
 }
 
-// One intact seed (q,j) puts the alignment end in j + n - q ± k.
-// Different seeds can arrive out of diagonal order. Keep one union until
-// the next probe reaches its end: every later intact seed must include a
-// byte at or beyond that probe, so no later end can belong to the union.
+// `remaining` counts query bytes from the start of this seed through EOF.
+// Each indel, even inside a one-edit spelling, shifts the predicted end
+// by one at most. The end must also include the observed target bytes.
+#[inline]
+fn end_bounds(seed: std::ops::Range<usize>, remaining: usize, k: usize, last: usize) -> (usize, usize) {
+    let center = seed.start + remaining;
+    (center.saturating_sub(k).max(seed.end), center.saturating_add(k).min(last))
+}
+
+// Seeds can arrive out of diagonal order. Flush only when a seed starts
+// at or past `last`. Even if a later seed starts earlier (another phase
+// of the same probe), it must include a probed byte at or past `last`,
+// so its exclusive end cannot belong to the flushed interval.
 #[derive(Clone, Copy)]
 struct Pending {
     first: usize,
@@ -194,9 +206,7 @@ fn filtered<const LEN: usize, const KEY: usize, const BUCKETS: usize>(
     let mut pending = Pending::new(0);
     let mut stopped = false;
     let complete = index.scan(target, |q, j| {
-        let center = j + (n - q);
-        let lo = center.saturating_sub(k).max(j + LEN);
-        let hi = center.saturating_add(k).min(target.len());
+        let (lo, hi) = end_bounds(j..j + LEN, n - q, k, target.len());
         stopped = !pending.push(j, lo, hi, verify);
         !stopped
     });

@@ -36,6 +36,8 @@ For one alignment, pass two byte slices (`&[u8]`), query first and target second
 
 Use `prefix_`, `suffix_` or `infix_` on `distance` and `align` to [change which target ends are free](#choosing-an-alignment-mode). All three also support `locate`. Append `_at_most` to any of these functions and pass an inclusive cutoff `k` last. `Ok(None)` means the best score exceeds `k`.
 
+Import `Alignment`, `Location`, `Run`, `Op`, `Cigar`, `CigarFormat` and `Error` from `bitfront`. These are Bitfront's own types, not aliases for rust-edlib types. Paths own their runs; CIGAR formatting and coordinate mapping borrow them.
+
 For [affine gap penalties](#affine-gap-penalties), create a reusable `bitfront::affine::Aligner` with `new` or `two_piece`. Pass the alignment mode to `score`, `locate`, `summary` or `align`.
 
 For [searching records in Rust](docs/search.md), compile patterns with `bitfront::search::Searcher::new(patterns, k, options)`. Use `search` for one record, `search_many` for a batch or `contains` for a yes/no answer. The default searches both strands with IUPAC matching. Use `Options::literal()` for case-sensitive bytes.
@@ -270,10 +272,6 @@ fn main() -> Result<(), bitfront::affine::Error> {
 ## Tests
 
 Run `cargo test --locked` for the library tests and API examples.
-
-### Differential fuzzing
-
-**1 bug fixed**.
 
 ## License
 

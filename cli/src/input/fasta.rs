@@ -216,7 +216,7 @@ pub(super) fn read(
     record: &mut Record,
     preserve: bool,
     mode: Decode,
-) -> io::Result<usize> {
+) -> io::Result<u64> {
     let mut body = Body {
         record,
         written: 0,
@@ -225,9 +225,13 @@ pub(super) fn read(
     let mut at_start = true;
     let mut lines = 0;
     loop {
-        let buf = reader.fill_buf()?;
+        // Match read_until's retry behavior for headers and FASTQ/text.
+        let buf = match reader.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
         if buf.is_empty() {
-            lines += usize::from(!at_start);
+            lines += u64::from(!at_start);
             break;
         }
         let header = memchr_iter(b'>', buf).find(|&i| if i == 0 { at_start } else { buf[i - 1] == b'\n' });
@@ -247,15 +251,15 @@ pub(super) fn read(
         let mut rest = raw;
         if raw.len() >= 4096 {
             if !at_start && let Some(lf) = memchr(b'\n', rest) {
-                lines += body.irregular(&rest[..=lf]);
+                lines += body.irregular(&rest[..=lf]) as u64;
                 rest = &rest[lf + 1..];
             }
             if let Some((used, count)) = body.regular(rest) {
                 rest = &rest[used..];
-                lines += count;
+                lines += count as u64;
             }
         }
-        lines += body.irregular(rest);
+        lines += body.irregular(rest) as u64;
         at_start = raw.last() == Some(&b'\n');
         reader.consume(consumed);
         if header.is_some() {

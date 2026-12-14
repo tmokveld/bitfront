@@ -64,6 +64,28 @@ fn bounded_infix_prefers_the_later_exact_match() {
 }
 
 #[test]
+fn cigar_merges_by_output_code_without_expanding_or_wrapping_runs() {
+    use crate::{Cigar, CigarFormat, Op, Run};
+
+    let runs = [
+        Run { op: Op::Match, len: usize::MAX },
+        Run { op: Op::Mismatch, len: 1 },
+        Run { op: Op::Insert, len: 2 },
+        Run { op: Op::Insert, len: 1 },
+        Run { op: Op::Delete, len: 4 },
+    ];
+    assert_eq!(
+        Cigar::from_runs(&runs, CigarFormat::Standard).to_string(),
+        format!("{}M3I4D", usize::MAX as u128 + 1)
+    );
+    assert_eq!(
+        Cigar::from_runs(&runs, CigarFormat::Extended).to_string(),
+        format!("{}=1X3I4D", usize::MAX)
+    );
+    assert_eq!(Cigar::from_runs(&[], CigarFormat::Extended).to_string(), "");
+}
+
+#[test]
 fn run_cigar_formats_only_the_selected_span() {
     use crate::{Cigar, CigarFormat};
 
@@ -71,6 +93,14 @@ fn run_cigar_formats_only_the_selected_span() {
     assert_eq!(hit.target, 2..8);
     assert_eq!(hit.cigar(CigarFormat::Extended).to_string(), "3=1X2=");
     assert_eq!(Cigar::from_runs(&hit.runs, CigarFormat::Standard).to_string(), "6M");
+
+    // The two private bytes are too far apart to align to each other in
+    // two edits. Matching all sixteen shared letters forces both gap codes.
+    let (q, t) = (b"ABCDEFxGHIJKLMNOP", b"__ABCDEFGHIJKL!MNOP__");
+    let hit = infix_align(q, t).unwrap();
+    replay(Anchor::Infix, q, t, &hit, 2);
+    assert_eq!(hit.cigar(CigarFormat::Extended).to_string(), "6=1I6=1D4=");
+    assert_eq!(hit.cigar(CigarFormat::Standard).to_string(), "6M1I6M1D4M");
 }
 
 fn check_infix(query: &[u8], target: &[u8]) {
@@ -356,9 +386,11 @@ fn infix_regions_rank_equal_and_improving_distant_windows() {
         for i in 0..edits { t[35 + i * 16 + 1] = 255; }
         // The later copy keeps more distinct seeds when the two tie.
         t[921 + 6..921 + 8].fill(255);
-        let expected = if edits <= 2 { 35 } else { 921 };
         check_infix(&query, &t);
-        assert_eq!(infix_locate(&query, &t).unwrap().target.start, expected);
+        let hit = infix_locate(&query, &t).unwrap();
+        assert_eq!(hit.score, edits.min(2));
+        // Pairwise location, unlike best-hit panel search, permits either tie.
+        assert!((edits <= 2 && hit.target.start == 35) || (edits >= 2 && hit.target.start == 921));
     }
 }
 
@@ -455,6 +487,45 @@ fn skewed_global_paths_replay_in_both_directions_at_the_length_bound() {
 }
 
 #[test]
+fn global_trace_crosses_a_long_gap_at_the_inline_history_boundary() {
+    let q = [b'A'; 513];
+    // Two substitutions beyond the gap give a three-diagonal strip.
+    // At 174 edits its guarded rows exactly fill the short trace; one
+    // more requires checkpoint replay with the split inside the gap.
+    for d in [174, 175] {
+        let mut t = [&q[..256], &[255; 173][..d - 2], &q[256..]].concat();
+        t[0] = 255;
+        *t.last_mut().unwrap() = 255;
+        // Every 255 needs an edit, and removing the middle block then
+        // substituting both ends attains that lower bound.
+        for (q, t) in [(&q[..], &t[..]), (&t[..], &q[..])] {
+            check_paths(Anchor::Global, q, t, d, &[d - 1, d, d + 1]);
+        }
+    }
+}
+
+#[test]
+fn thin_anchored_trace_restarts_at_the_history_limit() {
+    // With one edit of slack over the gap, row zero takes five slots
+    // and each later row six. The second case outgrows spill storage by
+    // four slots. Both must restore the pinned match in input coordinates.
+    for d in [10_718, 10_719] {
+        let mut q = b"pin".to_vec();
+        q.resize(q.len() + d, 255);
+        q.extend_from_slice(b"AB");
+        let mut t = *b"pinCAB";
+        let row = scalar_row(&q, &t);
+        assert_eq!(row.iter().min(), Some(&d));
+        super::check_anchor_row::<false>(&q, &t, &row);
+        check_paths(Anchor::Prefix, &q, &t, d, &[d - 1, d, d + 1]);
+        q.reverse();
+        t.reverse();
+        super::check_anchor_row::<true>(&q, &t, &row);
+        check_paths(Anchor::Suffix, &q, &t, d, &[d - 1, d, d + 1]);
+    }
+}
+
+#[test]
 fn alignment_trims_only_the_ends_it_pins() {
     // Both ends match globally, but retaining the match at the free end of
     // either anchored alignment would require consuming the intervening bytes.
@@ -517,18 +588,19 @@ fn dense_edits_still_give_exact_paths_at_the_cutoff() {
 
 #[test]
 fn many_spaced_substitutions_still_give_an_exact_path() {
-    // This many edits also exceeds the bidirectional checkpoint budget.
-    // Handoff must still find the inclusive hit, not report a native miss.
-    const EDITS: usize = 1537;
-    const SPACING: usize = 8;
-    let query = vec![b'A'; SPACING * (EDITS - 1) + 1];
-    let mut target = query.clone();
-    // Spacing keeps progress sparse; mismatches at both ends prevent trimming.
-    for byte in target.iter_mut().step_by(SPACING) {
-        *byte = b'C';
+    // Spacing 12 keeps the unbounded search out of the early density and
+    // cost handoffs. Two full-width fronts can reach depth 704 each, but
+    // saving the next checkpoint would exceed the history budget.
+    for (edits, spacing) in [(1408, 12), (1409, 12), (1537, 8)] {
+        let query = vec![b'A'; spacing * (edits - 1) + 1];
+        let mut target = query.clone();
+        for byte in target.iter_mut().step_by(spacing) {
+            *byte = b'C';
+        }
+        // Each C needs an edit, and substitutions suffice. Both ends
+        // mismatch so trimming cannot move the checkpoint boundary.
+        check_paths(Anchor::Global, &query, &target, edits, &[edits - 1, edits]);
     }
-    // Each of the EDITS non-A bytes needs an edit, and substitutions suffice.
-    check_paths(Anchor::Global, &query, &target, EDITS, &[EDITS - 1, EDITS]);
 }
 
 #[test]

@@ -227,6 +227,15 @@ impl Alignment {
 /// can differ between equally optimal paths. Scratch capacity is reused across
 /// calls; use a fresh aligner to release a previous search's high-water mark.
 ///
+/// Work depends on the number and widths of score rows visited, plus the
+/// bytes compared during match extension. Free starts can make even the
+/// first row as wide as an input. Zero-cutoff containment in either direction
+/// uses linear substring search. With fixed small penalties, rolling searches
+/// keep a bounded number of rows; traceback may retain a quadratic number of
+/// offsets in the score before switching to splits. Large, relatively prime
+/// penalties use sparse score events instead: that avoids allocating by
+/// penalty value, but traceback retains all reached match rows in this case.
+///
 /// All searches reject invalid free-end limits and unrepresentable dimensions
 /// or buffers. Unbounded searches also report [`Error::ScoreOverflow`] if the
 /// minimum cost cannot fit in `usize`.
@@ -347,7 +356,9 @@ impl Aligner {
         Ok(Some(summary))
     }
 
-    /// Return one optimal alignment with its runs. See [`Aligner`] for errors.
+    /// Return one optimal alignment with its runs. On ties prefer the earliest
+    /// target end, then the latest query end. The start need not agree with
+    /// [`Self::locate`]. See [`Aligner`] for errors.
     pub fn align(&mut self, query: &[u8], target: &[u8], mode: Mode) -> Result<Alignment, Error> {
         self.align_at_most(query, target, mode, usize::MAX)?.ok_or(Error::ScoreOverflow)
     }

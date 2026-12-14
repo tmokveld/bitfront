@@ -77,6 +77,8 @@ pub(super) struct Rows<T> {
 }
 
 impl<T: Copy + Eq> Rows<T> {
+    // Levels, not the length of cells, define the live history. Old
+    // offsets can remain allocated across searches, even of another shape.
     pub fn clear(&mut self) {
         self.levels.clear();
     }
@@ -103,7 +105,9 @@ impl<T: Copy + Eq> Rows<T> {
         self.view(level)
     }
 
-    /// Return disjoint predecessor storage and a destination to overwrite.
+    /// Return disjoint predecessors and a destination that may contain old
+    /// offsets. Overwrite every cell (including holes and guards) before the
+    /// next row reads it. An early hit ends the search before any such read.
     /// Never reserve according to a numeric penalty or a caller's cutoff.
     pub fn begin(&mut self, score: usize, band: Band, missing: T) -> Result<(&[T], &mut [T]), Error> {
         self.begin_capped(score, band, missing, usize::MAX)

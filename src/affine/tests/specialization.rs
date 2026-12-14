@@ -50,6 +50,90 @@ fn overflowing_first_byte_and_crossover_do_not_wrap() {
 }
 
 #[test]
+fn sparse_scores_cross_the_word_limit_without_losing_tied_ends() {
+    let max = usize::MAX;
+    let free = Mode::EndsFree { query_prefix: 1, query_suffix: 0, target_prefix: 0, target_suffix: 1 };
+    for gaps in [&[(max - 1, 1)][..], &[(max, 1), (max / 2, 1)], &[(0, max / 2), (max - 3, 1)]] {
+        let costs = Costs { mismatch: max, gaps };
+        let mut a = costs.aligner();
+        for mode in [Mode::Global, Mode::Suffix, Mode::Infix, free] {
+            for (q, t) in [(b"aa".as_slice(), b"bb".as_slice()), (b"ab", b"ac"), (b"abba", b"aa"), (b"a", b"ba")] {
+                check(&mut a, q, t, mode, costs);
+            }
+        }
+    }
+}
+
+#[test]
+fn replacing_substitutions_by_opposing_gaps_preserves_optimal_placements() {
+    // A mismatch at twice the one-byte gap cost can always be replaced
+    // by two opposite gaps (coalescing only helps). Raising its cost to
+    // MAX forces sparse events instead of dense rows without changing the
+    // optimum for *any* pair of endpoints. The runs need not agree.
+    let gaps = &[(2, 2), (9, 1)];
+    let dense = Costs { mismatch: 8, gaps };
+    let sparse = Costs { mismatch: usize::MAX, gaps };
+    let (mut a, mut b) = (dense.aligner(), sparse.aligner());
+    let mut byte = random_byte(0x3289_ac30);
+    let q: Vec<_> = (0..513).map(|_| byte() % 4).collect();
+    let free = Mode::EndsFree { query_prefix: 3, query_suffix: 2, target_prefix: 7, target_suffix: 4 };
+    for len in [6, 8, 7] {
+        let mut t = [&[5; 7][..], &q[..256], &[6; 8][..len], &q[256..], &[7; 4]].concat();
+        for i in [13, 173, 393] { t[i] = 8; }
+        for mode in [Mode::Global, Mode::Prefix, Mode::Suffix, Mode::Infix, free] {
+            let expected = a.locate(&q, &t, mode).unwrap();
+            let k = expected.score;
+            assert_eq!(b.locate(&q, &t, mode), Ok(expected));
+            for (aligner, costs) in [(&mut a, dense), (&mut b, sparse)] {
+                assert_eq!(aligner.score_at_most(&q, &t, mode, k - 1), Ok(None));
+                assert_eq!(aligner.score(&q, &t, mode), Ok(k));
+                let path = aligner.align_at_most(&q, &t, mode, k).unwrap().unwrap();
+                assert_eq!(path.score, k);
+                assert_eq!(aligner.summary(&q, &t, mode), Ok(replay(&q, &t, mode, costs, &path)));
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_cost_containment_respects_both_window_edges_and_tie_orders() {
+    let mut a = DUAL.aligner();
+    // Only the middle two occurrences fit the limits. More starts than
+    // ends forces the score-only search to read both inputs backwards.
+    let short = b"abc";
+    let long = b"abc.abc.abc.abc";
+    for (prefix, suffix, first, last) in [(10, 8, Some(4), Some(8)), (8, 10, Some(4), Some(8)), (7, 7, None, None)] {
+        let horizontal = Mode::EndsFree {
+            query_prefix: 0, query_suffix: 0, target_prefix: prefix, target_suffix: suffix,
+        };
+        let vertical = Mode::EndsFree {
+            query_prefix: prefix, query_suffix: suffix, target_prefix: 0, target_suffix: 0,
+        };
+        for (q, t, mode, start) in [
+            (&short[..], &long[..], horizontal, first),
+            (&long[..], &short[..], vertical, last),
+        ] {
+            check(&mut a, q, t, mode, DUAL);
+            let hit = a.align_at_most(q, t, mode, 0).unwrap();
+            assert_eq!(hit.as_ref().map(|p| p.query.start + p.target.start), start);
+            if let Some(path) = hit {
+                assert_eq!(replay(q, t, mode, DUAL, &path).matches, short.len());
+            }
+        }
+    }
+
+    let mut t = [b'A'; 8193];
+    t[8192] = b'B';
+    let q = [b'A'; 32768];
+    let mode = Mode::EndsFree {
+        query_prefix: q.len(), query_suffix: q.len(), target_prefix: 0, target_suffix: 0,
+    };
+    assert_eq!(a.score_at_most(&q, &t, mode, 0), Ok(None));
+    assert_eq!(a.locate_at_most(&q, &t, mode, 0), Ok(None));
+    assert_eq!(a.summary_at_most(&q, &t, mode, 0), Ok(None));
+}
+
+#[test]
 fn absent_bytes_can_share_one_gap_or_tie_substitutions() {
     let target = b"ACGT".repeat(23);
     for costs in [WGS, DUAL, UNIT, Costs { mismatch: 4, gaps: &[(7, 3), (10, 1)] }] {

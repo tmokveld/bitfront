@@ -51,15 +51,17 @@ Text searches always compare bytes literally, run forward and are case-sensitive
 | Option | Hits per pattern and record |
 | --- | --- |
 | Default | Rightmost end of each local minimum in edit distance, separately for each strand. |
-| `--best` | One lowest-cost hit, preferring the forward strand on ties. |
+| `--best` | One lowest-cost hit. Ties favor the forward strand, then the earliest end. |
 | `--all` | Every qualifying end, including overlaps. |
-| `--all-alignments` | Distinct paths within the cutoff. One span can produce many rows. |
+| `--all-alignments` | Distinct paths within the cutoff. The number of rows can grow exponentially. |
 
 `--overhang COST` allows the pattern to extend past either record edge. Each side adds `floor(COST × clipped bytes)` to the score, independently. For example, clipping three bytes at cost `0.5` adds one edit. `COST` must be between `0` and `1`. `--max-overhang N` limits clipping per side. At least one pattern and one target byte must remain. Right clips count as successive ends for `--all` and minimum selection, even though their reported target end is the record length.
 
 ## Output
 
 `--matches FILE` writes TSV. `-o FILE` (or `--output FILE`) copies each selected record once, preserving wrapping and qualities. Use both on `grep`, `search` or `filter` to produce both outputs in one pass. Files must be new. Use `-` for stdout on only one output.
+
+If an input ends without a newline, Bitfront inserts a line ending only when another selected record follows. This keeps records from different files separate without changing the last record.
 
 `-v` selects records that match no pattern, without changing the hits or statistics. With `search` or `grep`, use `-o` to specify where to write those records.
 
@@ -79,7 +81,7 @@ The columns appear in this order:
 | `match_region`, `cigar` | Matched target sequence and extended CIGAR. On reverse hits these follow the pattern by default. Use `--sam` to keep them in forward target order. |
 | `pattern_start`, `pattern_end`, `pattern_match_region` | Aligned slice in the original pattern direction. Clipped bytes are omitted from the CIGAR. |
 
-Bitfront escapes control bytes and backslashes as `\xHH`.
+Bitfront escapes ASCII control bytes and backslashes as `\xHH` in TSV fields, context displays and input diagnostics. Copied records retain the original bytes.
 
 ## Parallel search and ordering
 
@@ -89,8 +91,8 @@ Bitfront automatically groups short patterns of the same length (up to 64 bytes)
 
 ## Exit status
 
-- `0`: Matches or selected records.
-- `1`: No matches or selected records.
-- `2`: Error.
+- `0`: At least one record was selected (with `-v`, at least one record had no match).
+- `1`: No records were selected.
+- `2`: Error. If input parsing fails, output may already contain results for earlier records.
 
 Run `bitfront --help` for the command list or `bitfront search --help` for search options.

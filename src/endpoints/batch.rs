@@ -85,9 +85,8 @@ impl Candidates<'_> {
 
     #[inline]
     fn predict(&mut self, id: u32, start: usize, offset: usize, end: usize) -> Option<()> {
-        let center = start + self.n - offset;
-        let lo = center.saturating_sub(self.k).max(end).max(self.first);
-        let hi = (center + self.k).min(self.last);
+        let (lo, hi) = super::end_bounds(start..end, self.n - offset, self.k, self.last);
+        let lo = lo.max(self.first);
         if lo <= hi {
             self.budget = self.budget.checked_sub(20)?;
             *self.slots.get_mut(self.used)? = Window {
@@ -120,7 +119,8 @@ impl QueryBytes for Vec<u8> {
 
 impl<'a> InfixBatch<'a> {
     /// Prepare the queries with inclusive edit bound `k`. Returns `None` for
-    /// an empty batch, unequal lengths or lengths outside `1..=64`.
+    /// an empty batch, unequal lengths, lengths outside `1..=64`, or if
+    /// the query masks cannot be allocated.
     pub fn new(queries: &[&'a [u8]], k: usize) -> Option<Self> {
         let index = Index::new(queries, k, || queries.to_vec())?;
         Some(Self { index })
@@ -198,7 +198,7 @@ impl<Q: QueryBytes> Index<Q> {
             return Ok(Continue(()));
         }
         let Some(filter) = &self.filter else {
-            return self.profiles.endpoints_at_most(target, k, visit);
+            return self.profiles.endpoints_at_most(target, k, visit).map_err(Error::from_edlib);
         };
 
         // Own ends (base, end]. Even the first of these can consume n+k
@@ -233,7 +233,7 @@ impl<Q: QueryBytes> Index<Q> {
                     } else {
                         visit(i, origin + end, score)
                     }
-                })?;
+                }).map_err(Error::from_edlib)?;
                 if flow.is_break() {
                     return Ok(flow);
                 }
@@ -262,7 +262,7 @@ impl<Q: QueryBytes> Index<Q> {
                         } else {
                             visit(i, origin + start + end, score)
                         }
-                    })?;
+                    }).map_err(Error::from_edlib)?;
                 if flow.is_break() {
                     return Ok(flow);
                 }
@@ -315,7 +315,10 @@ impl<Q: QueryBytes> Seeds<Q> {
         // Links are one-based. Use dense lanes if the index would not fit.
         let slots = queries.len().checked_mul(count * stride)?;
         u32::try_from(slots).ok()?;
-        let mut probes = Vec::with_capacity(slots);
+        // A link can fit in u32 while the table exceeds isize::MAX bytes
+        // on 32-bit targets. The dense profiles already suffice on their own.
+        let mut probes = Vec::new();
+        probes.try_reserve_exact(slots).ok()?;
         let mut heads = vec![0; 1 << (2 * width)];
         let cut = |i: usize| i * share + i.min(n % count);
         for (id, query) in queries.iter().enumerate() {

@@ -1,7 +1,6 @@
-use super::{Overhang, dna, overhang};
+use super::{Error, Overhang, dna, overhang};
 use crate::{infix, infix_distance_at_most};
 use rayon::prelude::*;
-use std::io;
 use std::ops::Range;
 
 /// Which qualifying alignments to report for each pattern and target.
@@ -68,7 +67,7 @@ impl<'a> Chunks<'a> {
         reverse: Option<&[u8]>,
         k: usize,
         mut accept: impl FnMut(usize, usize, usize),
-    ) -> io::Result<()> {
+    ) -> Result<(), Error> {
         let window = self.window(i);
         let start = window.start;
         let owned_after = i * self.step;
@@ -78,15 +77,15 @@ impl<'a> Chunks<'a> {
                     accept(strand, start + end, score);
                 }
             })
-            .map_err(io::Error::other)
+            .map_err(Error::from)
     }
 
     fn minimum<T: Copy + Ord + Send + Sync>(
         &self,
         mut winner: T,
-        score: impl Fn(usize, T) -> io::Result<T> + Sync,
+        score: impl Fn(usize, T) -> Result<T, Error> + Sync,
         done: impl Fn(T) -> bool,
-    ) -> io::Result<T> {
+    ) -> Result<T, Error> {
         let batch = if self.workers == 1 { 1 } else { 2 * self.workers };
         for first in (0..self.count).step_by(batch) {
             winner = if self.workers == 1 {
@@ -110,7 +109,7 @@ impl<'a> Chunks<'a> {
         query: &[u8],
         reverse: Option<&[u8]>,
         k: usize,
-    ) -> io::Result<Option<(usize, usize, usize)>> {
+    ) -> Result<Option<(usize, usize, usize)>, Error> {
         let text = self.target.text;
         if reverse.is_some() || self.target.iupac(query, 0..text.len()).is_some() {
             // Filter N-rich spans before selecting a winner. A reverse hit
@@ -131,8 +130,10 @@ impl<'a> Chunks<'a> {
             return Ok((best.0 <= k).then_some(best));
         }
 
-        // Select by distance, breaking ties by chunk index (so an overlap
-        // never wins over its owner). Resolve end ties in the winner only.
+        // A hit wholly inside the overlap is also in its owner's window,
+        // at no greater cost there. Breaking distance ties by chunk index
+        // therefore picks the owner of the earliest optimal end. This needs
+        // span-independent scoring: a truncated tie can change the N fraction.
         let (start, window, limit) = if self.count <= 1 {
             (0, text, k)
         } else {
@@ -141,7 +142,7 @@ impl<'a> Chunks<'a> {
                 |i, (score, _)| {
                     infix_distance_at_most(query, &text[self.window(i)], score - 1)
                         .map(|d| (d.unwrap_or(k + 1), i))
-                        .map_err(io::Error::other)
+                        .map_err(Error::from)
                 },
                 |(score, _)| score == 0,
             )?;
@@ -153,10 +154,10 @@ impl<'a> Chunks<'a> {
         };
         infix::best_endpoint(query, window, limit)
             .map(|hit| hit.map(|h| (h.score, 0, start + h.consumed)))
-            .map_err(io::Error::other)
+            .map_err(Error::from)
     }
 
-    fn contains(&self, query: &[u8], reverse: Option<&[u8]>, k: usize) -> io::Result<bool> {
+    fn contains(&self, query: &[u8], reverse: Option<&[u8]>, k: usize) -> Result<bool, Error> {
         let probe = |i| {
             let window = self.window(i);
             // A truncated overlap can change the optimal span and its N fraction.
@@ -171,7 +172,7 @@ impl<'a> Chunks<'a> {
                     .transpose()
             } else {
                 infix_distance_at_most(query, &self.target.text[window], k)
-                    .map_err(io::Error::other)
+                    .map_err(Error::from)
                     .transpose()
             }
         };
@@ -189,7 +190,7 @@ pub fn contains(
     reverse: Option<&[u8]>,
     target: &dna::Target<'_>,
     k: usize,
-) -> io::Result<bool> {
+) -> Result<bool, Error> {
     let pair = reverse.filter(|_| can_pair(query, target, k));
     let size = if pair.is_some() { PROBE_CHUNK } else { CHUNK };
     let chunks = Chunks::new(target, query.len() + k, size);
@@ -204,14 +205,14 @@ pub fn contains(
     Ok(false)
 }
 
-pub fn visit(
+pub fn visit<E: From<Error>>(
     query: &[u8],
     reverse: Option<&[u8]>,
     target: &dna::Target<'_>,
     k: usize,
     mode: Mode,
-    mut emit: impl FnMut(char, &[u8], usize, usize) -> io::Result<()>,
-) -> io::Result<()> {
+    mut emit: impl FnMut(usize, usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
     if target.text.len() < query.len() - k {
         return Ok(());
     }
@@ -224,29 +225,26 @@ pub fn visit(
     let chunks = Chunks::new(target, query.len() + k, size);
     if mode == Mode::Best {
         let best = chunks.best(query, pair, k)?;
-        if let Some(rc) = reverse {
-            if let Some((score, 1, end)) = best {
-                return emit('-', rc, end, score);
-            }
-            if pair.is_none()
-                && let Some(limit) = best.map_or(Some(k), |(score, _, _)| score.checked_sub(1))
-                && let Some((score, _, end)) = chunks.best(rc, None, limit)?
-            {
-                return emit('-', rc, end, score);
-            }
+        // When the strands were not scanned together, only a strict
+        // improvement can displace the forward winner.
+        if pair.is_none()
+            && let Some(rc) = reverse
+            && let Some(limit) = best.map_or(Some(k), |(score, _, _)| score.checked_sub(1))
+            && let Some((score, _, end)) = chunks.best(rc, None, limit)?
+        {
+            return emit(1, end, score);
         }
-        if let Some((score, _, end)) = best {
-            emit('+', query, end, score)?;
+        if let Some((score, strand, end)) = best {
+            emit(strand, end, score)?;
         }
         return Ok(());
     }
 
     let mut delayed = None;
-    for (strand, q) in [('+', Some(query)), ('-', reverse)] {
-        let Some(q) = q else { continue };
-        let mut report = |end, score| emit(strand, q, end, score);
+    for (strand, q) in std::iter::once(query).chain(reverse).enumerate() {
+        let mut report = |end, score| emit(strand, end, score);
         let mut minima = Minima::default();
-        let mut accept = |Plateau { first, last, score }| {
+        let mut accept = |Plateau { first, last, score }| -> Result<(), E> {
             if mode == Mode::All {
                 for end in first..=last {
                     report(end, score)?;
@@ -263,7 +261,7 @@ pub fn visit(
                 accept(run)?;
             }
         } else {
-            delayed = scan_ordered(q, pair.filter(|_| strand == '+'), &chunks, k, accept)?;
+            delayed = scan_ordered(q, pair.filter(|_| strand == 0), &chunks, k, accept)?;
         }
         if let Some((end, cost)) = minima.finish() {
             report(end, cost)?;
@@ -275,23 +273,22 @@ pub fn visit(
 // Only the first m+k columns can be reached from a clipped left edge.
 // The ordinary scan owns all later real ends. Right clips extend that
 // same stream so a plateau can cross either seam without a duplicate.
-pub(super) fn clipped(
+pub(super) fn clipped<E: From<Error>>(
     query: &[u8],
     reverse: Option<&[u8]>,
     target: &dna::Target<'_>,
     k: usize,
     overhang: Overhang,
     mode: Mode,
-    mut emit: impl FnMut(usize, usize, usize) -> io::Result<()>,
-) -> io::Result<bool> {
+    mut emit: impl FnMut(usize, usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
     let mut best = None;
-    let mut found = false;
     for (strand, q) in std::iter::once(query).chain(reverse).enumerate() {
         let mut minima = Minima::default();
-        let mut accept = |end, score| {
-            found = true;
+        let mut accept = |end, score| -> Result<(), E> {
             match mode {
                 Mode::Best => {
+                    // Already in strand/end order, so the first tie wins.
                     if best.is_none_or(|(prev, _, _)| score < prev) {
                         best = Some((score, strand, end));
                     }
@@ -307,11 +304,8 @@ pub(super) fn clipped(
         };
         overhang::prefix(q, target, k, overhang, &mut accept)?;
         if target.text.len() > q.len() + k {
-            visit(q, None, target, k, Mode::All, |_, _, end, score| {
-                if end > q.len() + k {
-                    accept(end, score)?;
-                }
-                Ok(())
+            visit(q, None, target, k, Mode::All, |_, end, score| {
+                if end > q.len() + k { accept(end, score) } else { Ok(()) }
             })?;
         }
         overhang::suffix(q, target, k, overhang, accept)?;
@@ -322,7 +316,7 @@ pub(super) fn clipped(
     if let Some((score, strand, end)) = best {
         emit(strand, end, score)?;
     }
-    Ok(found)
+    Ok(())
 }
 
 // Only qualifying ends arrive here. A gap acts like a score above k.
@@ -379,19 +373,19 @@ fn append(runs: &mut Vec<Plateau>, run: Plateau, limit: usize) {
     }
 }
 
-fn scan_ordered(
+fn scan_ordered<E: From<Error>>(
     query: &[u8],
     reverse: Option<&[u8]>,
     chunks: &Chunks<'_>,
     k: usize,
-    mut accept: impl FnMut(Plateau) -> io::Result<()>,
-) -> io::Result<Option<Vec<Plateau>>> {
+    mut accept: impl FnMut(Plateau) -> Result<(), E>,
+) -> Result<Option<Vec<Plateau>>, E> {
     let mut delayed = Vec::new();
     if chunks.workers == 1 {
         for i in 0..chunks.count {
             let mut result = Ok(());
             let rc = reverse.filter(|_| delayed.len() < DELAY_LIMIT);
-            chunks.scan(i, query, rc, k, |strand, end, score| {
+            let scanned = chunks.scan(i, query, rc, k, |strand, end, score| {
                 if result.is_ok() {
                     let run = Plateau {
                         first: end,
@@ -404,8 +398,11 @@ fn scan_ordered(
                         append(&mut delayed, run, DELAY_LIMIT);
                     }
                 }
-            })?;
+            });
+            // The scanner may finish the window after the visitor stops.
+            // A later scan failure must not replace the first visitor error.
             result?;
+            scanned?;
         }
     } else {
         // Keep at most two chunks per worker in flight. Reuse their buffers
@@ -465,13 +462,13 @@ mod tests {
         assert_eq!(contains(query, None, target, 0).unwrap(), expected.is_some());
         for mode in [Mode::All, Mode::Minima, Mode::Best] {
             let mut hits = Vec::new();
-            visit(query, None, target, 0, mode, |strand, q, end, score| {
-                let hit = target.traceback(q, end, score).unwrap();
+            visit(query, None, target, 0, mode, |strand, end, score| {
+                let hit = target.traceback(query, end, score).unwrap();
                 hits.push((strand, hit.target, score));
-                Ok(())
+                Ok::<_, Error>(())
             })
             .unwrap();
-            let expected = expected.map(|end| ('+', end - query.len()..end, 0));
+            let expected = expected.map(|end| (0, end - query.len()..end, 0));
             assert_eq!(hits, expected.as_slice());
         }
     }
@@ -521,11 +518,11 @@ mod tests {
             assert!(!contains(b"ACGTTA", None, &target, 0).unwrap());
             for mode in [Mode::All, Mode::Minima, Mode::Best] {
                 let mut hits = Vec::new();
-                visit(b"ACGTTA", None, &target, 1, mode, |_, q, end, score| {
-                    let hit = target.traceback(q, end, score).unwrap();
+                visit(b"ACGTTA", None, &target, 1, mode, |_, end, score| {
+                    let hit = target.traceback(b"ACGTTA", end, score).unwrap();
                     assert_eq!(hit.cigar(CigarFormat::Extended).to_string(), "3=1D3=");
                     hits.push((hit.target.start, hit.target.end));
-                    Ok(())
+                    Ok::<_, Error>(())
                 })
                 .unwrap();
                 assert_eq!(hits, [(CHUNK - 6, CHUNK + 1)]);
@@ -539,9 +536,9 @@ mod tests {
         text.extend_from_slice(b"ACGTACGT");
         parallel(|| {
             let mut ends = Vec::new();
-            visit(b"ACGT", None, &literal(&text), 1, Mode::All, |_, _, end, _| {
+            visit(b"ACGT", None, &literal(&text), 1, Mode::All, |_, end, _| {
                 ends.push(end);
-                Ok(())
+                Ok::<_, Error>(())
             })
             .unwrap();
             assert_eq!(ends, [CHUNK - 1, CHUNK, CHUNK + 1, CHUNK + 3, CHUNK + 4]);
@@ -557,9 +554,9 @@ mod tests {
             // AAA descends to a plateau at zero that extends to EOF.
             for (query, expected) in [(b"CAA", 3), (b"AAA", text.len())] {
                 let mut ends = Vec::new();
-                visit(query, None, &literal(&text), 1, Mode::Minima, |_, _, end, _| {
+                visit(query, None, &literal(&text), 1, Mode::Minima, |_, end, _| {
                     ends.push(end);
-                    Ok(())
+                    Ok::<_, Error>(())
                 })
                 .unwrap();
                 assert_eq!(ends, [expected]);
@@ -585,18 +582,11 @@ mod tests {
                                 clean: if reverse.is_some() { clean } else { &[] },
                                 max_n,
                             };
-                            visit(
-                                query,
-                                reverse,
-                                &target,
-                                k,
-                                mode,
-                                |strand, oriented, end, score| {
-                                    assert_eq!(oriented, if strand == '+' { query } else { REVERSE });
-                                    hits.push((strand, end, score));
-                                    Ok(())
-                                },
-                            )
+                            visit(query, reverse, &target, k, mode, |strand, end, score| {
+                                assert!(strand == 0 || (strand == 1 && reverse.is_some()));
+                                hits.push((strand, end, score));
+                                Ok::<_, Error>(())
+                            })
                             .unwrap();
                             hits
                         };
@@ -604,7 +594,7 @@ mod tests {
                         expected.extend(
                             collect(REVERSE, None)
                                 .into_iter()
-                                .map(|(_, end, score)| ('-', end, score)),
+                                .map(|(_, end, score)| (1, end, score)),
                         );
                         if mode == Mode::Best {
                             expected.sort_by_key(|&(strand, end, score)| (score, strand, end));
@@ -655,10 +645,11 @@ mod tests {
 
     #[test]
     fn failed_output_stops_even_with_more_ends_in_the_same_scan() {
+        use std::io;
         let mut calls = 0;
-        let err = visit(b"A", None, &literal(b"AAA"), 0, Mode::All, |_, _, _, _| {
+        let err = visit(b"A", None, &literal(b"AAA"), 0, Mode::All, |_, _, _| {
             calls += 1;
-            Err(io::ErrorKind::BrokenPipe.into())
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
         })
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);

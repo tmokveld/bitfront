@@ -10,12 +10,13 @@
 //! assert_eq!(hits[0].strand, Strand::Reverse);
 //! assert_eq!(hits[0].alignment.target, 1..4);
 //! assert_eq!((hits[2].text_index, hits[2].pattern_index), (1, 1));
-//! # Ok::<(), std::io::Error>(())
+//! # Ok::<(), bitfront::search::Error>(())
 //! ```
 
 mod alternatives;
 mod batch;
 mod dna;
+mod error;
 mod hits;
 mod overhang;
 mod prepare;
@@ -26,11 +27,12 @@ use crate::Alignment;
 use alternatives::Alternatives;
 use batch::{Hit, Panels, Plan};
 use std::borrow::Cow;
-use std::io;
+use std::convert::Infallible;
 use std::ops::{ControlFlow, Range};
 
 pub use batch::Buffers;
 pub use dna::{Alphabet, complement};
+pub use error::{Error, VisitError};
 pub use hits::Mode;
 
 /// Discount query bytes beyond either actual target boundary. Each side
@@ -50,7 +52,20 @@ impl Overhang {
     }
 
     fn penalty(self, n: usize) -> usize {
-        (n as f32 * self.cost).floor() as usize
+        // Keep the same product rounding as ShortOverhang while every
+        // integer is representable. Beyond that, even a unit cost would
+        // skip or double-charge individual bytes if we rounded n to f32.
+        if n <= 1 << f32::MANTISSA_DIGITS {
+            return (n as f32 * self.cost).floor() as usize;
+        }
+        // For normal costs, cost = significand * 2^(exponent - 127 - 23).
+        // The product fits in 64 + 24 bits. A shift >= 128 yields zero,
+        // also the correct penalty for zero and every subnormal cost.
+        let bits = self.cost.to_bits();
+        let exponent = (bits >> 23) & 0xff;
+        let significand = (bits & 0x7f_ffff) | 0x80_0000;
+        let product = n as u128 * u128::from(significand);
+        product.checked_shr(127 + 23 - exponent).unwrap_or(0) as usize
     }
 }
 
@@ -63,6 +78,8 @@ pub struct Options {
     /// Fold ASCII case for literal searches. DNA and IUPAC always fold case.
     pub ignore_case: bool,
     /// Maximum fraction of N bytes in the actual target span (IUPAC only).
+    /// Ordinary modes test the chosen optimal path at each end before hit
+    /// selection. [`Mode::Alignments`] tests each complete path separately.
     pub max_n_frac: f32,
     pub mode: Mode,
     pub overhang: Option<Overhang>,
@@ -159,8 +176,8 @@ pub enum Detail {
     Alignments,
 }
 
-/// Events arrive on the calling thread. Every record, even a miss, ends
-/// with exactly one `End`, unless the visitor returns an error.
+/// Events arrive on the calling thread. On success every record, even a
+/// miss, ends with exactly one `End`. An error can interrupt a record.
 #[derive(Debug)]
 pub enum Event {
     Match(Match),
@@ -232,6 +249,10 @@ impl Query<'_> {
 
 /// Reusable, shareable pattern panel. Mixed lengths and duplicate patterns
 /// retain their input indices. Searches use the current Rayon pool.
+/// Patterns may be borrowed for `'a`; collected matches own their paths.
+///
+/// [`Error`] distinguishes invalid settings from failures during alignment.
+/// [`Self::visit_batch`] keeps errors from the visitor separate.
 pub struct Searcher<'a> {
     queries: Vec<Query<'a>>,
     panels: Panels,
@@ -240,36 +261,36 @@ pub struct Searcher<'a> {
     options: Options,
 }
 
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message.into())
-}
-
 impl<'a> Searcher<'a> {
     /// Compile a nonempty panel. The inclusive cutoff must be strictly less
-    /// than every pattern length. Invalid alphabets, reverse complements,
-    /// cutoffs and fractions return [`io::ErrorKind::InvalidInput`].
-    pub fn new(patterns: &[&'a [u8]], k: usize, mut options: Options) -> io::Result<Self> {
+    /// than every pattern length. Pattern errors include the zero-based
+    /// index in the original panel. Both fractions must be in `0..=1`.
+    pub fn new(patterns: &[&'a [u8]], k: usize, mut options: Options) -> Result<Self, Error> {
         if patterns.is_empty() {
-            return Err(invalid("empty pattern panel"));
+            return Err(Error::EmptyPanel);
         }
-        if !(0.0..=1.0).contains(&options.max_n_frac)
-            || options.overhang.is_some_and(|o| !(0.0..=1.0).contains(&o.cost))
-        {
-            return Err(invalid("fractions must be between 0 and 1"));
+        if !(0.0..=1.0).contains(&options.max_n_frac) {
+            return Err(Error::InvalidMaxNFrac);
+        }
+        if options.overhang.is_some_and(|o| !(0.0..=1.0).contains(&o.cost)) {
+            return Err(Error::InvalidOverhangCost);
         }
         options.overhang = options.overhang.filter(|o| o.max != Some(0));
         let mut queries = Vec::with_capacity(patterns.len());
         for (i, &pattern) in patterns.iter().enumerate() {
             if pattern.len() <= k {
-                return Err(invalid(format!(
-                    "pattern {i}: cutoff must be less than pattern length"
-                )));
+                return Err(Error::InvalidCutoff {
+                    pattern_index: i,
+                    pattern_len: pattern.len(),
+                    cutoff: k,
+                });
             }
             let bytes = options.normalize(pattern);
             if !options.alphabet.valid(&bytes) {
-                return Err(invalid(format!(
-                    "pattern {i}: invalid sequence for alphabet; use literal for byte matching"
-                )));
+                return Err(Error::InvalidPattern {
+                    pattern_index: i,
+                    alphabet: options.alphabet,
+                });
             }
             let reverse = if options.reverse_complement {
                 let rc = bytes
@@ -277,9 +298,7 @@ impl<'a> Searcher<'a> {
                     .rev()
                     .map(|&b| complement(b))
                     .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| {
-                        invalid(format!("pattern {i}: cannot reverse-complement non-DNA bytes"))
-                    })?;
+                    .ok_or(Error::InvalidReverseComplement { pattern_index: i })?;
                 (rc != *bytes).then_some(rc)
             } else {
                 None
@@ -317,12 +336,12 @@ impl<'a> Searcher<'a> {
     }
 
     /// Search one record. For very dense results use [`Self::visit_batch`].
-    pub fn search(&self, text: &[u8]) -> io::Result<Vec<Match>> {
+    pub fn search(&self, text: &[u8]) -> Result<Vec<Match>, Error> {
         self.search_prepared(&[prepare::one(self.options, self.classify, text)])
     }
 
     /// Search the Cartesian product in record order. Does not concatenate targets.
-    pub fn search_many(&self, texts: &[impl AsRef<[u8]>]) -> io::Result<Vec<Match>> {
+    pub fn search_many(&self, texts: &[impl AsRef<[u8]>]) -> Result<Vec<Match>, Error> {
         self.search_prepared(&prepare::many(self.options, self.classify, texts))
     }
 
@@ -335,9 +354,9 @@ impl<'a> Searcher<'a> {
     /// let searcher = Searcher::new(&[b"AAC"], 0, Options::default())?;
     /// let hits = searcher.search_prepared(&[b"GTT".as_slice(), b"AAY"])?;
     /// assert_eq!(hits[1].text_index, 1);
-    /// # Ok::<(), std::io::Error>(())
+    /// # Ok::<(), bitfront::search::Error>(())
     /// ```
-    pub fn search_prepared(&self, records: &[impl PreparedText]) -> io::Result<Vec<Match>> {
+    pub fn search_prepared(&self, records: &[impl PreparedText]) -> Result<Vec<Match>, Error> {
         let plan = self.plan(Some(self.options.mode));
         let mut buffers = Buffers::default();
         let reports = plan.search(records, &mut buffers)?;
@@ -353,13 +372,13 @@ impl<'a> Searcher<'a> {
             if let Event::Match(hit) = event {
                 matches.push(hit);
             }
-            Ok(())
+            Ok::<_, Error>(())
         })?;
         Ok(matches)
     }
 
     /// Test for a match without constructing a list of hits.
-    pub fn contains(&self, text: &[u8]) -> io::Result<bool> {
+    pub fn contains(&self, text: &[u8]) -> Result<bool, Error> {
         let mut any = false;
         self.visit_batch(
             &[prepare::one(self.options, self.classify, text)],
@@ -369,7 +388,7 @@ impl<'a> Searcher<'a> {
                 if let Event::End { found } = event {
                     any = found;
                 }
-                Ok(())
+                Ok::<_, Infallible>(())
             },
         )?;
         Ok(any)
@@ -377,7 +396,7 @@ impl<'a> Searcher<'a> {
 
     /// Collect distinct paths at every qualifying end, regardless of the
     /// configured mode. Output can grow exponentially with the edit bound.
-    pub fn search_all_alignments(&self, text: &[u8]) -> io::Result<Vec<Match>> {
+    pub fn search_all_alignments(&self, text: &[u8]) -> Result<Vec<Match>, Error> {
         let mut hits = Vec::new();
         let _ = self.visit_alignments(text, false, |_, hit| {
             hits.push(hit.into_owned());
@@ -404,14 +423,14 @@ impl<'a> Searcher<'a> {
     ///     Continuation::Continue
     /// })?;
     /// assert_eq!(paths, 2);
-    /// # Ok::<(), std::io::Error>(())
+    /// # Ok::<(), bitfront::search::Error>(())
     /// ```
     pub fn visit_alignments(
         &self,
         text: &[u8],
         partial: bool,
         mut visit: impl FnMut(bool, Match<&Alignment>) -> Continuation,
-    ) -> io::Result<ControlFlow<()>> {
+    ) -> Result<ControlFlow<()>, Error> {
         let record = prepare::one(self.options, self.classify, text);
         let plan = self.plan(Some(Mode::Alignments));
         self.walk(&plan, &record, None, 0, partial, &mut visit)
@@ -447,7 +466,7 @@ impl<'a> Searcher<'a> {
         text_index: usize,
         partial: bool,
         mut visit: impl FnMut(bool, Match<&Alignment>) -> Continuation,
-    ) -> io::Result<ControlFlow<()>> {
+    ) -> Result<ControlFlow<()>, Error> {
         let candidate = plan.target(record);
         let target = dna::Target {
             max_n: candidate.max_n.map(|_| self.options.max_n_frac),
@@ -455,7 +474,6 @@ impl<'a> Searcher<'a> {
         };
         let mut traversal = Alternatives::default();
         let mut lane = None;
-        let mut control = ControlFlow::Continue(());
         let result = plan.deliver(&candidate, report, |hit| {
             if lane.replace(hit.lane) != Some(hit.lane) {
                 traversal = Alternatives::default();
@@ -463,7 +481,7 @@ impl<'a> Searcher<'a> {
             let strand = Strand::from_lane(hit.lane);
             let pattern_index = hit.lane / 2;
             let query = self.queries[pattern_index].oriented(strand == Strand::Reverse);
-            control = traversal
+            let control = traversal
                 .visit(
                     query,
                     &target,
@@ -484,44 +502,67 @@ impl<'a> Searcher<'a> {
                         )
                     },
                 )
-                .map_err(io::Error::other)?;
-            // Cancel the fallible endpoint stream immediately; distinguish our
-            // request from real errors by the explicit traversal result.
+                .map_err(Error::from)?;
+            // The endpoint visitor can stop the stream without fabricating
+            // an I/O failure or discarding an alignment error.
             if control.is_break() {
-                return Err(io::ErrorKind::Interrupted.into());
+                return Err(VisitError::Visitor(()));
             }
             Ok(())
         });
-        if control.is_continue() {
-            result?;
+        match result {
+            Ok(_) => Ok(ControlFlow::Continue(())),
+            Err(VisitError::Visitor(())) => Ok(ControlFlow::Break(())),
+            Err(VisitError::Search(error)) => Err(error),
         }
-        Ok(control)
     }
 
     /// Stream results and record boundaries in input order. The visitor receives
     /// the zero-based record index and can stop the scan by returning an error.
     /// The reader owns normalization; `buffers` may be reused across batches.
-    pub fn visit_batch(
+    ///
+    /// [`VisitError::Search`] reports a search failure. [`VisitError::Visitor`]
+    /// holds the first error returned by `emit`; no later events are delivered.
+    /// For an infallible visitor, return `Ok::<_, std::convert::Infallible>(())`
+    /// and use `?` to propagate only [`Error`]. For a visitor returning
+    /// `std::io::Result<()>`, `?` in an I/O context preserves the visitor's
+    /// original error and converts search failures to `std::io::Error`.
+    ///
+    /// ```
+    /// use bitfront::search::{Buffers, Detail, Event, Options, Searcher, VisitError};
+    /// let panel = Searcher::new(&[b"AC"], 0, Options::literal())?;
+    /// let records = [*b"TT", *b"AC"];
+    /// let result = panel.visit_batch(&records, &mut Buffers::default(), Detail::Presence,
+    ///     |index, event| match event {
+    ///         Event::End { found: true } => Err(index),
+    ///         _ => Ok(()),
+    ///     });
+    /// assert_eq!(result, Err(VisitError::Visitor(1)));
+    /// # Ok::<(), bitfront::search::Error>(())
+    /// ```
+    pub fn visit_batch<E>(
         &self,
         records: &[impl PreparedText],
         buffers: &mut Buffers,
         detail: Detail,
-        emit: impl FnMut(usize, Event) -> io::Result<()>,
-    ) -> io::Result<()> {
+        mut emit: impl FnMut(usize, Event) -> Result<(), E>,
+    ) -> Result<(), VisitError<E>> {
         let mode = self.options.mode;
         let plan = self.plan((detail != Detail::Presence || mode == Mode::Alignments).then_some(mode));
         let reports = plan.search(records, buffers)?;
-        self.deliver_batch(&plan, records, reports, detail, emit)
+        self.deliver_batch(&plan, records, reports, detail, |i, event| {
+            emit(i, event).map_err(VisitError::Visitor)
+        })
     }
 
-    fn deliver_batch(
+    fn deliver_batch<E: From<Error>>(
         &self,
         plan: &Plan<'_>,
         records: &[impl PreparedText],
         reports: &[batch::Report],
         detail: Detail,
-        mut emit: impl FnMut(usize, Event) -> io::Result<()>,
-    ) -> io::Result<()> {
+        mut emit: impl FnMut(usize, Event) -> Result<(), E>,
+    ) -> Result<(), E> {
         if self.options.mode == Mode::Alignments {
             return self.visit_alternatives(plan, records, reports, detail, emit);
         }
@@ -531,7 +572,7 @@ impl<'a> Searcher<'a> {
             // Choose the sink once per record. In particular, ordinary paths
             // don't need to construct or adjust clipped pattern coordinates.
             let found = match detail {
-                Detail::Presence => plan.deliver(&target, report, |_| Ok(()))?,
+                Detail::Presence => plan.deliver(&target, report, |_| Ok::<_, Error>(()))?,
                 Detail::Endpoints => plan.deliver(&target, report, |hit| {
                     emit(
                         i,
@@ -565,23 +606,17 @@ impl<'a> Searcher<'a> {
         text_index: usize,
         hit: Hit,
         edge: Option<Overhang>,
-    ) -> io::Result<Match> {
+    ) -> Result<Match, Error> {
         let pattern_index = hit.lane / 2;
         let strand = Strand::from_lane(hit.lane);
         let query = self.queries[pattern_index].oriented(strand == Strand::Reverse);
         let (pattern, alignment) = if let Some(o) = edge
             && (hit.end <= query.len() + self.k || hit.end > target.text.len())
         {
-            let (span, alignment) =
-                overhang::traceback(query, target, hit.end, hit.score, o).map_err(io::Error::other)?;
+            let (span, alignment) = overhang::traceback(query, target, hit.end, hit.score, o)?;
             (strand.original(query.len(), span), alignment)
         } else {
-            (
-                0..query.len(),
-                target
-                    .traceback(query, hit.end, hit.score)
-                    .map_err(io::Error::other)?,
-            )
+            (0..query.len(), target.traceback(query, hit.end, hit.score)?)
         };
         Ok(Match {
             pattern_index,
@@ -592,14 +627,14 @@ impl<'a> Searcher<'a> {
         })
     }
 
-    fn visit_alternatives(
+    fn visit_alternatives<E: From<Error>>(
         &self,
         plan: &Plan<'_>,
         records: &[impl PreparedText],
         reports: &[batch::Report],
         detail: Detail,
-        mut emit: impl FnMut(usize, Event) -> io::Result<()>,
-    ) -> io::Result<()> {
+        mut emit: impl FnMut(usize, Event) -> Result<(), E>,
+    ) -> Result<(), E> {
         for (i, record) in records.iter().enumerate() {
             let report = reports.get(i);
             let mut any = false;

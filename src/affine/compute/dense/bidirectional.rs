@@ -353,13 +353,10 @@ pub(super) fn search<const N: usize, const TRACE: bool, const ORIGINS: bool, T: 
     let gaps = scoring.gaps;
     let limit = bound.limit;
     let lag = gaps.iter().fold(scoring.mismatch, |p, g| p.max(g.open + g.extend));
-    let hit = |score| Hit {
-        score,
-        path: if first.is_some() {
-            Path::Wavefront { query_end: search.query.len(), target_end: search.target.len() }
-        } else {
-            Path::ScoreOnly
-        },
+    let hit = |score| if first.is_some() {
+        Hit::wavefront(score, search.query.len(), search.target.len())
+    } else {
+        Hit { score, path: Path::ScoreOnly }
     };
     let [left, right] = rings;
     // Only a recovery trial can cap a cone more tightly than the cost.

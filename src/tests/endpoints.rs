@@ -52,6 +52,44 @@ fn infix_endpoints_cover_empty_overlapping_and_wide_scores() {
 }
 
 #[test]
+fn infix_endpoints_keep_the_last_seed_phase_and_the_first_unfiltered_cutoff() {
+    // Every target prefix is a subsequence: the length difference is exact.
+    // The 256th seed alone survives at k=255, and starts at 15*255 = 1
+    // modulo 8, so only its last indexed phase lands on a probe.
+    let mut query = Vec::new();
+    let mut target = Vec::new();
+    for byte in 0..255u8 {
+        let mut block = [byte; 16];
+        block[7] = 255;
+        query.extend_from_slice(&block);
+        target.extend_from_slice(&[byte; 15]);
+    }
+    query.extend_from_slice(&[0; 16]);
+    target.extend_from_slice(&[0; 16]);
+    for k in [254, 255, 256, usize::MAX] {
+        let mut ends = query.len().saturating_sub(k)..=target.len();
+        infix_endpoints_at_most(&query, &target, k, |end, score| {
+            assert_eq!(ends.next(), Some(end));
+            assert_eq!(score, query.len() - end);
+        }).unwrap();
+        assert_eq!(ends.next(), None);
+    }
+}
+
+#[test]
+fn infix_endpoints_resume_after_a_multiword_collision_burst() {
+    // All eight seeds have identical keys at all eight phases. The gap
+    // lets the first window emit before the long run exhausts the scan
+    // budget. Fallback must neither replay that window nor miss EOF.
+    let mut query = [b'A'; 129];
+    query[128] = b'C';
+    let mut target = vec![b'A'; 384 + 2048];
+    target[128..384].fill(b'G');
+    target.push(b'C');
+    check(&query, &target, 7);
+}
+
+#[test]
 fn mixed_infix_seeds_keep_every_single_survivor_through_indels() {
     // Exercise all key phases, including the last key ending at EOF.
     for (n, k) in [

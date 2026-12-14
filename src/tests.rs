@@ -317,6 +317,15 @@ fn wavefront_coordinate_limit_without_giant_allocations() {
     assert!(wavefront::coordinates_fit(max - 2, 1));
     assert!(!wavefront::coordinates_fit(max - 1, 1));
     assert!(!wavefront::coordinates_fit(usize::MAX, 1));
+
+    // The uncut endpoint cone crosses i32::MAX or i32::MIN, but the
+    // intersection with the reachable diagonals has just two cells.
+    let long = i32::MAX - 2;
+    let wide = wavefront::Shape { n: 1, m: long, limit: long };
+    let tall = wavefront::Shape { n: long, m: 1, limit: long };
+    assert_eq!(wide.band::<false>(1), (0, 1));
+    assert_eq!(tall.band::<false>(1), (-1, 0));
+    assert_eq!(tall.band::<true>(long - 1), (1 - long, 2 - long));
 }
 
 #[test]
@@ -361,8 +370,10 @@ fn global_fronts_meet_across_diagonals_and_score_parities() {
         *b.last_mut().unwrap() = 254;
         let d = scalar(&a, &b);
         assert_eq!(d, 2 + inserted + 31);
-        check(&a, &b, d);
-        check(&b, &a, d);
+        for (q, t) in [(&a, &b), (&b, &a)] {
+            check(q, t, d);
+            oracle::check_paths(oracle::Anchor::Global, q, t, d, &[d - 1, d]);
+        }
     }
 }
 

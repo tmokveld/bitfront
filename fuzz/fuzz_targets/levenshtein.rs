@@ -33,11 +33,14 @@ fuzz_target!(|data: &[u8]| {
     let bounds = [d.saturating_sub(1), d, k];
     let end = if bounds[..2].contains(&k) { 2 } else { 3 };
     let cutoffs = &bounds[usize::from(d == 0)..end];
-    assert_eq!(distance(q, t), Ok(d));
-    for &k in cutoffs {
-        assert_eq!(bounded(q, t, k), Ok((d <= k).then_some(d)));
-    }
-    check_paths(anchor, q, t, d, cutoffs);
+    let check = |q: &[u8], t: &[u8], d: usize, cutoffs: &[usize]| {
+        assert_eq!(distance(q, t), Ok(d));
+        for &k in cutoffs {
+            assert_eq!(bounded(q, t, k), Ok((d <= k).then_some(d)));
+        }
+        check_paths(anchor, q, t, d, cutoffs);
+    };
+    check(q, t, d, cutoffs);
     if let Some((locate, at_most)) = locate {
         // Tied spans need not agree. Score each returned span globally.
         let check = |hit: &Location| {
@@ -60,5 +63,26 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(expected.next(), Some((end, score)));
         }).unwrap();
         assert_eq!(expected.next(), None);
+    }
+
+    // Occasionally cross the 1024-byte dispatch boundary without a quadratic
+    // oracle. Every 255 in the query needs an edit in every possible span;
+    // deleting or substituting just those bytes yields the entire target.
+    if mode & 0xf8 == 0x80 && !bytes.is_empty() {
+        let n = 1023 + usize::from(split);
+        let stride = 4 + usize::from(limit % 64);
+        let mut q = Vec::with_capacity(n);
+        let mut t = Vec::with_capacity(n);
+        let mut edits = 0;
+        for (i, &x) in bytes.iter().cycle().take(n).enumerate() {
+            let edit = i % stride == 0 || i == n - 1;
+            q.push(if edit { 255 } else { x & 0x7f });
+            if !edit || x & 1 == 0 { t.push(x & 0x7f); }
+            edits += usize::from(edit);
+        }
+        if matches!(anchor, Anchor::Global) && mode & 4 != 0 {
+            std::mem::swap(&mut q, &mut t);
+        }
+        check(&q, &t, edits, &[edits - 1, edits, edits + 1]);
     }
 });

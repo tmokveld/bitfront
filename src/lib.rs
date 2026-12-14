@@ -11,6 +11,12 @@
 //! [`suffix_distance`], or [`infix_distance`] for a score without constructing a
 //! path or endpoint list. [`prefix_locate`], [`suffix_locate`], and [`infix_locate`]
 //! also return one optimal target range without constructing an edit path.
+//!
+//! Cutoffs are inclusive. A miss is `Ok(None)`, not an error. Tied unit-cost
+//! paths and spans are not canonical, even between bounded and unbounded calls.
+//! [`Alignment`] and [`Location`] own their results, independent of the
+//! scoring backend. [`Cigar`] and [`Steps`] borrow runs from either a
+//! Levenshtein or an affine path.
 #![forbid(unsafe_code)]
 
 pub mod affine;
@@ -20,22 +26,19 @@ mod endpoints;
 mod flank;
 mod global;
 mod infix;
+mod path;
 pub mod search;
 mod seed;
 mod steps;
 mod wavefront;
 
 pub use alignment::{
-    Alignment, Op, Run, align, align_at_most, infix_align, infix_align_at_most, prefix_align,
-    prefix_align_at_most, suffix_align, suffix_align_at_most,
+    align, align_at_most, infix_align, infix_align_at_most, prefix_align, prefix_align_at_most,
+    suffix_align, suffix_align_at_most,
 };
-
-/// Required alignment dimensions or buffers cannot be accommodated.
-pub use rust_edlib::AlignError as Error;
-
 pub use endpoints::{InfixBatch, infix_endpoints_at_most, infix_pair_endpoints_at_most};
 pub use global::{distance, distance_at_most};
-pub use rust_edlib::{Cigar, CigarFormat, Location};
+pub use path::{Alignment, Cigar, CigarFormat, Error, Location, Op, Run};
 pub use steps::{AlignmentSteps, MappedPosition, Step, Steps};
 
 /// Minimum global edit distance from the entire `query` to any prefix of
@@ -167,7 +170,7 @@ pub fn infix_distance(query: &[u8], target: &[u8]) -> Result<usize, Error> {
 /// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
 pub fn infix_distance_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<usize>, Error> {
     infix::search(query, target, k, |score, _| Ok(Some(score)), || {
-        rust_edlib::infix_distance_at_most(query, target, k)
+        rust_edlib::infix_distance_at_most(query, target, k).map_err(Error::from_edlib)
     })
 }
 
@@ -197,7 +200,10 @@ pub fn infix_locate_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Opt
         }
         // Fixing an optimal end turns start recovery into a suffix search.
         suffix_locate_at_most(query, &target[..end], score)
-    }, || rust_edlib::infix_locate_at_most(query, target, k))
+    }, || {
+        let hit = rust_edlib::infix_locate_at_most(query, target, k).map_err(Error::from_edlib)?;
+        Ok(hit.map(|h| Location { score: h.score, target: h.target }))
+    })
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use crate::{Mode, native::Wfa2, timing::Pair};
 use bitfront::Op;
-use rust_edlib::{AlignmentMode, RunAlignment};
+use rust_edlib::{AlignmentMode, EditOperation, RunAlignment};
 use std::ops::Range;
 
 impl Mode {
@@ -56,15 +56,26 @@ pub(super) fn check_edits(q: &[u8], t: &[u8], score: usize, ops: impl Iterator<I
 pub(super) fn validate(mode: Mode, pair: &Pair, expected: Option<usize>, wfa2: &mut Wfa2) {
     let k = pair.cutoff;
     let (q, t) = (&pair.query, &pair.target);
-    let check_runs = |engine: &str, hit: Option<RunAlignment>| {
-        assert_eq!(hit.as_ref().map(|a| a.score), expected, "{engine} {mode:?}, k={k:?}");
-        if let Some(hit) = hit {
-            assert!(hit.runs.windows(2).all(|r| r[0].op != r[1].op), "{engine}: unmerged runs");
-            replay(mode, pair, hit.target, hit.runs.into_iter().map(|r| (r.op, r.len)));
-        }
-    };
-    check_runs("Bitfront", mode.bitfront_path(q, t, k));
-    check_runs("rust-edlib", mode.edlib_path(q, t, k));
+    let bf = mode.bitfront_path(q, t, k);
+    assert_eq!(bf.as_ref().map(|a| a.score), expected, "Bitfront {mode:?}, k={k:?}");
+    if let Some(hit) = bf {
+        assert!(hit.runs.windows(2).all(|r| r[0].op != r[1].op), "Bitfront: unmerged runs");
+        replay(mode, pair, hit.target, hit.runs.into_iter().map(|r| (r.op, r.len)));
+    }
+    let ed = mode.edlib_path(q, t, k);
+    assert_eq!(ed.as_ref().map(|a| a.score), expected, "rust-edlib {mode:?}, k={k:?}");
+    if let Some(hit) = ed {
+        assert!(hit.runs.windows(2).all(|r| r[0].op != r[1].op), "rust-edlib: unmerged runs");
+        replay(mode, pair, hit.target, hit.runs.into_iter().map(|r| {
+            let op = match r.op {
+                EditOperation::Match => Op::Match,
+                EditOperation::Mismatch => Op::Mismatch,
+                EditOperation::Insert => Op::Insert,
+                EditOperation::Delete => Op::Delete,
+            };
+            (op, r.len)
+        }));
+    }
     let w = wfa2.path(q, t, k);
     assert_eq!(w.as_ref().map(|a| a.score), expected, "WFA2 {mode:?}, k={k:?}");
     if let Some(hit) = w {

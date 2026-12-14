@@ -1,6 +1,6 @@
 //! Independent reference used by both the affine tests and the fuzz harness.
 
-use crate::affine::{Aligner, Alignment, Gap, Location, Mode, Summary};
+use crate::affine::{Aligner, Alignment, Error, Gap, Location, Mode, Summary};
 use crate::{AlignmentSteps, Op, Step};
 use std::{cmp::Reverse, ops::Range};
 
@@ -21,8 +21,14 @@ impl Costs<'_> {
         }.unwrap()
     }
 
+    // Price even the losing piece in a wider type. Overflow is a property
+    // of the optimum, not of an intermediate candidate or a gap formula.
+    fn wide_gap(self, len: usize) -> u128 {
+        self.gaps.iter().map(|&(o, e)| o as u128 + len as u128 * e as u128).min().unwrap()
+    }
+
     pub fn gap(self, len: usize) -> usize {
-        self.gaps.iter().map(|&(open, extend)| open + len * extend).min().unwrap()
+        self.wide_gap(len).try_into().unwrap()
     }
 }
 
@@ -41,13 +47,13 @@ fn allowances(mode: Mode, m: usize) -> [usize; 4] {
 // Scalar DP over complete gaps of every possible length, independent of
 // wavefronts, gap states, and traceback. Carry the preferred starting pair
 // forward in each cell. Rank ends before starts when selecting the winner.
-fn optimum(q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>) -> Location {
+fn optimum(q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>) -> Option<Location> {
     let (n, m) = (q.len(), t.len());
     let [qp, qs, tp, ts] = allowances(mode, m);
     let idx = |i: usize, j: usize| i * (m + 1) + j;
-    let gaps: Vec<_> = (0..=n.max(m)).map(|len| costs.gap(len)).collect();
-    let mut dp = vec![(usize::MAX, Reverse(0), 0); (n + 1) * (m + 1)];
-    let mut best = (usize::MAX, 0, Reverse(0), Reverse(0), 0);
+    let gaps: Vec<_> = (0..=n.max(m)).map(|len| costs.wide_gap(len)).collect();
+    let mut dp = vec![(u128::MAX, Reverse(0), 0); (n + 1) * (m + 1)];
+    let mut best = (u128::MAX, 0, Reverse(0), Reverse(0), 0);
     for i in 0..=n {
         for j in 0..=m {
             let from = |i, j, penalty| {
@@ -57,9 +63,9 @@ fn optimum(q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>) -> Location {
             let mut cell = if (i == 0 && j <= tp) || (j == 0 && i <= qp) {
                 (0, Reverse(j), i)
             } else if i != 0 && j != 0 {
-                from(i - 1, j - 1, usize::from(q[i - 1] != t[j - 1]) * costs.mismatch)
+                from(i - 1, j - 1, u128::from(q[i - 1] != t[j - 1]) * costs.mismatch as u128)
             } else {
-                (usize::MAX, Reverse(0), 0)
+                (u128::MAX, Reverse(0), 0)
             };
             for h in 0..i {
                 cell = cell.min(from(h, j, gaps[i - h]));
@@ -74,7 +80,7 @@ fn optimum(q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>) -> Location {
         }
     }
     let (score, end_t, Reverse(end_q), Reverse(start_t), start_q) = best;
-    Location { score, query: start_q..end_q, target: start_t..end_t }
+    Some(Location { score: score.try_into().ok()?, query: start_q..end_q, target: start_t..end_t })
 }
 
 fn legal(n: usize, m: usize, mode: Mode, a: &Range<usize>, b: &Range<usize>) {
@@ -105,9 +111,9 @@ pub fn replay(q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>, path: &Alignment
             }
             Op::Mismatch => {
                 assert!(q[..run.len].iter().zip(&t[..run.len]).all(|(x, y)| x != y));
-                score += costs.mismatch * run.len;
+                score += costs.mismatch as u128 * run.len as u128;
             }
-            Op::Insert | Op::Delete => score += costs.gap(run.len),
+            Op::Insert | Op::Delete => score += costs.wide_gap(run.len),
         }
         if run.op != Op::Delete { q = &q[run.len..]; }
         if run.op != Op::Insert { t = &t[run.len..]; }
@@ -117,12 +123,22 @@ pub fn replay(q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>, path: &Alignment
     }
     assert_eq!(steps.next(), None);
     assert_eq!((q.len(), t.len()), (0, 0));
-    assert_eq!(score, path.score);
-    Summary { score, query: a.clone(), target: b.clone(), matches }
+    assert_eq!(score, path.score as u128);
+    Summary { score: path.score, query: a.clone(), target: b.clone(), matches }
 }
 
 pub fn check(aligner: &mut Aligner, q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>) {
-    let expected = optimum(q, t, mode, costs);
+    let Some(expected) = optimum(q, t, mode, costs) else {
+        assert_eq!(aligner.score(q, t, mode), Err(Error::ScoreOverflow));
+        assert_eq!(aligner.locate(q, t, mode), Err(Error::ScoreOverflow));
+        assert_eq!(aligner.summary(q, t, mode), Err(Error::ScoreOverflow));
+        assert_eq!(aligner.align(q, t, mode), Err(Error::ScoreOverflow));
+        assert_eq!(aligner.score_at_most(q, t, mode, usize::MAX), Ok(None));
+        assert_eq!(aligner.locate_at_most(q, t, mode, usize::MAX), Ok(None));
+        assert_eq!(aligner.summary_at_most(q, t, mode, usize::MAX), Ok(None));
+        assert_eq!(aligner.align_at_most(q, t, mode, usize::MAX), Ok(None));
+        return;
+    };
     let (k, end_q, end_t) = (expected.score, expected.query.end, expected.target.end);
     assert_eq!(aligner.score(q, t, mode), Ok(k), "{q:?} {t:?} {mode:?} {costs:?}");
     let hit = aligner.locate(q, t, mode).unwrap();
@@ -130,7 +146,7 @@ pub fn check(aligner: &mut Aligner, q: &[u8], t: &[u8], mode: Mode, costs: Costs
     legal(q.len(), t.len(), mode, &hit.query, &hit.target);
     if mode != Mode::Global {
         let global = optimum(&q[hit.query.clone()], &t[hit.target.clone()], Mode::Global, costs);
-        assert_eq!(global.score, hit.score);
+        assert_eq!(global.unwrap().score, hit.score);
     }
     if k > 0 {
         assert_eq!(aligner.locate_at_most(q, t, mode, k - 1), Ok(None));
@@ -145,7 +161,8 @@ pub fn check(aligner: &mut Aligner, q: &[u8], t: &[u8], mode: Mode, costs: Costs
     assert_eq!(aligner.score_at_most(q, t, mode, k), Ok(Some(k)));
     assert_eq!(aligner.summary_at_most(q, t, mode, k), Ok(Some(summary)));
     assert_eq!(aligner.align_at_most(q, t, mode, k), Ok(Some(path)));
-    for cutoff in [k, k + 1] {
-        assert_eq!(aligner.locate_at_most(q, t, mode, cutoff).unwrap().as_ref(), Some(&hit));
+    assert_eq!(aligner.locate_at_most(q, t, mode, k).unwrap().as_ref(), Some(&hit));
+    if let Some(loose) = k.checked_add(1) {
+        assert_eq!(aligner.locate_at_most(q, t, mode, loose).unwrap().as_ref(), Some(&hit));
     }
 }

@@ -63,8 +63,7 @@ impl Workspace {
             };
             let candidates = match scan {
                 Scan::Exact(target_end) => {
-                    let path = Path::Wavefront { query_end: search.query.len(), target_end };
-                    return Ok(Break(Some(Hit { score: 0, path })));
+                    return Ok(Break(Some(Hit::wavefront(0, search.query.len(), target_end))));
                 }
                 Scan::Incomplete => break,
                 Scan::Complete(items) => items,
@@ -105,7 +104,7 @@ impl Workspace {
                 // tied starts. Reuse our endpoint, not the regional history,
                 // when the enclosing band would have forced recovery.
                 if TRACE && !enclosed && trace_cells(search, hit.score, scoring.min_extend, pad, 0) > TRACE_CELLS {
-                    let Path::Wavefront { query_end, target_end } = hit.path else {
+                    let Path::Wavefront { query_end, target_end, .. } = hit.path else {
                         unreachable!("a regional search returns a wavefront")
                     };
                     let exact = Scoring { limit: hit.score, ..scoring };

@@ -187,6 +187,11 @@ fn named_patterns_files_and_existing_outputs() {
         input.to_str().unwrap(),
         output.to_str().unwrap(),
     );
+    // A missing input must not spring into existence as our own output.
+    cli(&["filter", "-p", "hello", "-o", out, t, out], b"", 2);
+    assert!(!output.exists());
+    cli(&["search", "-p", "hello", "--matches", out, out], b"", 2);
+    assert!(!output.exists());
     cli(&["search", "-f", p, "--matches", out, t, "-"], b"bye\n", 0);
     let results = fs::read_to_string(&output).unwrap();
     assert!(results.contains(&format!("first\t{t}:1\t0\t+\t0\t5\thello\t5=")));
@@ -195,6 +200,27 @@ fn named_patterns_files_and_existing_outputs() {
     cli(&["filter", "-p", "hello", "-o", t, t], b"", 2);
     assert_eq!(fs::read(&input).unwrap(), b"hello\n");
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn copied_records_remain_separate_across_unterminated_files() {
+    let file = std::env::temp_dir().join(format!("bitfront-join-{}", std::process::id()));
+    let path = file.to_str().unwrap();
+    for (record, separator) in [
+        (b"A\r".as_slice(), b"\r\n".as_slice()),
+        (b">a\nA", b"\n"),
+        (b"@a\nAA\n+\n@\r", b"\r\n"),
+        (b"@a\nA\n+\n!\n", b""),
+    ] {
+        fs::write(&file, record).unwrap();
+        // No selected lines on stdin: don't add a separator at a file
+        // boundary until the next record actually needs one.
+        let args = ["filter", "-j", "2", "-p", "A", path, "-"];
+        assert_eq!(cli(&args, b"skip\n", 0), record);
+        let both = cli(&[&args[..], &[path]].concat(), b"skip\n", 0);
+        assert_eq!(both, [record, separator, record].concat());
+    }
+    fs::remove_file(file).unwrap();
 }
 
 #[test]
@@ -669,6 +695,8 @@ fn alternatives_have_separate_histogram_entries_but_select_the_record_once() {
 
 #[test]
 fn invalid_requests_and_truncated_records_are_not_misses() {
+    let err = cli(&["filter", "-p", "AC"], b"@bad\x1b[2J\nAC\n+\n!\n", 2);
+    assert!(err.ends_with(b"bad\\x1b[2J: truncated FASTQ quality\n"));
     for args in [
         &["search"][..],
         &["search", "-p", "abc", "-j", "0"],

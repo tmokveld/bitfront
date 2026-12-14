@@ -9,7 +9,11 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     // The reference enumerates every complete gap at every cell (cubic work).
-    let (q, t) = pair(bytes, split, 64, 64);
+    // Sparse penalties can yield many distinct sums. Keep those pairs
+    // small while testing both sides of the dense lag and integer limits.
+    let sparse = flags >> 4 == 7;
+    let cap = if sparse { 10 } else { 64 };
+    let (q, t) = pair(bytes, split, cap, cap);
     let mode = match flags % 5 {
         0 => Mode::Global,
         1 => Mode::Prefix,
@@ -22,10 +26,19 @@ fuzz_target!(|data: &[u8]| {
             target_suffix: usize::from(ts) % (t.len() + 1),
         },
     };
-    let gap = |open: u8, extend: u8| (usize::from(open % 32), 1 + usize::from(extend % 8));
+    let penalty = |byte: u8, small: usize| {
+        if !sparse { return small; }
+        match byte % 8 {
+            0..=2 => small,
+            3..=5 => 63 + usize::from(byte % 8 - 3),
+            6 => usize::MAX / (1 + usize::from(byte / 32)),
+            _ => usize::MAX - usize::from(byte / 32),
+        }
+    };
+    let gap = |o: u8, e: u8| (penalty(o, usize::from(o % 32)), penalty(e, 1 + usize::from(e % 8)));
     let gaps = [gap(o, e), gap(p, f)];
     let costs = Costs {
-        mismatch: 1 + usize::from(x % 16),
+        mismatch: penalty(x, 1 + usize::from(x % 16)),
         gaps: if flags & 1 == 0 { &gaps[..1] } else { &gaps },
     };
     check(&mut costs.aligner(), q, t, mode, costs);

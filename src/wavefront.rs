@@ -1,5 +1,11 @@
 //! Unit-edit geometry, match extension and frontier storage. The caller
 //! chooses which rows to visit and whether to keep searching.
+//!
+//! On diagonal z = h - v (target minus query bytes consumed), store only
+//! the largest h reachable within the row's edit budget. Earlier cells on
+//! that diagonal cost no more: in the unit-cost recurrence, either neighbour
+//! of the diagonal predecessor can improve its cost by at most one, which
+//! the gap step costs back. This also justifies clipping an overshoot.
 
 use std::collections::TryReserveError;
 
@@ -260,7 +266,9 @@ impl Front {
         let first = (lo - self.lo + 1) as usize;
         let source = &prev.stored(self.width)[first..first + width + 2];
         let slots = curr.slots(width)?;
-        // The same row storage held the frontier two scores ago.
+        // Each band has a min of affine upper bounds and a max of affine
+        // lower bounds, so width never grows after shrinking. While growing,
+        // neither backing store can have stale cells beyond the new width.
         if width <= self.width {
             slots[2 + width..4 + width].fill(UNREACHABLE);
         }

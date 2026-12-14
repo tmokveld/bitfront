@@ -1,7 +1,7 @@
 #![no_main]
 
 use bitfront::{InfixBatch, infix_pair_endpoints_at_most};
-use bitfront::search::{Mode, Options, Searcher, Strand};
+use bitfront::search::{Mode, Options, Overhang, Searcher, Strand};
 use bitfront_fuzz::{pair, unit::{Anchor, replay_by, scalar_by, scalar_from}};
 use libfuzzer_sys::fuzz_target;
 use std::ops::ControlFlow::Continue;
@@ -49,19 +49,67 @@ fn matches(x: u8, y: u8) -> bool {
     bases(x).iter().any(|b| bases(y).contains(b))
 }
 
-fn iupac(q: &[u8], t: &[u8], k: usize, mode: Mode) {
+// Enumerate clipped query slices independently of the discounted DP column.
+// Left clips pin the start; right clips pin the end. Cost is 1/2 per byte.
+fn scores(q: &[u8], t: &[u8], cap: usize) -> Vec<usize> {
+    let mut scores = scalar_by(q, t, vec![0; t.len() + 1], matches);
+    if cap == 0 || t.is_empty() { return scores; }
+    scores.resize(t.len() + cap + 1, usize::MAX);
+    for left in 0..=cap {
+        for right in 0..=cap.min(q.len() - left - 1) {
+            if left + right == 0 { continue; }
+            let first = if left == 0 { vec![0; t.len() + 1] } else { (0..=t.len()).collect() };
+            let row = scalar_by(&q[left..q.len() - right], t, first, matches);
+            let penalty = left / 2 + right / 2;
+            if right == 0 {
+                for (best, d) in scores.iter_mut().zip(row).skip(1) {
+                    *best = (*best).min(d + penalty);
+                }
+            } else {
+                let best = &mut scores[t.len() + right];
+                *best = (*best).min(row[t.len()] + penalty);
+            }
+        }
+    }
+    scores
+}
+
+fn iupac(q: &[u8], t: &[u8], k: usize, flags: u8) {
+    let mode = match flags % 4 {
+        1 => Mode::All,
+        2 => Mode::Best,
+        _ => Mode::Minima,
+    };
+    let extra = (flags >> 2) % 4;
     let index = |x: &u8| usize::from(x % 16);
     let forward: Vec<_> = q.iter().map(|x| LETTERS[index(x)]).collect();
     let reverse: Vec<_> = q.iter().rev().map(|x| COMPLEMENTS[index(x)]).collect();
     let text: Vec<_> = t.iter().map(|x| LETTERS[index(x)].to_ascii_lowercase()).collect();
-    // Disable the span-dependent N filter: here every end is scored solely by DP.
-    let options = Options { mode, max_n_frac: 1.0, ..Options::default() };
+    if extra == 2 && q.len() <= 16 && text.len() <= 64 && text.contains(&b'n') {
+        // With zero Ns permitted, existence reduces to independent N-free
+        // runs. One edit keeps alternative traceback cheap even on repeats.
+        let k = usize::from(q.len() > 1);
+        let options = Options {
+            mode: Mode::Alignments, reverse_complement: false, max_n_frac: 0.0, ..Options::default()
+        };
+        let panel = Searcher::new(&[&forward], k, options).unwrap();
+        let any = text.split(|&b| b == b'n').any(|run| {
+            scalar_by(&forward, run, vec![0; run.len() + 1], matches).into_iter().any(|d| d <= k)
+        });
+        assert_eq!(panel.contains(&text).unwrap(), any);
+    }
+    // At most nine scalar fills per orientation on small cases. Disable the
+    // span-dependent N filter here: tied optimal starts need not be canonical.
+    let overhang = (extra == 1 && q.len() * t.len() <= 1024)
+        .then_some(Overhang { cost: 0.5, max: Some(2) });
+    let cap = if overhang.is_some() { 2.min(q.len() - 1) } else { 0 };
+    let options = Options { mode, overhang, max_n_frac: 1.0, ..Options::default() };
     let panel = Searcher::new(&[&forward], k, options).unwrap();
     let patterns = [&forward, &reverse];
     let mut expected = Vec::new();
     for (lane, pattern) in patterns.into_iter().enumerate() {
         if lane == 1 && forward == reverse { break; }
-        let row = scalar_by(pattern, &text, vec![0; text.len() + 1], matches);
+        let row = scores(pattern, &text, cap);
         let mut start = 0;
         for (end, &score) in row.iter().enumerate() {
             if end > 0 && row[end - 1] != score { start = end; }
@@ -81,12 +129,22 @@ fn iupac(q: &[u8], t: &[u8], k: usize, mode: Mode) {
     assert_eq!(panel.contains(&text).unwrap(), !expected.is_empty());
     let hits = panel.search(&text).unwrap();
     assert_eq!(hits.len(), expected.len());
-    for (hit, (score, lane, end)) in hits.iter().zip(expected) {
+    for (mut hit, (score, lane, end)) in hits.into_iter().zip(expected) {
         assert_eq!((hit.pattern_index, hit.text_index), (0, 0));
         assert_eq!(hit.strand, [Strand::Forward, Strand::Reverse][lane]);
-        assert_eq!(hit.pattern, 0..q.len());
-        assert_eq!(hit.alignment.target.end, end);
-        replay_by(Anchor::Infix, patterns[lane], &text, &hit.alignment, score, matches);
+        assert!(!hit.pattern.is_empty() && hit.pattern.end <= q.len());
+        assert!(!hit.alignment.target.is_empty());
+        let (a, b) = (hit.pattern.start, q.len() - hit.pattern.end);
+        let (left, right) = if lane == 0 { (a, b) } else { (b, a) };
+        assert!(left <= cap && right <= cap);
+        assert!(left == 0 || hit.alignment.target.start == 0);
+        assert_eq!(hit.alignment.target.end, end.min(t.len()));
+        assert_eq!(right, end.saturating_sub(t.len()));
+        assert_eq!(hit.alignment.score, score);
+        let penalty = left / 2 + right / 2;
+        hit.alignment.score -= penalty;
+        let slice = &patterns[lane][left..q.len() - right];
+        replay_by(Anchor::Infix, slice, &text, &hit.alignment, score - penalty, matches);
     }
 }
 
@@ -97,11 +155,6 @@ fuzz_target!(|data: &[u8]| {
         let k = if limit == u8::MAX { usize::MAX } else { usize::from(limit) % (q.len() + 1) };
         endpoints(q, t, k);
     } else {
-        let mode = match flags % 4 {
-            1 => Mode::All,
-            2 => Mode::Best,
-            _ => Mode::Minima,
-        };
-        iupac(q, t, usize::from(limit) % q.len(), mode);
+        iupac(q, t, usize::from(limit) % q.len(), flags);
     }
 });

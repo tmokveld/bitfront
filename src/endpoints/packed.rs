@@ -152,9 +152,7 @@ fn scan<const S: usize, const COUNT: usize>(queries: &[&[u8]], target: &[u8], ve
                     };
                     if !feasible { continue; }
                 }
-                let center = j + n - seed.offset;
-                let lo = center.saturating_sub(k).max(after);
-                let hi = (center + k).min(end);
+                let (lo, hi) = super::end_bounds(j..after, n - seed.offset, k, end);
                 if !pending[i].push(j, lo, hi, &mut |a, b| verify(i, a, b)) { return; }
             }
             pos += LANES;

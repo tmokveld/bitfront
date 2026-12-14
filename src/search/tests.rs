@@ -1,5 +1,6 @@
 use super::*;
 use crate::CigarFormat;
+use std::io;
 
 #[test]
 fn panel_preserves_indices_orientation_and_order_across_records() {
@@ -88,35 +89,48 @@ fn best_keeps_earliest_ends_in_sparse_and_repetitive_text() {
 #[test]
 fn rejects_bad_panel_settings_without_searching() {
     let opts = Options::default();
-    assert!(Searcher::new(&[], 0, opts).is_err());
-    assert!(Searcher::new(&[b"AAA", b"T"], 1, opts).is_err());
-    assert!(Searcher::new(&[b"AT!"], 0, opts).is_err());
-    assert!(
-        Searcher::new(
-            &[b"AT!"],
-            0,
-            Options {
-                alphabet: Alphabet::Literal,
-                ..opts
-            }
-        )
-        .is_err()
+    let rejected = |patterns: &[&[u8]], k, options| {
+        let error = Searcher::new(patterns, k, options).err().unwrap();
+        assert_eq!(io::Error::from(error).kind(), io::ErrorKind::InvalidInput);
+        error
+    };
+    assert_eq!(rejected(&[], 0, opts), Error::EmptyPanel);
+    assert_eq!(
+        rejected(&[b"AAA", b"T"], 1, opts),
+        Error::InvalidCutoff { pattern_index: 1, pattern_len: 1, cutoff: 1 }
+    );
+    assert_eq!(
+        rejected(&[b"AT!"], 0, opts),
+        Error::InvalidPattern { pattern_index: 0, alphabet: Alphabet::Iupac }
+    );
+    assert_eq!(
+        rejected(&[b"AT", b"AT!"], 0, Options { alphabet: Alphabet::Literal, ..opts }),
+        Error::InvalidReverseComplement { pattern_index: 1 }
     );
     for cost in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
         let overhang = Some(Overhang { cost, max: None });
-        assert!(Searcher::new(&[b"A"], 0, Options { overhang, ..opts }).is_err());
-        assert!(
-            Searcher::new(
-                &[b"A"],
-                0,
-                Options {
-                    max_n_frac: cost,
-                    ..opts
-                }
-            )
-            .is_err()
+        assert_eq!(
+            rejected(&[b"A"], 0, Options { overhang, ..opts }),
+            Error::InvalidOverhangCost
+        );
+        assert_eq!(
+            rejected(&[b"A"], 0, Options { max_n_frac: cost, ..opts }),
+            Error::InvalidMaxNFrac
         );
     }
+}
+
+#[test]
+fn large_clip_penalties_count_individual_bytes() {
+    let penalty = |cost, n| Overhang { cost, max: None }.penalty(n);
+    for n in [(1 << 24) + 1, (1 << 24) + 3, isize::MAX as usize - 1] {
+        assert_eq!(penalty(1.0, n), n);
+        assert_eq!(penalty(0.75, n), n - n.div_ceil(4));
+        assert_eq!(penalty(0.5, n), n / 2);
+        assert_eq!(penalty(f32::MIN_POSITIVE, n), 0);
+    }
+    // The short-pattern scorer rounds the f32 product to 7 before flooring.
+    assert_eq!(penalty(0.7, 10), 7);
 }
 
 #[test]
@@ -177,7 +191,7 @@ fn compare_clipped(panel: &Searcher<'_>, records: &[&[u8]], buffers: &mut Buffer
         let found = plan
             .deliver(&plan.target(record), None, |hit| {
                 expected.push((i, hit.lane / 2, Strand::from_lane(hit.lane), hit.end, hit.score));
-                Ok(())
+                Ok::<_, Error>(())
             })
             .unwrap();
         present.push((i, found));
@@ -202,7 +216,7 @@ fn compare_clipped(panel: &Searcher<'_>, records: &[&[u8]], buffers: &mut Buffer
                     Event::End { found } => ends.push((i, found)),
                     Event::Match(_) => panic!("unexpected traceback"),
                 }
-                Ok(())
+                Ok::<_, Infallible>(())
             })
             .unwrap();
         assert_eq!(ends, present);
@@ -395,6 +409,36 @@ fn alternative_spans_are_filtered_individually_in_both_entry_points() {
 }
 
 #[test]
+fn only_admissible_exact_runs_suppress_alternatives_at_other_ends() {
+    let options = Options {
+        mode: Mode::Alignments,
+        reverse_complement: false,
+        max_n_frac: 0.0,
+        ..Options::default()
+    };
+    // Extending 1=1I to 2= would introduce the N. At the inclusive
+    // threshold, that very same exact extension should win instead.
+    for (max_n_frac, end, cigar) in [(0.0, 1, "1=1I"), (0.5, 2, "2=")] {
+        let panel = Searcher::new(&[b"AC"], 1, Options { max_n_frac, ..options }).unwrap();
+        assert!(panel.contains(b"an").unwrap());
+        let hits = panel.search(b"an").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].alignment.target, 0..end);
+        assert_eq!(hits[0].alignment.cigar(CigarFormat::Extended).to_string(), cigar);
+    }
+
+    // Replacing the last 1D1= with 1= would raise the fraction from 1/3
+    // to 1/2. The N is in the shared prefix, not in the shortcut itself.
+    let panel = Searcher::new(&[b"AC"], 1, Options { max_n_frac: 1.0 / 3.0, ..options }).unwrap();
+    let hits = panel.search_all_alignments(b"NCC").unwrap();
+    assert!(hits.iter().any(|hit| {
+        hit.alignment.target == (0..3)
+            && hit.alignment.score == 1
+            && hit.alignment.cigar(CigarFormat::Extended).to_string() == "1=1D1="
+    }));
+}
+
+#[test]
 fn owned_batch_preserves_order_when_a_dense_record_restarts_as_a_stream() {
     let panel = Searcher::new(&[b"AC", b"GT"], 0, Options::literal()).unwrap();
     let dense = b"AC".repeat(600);
@@ -432,7 +476,7 @@ fn reusable_streaming_buffers_never_replay_old_winners_or_swallow_errors() {
                     Event::End { found } => assert!(found),
                     _ => panic!("unexpected traceback"),
                 }
-                Ok(())
+                Ok::<_, Infallible>(())
             })
             .unwrap();
         assert_eq!(ends, expected);
@@ -450,9 +494,50 @@ fn reusable_streaming_buffers_never_replay_old_winners_or_swallow_errors() {
     let err = panel
         .visit_batch(&records, &mut buffers, Detail::Alignments, |_, _| {
             calls += 1;
-            Err(io::ErrorKind::BrokenPipe.into())
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "output closed"))
         })
         .unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    assert!(matches!(err, VisitError::Visitor(_)));
+    let io_error = io::Error::from(err);
+    assert_eq!(io_error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(io_error.to_string(), "output closed");
     assert_eq!(calls, 1);
+}
+
+#[test]
+fn visitor_failure_keeps_its_origin_across_streamed_and_buffered_records() {
+    // Even a visitor that itself runs a search must not be mistaken for
+    // the searcher delivering these events.
+    let failure = Error::Alignment(crate::Error::InputTooLong);
+    let mut buffers = Buffers::default();
+    let dense = b"AC".repeat(600);
+    let clip = Overhang { cost: 0.0, max: Some(1) };
+    for (mode, overhang) in [(Mode::All, None), (Mode::All, Some(clip)), (Mode::Alignments, None)] {
+        let options = Options { mode, overhang, ..Options::literal() };
+        let panel = Searcher::new(&[b"AC", b"GT"], 0, options).unwrap();
+        for first in [b"AC".as_slice(), &dense] {
+            for detail in [Detail::Endpoints, Detail::Alignments, Detail::Presence] {
+                let mut seen = Vec::new();
+                let result = panel.visit_batch(&[first, b"GT"], &mut buffers, detail, |i, _| {
+                    seen.push(i);
+                    Err(failure)
+                });
+                assert_eq!(result, Err(VisitError::Visitor(failure)));
+                assert_eq!(seen, [0]);
+            }
+        }
+    }
+}
+
+#[test]
+fn search_errors_keep_the_alignment_cause_when_converted_to_io() {
+    use std::error::Error as _;
+    let error = Error::from(crate::Error::InputTooLong);
+    assert_eq!(
+        error.source().unwrap().downcast_ref::<crate::Error>(),
+        Some(&crate::Error::InputTooLong)
+    );
+    let io_error = io::Error::from(VisitError::<io::Error>::Search(error));
+    assert_eq!(io_error.kind(), io::ErrorKind::Other);
+    assert_eq!(io_error.get_ref().unwrap().downcast_ref::<Error>(), Some(&error));
 }

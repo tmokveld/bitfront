@@ -30,6 +30,13 @@ fn field(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     out.write_all(&bytes[start..])
 }
 
+pub fn diagnostic(error: &io::Error) -> io::Result<()> {
+    // Parse errors can include untrusted record IDs, just like hits.
+    let mut out = io::stderr().lock();
+    field(&mut out, format!("bitfront: {error}").as_bytes())?;
+    writeln!(out)
+}
+
 // A gap occupies one column. An escaped byte occupies four on *both* rows.
 // Quote non-ASCII here too: alignments are byte-based, not character-based.
 fn cells(out: &mut impl Write, row: &[u8], other: &[u8]) -> io::Result<usize> {

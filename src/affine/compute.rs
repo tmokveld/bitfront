@@ -14,7 +14,6 @@ mod proof;
 pub(super) struct Workspace {
     gaps: [Rows<Indels>; 2],
     scratch: dense::Scratch,
-    pub reduced: bool,
 }
 
 pub(super) enum TraceRows<'a> {
@@ -35,12 +34,20 @@ pub(super) struct Hit {
     pub path: Path,
 }
 
+impl Hit {
+    fn wavefront(score: usize, query_end: usize, target_end: usize) -> Self {
+        Self { score, path: Path::Wavefront { query_end, target_end, reduced: false } }
+    }
+}
+
 pub(super) enum Path {
     // A free-end meeting certifies a cost, not a preferred endpoint.
     ScoreOnly,
     // The lower bound excludes gaps on every optimal path.
     Substitutions { start: usize },
-    Wavefront { query_end: usize, target_end: usize },
+    // Only a leaf can depend on a reduced history. Keep its units with
+    // the hit, not as mutable state that the next search must reset.
+    Wavefront { query_end: usize, target_end: usize, reduced: bool },
     // Only the left child inherits free starts. The right child ends at
     // the selected endpoint; neither pays for the whole gap between them.
     Split {
@@ -114,13 +121,13 @@ impl<'a> Search<'a> {
 
     // The chosen end (or a recursive split) can precede legal starts
     // of the original problem. Only keep starts inside these prefixes.
-    fn pinned(query: &'a [u8], target: &'a [u8], starts: Band) -> Self {
+    fn pinned(query: &'a [u8], target: &'a [u8], starts: Band, goal: Goal) -> Self {
         let end = target.len() as i32 - query.len() as i32;
         Self {
             query, target,
             starts: starts.intersect(Band { lo: -(query.len() as i32), hi: target.len() as i32 }),
             ends: Band { lo: end, hi: end },
-            goal: Goal::Recover,
+            goal,
         }
     }
 
@@ -143,23 +150,6 @@ impl<'a> Search<'a> {
         (query, target)
     }
 
-    // A start on diagonal s becomes an end on diagonal (t - q) - s
-    // when reading both prefixes backwards. Clip allowances to the prefixes:
-    // the chosen end can precede some of the original legal starts.
-    fn backwards(&self, q: usize, t: usize) -> Self {
-        let k = t as i32 - q as i32;
-        Self {
-            query: &self.query[..q],
-            target: &self.target[..t],
-            goal: Goal::Endpoint,
-            starts: Band { lo: 0, hi: 0 },
-            ends: Band {
-                lo: (k - self.starts.hi).max(-(q as i32)),
-                hi: (k - self.starts.lo).min(t as i32),
-            },
-        }
-    }
-
     #[inline]
     fn last(&self, k: i32) -> i32 {
         (self.target.len() as i32).min(self.query.len() as i32 + k)
@@ -172,6 +162,41 @@ impl<'a> Search<'a> {
             lo: self.ends.lo.saturating_sub(slack).max(-(self.query.len() as i32)),
             hi: self.ends.hi.saturating_add(slack).min(self.target.len() as i32),
         }
+    }
+
+    // With no paid moves, a path stays on one diagonal in starts ∩ ends.
+    // Between 0 and delta every such diagonal spans the shorter input.
+    // Search that window once instead of rescanning long repeats per root.
+    fn exact<const REVERSE: bool>(&self, starts: Band) -> Result<Option<Hit>, Error> {
+        let delta = self.delta();
+        if starts.lo == starts.hi || starts.lo < delta.min(0) || starts.hi > delta.max(0) {
+            return Ok((starts.lo..=starts.hi).find_map(|k| self.extend::<REVERSE>(0, k, &mut k.max(0))));
+        }
+        // Smaller k wins ties: the first target placement, but the last
+        // query placement. Reversal flips that order in the original bytes.
+        let (long, short, lo, hi) = if delta >= 0 {
+            (self.target, self.query, starts.lo as usize, starts.hi as usize)
+        } else {
+            (self.query, self.target, -starts.hi as usize, -starts.lo as usize)
+        };
+        let window = span::<REVERSE>(long, lo..hi + short.len());
+        let offset = if REVERSE != (delta < 0) {
+            memchr::memmem::rfind(window, short)
+        } else {
+            // rust-edlib's literal zero-cutoff search returns the first
+            // occurrence and filters both ends before comparing long repeats.
+            // Its general, positive-cutoff locator does not promise that tie.
+            rust_edlib::infix_locate_at_most(short, window, 0)
+                .map_err(|_| Error::InputTooLong)?.map(|hit| hit.target.start)
+        };
+        Ok(offset.map(|offset| {
+            let end = short.len() + if REVERSE { hi - offset } else { lo + offset };
+            if delta >= 0 {
+                Hit::wavefront(0, short.len(), end)
+            } else {
+                Hit::wavefront(0, end, short.len())
+            }
+        }))
     }
 
     /// Extend M in ascending diagonal order. At a fixed cost this visits
@@ -187,7 +212,7 @@ impl<'a> Search<'a> {
         );
         *offset += count as i32;
         if self.ends.contains(k) && *offset == self.last(k) {
-            Some(Hit { score, path: Path::Wavefront { query_end: q + count, target_end: t + count } })
+            Some(Hit::wavefront(score, q + count, t + count))
         } else {
             None
         }
@@ -222,7 +247,7 @@ impl Aligner {
                 Path::Substitutions { start } => return Ok(Some(Location {
                     score, query: 0..query.len(), target: start..start + query.len(),
                 })),
-                Path::Wavefront { query_end, target_end } => (query_end, target_end),
+                Path::Wavefront { query_end, target_end, .. } => (query_end, target_end),
                 Path::Split { .. } | Path::ScoreOnly => unreachable!("locations require an endpoint"),
             };
             if pinned_start || score == 0 {
@@ -237,13 +262,13 @@ impl Aligner {
 
         // Reversal preserves the cost of every gap. With the end fixed the
         // first optimal reverse end chooses the largest original start diagonal.
-        let reverse = search.backwards(q, t);
+        let reverse = Search::pinned(&query[..q], &target[..t], search.starts, Goal::Endpoint).reversed();
         let Some(Hit { score, path }) = self.solve::<false, true>(&reverse, limit)? else {
             return Ok(None);
         };
         let (n, m) = match path {
             Path::SingleGap { query, target, .. } => (query.end, target.end),
-            Path::Wavefront { query_end, target_end } => (query_end, target_end),
+            Path::Wavefront { query_end, target_end, .. } => (query_end, target_end),
             Path::Split { .. } | Path::ScoreOnly | Path::Substitutions { .. } => unreachable!("reverse endpoint"),
         };
         Ok(Some(Location { score, query: q - n..q, target: t - m..t }))
@@ -265,7 +290,7 @@ impl Aligner {
     pub(super) fn search_piece(
         &mut self, query: &[u8], target: &[u8], starts: Band, score: usize,
     ) -> Result<Hit, Error> {
-        let search = Search::pinned(query, target, starts);
+        let search = Search::pinned(query, target, starts, Goal::Recover);
         Ok(self.solve::<true, false>(&search, score)?
             .expect("the meeting supplies an optimal path for both pieces"))
     }
@@ -277,13 +302,12 @@ impl Aligner {
         // At the first legal diagonal no other zero-cost end can rank
         // earlier. Avoid setting up either scoring scheme on equal inputs.
         if search.starts.lo == 0 && query == target {
-            return Ok(Some(Hit {
-                score: 0, path: Path::Wavefront { query_end: query.len(), target_end: target.len() },
-            }));
+            return Ok(Some(Hit::wavefront(0, query.len(), target.len())));
         }
         // The closest pair of legal diagonals needs the fewest gap bytes.
-        // A single gap is cheapest for that length, even with two pieces:
-        // splitting it cannot reduce the smallest slope among its parts.
+        // Charge all drift to the used piece with the smallest slope.
+        // Its opening was paid at least once and every extension cost at
+        // least that slope. Taking the cheaper whole-gap price is safe.
         let end = search.starts.lo.clamp(search.ends.lo, search.ends.hi);
         let start = end.clamp(search.starts.lo, search.starts.hi);
         let gap = start.abs_diff(end) as usize;
@@ -319,7 +343,6 @@ impl Aligner {
         if !REVERSE && cutoff != 0 && search.is_infix() && let Break(result) = self.proof(search, cutoff) {
             return Ok(result);
         }
-        if TRACE { self.workspace.reduced = false; }
         let Some(SecondPiece { gap: other, reduction }) = self.second else {
             return self.workspace.run::<1, TRACE, REVERSE>(search, Scoring::new(self.mismatch, [self.first], limit), cutoff);
         };
@@ -339,8 +362,12 @@ impl Aligner {
             && dense::singletrack(search, &full, through) && dense::singletrack(search, &trial, trial.limit)))
         {
             if let Some(mut hit) = self.workspace.run::<1, TRACE, REVERSE>(search, trial, trial.limit)? {
-                debug_assert!(!matches!(hit.path, Path::Split { .. }));
-                if TRACE { self.workspace.reduced = true; }
+                if TRACE {
+                    let Path::Wavefront { reduced, .. } = &mut hit.path else {
+                        unreachable!("reduction requires a single traceback history")
+                    };
+                    *reduced = true;
+                }
                 hit.score *= unit;
                 return Ok(Some(hit));
             }
@@ -391,28 +418,11 @@ impl Workspace {
         let Scoring { mismatch, gaps, min_extend, .. } = scoring;
         let limit = scoring.limit.min(cutoff);
         let starts = search.starts.intersect(search.feasible(limit / min_extend));
-        // If every feasible diagonal spans the whole query, zero cost is
-        // literal substring search in the window of allowed placements.
-        if !REVERSE && limit == 0 && starts.lo < starts.hi && starts.lo >= 0
-            && search.last(starts.hi) - starts.hi == search.query.len() as i32
-        {
-            let base = starts.lo as usize;
-            let window = &search.target[base..search.last(starts.hi) as usize];
-            let hit = rust_edlib::infix_locate_at_most(search.query, window, 0)
-                .map_err(|_| Error::InputTooLong)?;
-            return Ok(hit.map(|location| Hit {
-                score: 0,
-                path: Path::Wavefront { query_end: search.query.len(), target_end: base + location.target.end },
-            }));
-        }
-        // The first root can finish an exact global call or an empty overlap
-        // without growing the workspace. A zero budget never needs history.
+        if limit == 0 { return search.exact::<REVERSE>(starts); }
+        // An exact first root needs no workspace, even with a loose cutoff.
         let mut first = starts.lo.max(0);
         if let Some(hit) = search.extend::<REVERSE>(0, starts.lo, &mut first) {
             return Ok(Some(hit));
-        }
-        if limit == 0 {
-            return Ok((starts.lo + 1..=starts.hi).find_map(|k| search.extend::<REVERSE>(0, k, &mut k.max(0))));
         }
         // Only the dense search can split a path. A cutoff must not switch
         // traceback from sparse to dense just by making the budget fit i32.

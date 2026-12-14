@@ -62,16 +62,9 @@ impl Trail {
         } else if depth % STRIDE == 0 {
             let row = self.front.offsets();
             let saved = &mut self.history.saved;
-            let len = saved.len();
-            let need = len + row.len();
-            if need > PER_END {
+            let need = saved.len() + row.len();
+            if !super::reserve_history(saved, need, PER_END) {
                 return false;
-            }
-            if need > saved.capacity() {
-                let capacity = need.max(2 * saved.capacity()).min(PER_END);
-                if saved.try_reserve_exact(capacity - len).is_err() || saved.capacity() > PER_END {
-                    return false;
-                }
             }
             saved.extend_from_slice(row);
         }
@@ -90,6 +83,9 @@ fn replay<const REVERSE: bool>(
     let mut saved = &history.saved[..];
     while depth > EARLY as i32 {
         let base = (depth - 1) / STRIDE as i32 * STRIDE as i32;
+        // At r edits from (i,j), only diagonals within r of j-i can
+        // contribute. All three parents lie in the preceding, wider cone;
+        // extending matches never leaves the diagonal.
         let radius = depth - base;
         let center = j - i;
         let origin = center - radius - 1; // Local slot zero is a guard.

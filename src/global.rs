@@ -28,13 +28,13 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
         return Ok(long.len());
     }
     if short.len() == 1 {
-        return rust_edlib::distance(short, long);
+        return rust_edlib::distance(short, long).map_err(Error::from_edlib);
     }
     let k = dispatch::initial_budget(short.len());
     let gap = long.len() - short.len();
     if gap > k {
         // A hit at the length gap is exact; a miss rules out only gap-only scripts.
-        if let Some(d) = rust_edlib::distance_at_most(short, long, gap)? {
+        if let Some(d) = rust_edlib::distance_at_most(short, long, gap).map_err(Error::from_edlib)? {
             return Ok(d);
         }
         // With at least as many insertions as query bytes, a few other edits
@@ -51,19 +51,19 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
                 return Ok(d);
             }
         }
-        return rust_edlib::distance(short, long);
+        return rust_edlib::distance(short, long).map_err(Error::from_edlib);
     }
     // If one doubling could cover the gap, the first checkpoint is still a
     // useful density sample even when it cannot yet reach the endpoint.
     if gap <= 2 * k && coordinates_fit(a.len(), b.len()) {
         match bidirectional(a, b, k) {
             Probe::Hit(d) => return Ok(d),
-            Probe::Switch(Some(hint)) => return rust_edlib::distance_with_hint(a, b, hint),
+            Probe::Switch(Some(hint)) => return rust_edlib::distance_with_hint(a, b, hint).map_err(Error::from_edlib),
             Probe::Switch(None) => {}
             Probe::Exhausted { .. } => unreachable!("an unbounded search cannot miss"),
         }
     }
-    rust_edlib::distance(a, b)
+    rust_edlib::distance(a, b).map_err(Error::from_edlib)
 }
 
 /// Both ends mismatch after trimming. A script of two or three edits must
@@ -178,19 +178,21 @@ pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, E
         return Ok(None);
     }
     if k == gap {
-        return rust_edlib::distance_at_most(a, b, k);
+        return rust_edlib::distance_at_most(a, b, k).map_err(Error::from_edlib);
     }
     let (a, b) = trim(a, b);
     if k >= a.len().max(b.len()) {
         return hybrid(a, b).map(Some);
     }
     if !coordinates_fit(a.len(), b.len()) {
-        return rust_edlib::distance_at_most(a, b, k);
+        return rust_edlib::distance_at_most(a, b, k).map_err(Error::from_edlib);
     }
     let mut diagonal = None;
-    bounded(a, b, k, &mut diagonal).finish(k, |d| Ok(Some(d)), |_| match diagonal {
-        Some(probe) => probe.distance_at_most(k),
-        None => rust_edlib::distance_at_most(a, b, k),
+    bounded(a, b, k, &mut diagonal).finish(k, |d| Ok(Some(d)), |_| {
+        match diagonal {
+            Some(probe) => probe.distance_at_most(k),
+            None => rust_edlib::distance_at_most(a, b, k),
+        }.map_err(Error::from_edlib)
     })
 }
 

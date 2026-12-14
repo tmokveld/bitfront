@@ -170,20 +170,32 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn new(queries: &[&[u8]], k: usize, iupac: bool, overhang: Option<Overhang>) -> Self {
-        let literal = if !iupac || queries.iter().all(|q| canonical(q)) {
-            BatchIndex::new(queries, k)
+    pub fn new(queries: &[&[u8]], k: usize, iupac: bool, overhang: Option<Overhang>) -> Option<Self> {
+        // Only the literal accelerator in an IUPAC panel is optional.
+        // Even canonical patterns need the IUPAC profile on ambiguous text.
+        let (literal, iupac) = if iupac {
+            let profile = ShortInfixBatch::with_equalities(queries, &PAIRS)?;
+            let literal = if queries.iter().all(|q| canonical(q)) {
+                BatchIndex::new(queries, k)
+            } else {
+                None
+            };
+            (literal, Some(profile))
         } else {
-            None
+            (Some(BatchIndex::new(queries, k)?), None)
         };
-        let iupac = iupac.then(|| ShortInfixBatch::with_equalities(queries, &PAIRS).unwrap());
-        Self {
+        let width = queries[0].len();
+        let edge = match overhang {
+            Some(o) => Some((o, ShortOverhang::new(width, o.cost, o.max)?)),
+            None => None,
+        };
+        Some(Self {
             literal,
             iupac,
-            edge: overhang.map(|o| (o, ShortOverhang::new(queries[0].len(), o.cost, o.max).unwrap())),
+            edge,
             k,
-            width: queries[0].len(),
-        }
+            width,
+        })
     }
 
     pub fn scan<'a>(
@@ -242,10 +254,11 @@ impl Panel {
                 report(index, end, score)
             };
             let flow = if right {
-                profiles.overhang_suffix_at_most(target.text, self.k, edge, accept)?
+                profiles.overhang_suffix_at_most(target.text, self.k, edge, accept)
             } else {
-                profiles.overhang_prefix_at_most(target.text, self.k, edge, accept)?
-            };
+                profiles.overhang_prefix_at_most(target.text, self.k, edge, accept)
+            }
+            .map_err(Error::from_edlib)?;
             error.map_or(Ok(flow), Err)
         };
         if owned.start == 0 {
@@ -318,7 +331,7 @@ impl Panel {
                     }
                 }
                 visit(i, base + end, score)
-            })?;
+            }).map_err(Error::from_edlib)?;
             error.map_or(Ok(flow), Err)
         })
     }
@@ -333,7 +346,7 @@ fn traceback(
 ) -> Result<Alignment, Error> {
     let window = &text[range.clone()];
     let hit = if iupac {
-        align_runs(query, window, AlignmentMode::Suffix, Some(score), &PAIRS)?
+        Alignment::from_edlib(align_runs(query, window, AlignmentMode::Suffix, Some(score), &PAIRS))?
     } else {
         suffix_align_at_most(query, window, score)?
     };
@@ -372,7 +385,7 @@ fn scan_iupac(
     filter: Option<f32>,
     mut visit: impl FnMut(usize, usize),
 ) -> Result<(), Error> {
-    let mut prepared = InfixQuery::with_equalities(query, &PAIRS)?;
+    let mut prepared = InfixQuery::with_equalities(query, &PAIRS).map_err(Error::from_edlib)?;
     let _ = regions(text, query.len() + k - 1, filter.is_some(), |start, stop| {
         let mut result = Ok(Continue(()));
         let _ = prepared.endpoints_at_most(&text[start..stop], k, |offset, score| {
@@ -389,7 +402,7 @@ fn scan_iupac(
             }
             visit(end, score);
             Continue(())
-        })?;
+        }).map_err(Error::from_edlib)?;
         result
     })?;
     Ok(())
@@ -405,7 +418,9 @@ fn regions(
     // needs at least one non-N. Retain that much context on both sides
     // of a long N run, without scoring its all-wildcard interior.
     let mut start = 0;
-    if filter && text.len() >= 2 * overlap + 64 {
+    // Check before doubling: even when m and k each fit in a slice length,
+    // twice their sum need not fit in usize.
+    if filter && text.len() >= 64 && overlap <= (text.len() - 64) / 2 {
         let gap = memchr::memmem::Finder::new(&[b'N'; 64]);
         let mut cursor = 0;
         while let Some(offset) = gap.find(&text[cursor..]) {

@@ -11,23 +11,6 @@ const INLINE_SCORE: i32 = 32;
 const INLINE_REACHES: usize = (INLINE_SCORE as usize + 1) * (INLINE_SCORE as usize + 1 + GUARDS);
 const SPILL_REACHES: usize = HISTORY_BYTES / size_of::<i32>() - INLINE_REACHES;
 
-fn grow_history(spill: &mut Vec<i32>, prefix: &[i32], end: usize) -> bool {
-    if end > SPILL_REACHES {
-        return false;
-    }
-    if end > spill.capacity() {
-        let next = (spill.capacity() * 2).max(INLINE_REACHES * 2).max(end).min(SPILL_REACHES);
-        if spill.try_reserve_exact(next - spill.len()).is_err() || spill.capacity() > SPILL_REACHES {
-            return false;
-        }
-    }
-    if spill.is_empty() {
-        spill.extend_from_slice(prefix);
-    }
-    spill.resize(end, UNREACHABLE);
-    true
-}
-
 fn global_history_fits(limit: i32, gap: i32) -> bool {
     if limit <= INLINE_SCORE {
         return true;
@@ -35,7 +18,8 @@ fn global_history_fits(limit: i32, gap: i32) -> bool {
     let limit = limit as u64;
     let slack = limit - gap as u64;
     // The endpoint cone is bounded by min(2*s, 2*(limit-s), slack) + 1.
-    // Start with its widest row everywhere and subtract both end triangles.
+    // Start with its widest row everywhere. At each end subtract the
+    // positive terms slack, slack-2, ...; their sum is taper*(slack+1-taper).
     let taper = slack.div_ceil(2);
     let slots = (limit + 1) * (slack + 1 + GUARDS as u64) - 2 * taper * (slack + 1 - taper);
     slots <= INLINE_REACHES as u64
@@ -77,27 +61,28 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
     if !coordinates_fit(q.len(), t.len()) {
         return Ok(Probe::Switch(None));
     }
-    let shape = Shape { n: q.len() as i32, m: t.len() as i32, limit: limit as i32 };
+    let mut shape = Shape { n: q.len() as i32, m: t.len() as i32, limit: limit as i32 };
+    if !ANCHORED {
+        // Global trimming preserves the length gap already checked by search.
+        let gap = (shape.m - shape.n).abs();
+        debug_assert!(gap <= shape.limit);
+        if !global_history_fits(shape.limit, gap) {
+            // A reduced cone can certify a hit, never a miss at the original
+            // cutoff. Skip the leaf entirely if its endpoint is out of reach.
+            shape.limit = dispatch::EARLY_CHECK.min(INLINE_SCORE);
+            if gap > shape.limit {
+                return Ok(Probe::Switch(None));
+            }
+        }
+    }
     wavefront::<ANCHORED, REVERSE>(q, t, shape, frame)
 }
 
 #[inline(never)]
 fn wavefront<const ANCHORED: bool, const REVERSE: bool>(
-    q: &[u8], t: &[u8], mut shape: Shape, frame: Frame,
+    q: &[u8], t: &[u8], shape: Shape, frame: Frame,
 ) -> Result<Probe<Alignment>, Error> {
     let end = shape.m - shape.n;
-    let gap = if ANCHORED { (-end).max(0) } else { end.abs() };
-    if gap > shape.limit {
-        return Ok(Probe::Exhausted { through: shape.limit as usize });
-    }
-    if !ANCHORED && !global_history_fits(shape.limit, gap) {
-        // Narrow a loose global cone to a speculative leaf bound. A hit is
-        // exact; exhausting a reduced bound only requests a new backend.
-        shape.limit = shape.limit.min(dispatch::EARLY_CHECK).min(INLINE_SCORE);
-        if gap > shape.limit {
-            return Ok(Probe::Switch(None));
-        }
-    }
     let mut inline = [UNREACHABLE; INLINE_REACHES];
     let mut spill = Vec::new();
     inline[2] = 0; // The first core bytes differ in traversal order.
@@ -111,9 +96,15 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool>(
         let history = if !ANCHORED || stop <= INLINE_REACHES {
             &mut inline[..stop]
         } else {
-            if !grow_history(&mut spill, &inline[..start.min(INLINE_REACHES)], stop) {
+            if !super::reserve_history(&mut spill, stop.max(2 * INLINE_REACHES), SPILL_REACHES) {
                 return Ok(Probe::Switch(None));
             }
+            // Rows are appended, never overwritten. Only the first spill
+            // needs the inline prefix, and it ends exactly at `start`.
+            if spill.is_empty() {
+                spill.extend_from_slice(&inline[..start]);
+            }
+            spill.resize(stop, UNREACHABLE);
             &mut spill[..]
         };
         let (prev, curr) = history.split_at_mut(start);

@@ -47,8 +47,9 @@ impl Aligner {
             // of substitution and both gap states before rejecting a cutoff.
             let best_gap = gap[0].min(gap[1]);
             if next.min(best_gap) > cutoff { return Break(None); }
-            // A cheaper prefix can substitute the rest and still beat
-            // this script, so the certificate can no longer succeed.
+            // In the relaxation a cheaper prefix can substitute every
+            // remaining absent byte. That invalidates the certificate,
+            // not the candidate: the real gap might spoil later matches.
             if best_gap < next { return Continue(()); }
             strict &= best_gap > next;
             score = next;

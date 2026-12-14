@@ -9,6 +9,8 @@ pub(super) struct Alternatives {
     window: Range<usize>,
     stack: Vec<Frame>,
     departures: Vec<usize>,
+    // Exact shortcuts whose N fraction depends on the as-yet unknown start.
+    other_ends: Vec<usize>,
     runs: Vec<Run>,
 }
 
@@ -43,10 +45,17 @@ impl Position {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Choice {
+    op: Op,
+    check_end: bool,
+}
+
 struct Frame {
     parent: Position,
-    siblings: [Option<Op>; 2],
+    siblings: [Option<Choice>; 2],
     departure: usize,
+    check_end: bool,
 }
 
 fn exact(target: &Target<'_>, query: &[u8], start: usize) -> bool {
@@ -67,7 +76,25 @@ struct Trace<'a> {
 }
 
 impl Trace<'_> {
-    fn choices(&self, at: Position, departures: &[usize]) -> [Option<Op>; 3] {
+    // Rejoining a visited diagonal preserves both ends. On a new diagonal
+    // the exact run instead reaches the query end at a different text end.
+    // Extending a span with no new Ns cannot invalidate it. Shortening one
+    // can, if any N remains, even when the exact run itself contains none.
+    fn needs_start(&self, next: Position) -> bool {
+        if self.target.max_n.is_none_or(|limit| limit == 1.0) {
+            return false;
+        }
+        let end = next.j + (self.query.len() - next.i);
+        let start = if end >= self.text_end {
+            self.text_end
+        } else {
+            // At most one extra target byte per remaining edit.
+            next.j.saturating_sub(next.i + (self.k - next.spent))
+        };
+        self.target.text[start..end].contains(&b'N')
+    }
+
+    fn choices(&self, at: Position, departures: &[usize]) -> [Option<Choice>; 3] {
         let Position { i, j, spent, gap, .. } = at;
         let diagonal = (j > self.start).then(|| {
             if self.target.equal(self.query[i - 1], self.target.text[j - 1]) {
@@ -93,15 +120,17 @@ impl Trace<'_> {
             if bound > self.k {
                 continue;
             }
+            let mut check_end = false;
             if next.diagonal != at.diagonal {
-                // Don't detour away from a run that could have reached the
-                // previous visit to this diagonal (or the query end) exactly.
                 let row = departures[next.diagonal];
                 if exact(self.target, &self.query[next.i..row], next.j) {
-                    continue;
+                    if row != self.query.len() || !self.needs_start(next) {
+                        continue;
+                    }
+                    check_end = true;
                 }
             }
-            *slot = (bound, Some(op));
+            *slot = (bound, Some(Choice { op, check_end }));
         }
         // Stable ties favor overlap, then target-only gaps over query-only ones.
         ranked.sort_by_key(|&(bound, _)| bound);
@@ -124,6 +153,19 @@ impl Alternatives {
         let text_end = end.min(target.text.len());
         let right = end - text_end;
         let query_end = query.len() - right;
+        // In complete-only mode no path can escape a terminal run of Ns
+        // covering its entire possible span. Avoid an exponential rejected walk.
+        if !partial
+            && let Some(limit) = target.max_n
+            && limit < 1.0
+            && target.text[text_end - 1] == b'N'
+            && (limit == 0.0
+                || target.text[text_end.saturating_sub(query_end + k)..text_end]
+                    .iter()
+                    .all(|&b| b == b'N'))
+        {
+            return Ok(ControlFlow::Continue(()));
+        }
         let left_limit = overhang.map_or(0, |h| h.limit(query.len()));
         let mut at = Position {
             i: query_end,
@@ -152,9 +194,7 @@ impl Alternatives {
             }
             // Every step off a diagonal costs one, so only 2k+1 can be reached.
             self.departures.clear();
-            self.departures
-                .try_reserve(2 * k + 1)
-                .map_err(|_| Error::InputTooLong)?;
+            self.departures.try_reserve(2 * k + 1)?;
             self.departures.resize(2 * k + 1, query.len());
         }
         let trace = Trace {
@@ -167,6 +207,7 @@ impl Alternatives {
             start: self.window.start,
         };
         self.stack.clear();
+        self.other_ends.clear();
         self.runs.clear();
         let mut path = Alignment {
             score: 0,
@@ -183,7 +224,13 @@ impl Alternatives {
             // query bytes have already been consumed as ordinary insertions.
             let complete = at.i == 0 || (at.j == 0 && at.i <= left_limit);
             let mut descend = !complete;
-            if (complete && target.permits(at.j..text_end)) || (!complete && partial && at.j < text_end) {
+            let report = if complete {
+                target.permits(at.j..text_end)
+                    && !self.other_ends.iter().any(|&end| target.permits(at.j..end))
+            } else {
+                partial && at.j < text_end
+            };
+            if report {
                 path.score = at.spent;
                 if complete {
                     path.score += overhang.map_or(0, |h| h.penalty(at.i));
@@ -202,7 +249,7 @@ impl Alternatives {
             let mut choices = if !descend {
                 [None; 3]
             } else if perfect {
-                [Some(Op::Match), None, None]
+                [Some(Choice { op: Op::Match, check_end: false }), None, None]
             } else {
                 trace.choices(at, &self.departures)
             };
@@ -211,6 +258,9 @@ impl Alternatives {
             while choices[0].is_none() {
                 let Some(frame) = self.stack.pop() else { break };
                 at = frame.parent;
+                if frame.check_end {
+                    self.other_ends.pop();
+                }
                 self.departures[at.diagonal] = frame.departure;
                 choices = [frame.siblings[0], frame.siblings[1], None];
                 let run = path.runs.last_mut().unwrap();
@@ -219,22 +269,29 @@ impl Alternatives {
                     path.runs.pop();
                 }
             }
-            let [Some(op), second, third] = choices else {
+            let [Some(Choice { op, check_end }), second, third] = choices else {
                 break ControlFlow::Continue(());
             };
+            let next = at.step(op);
+            if check_end {
+                // Only gaps can add a check, so there are at most k per path.
+                self.other_ends.try_reserve(1)?;
+                self.other_ends.push(next.j + (query.len() - next.i));
+            }
             if !perfect {
                 let departure = std::mem::replace(&mut self.departures[at.diagonal], at.i);
                 if second.is_some() || !self.stack.is_empty() {
-                    self.stack.try_reserve(1).map_err(|_| Error::InputTooLong)?;
+                    self.stack.try_reserve(1)?;
                     self.stack.push(Frame {
                         parent: at,
                         siblings: [second, third],
                         departure,
+                        check_end,
                     });
                 }
             }
             push_run(&mut path.runs, op, 1)?;
-            at = at.step(op);
+            at = next;
         };
         self.runs = path.runs;
         Ok(outcome)

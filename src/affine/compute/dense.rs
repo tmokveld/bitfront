@@ -12,6 +12,9 @@ mod regions;
 use offsets::{Offset, Storage};
 pub(super) use offsets::Scratch;
 
+// `recent` has one bit per predecessor lag. A gap opening also needs
+// one diagonal of padding for its shifted read. Longer lags use sparse
+// score events, not larger rings proportional to caller penalties.
 const MAX_LAG: usize = u64::BITS as usize;
 
 // Budget the retained M offsets, not the rolling fronts or the output.
@@ -428,7 +431,7 @@ impl Workspace {
             let Some(hit) = bidirectional::with_budget(search, &scoring, pad, |budget| {
                 self.run::<N, false, false>(search, scoring, budget)
             })? else { return Ok(None) };
-            let Path::Wavefront { query_end, target_end } = hit.path else {
+            let Path::Wavefront { query_end, target_end, .. } = hit.path else {
                 unreachable!("a rolling endpoint search always returns a wavefront")
             };
             (hit.score, query_end, target_end)
@@ -443,7 +446,7 @@ impl Workspace {
     fn recover_endpoint<const N: usize>(
         &mut self, search: &Search<'_>, exact: Scoring<N>, q: usize, t: usize,
     ) -> Result<Option<Hit>, Error> {
-        let pinned = Search::pinned(&search.query[..q], &search.target[..t], search.starts);
+        let pinned = Search::pinned(&search.query[..q], &search.target[..t], search.starts, Goal::Recover);
         self.run::<N, true, false>(&pinned, exact, exact.limit)
     }
 

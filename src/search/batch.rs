@@ -1,11 +1,10 @@
 //! A worker emits coordinates only. The caller owns traceback, output and record selection.
 use super::{
-    Overhang, PreparedText, Query,
+    Error, Overhang, PreparedText, Query,
     dna::{self, Panel, Target},
     hits::{self, CHUNK, Minima, Mode},
 };
 use rayon::prelude::*;
-use std::io;
 use std::ops::ControlFlow::{self, Break, Continue};
 
 // Each concurrent long record also fans out into text windows. Keep only
@@ -69,6 +68,7 @@ impl Report {
 
 /// Reusable scratch space for [`super::Searcher::visit_batch`]. Independent
 /// of the patterns and settings; you can reuse it with another searcher.
+/// Buffers retain capacity across batches. Drop them to release that storage.
 #[derive(Default)]
 pub struct Buffers {
     reports: Vec<Report>,
@@ -130,7 +130,7 @@ impl Panels {
             }
             let mut lanes = Vec::with_capacity(ids.len() * 2);
             let mut bytes = Vec::with_capacity(ids.len() * 2);
-            for id in ids {
+            for &id in &ids {
                 lanes.push(id * 2);
                 bytes.push(queries[id].bytes.as_ref());
                 if let Some(rc) = queries[id].reverse.as_deref() {
@@ -138,8 +138,13 @@ impl Panels {
                     bytes.push(rc);
                 }
             }
-            let panel = Panel::new(&bytes, k, iupac, overhang);
-            groups.push(Group { panel, lanes });
+            if let Some(panel) = Panel::new(&bytes, k, iupac, overhang) {
+                groups.push(Group { panel, lanes });
+            } else {
+                // Even valid widths can exceed the packed mask capacity.
+                // Fall back by pattern, not lane: singles scan both strands.
+                singles.extend(ids);
+            }
         }
         singles.sort_unstable();
         Self { groups, singles }
@@ -156,51 +161,33 @@ impl Plan<'_> {
     }
 
     // The same path handles unbatched queries and streaming a dense result.
-    fn individual(
+    fn individual<E: From<Error>>(
         &self,
         ids: impl Iterator<Item = usize>,
         target: &Target<'_>,
-        emit: &mut dyn FnMut(Hit) -> io::Result<()>,
-    ) -> io::Result<bool> {
+        emit: &mut dyn FnMut(Hit) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let mut found = false;
         for id in ids {
             let q = &self.queries[id];
+            let reverse = q.reverse.as_deref();
+            let accept = |strand, end, score| {
+                found = true;
+                emit(Hit {
+                    lane: id * 2 + strand,
+                    end,
+                    score,
+                })
+            };
             if let Some(overhang) = self.overhang {
-                found |= hits::clipped(
-                    &q.bytes,
-                    q.reverse.as_deref(),
-                    target,
-                    self.k,
-                    overhang,
-                    self.mode.unwrap_or(Mode::Best),
-                    |strand, end, score| {
-                        emit(Hit {
-                            lane: id * 2 + strand,
-                            end,
-                            score,
-                        })
-                    },
-                )?;
+                let mode = self.mode.unwrap_or(Mode::Best);
+                hits::clipped(&q.bytes, reverse, target, self.k, overhang, mode, accept)?;
                 if self.mode.is_none() && found {
                     return Ok(true);
                 }
             } else if let Some(mode) = self.mode {
-                hits::visit(
-                    &q.bytes,
-                    q.reverse.as_deref(),
-                    target,
-                    self.k,
-                    mode,
-                    |strand, _, end, score| {
-                        found = true;
-                        emit(Hit {
-                            lane: id * 2 + usize::from(strand == '-'),
-                            end,
-                            score,
-                        })
-                    },
-                )?;
-            } else if hits::contains(&q.bytes, q.reverse.as_deref(), target, self.k)? {
+                hits::visit(&q.bytes, reverse, target, self.k, mode, accept)?;
+            } else if hits::contains(&q.bytes, reverse, target, self.k)? {
                 return Ok(true);
             }
         }
@@ -208,12 +195,12 @@ impl Plan<'_> {
     }
 
     #[inline]
-    pub fn deliver(
+    pub fn deliver<E: From<Error>>(
         &self,
         target: &Target<'_>,
         report: Option<&Report>,
-        mut emit: impl FnMut(Hit) -> io::Result<()>,
-    ) -> io::Result<bool> {
+        mut emit: impl FnMut(Hit) -> Result<(), E>,
+    ) -> Result<bool, E> {
         if let Some(r) = report.filter(|r| !r.full) {
             for &hit in &r.hits {
                 emit(hit)?;
@@ -227,7 +214,7 @@ impl Plan<'_> {
         &self,
         records: &[impl PreparedText],
         buffers: &'b mut Buffers,
-    ) -> io::Result<&'b [Report]> {
+    ) -> Result<&'b [Report], Error> {
         let Buffers {
             reports,
             serial,
@@ -296,7 +283,7 @@ impl Plan<'_> {
                     for (report, record) in reports.iter_mut().zip(records) {
                         self.collect(record, report, scratch, &mut wave, text_threads)?;
                     }
-                    Ok::<_, io::Error>(())
+                    Ok::<_, Error>(())
                 })?;
         }
         Ok(reports)
@@ -309,7 +296,7 @@ impl Plan<'_> {
         scratch: &mut Scratch,
         waves: &mut Vec<Vec<Hit>>,
         text_threads: usize,
-    ) -> io::Result<()> {
+    ) -> Result<(), Error> {
         report.hits.clear();
         report.found = false;
         report.full = false;
@@ -318,6 +305,8 @@ impl Plan<'_> {
         if !self.panels.groups.is_empty() {
             // Sparse records typically touch zero or one lanes. Retain the
             // backing store and reset only lanes that saw an actual endpoint.
+            // Drain before resizing: the previous panel may have had more lanes,
+            // even if its scan stopped early and never flushed those minima.
             for lane in scratch.touched.drain(..) {
                 scratch.minima[lane] = Minima::default();
             }
@@ -362,7 +351,7 @@ impl Plan<'_> {
         if !self.panels.singles.is_empty() {
             let found = self.individual(self.panels.singles.iter().copied(), &target, &mut |hit| {
                 let _ = report.store(hit, limit);
-                Ok(())
+                Ok::<_, Error>(())
             })?;
             report.found |= found;
         }
@@ -378,7 +367,7 @@ impl Plan<'_> {
         buffers: &mut Vec<Vec<Hit>>,
         workers: usize,
         mut accept: impl FnMut(Hit) -> ControlFlow<()>,
-    ) -> io::Result<bool> {
+    ) -> Result<bool, Error> {
         let n = target.text.len();
         // A full-sized chunk per task underfills the pool on medium records.
         // Aim for two tasks per worker without fragmenting short reads.
@@ -387,23 +376,20 @@ impl Plan<'_> {
         } else {
             CHUNK
         };
-        let window = |i: usize, emit: &mut dyn FnMut(Hit) -> ControlFlow<()>| -> io::Result<bool> {
+        let window = |i: usize, emit: &mut dyn FnMut(Hit) -> ControlFlow<()>| -> Result<bool, Error> {
             let owned = i * step..n.min((i + 1) * step);
             for group in &self.panels.groups {
                 let query = |index: usize| {
                     let lane = group.lanes[index];
                     self.queries[lane / 2].oriented(lane % 2 != 0)
                 };
-                let flow = group
-                    .panel
-                    .scan(target, owned.clone(), query, |index, end, score| {
-                        emit(Hit {
-                            lane: group.lanes[index],
-                            end,
-                            score,
-                        })
+                let flow = group.panel.scan(target, owned.clone(), query, |index, end, score| {
+                    emit(Hit {
+                        lane: group.lanes[index],
+                        end,
+                        score,
                     })
-                    .map_err(io::Error::other)?;
+                })?;
                 if flow.is_break() {
                     return Ok(true);
                 }
@@ -464,6 +450,51 @@ impl Plan<'_> {
 mod tests {
     use super::*;
     use crate::search::{Detail, Event, Options, Searcher};
+    use std::convert::Infallible;
+
+    #[test]
+    fn dense_wave_restart_preserves_strand_ties_and_plateaus() {
+        use crate::search::Strand::{Forward, Reverse};
+        // Three hits per byte exceed the parallel window cap, but selecting
+        // on the serial path needs only one winner or two minima per pattern.
+        let mut text = vec![b'A'; CHUNK + 1];
+        text[0] = b'T';
+        let records = [text.as_slice(), b"N", b""];
+        let mut buffers = Buffers::default();
+        for threads in [1, 2] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| {
+                for mode in [Mode::Minima, Mode::Best] {
+                    let options = Options { mode, ..Options::default() };
+                    let panel = Searcher::new(&[b"A".as_slice(); 3], 0, options).unwrap();
+                    let mut hits = Vec::new();
+                    let mut ends = Vec::new();
+                    panel
+                        .visit_batch(&records, &mut buffers, Detail::Endpoints, |i, event| {
+                            match event {
+                                Event::Endpoint { pattern_index, strand, end, .. } => {
+                                    hits.push((i, pattern_index, strand, end));
+                                }
+                                Event::End { found } => ends.push((i, found)),
+                                Event::Match(_) => panic!("unexpected traceback"),
+                            }
+                            Ok::<_, Infallible>(())
+                        })
+                        .unwrap();
+                    let mut expected = Vec::new();
+                    for p in 0..3 {
+                        if mode == Mode::Best {
+                            expected.push((0, p, Forward, 2));
+                        } else {
+                            expected.extend([(0, p, Forward, text.len()), (0, p, Reverse, 1)]);
+                        }
+                    }
+                    assert_eq!(hits, expected);
+                    assert_eq!(ends, [(0, true), (1, false), (2, false)]);
+                }
+            });
+        }
+    }
 
     #[test]
     fn ordered_endpoints_span_long_waves_and_short_runs() {
@@ -493,7 +524,7 @@ mod tests {
                                 Event::End { found } => ends.push((index, found)),
                                 Event::Match(_) => panic!("unexpected traceback"),
                             }
-                            Ok(())
+                            Ok::<_, Infallible>(())
                         },
                     )
                     .unwrap();

@@ -1,22 +1,10 @@
 use crate::dispatch::{self, Probe};
-use crate::{Error, flank, infix, wavefront};
+use crate::{Alignment, Error, Op, Run, flank, infix, wavefront};
 use rust_edlib::{AlignmentMode, GlobalProbe};
 use std::ops::Range;
 
 mod checkpoint;
 mod trace;
-
-/// Unit operations in read/reference order: `Insert` consumes only a query byte,
-/// `Delete` only a target byte, and `Match` and `Mismatch` consume one of each.
-pub use rust_edlib::EditOperation as Op;
-
-/// A positive number of consecutive operations of the same kind.
-pub use rust_edlib::Run;
-
-/// One optimal alignment of the entire query. Tied paths and target spans are
-/// not canonical. An empty target span can still have query-only operations.
-/// Use [`crate::AlignmentSteps`] to walk the path in input coordinates.
-pub use rust_edlib::RunAlignment as Alignment;
 
 /// Aligns the entire query to the entire target. For a score alone, use [`crate::distance`].
 ///
@@ -110,11 +98,12 @@ fn infix_path(query: &[u8], target: &[u8], cutoff: Option<usize>) -> Result<Opti
     // The empty substring always fits at the query length. Let Myers grow
     // a narrow band rather than asking it to start at the full width.
     let cutoff = cutoff.filter(|&k| k < query.len());
-    // Only the winning endpoint needs traceback. A suffix of this prefix
-    // already uses the original target coordinates, including both free ends.
+    // Fixing the winning end leaves exactly the suffixes of this prefix.
+    // None can cost less than the infix optimum, and at least one attains
+    // it. Any such suffix already has the original target coordinates.
     infix::search(query, target, cutoff.unwrap_or(query.len()), |score, end| {
         suffix_align_at_most(query, &target[..end], score)
-    }, || rust_edlib::align_runs(query, target, AlignmentMode::Infix, cutoff, &[]))
+    }, || Alignment::from_edlib(rust_edlib::align_runs(query, target, AlignmentMode::Infix, cutoff, &[])))
 }
 
 fn unbounded<const ANCHORED: bool, const REVERSE: bool>(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
@@ -123,12 +112,21 @@ fn unbounded<const ANCHORED: bool, const REVERSE: bool>(query: &[u8], target: &[
 
 const HISTORY_BYTES: usize = 256 * 1024;
 
+// The budget counts allocated offsets, not just live ones. Both traces
+// restart on allocation failure or exhaustion; neither proves a cutoff miss.
+fn reserve_history(slots: &mut Vec<i32>, need: usize, limit: usize) -> bool {
+    if need > limit { return false; }
+    if need <= slots.capacity() { return true; }
+    let capacity = need.max(2 * slots.capacity()).min(limit);
+    slots.try_reserve_exact(capacity - slots.len()).is_ok() && slots.capacity() <= limit
+}
+
 pub(crate) fn push_run(runs: &mut Vec<Run>, op: Op, len: usize) -> Result<(), Error> {
     if len != 0 {
         if let Some(last) = runs.last_mut().filter(|r| r.op == op) {
             last.len += len;
         } else {
-            runs.try_reserve(1).map_err(|_| Error::InputTooLong)?;
+            runs.try_reserve(1)?;
             runs.push(Run { op, len });
         }
     }
@@ -177,7 +175,7 @@ impl Frame {
         // shorter aligned span separate at most m+1 runs of longer-side gaps.
         let separators = score.min(self.prefix + shorter_core + self.suffix).min(MAX_INITIAL_RUNS / 2);
         let mut runs = Vec::new();
-        runs.try_reserve_exact((2 * separators + 1).min(MAX_INITIAL_RUNS)).map_err(|_| Error::InputTooLong)?;
+        runs.try_reserve_exact((2 * separators + 1).min(MAX_INITIAL_RUNS))?;
         Ok(runs)
     }
 
@@ -209,7 +207,7 @@ impl Frame {
         // match run can adjoin another match. Keep the backend's vector.
         let runs = &mut hit.runs;
         let extra = usize::from(self.prefix != 0) + usize::from(self.suffix != 0);
-        runs.try_reserve_exact(extra).map_err(|_| Error::InputTooLong)?;
+        runs.try_reserve_exact(extra)?;
         if self.prefix != 0 {
             runs.insert(0, Run { op: Op::Match, len: self.prefix });
         }
@@ -235,7 +233,7 @@ fn search<const ANCHORED: bool, const REVERSE: bool>(
     }
     if ANCHORED && k == gap {
         // At the positive length gap only the whole target is long enough.
-        return rust_edlib::align_runs(query, target, AlignmentMode::Global, Some(k), &[]);
+        return Alignment::from_edlib(rust_edlib::align_runs(query, target, AlignmentMode::Global, Some(k), &[]));
     }
     let (query, target) = if ANCHORED {
         let (q, t) = flank::trimmed_window::<REVERSE>(query, target, k);
@@ -276,7 +274,7 @@ fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
         let wide = dispatch::wide_cutoff(n, m, limit);
         global = wide.then(|| GlobalProbe::new(query, target));
         if let Some(probe) = global.as_ref().filter(|probe| probe.diagonal_score().is_some()) {
-            return frame.restore::<REVERSE>(probe.align_runs(Some(limit))?);
+            return frame.restore::<REVERSE>(Alignment::from_edlib(probe.align_runs(Some(limit)))?);
         }
         checkpoint::probe(query, target, limit, wide, frame)?
     } else {
@@ -284,12 +282,13 @@ fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
     };
     native.finish(limit, |hit| Ok(Some(hit)), |hint| {
         let restart = |bound| {
-            if let Some(probe) = &global {
+            let result = if let Some(probe) = &global {
                 probe.align_runs(bound)
             } else {
                 let mode = if REVERSE { AlignmentMode::Suffix } else if ANCHORED { AlignmentMode::Prefix } else { AlignmentMode::Global };
                 rust_edlib::align_runs(query, target, mode, bound, &[])
-            }
+            };
+            Alignment::from_edlib(result)
         };
         // A hit at a tighter bound is optimal. On a miss the original
         // cutoff still applies; don't try two bands of nearly equal width.

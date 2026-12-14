@@ -170,6 +170,8 @@ impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: 
 
     #[inline]
     pub(crate) fn new(query: &'a [u8], count: usize) -> Self {
+        // Zero terminates a chain, so the last one-based link must fit too.
+        const { assert!(LINKS <= u16::MAX as usize); }
         let stride = Self::stride();
         debug_assert!(count * stride <= LINKS);
         let longer = if LEN < WORD { (query.len() - LEN * count).min(count) } else { 0 };
@@ -186,6 +188,9 @@ impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: 
         index
     }
 
+    // For a given seed each chain visits phases in reverse insertion order,
+    // hence starts (probe - phase) in increasing order. Advancing by stride
+    // puts every next start past that entire group, even across buckets.
     // Return false on early termination, including excessive hash collisions.
     // Only a complete scan can exclude placements elsewhere in the target.
     pub(crate) fn scan(&self, target: &[u8], mut visit: impl FnMut(usize, usize) -> bool) -> bool {

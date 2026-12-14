@@ -3,7 +3,7 @@
 
 use super::{Overhang, dna::Target};
 use crate::{Alignment, Error, Op, alignment::push_run};
-use std::{io, mem, ops::Range};
+use std::{mem, ops::Range};
 
 // (score, clipped query bytes). A window inside the record has no discount.
 fn boundary(m: usize, start: usize, overhang: Option<Overhang>) -> impl Iterator<Item = (usize, usize)> {
@@ -58,7 +58,7 @@ impl Matrix {
             .ok_or(Error::InputTooLong)?;
         let scores = &mut self.scores;
         scores.clear();
-        scores.try_reserve(size).map_err(|_| Error::InputTooLong)?;
+        scores.try_reserve(size)?;
         scores.extend(boundary(query.len(), self.start, overhang).map(|(score, _)| score));
         for &b in &target.text[window] {
             let prev = scores.len() - self.height;
@@ -88,9 +88,7 @@ fn column<T>(
     origin: impl Fn(usize, usize) -> T,
 ) -> Result<Vec<Cell<T>>, Error> {
     let mut cells = Vec::new();
-    cells
-        .try_reserve_exact(used + 1)
-        .map_err(|_| Error::InputTooLong)?;
+    cells.try_reserve_exact(used + 1)?;
     cells.extend(
         boundary(m, start, Some(overhang))
             .take(used + 1)
@@ -118,24 +116,24 @@ fn advance<T: Copy + Ord>(
     }
 }
 
-pub(super) fn prefix(
+pub(super) fn prefix<E: From<super::Error>>(
     query: &[u8],
     target: &Target<'_>,
     k: usize,
     overhang: Overhang,
-    visit: impl FnMut(usize, usize) -> io::Result<()>,
-) -> io::Result<()> {
+    visit: impl FnMut(usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
     let end = target.text.len().min(query.len() + k);
-    scan::<false>(query, target, k, overhang, 0..end, visit)
+    scan::<false, E>(query, target, k, overhang, 0..end, visit)
 }
 
-pub(super) fn suffix(
+pub(super) fn suffix<E: From<super::Error>>(
     query: &[u8],
     target: &Target<'_>,
     k: usize,
     overhang: Overhang,
-    visit: impl FnMut(usize, usize) -> io::Result<()>,
-) -> io::Result<()> {
+    visit: impl FnMut(usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
     let n = target.text.len();
     if overhang.limit(query.len()) == 0 || overhang.penalty(1) > k {
         return Ok(());
@@ -143,24 +141,24 @@ pub(super) fn suffix(
     // Every right clip removes at least one query byte and costs at least
     // penalty(1); only the remaining budget can pay for extra target bytes.
     let width = query.len() - 1 + k - overhang.penalty(1);
-    scan::<true>(query, target, k, overhang, n.saturating_sub(width)..n, visit)
+    scan::<true, E>(query, target, k, overhang, n.saturating_sub(width)..n, visit)
 }
 
-fn scan<const RIGHT: bool>(
+fn scan<const RIGHT: bool, E: From<super::Error>>(
     query: &[u8],
     target: &Target<'_>,
     k: usize,
     overhang: Overhang,
     window: Range<usize>,
-    mut visit: impl FnMut(usize, usize) -> io::Result<()>,
-) -> io::Result<()> {
+    mut visit: impl FnMut(usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
     if window.is_empty() {
         return Ok(());
     }
     // Only an active N filter needs the exact span during scoring. Propagate
     // its start in the rolling column so tied paths agree with traceback.
     if target.max_n.is_some_and(|limit| limit < 1.0) && target.text[window.clone()].contains(&b'N') {
-        sweep::<RIGHT, _>(
+        sweep::<RIGHT, _, E>(
             query,
             target,
             k,
@@ -175,7 +173,7 @@ fn scan<const RIGHT: bool>(
             },
         )
     } else {
-        sweep::<RIGHT, _>(
+        sweep::<RIGHT, _, E>(
             query,
             target,
             k,
@@ -187,18 +185,18 @@ fn scan<const RIGHT: bool>(
     }
 }
 
-fn sweep<const RIGHT: bool, T: Copy + Ord>(
+fn sweep<const RIGHT: bool, T: Copy + Ord, E: From<super::Error>>(
     query: &[u8],
     target: &Target<'_>,
     k: usize,
     overhang: Overhang,
     window: Range<usize>,
     origin: impl Fn(usize, usize) -> T,
-    mut visit: impl FnMut(usize, usize, T) -> io::Result<()>,
-) -> io::Result<()> {
+    mut visit: impl FnMut(usize, usize, T) -> Result<(), E>,
+) -> Result<(), E> {
     let m = query.len();
     let used = m - usize::from(RIGHT);
-    let mut cells = column(m, used, window.start, overhang, &origin).map_err(io::Error::other)?;
+    let mut cells = column(m, used, window.start, overhang, &origin).map_err(super::Error::from)?;
     for j in window {
         advance(&mut cells, query, target, j, origin(0, j + 1), |_| {});
         if !RIGHT && cells[m].0 <= k {
@@ -235,9 +233,7 @@ pub(super) fn traceback(
     let mut cells = column(query.len(), used, start, overhang, |c, s| (c, s))?;
     let size = used.checked_mul(real - start).ok_or(Error::InputTooLong)?;
     let mut directions = Vec::new();
-    directions
-        .try_reserve_exact(size)
-        .map_err(|_| Error::InputTooLong)?;
+    directions.try_reserve_exact(size)?;
     for j in start..real {
         advance(&mut cells, query, target, j, (0, j + 1), |op| directions.push(op));
     }
@@ -390,7 +386,7 @@ mod tests {
                         let mut actual = Vec::new();
                         let mut visit = |end, score| {
                             actual.push((end, score));
-                            Ok(())
+                            Ok::<_, crate::search::Error>(())
                         };
                         prefix(&query, &target, k, overhang, &mut visit).unwrap();
                         suffix(&query, &target, k, overhang, &mut visit).unwrap();
@@ -422,7 +418,7 @@ mod tests {
             let mut visit = |end, score| {
                 replay(b"AA", &target, end, score, overhang);
                 ends.push(end);
-                Ok(())
+                Ok::<_, crate::search::Error>(())
             };
             prefix(b"AA", &target, 1, overhang, &mut visit).unwrap();
             suffix(b"AA", &target, 1, overhang, &mut visit).unwrap();

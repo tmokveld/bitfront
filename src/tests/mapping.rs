@@ -52,7 +52,10 @@ fn project_both_paths_in_original_coordinates() {
         (b"abc", b"abc"), (b"abc", b"axc"), (b"ACGTAC", b"TTACGATACGG"),
         (b"ACGATAC", b"TTACGTACGG"), (b"ABCD", b"..ABCD.."), (b"..ABCD..", b"ABCD"),
     ] {
-        for hit in [crate::align(q, t).unwrap(), crate::infix_align(q, t).unwrap()] {
+        for hit in [
+            crate::align(q, t).unwrap(), crate::prefix_align(q, t).unwrap(),
+            crate::suffix_align(q, t).unwrap(), crate::infix_align(q, t).unwrap(),
+        ] {
             check(&hit, &hit.runs, 0, hit.target.start);
         }
         for mode in [Mode::Global, Mode::Prefix, Mode::Suffix, Mode::Infix] {
