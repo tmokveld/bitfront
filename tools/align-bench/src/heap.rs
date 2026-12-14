@@ -6,26 +6,34 @@ pub(super) fn in_worker() -> bool {
     env::var_os(WORKER).is_some()
 }
 
-/// Re-exec the same benchmark (including --compare) with allocation hooks only in the child.
-/// Its stdout shares the flushed timing report's file offset; Criterion never loads the probe.
-pub(super) fn append_tables(mut output: impl Write + Into<Stdio>) -> io::Result<()> {
+/// Run the same executable with allocation hooks only in the child.
+pub(super) fn worker() -> io::Result<Command> {
     let loader = if cfg!(target_os = "macos") {
         "DYLD_INSERT_LIBRARIES"
     } else if cfg!(all(target_os = "linux", target_env = "gnu")) {
         "LD_PRELOAD"
     } else {
-        return writeln!(output, "\nHeap memory tables require macOS or Linux with glibc.");
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "Heap memory tables require macOS or Linux with glibc."));
     };
     // A relative loader path works even when Cargo's OUT_DIR contains spaces (LD_PRELOAD
-    // splits on spaces as well as colons). The worker uses generated inputs and inherited stdout.
+    // splits on spaces as well as colons). Resolve input paths before changing directories.
     let mut libraries = OsString::from("./bitfront-heap.so");
     if let Some(existing) = env::var_os(loader).filter(|s| !s.is_empty()) {
         libraries.push(":");
         libraries.push(existing);
     }
-    let status = Command::new(env::current_exe()?).args(env::args_os().skip(1))
-        .current_dir(env!("OUT_DIR")).env(loader, libraries).env(WORKER, "1")
-        .stdout(output).status()?;
+    let mut command = Command::new(env::current_exe()?);
+    command.current_dir(env!("OUT_DIR")).env(loader, libraries).env(WORKER, "1");
+    Ok(command)
+}
+
+/// The worker's stdout shares the flushed timing report's file offset.
+pub(super) fn append_tables(mut output: impl Write + Into<Stdio>) -> io::Result<()> {
+    let mut child = match worker() {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => return writeln!(output, "\n{e}"),
+        other => other?,
+    };
+    let status = child.args(env::args_os().skip(1)).stdout(output).status()?;
     if status.success() { Ok(()) } else { Err(io::Error::other(format!("heap measurement failed: {status}"))) }
 }
 
@@ -60,6 +68,16 @@ impl Probe {
     #[cfg(not(unix))]
     pub(super) fn load() -> io::Result<Self> {
         Err(io::Error::other("heap measurement requires macOS or Linux with glibc"))
+    }
+
+    /// Include cold growth, reuse and owned results, never another task's buffers.
+    pub(super) fn peak<A>(&self, make: impl FnOnce() -> A, mut sweep: impl FnMut(&mut A)) -> usize {
+        self.begin();
+        let mut engine = make();
+        sweep(&mut engine);
+        sweep(&mut engine);
+        drop(engine);
+        self.end()
     }
 
     pub(super) fn begin(&self) { (self.begin)(); }

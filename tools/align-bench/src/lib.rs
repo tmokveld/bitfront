@@ -1,5 +1,9 @@
 mod affine;
 pub use affine::run_affine;
+#[cfg(feature = "figures")]
+mod figures;
+#[cfg(feature = "figures")]
+pub use figures::run_figures;
 mod heap;
 mod memory;
 mod native;

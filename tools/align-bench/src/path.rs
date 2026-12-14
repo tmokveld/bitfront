@@ -33,8 +33,10 @@ impl Mode {
 fn replay(mode: Mode, pair: &Pair, span: Range<usize>, ops: impl Iterator<Item = (Op, usize)>) {
     if !mode.free_start() { assert_eq!(span.start, 0); }
     if !mode.free_end() { assert_eq!(span.end, pair.target.len()); }
-    let q = &pair.query;
-    let t = &pair.target[span];
+    check_edits(&pair.query, &pair.target[span], pair.distance, ops);
+}
+
+pub(super) fn check_edits(q: &[u8], t: &[u8], score: usize, ops: impl Iterator<Item = (Op, usize)>) {
     let (mut i, mut j, mut edits) = (0, 0, 0);
     for (op, n) in ops {
         assert!(n > 0);
@@ -48,7 +50,7 @@ fn replay(mode: Mode, pair: &Pair, span: Range<usize>, ops: impl Iterator<Item =
             Op::Delete => { j += n; edits += n; }
         }
     }
-    assert_eq!((i, j, edits), (q.len(), t.len(), pair.distance), "{mode:?} replay");
+    assert_eq!((i, j, edits), (q.len(), t.len(), score), "edit path replay");
 }
 
 pub(super) fn validate(mode: Mode, pair: &Pair, expected: Option<usize>, wfa2: &mut Wfa2) {

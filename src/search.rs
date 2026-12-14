@@ -338,18 +338,23 @@ impl<'a> Searcher<'a> {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn search_prepared(&self, records: &[impl PreparedText]) -> io::Result<Vec<Match>> {
-        let mut matches = Vec::new();
-        self.visit_batch(
-            records,
-            &mut Buffers::default(),
-            Detail::Alignments,
-            |_, event| {
-                if let Event::Match(hit) = event {
-                    matches.push(hit);
-                }
-                Ok(())
-            },
-        )?;
+        let plan = self.plan(Some(self.options.mode));
+        let mut buffers = Buffers::default();
+        let reports = plan.search(records, &mut buffers)?;
+        // Each buffered endpoint yields one owned match, except when
+        // enumerating alternative paths. Streaming records grow on demand.
+        let capacity = if self.options.mode == Mode::Alignments {
+            0
+        } else {
+            reports.iter().map(batch::Report::buffered_len).sum()
+        };
+        let mut matches = Vec::with_capacity(capacity);
+        self.deliver_batch(&plan, records, reports, Detail::Alignments, |_, event| {
+            if let Event::Match(hit) = event {
+                matches.push(hit);
+            }
+            Ok(())
+        })?;
         Ok(matches)
     }
 
@@ -501,13 +506,25 @@ impl<'a> Searcher<'a> {
         records: &[impl PreparedText],
         buffers: &mut Buffers,
         detail: Detail,
+        emit: impl FnMut(usize, Event) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mode = self.options.mode;
+        let plan = self.plan((detail != Detail::Presence || mode == Mode::Alignments).then_some(mode));
+        let reports = plan.search(records, buffers)?;
+        self.deliver_batch(&plan, records, reports, detail, emit)
+    }
+
+    fn deliver_batch(
+        &self,
+        plan: &Plan<'_>,
+        records: &[impl PreparedText],
+        reports: &[batch::Report],
+        detail: Detail,
         mut emit: impl FnMut(usize, Event) -> io::Result<()>,
     ) -> io::Result<()> {
         if self.options.mode == Mode::Alignments {
-            return self.visit_alternatives(records, buffers, detail, emit);
+            return self.visit_alternatives(plan, records, reports, detail, emit);
         }
-        let plan = self.plan((detail != Detail::Presence).then_some(self.options.mode));
-        let reports = plan.search(records, buffers)?;
         for (i, record) in records.iter().enumerate() {
             let report = reports.get(i);
             let target = plan.target(record);
@@ -577,18 +594,17 @@ impl<'a> Searcher<'a> {
 
     fn visit_alternatives(
         &self,
+        plan: &Plan<'_>,
         records: &[impl PreparedText],
-        buffers: &mut Buffers,
+        reports: &[batch::Report],
         detail: Detail,
         mut emit: impl FnMut(usize, Event) -> io::Result<()>,
     ) -> io::Result<()> {
-        let plan = self.plan(Some(Mode::Alignments));
-        let reports = plan.search(records, buffers)?;
         for (i, record) in records.iter().enumerate() {
             let report = reports.get(i);
             let mut any = false;
             let mut output = Ok(());
-            let _ = self.walk(&plan, record, report, i, false, |_, hit| {
+            let _ = self.walk(plan, record, report, i, false, |_, hit| {
                 any = true;
                 output = match detail {
                     Detail::Presence => return Continuation::Break,

@@ -57,9 +57,9 @@ impl Workspace {
             let drift = scoring.radius(scan_budget);
             let span = width - 2 * drift;
             let scan = if len == 16 {
-                regions.collect::<16>(search.query, search.target, count, drift, span)
+                regions.collect::<16>(search.query, search.target, count, drift, span, usize::MAX)
             } else {
-                regions.collect::<8>(search.query, search.target, count, drift, span)
+                regions.collect::<8>(search.query, search.target, count, drift, span, usize::MAX)
             };
             let candidates = match scan {
                 Scan::Exact(target_end) => {

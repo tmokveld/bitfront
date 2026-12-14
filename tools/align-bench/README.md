@@ -65,6 +65,36 @@ Run one without the rest of the panel:
 sh tools/align-bench/run.sh --case mixed-below   # also: mixed-at, sparse-loose
 ```
 
+## ARM64 and AVX-512 figures
+
+The [cross-platform figure](../../docs/benchmarks.md#arm64-and-avx-512) compares Bitfront with both search engines in [sassy 0.3.1](https://crates.io/crates/sassy/0.3.1) and the pinned WFA2 fork. The `figures` feature enables Sassy and native WFA2 code generation only in this benchmark workspace.
+
+Build and run **on each machine**, using Rust 1.99.1 and its native C toolchain. Pass the uncompressed GRCh38 no-alt analysis set FASTA with its `.fai` index alongside it. On a cluster, run the entire command on the allocated compute node, not the login node. The runner requires NEON on ARM64 or AVX-512F and AVX-512BW on x86-64.
+
+```sh
+RAYON_NUM_THREADS=1 RUSTFLAGS="-C target-cpu=native" \
+  cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features figures --bench figures -- /path/to/human_GRCh38_no_alt_analysis_set.fasta > arm64.csv
+```
+
+To rerun just the best-hit comparison, replace the FASTA path with `--sassy`. This produces only the Sassy rows; keep the other two comparisons when updating an existing CSV.
+
+Use `avx512.csv` for the x86-64 run. Compare the input fingerprints printed to stderr. Put both CSVs in the same directory and pass it to the Python 3 renderer to generate `comparison.svg`:
+
+```sh
+python3 tools/align-bench/plot.py assets/benchmarks
+```
+
+The CSVs contain all nine rounds in nanoseconds per record, scan or pair. For each workload the runner warms each engine for at least 200 ms, then doubles its sweep count until the sample takes at least 5 ms. It rotates engine order between rounds and excludes input generation, reusable panel construction, validation and file I/O. It times the libraries' native results without converting them to a common representation.
+
+Each row also records `peak_heap_bytes`. A separate process on macOS or glibc Linux measures peak live heap across two sweeps of the same inputs, starting with a fresh engine. This includes pattern compilation, retained buffers and native results, but not input data, validation, stack space or allocator metadata. It is not process RSS. The figure uses the fastest competitor by median time for **both** ratios. If Bitfront uses zero heap, the row shows bytes and a dash instead of a heap ratio.
+
+- **Sassy:** Four seeds each generate one pattern and 64 independent 1,024 bp records. Half contain a copy with substitutions, insertions and deletions sampled at distinct sites. The edit count equals `k` except for the 128 bp rows, which share the same six-edit inputs. `infix_align_at_most` and both Sassy best-match calls must agree with unbounded rust-edlib after applying the cutoff.
+- **Sassy2:** Take 1,048,576 bases from each of `chr1` through `chr16` at zero-based offset 10,000,000, moving to 40,000,000 if the first window is all `N`. Draw 128 fixed-seed 23 bp patterns from these windows in chromosome order, cycling through the windows. Each smaller panel is a prefix of this list. Time one pass through all 16 uppercase records, one record at a time, with Bitfront `search_prepared` and Sassy2 `search_encoded_patterns`. Both search both strands with IUPAC matching and `k = 3`. The multiset of pattern, strand, end and cost must match for every record. Bitfront returns owned matches; Sassy2 lends its result buffer.
+- **WFA2-lib:** Use the [global affine path comparison](#affine-searches) at 1% planted edits. Four fixed-seed pairs per length are shared by all three aligners.
+
+Every panel replays the paths before timing. Tied alignments can use different starts or edit operations.
+
 ## Affine searches
 
 ```sh

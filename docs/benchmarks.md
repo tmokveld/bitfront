@@ -2,9 +2,27 @@
 
 The benchmarks use one thread and the [WFA2-lib fork at `24748ec`](https://github.com/tmokveld/WFA2-lib/commit/24748eca999013d464e36e9e29e15596dafa8f3a) via [rust-wfa2 at `83d1b29`](https://github.com/tmokveld/rust-wfa2/tree/83d1b29cd06f8a7f8051b316d95ab0c5de7af073), with WFA2 heuristics disabled.
 
-Times are medians per pair over four fixed-seed DNA pairs per workload. Edit rates describe changes to the template. The runners check scores and replay paths before timing. Path timings include creating and dropping the result. Ratios divide the other library's time by Bitfront's, so **above 1× favors Bitfront**.
+The runners check scores and replay paths before timing. Ratios divide the other library's median time by Bitfront's, so **above 1× favors Bitfront**. Each ratio compares libraries on the same machine.
+
+## ARM64 and AVX-512
+
+The [cross-platform benchmark](../tools/align-bench/README.md#arm64-and-avx-512-figures) uses identical inputs on an Apple M5 Pro and an AMD EPYC 9654P. Both runs use Rust 1.99.1 with native CPU optimizations for Rust and WFA2. The runner reports median times over nine rounds and measures peak live heap in a separate process. Both ratios use the fastest competing method for that workload. Heap includes indexes, working buffers and results, but excludes inputs and stack space.
+
+### Sassy: one best hit
+
+Find one best forward match per record within `k` edits, including the edit path. Half the records contain a planted match. The three 128 bp cases use the same records with different cutoffs. Each case compares Bitfront with the faster of `search` and `search_texts` from [Sassy 0.3.1](https://crates.io/crates/sassy/0.3.1).
+
+### Sassy2: multiple patterns
+
+Sassy2 is the `search_encoded_patterns` engine in the same release. Both libraries compile the panel once and return paths at local minima on both strands. One scan covers 16,777,216 bases of GRCh38. Each larger panel includes all the patterns from the smaller panels.
+
+### WFA2-lib: global affine alignment
+
+Return the score and path for each of four seeded pairs per length. Matches are free, mismatches cost 2 and gaps of length `n` cost `5 + n`. At each length, compare Bitfront with the faster of Singletrack and BiWFA.
 
 ## Levenshtein
+
+The pairwise tables below use four fixed-seed DNA pairs per workload. Edit rates describe changes to the template. Path timings include creating and dropping the result.
 
 These [Levenshtein results](../tools/align-bench/README.md) used 30 Criterion samples per engine on ARM64. Bitfront's Myers fallback and the direct comparison both used the portable kernel from [rust-edlib 0.7.1](https://crates.io/crates/rust-edlib/0.7.1). WFA2 used `MemoryHigh`.
 

@@ -149,15 +149,36 @@ fn seed_window(query: &[u8], target: &[u8], d: i32, k: usize) -> Probe<Endpoint>
     window(query, &target[lo..hi], k, lo, false)
 }
 
-// A reduced probe can prove a hit, but not a miss at the caller's cutoff.
-// Keep support ranking and the substitution proof for these speculative calls.
 fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> Probe<Endpoint> {
+    let mut regions = Regions::default();
+    // The 16-byte stream didn't fit. With k + 1 disjoint seeds, at least
+    // one survives any k edits. Merge nearby hits before verifying them.
+    if limit == k && k < query.len() / 8 {
+        let count = k + 1;
+        let drift = k as i32;
+        let span = (slack - 3 * k) as i32;
+        // Allow one occurrence per seed on average. More implies repeats.
+        let scan = match query.len() / count {
+            14.. => regions.collect::<14>(query, target, count, drift, span, count),
+            12.. => regions.collect::<12>(query, target, count, drift, span, count),
+            10.. => regions.collect::<10>(query, target, count, drift, span, count),
+            _ => regions.collect::<8>(query, target, count, drift, span, count),
+        };
+        match scan {
+            Scan::Exact(consumed) => return Probe::Hit(Endpoint { score: 0, consumed }),
+            Scan::Complete(items) if items.len() <= 8 => return windows(query, target, items, k, false),
+            // Too many short-seed candidates. Try the more selective
+            // 16-byte probe before paying for a full Myers pass.
+            Scan::Incomplete | Scan::Complete(_) => {}
+        }
+    }
+
+    // A reduced probe can prove a hit, but not a miss at the caller's cutoff.
     let count = (query.len() / SEED).min(limit + 1).min(crate::seed::MAX_SEEDS);
     let limit = count - 1;
     // Two drift margins plus the extra starts for a shorter alignment.
     let span = slack - 3 * limit;
-    let mut regions = Regions::default();
-    let candidates = match regions.collect::<SEED>(query, target, count, limit as i32, span as i32) {
+    let candidates = match regions.collect::<SEED>(query, target, count, limit as i32, span as i32, usize::MAX) {
         Scan::Exact(consumed) => return Probe::Hit(Endpoint { score: 0, consumed }),
         Scan::Incomplete => return Probe::Switch(None),
         Scan::Complete(items) => items,
@@ -166,7 +187,8 @@ fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> 
     let result = if dispatch::skip_infix_window(count, first.support()) {
         Probe::Switch(None)
     } else {
-        windows(query, target, candidates, limit)
+        // Only a lone speculative window may abandon verification early.
+        windows(query, target, candidates, limit, candidates.len() == 1)
     };
     if !matches!(result, Probe::Hit(_)) {
         // The seeds cannot exclude a better match elsewhere at larger
@@ -245,7 +267,9 @@ fn short_seeds<const LEN: usize>(query: &[u8], target: &[u8], k: usize) -> Probe
     best.map_or(Probe::Exhausted { through: k }, Probe::Hit)
 }
 
-fn windows(query: &[u8], target: &[u8], candidates: &[Region], limit: usize) -> Probe<Endpoint> {
+fn windows(
+    query: &[u8], target: &[u8], candidates: &[Region], limit: usize, allow_switch: bool,
+) -> Probe<Endpoint> {
     let n = query.len() as i32;
     let delta = target.len() as i32 - n;
     let mut best: Option<Endpoint> = None;
@@ -259,8 +283,7 @@ fn windows(query: &[u8], target: &[u8], candidates: &[Region], limit: usize) -> 
         let Some((lo, hi)) = region.clip(budget as i32, delta) else { continue };
         let base = lo.max(0) as usize;
         let end = n.saturating_add(hi).min(target.len() as i32) as usize;
-        // A single slow decoy shouldn't force a restart of all regions.
-        match window(query, &target[base..end], budget, base, candidates.len() == 1) {
+        match window(query, &target[base..end], budget, base, allow_switch) {
             Probe::Hit(hit) if hit.score != 0 => best = Some(hit),
             Probe::Exhausted { .. } => {}
             other => return other,

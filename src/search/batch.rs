@@ -52,6 +52,11 @@ pub struct Report {
 }
 
 impl Report {
+    pub(super) fn buffered_len(&self) -> usize {
+        // A capped report is discarded and streamed again at delivery.
+        if self.full { 0 } else { self.hits.len() }
+    }
+
     fn store(&mut self, hit: Hit, limit: usize) -> ControlFlow<()> {
         if self.hits.len() >= limit {
             self.full = true;

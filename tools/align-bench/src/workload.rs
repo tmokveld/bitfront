@@ -227,7 +227,12 @@ impl Case {
     }
 
     fn edit_query(&self, source: &[u8], mut edit_rng: SplitMix64, marked: bool) -> Vec<u8> {
-        let edits = edit_count(self.length, self.rate_bp);
+        edit_rng.edited(source, edit_count(self.length, self.rate_bp), marked)
+    }
+}
+
+impl SplitMix64 {
+    pub(super) fn edited(&mut self, source: &[u8], edits: usize, marked: bool) -> Vec<u8> {
         if edits == 0 {
             return source.to_vec();
         }
@@ -237,16 +242,16 @@ impl Case {
         let mut query = Vec::with_capacity(capacity);
         for (i, &base) in source.iter().enumerate() {
             // Sample exactly `edits` distinct sites without a position buffer.
-            if edits_left != 0 && edit_rng.below(source.len() - i) < edits_left {
+            if edits_left != 0 && self.below(source.len() - i) < edits_left {
                 edits_left -= 1;
                 if marked {
                     query.push(b'N');
                     continue;
                 }
-                match edit_rng.below(3) {
-                    0 => query.push(DNA[(base_index(base) + 1 + edit_rng.below(3)) % DNA.len()]),
+                match self.below(3) {
+                    0 => query.push(DNA[(base_index(base) + 1 + self.below(3)) % DNA.len()]),
                     1 => {
-                        query.push(edit_rng.base());
+                        query.push(self.base());
                         query.push(base);
                     }
                     _ => {} // Delete the source base.

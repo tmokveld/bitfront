@@ -19,10 +19,21 @@ name = "affine"
 path = "affine.rs"
 harness = false
 
+[[bench]]
+name = "figures"
+path = "figures.rs"
+harness = false
+required-features = ["figures"]
+
+[features]
+figures = ["dep:sassy", "dep:pa-types", "rust-wfa2/native"]
+
 [dependencies]
 bitfront = { path = "../.." }
 criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
 libloading = "0.9"
+pa-types = { version = "1.5.0", optional = true }
+sassy = { version = "=0.3.1", default-features = false, optional = true }
 rust-edlib = "0.8.0"
 rust-wfa2 = { git = "https://github.com/tmokveld/rust-wfa2", rev = "83d1b29cd06f8a7f8051b316d95ab0c5de7af073" }
 serde = { version = "1", features = ["derive"] }

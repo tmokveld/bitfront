@@ -252,10 +252,13 @@ fn infix_keeps_the_only_intact_seed_at_every_target_word_phase() {
 }
 
 #[test]
-fn short_infix_keeps_a_single_intact_seed_through_indels_and_partial_blocks() {
+fn infix_keeps_a_single_intact_seed_through_indels_and_partial_blocks() {
     // Force all k edits to one side of the only intact seed. With the
     // last seed intact, its start is the last valid start in the target.
-    for (len, k) in [(6, 2), (6, 3), (8, 2), (8, 7), (9, 6), (16, 3)] {
+    for (len, k) in [
+        (6, 2), (6, 3), (8, 2), (8, 7), (9, 6), (16, 3),
+        (8, 15), (10, 10), (12, 9), (14, 8),
+    ] {
         let query: Vec<u8> = (0..(k + 1) * len).map(|i| i as u8).collect();
         for intact in [0, k] {
             for insert in [false, true] {
@@ -267,7 +270,8 @@ fn short_infix_keeps_a_single_intact_seed_through_indels_and_partial_blocks() {
                     core.extend_from_slice(&seed[4..]);
                 }
                 for phase in 0..16 {
-                    let mut target = vec![254; if len >= 9 { 256 + phase } else { 32 + phase }];
+                    let prefix = if len >= 9 || query.len() > 64 { 256 } else { 32 };
+                    let mut target = vec![254; prefix + phase];
                     target.extend_from_slice(&core);
                     check_infix(&query, &target);
                 }
@@ -289,8 +293,8 @@ fn short_infix_checks_each_offset_of_a_repeated_seed() {
 }
 
 #[test]
-fn short_infix_restarts_after_decoys_without_losing_a_better_match() {
-    for (n, k) in [(18, 2), (24, 2), (64, 3)] {
+fn infix_restarts_after_decoys_without_losing_a_better_match() {
+    for (n, k) in [(18, 2), (24, 2), (64, 3), (128, 8), (128, 9)] {
         let query: Vec<u8> = (0..n as u8).collect();
         let mut target = query.clone();
         target[3] = 255;
@@ -308,6 +312,27 @@ fn short_infix_restarts_after_decoys_without_losing_a_better_match() {
             assert_eq!(scalar(&query, &target[hit.target]), score);
             check_paths(Anchor::Infix, &query, &target, score, &[k]);
         }
+    }
+}
+
+#[test]
+fn infix_cutoff_survives_decoys_and_damage_to_every_sixteen_byte_block() {
+    let query: Vec<u8> = (0..128).collect();
+    // Eight edits leave one 14-byte seed, but none of the longer seeds.
+    // A dense prefix must not turn the reduced probe's miss into a rejection.
+    let mut target = vec![254; 256];
+    for decoys in [0, 8, 9, 20] {
+        target.truncate(256);
+        for _ in 0..decoys {
+            target.extend_from_slice(&query[..14]);
+            target.extend_from_slice(&[254; 16]);
+        }
+        let start = target.len();
+        target.extend_from_slice(&query);
+        for j in (3..128).step_by(16) { target[start + j] = 255; }
+        check_infix(&query, &target);
+        target[start + 100] = 255;
+        check_infix(&query, &target);
     }
 }
 

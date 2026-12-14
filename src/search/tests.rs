@@ -341,6 +341,18 @@ fn alternative_spans_are_filtered_individually_in_both_entry_points() {
 }
 
 #[test]
+fn owned_batch_preserves_order_when_a_dense_record_restarts_as_a_stream() {
+    let panel = Searcher::new(&[b"AC", b"GT"], 0, Options::literal()).unwrap();
+    let dense = b"AC".repeat(600);
+    let records = [b"GT".as_slice(), &dense, b"", b"ACGT"];
+    let hits = panel.search_prepared(&records).unwrap();
+    let expected = std::iter::once((0, 1, 0..2))
+        .chain((0..600).map(|i| (1, 0, 2 * i..2 * i + 2)))
+        .chain([(3, 0, 0..2), (3, 1, 2..4)]);
+    assert!(hits.into_iter().map(|h| (h.text_index, h.pattern_index, h.alignment.target)).eq(expected));
+}
+
+#[test]
 fn reusable_streaming_buffers_never_replay_old_winners_or_swallow_errors() {
     let mut buffers = Buffers::default();
     let records = [b"ACGACG".as_slice()];

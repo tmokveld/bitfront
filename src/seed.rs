@@ -58,7 +58,7 @@ impl Regions {
     // diagonal it visits. Thus their expanded intervals intersect, and
     // one merged interval covers the whole path, not just its endpoints.
     pub(crate) fn collect<const LEN: usize>(
-        &mut self, query: &[u8], target: &[u8], count: usize, drift: i32, max_span: i32,
+        &mut self, query: &[u8], target: &[u8], count: usize, drift: i32, max_span: i32, mut hits_left: usize,
     ) -> Scan<'_> {
         let delta = target.len() as i32 - query.len() as i32;
         let last = delta.saturating_add(drift);
@@ -77,6 +77,10 @@ impl Regions {
             }
             let k = j as i32 - q as i32;
             if k < -drift || k > last { return true; }
+            // Many occurrences can merge into very few regions. Charge
+            // them before insertion, not just when verifying the windows.
+            if hits_left == 0 { return false; }
+            hits_left -= 1;
             let seeds = 1u64.checked_shl((q / LEN) as u32).unwrap_or(0);
             let mut hit = Region { lo: k, hi: k, seeds };
             // Seed order is not diagonal order. Insert from the right

@@ -1,13 +1,13 @@
-use crate::{Mode as Template, Task as Comparison, heap, native::decode_run, options::Options, workload::{Case, Scenario}};
+use crate::{Mode as Template, Task as Comparison, heap, native::decode_run, options::Options,
+    timing::{Measurement, median, samples}, workload::{Case, Scenario}};
 use bitfront::{Op, affine::{Aligner, Gap, Mode}};
 use rust_wfa2::aligner::{AlignmentScope, AlignmentStatus, Heuristics, MemoryModel, WFAligner};
-use std::{hint::black_box, io::{self, Write}, time::{Duration, Instant}};
+use std::{hint::black_box, io::{self, Write}};
 
 #[derive(Clone, Copy)]
 enum Task { Score, Locate, Summary, Align }
 
 const TASKS: [Task; 4] = [Task::Score, Task::Locate, Task::Summary, Task::Align];
-const ROUNDS: usize = 9;
 type Model = fn() -> Aligner;
 const AFFINE: Model = || Aligner::new(2, 5, 1).unwrap();
 const TWO_PIECE: Model = || Aligner::two_piece(4, Gap { open: 6, extend: 2 }, Gap { open: 24, extend: 1 }).unwrap();
@@ -57,39 +57,7 @@ fn times(make: Model, mode: Mode, inputs: &[Pair]) -> [usize; TASKS.len()] {
             assert_eq!(task.call(a, mode, p), expected);
         }
     }
-    medians(inputs.len(), |i| TASKS[i].sweep(&mut aligners[i], mode, inputs))
-}
-
-fn medians<const N: usize>(pairs: usize, mut sweep: impl FnMut(usize)) -> [usize; N] {
-    let mut time = |i: usize, count| {
-        let start = Instant::now();
-        for _ in 0..count { sweep(i); }
-        start.elapsed()
-    };
-    let mut counts = [1; N];
-    for (i, count) in counts.iter_mut().enumerate() {
-        while time(i, *count) < Duration::from_micros(500) { *count *= 2; }
-    }
-    let mut samples = [[0; ROUNDS]; N];
-    for round in 0..ROUNDS {
-        for order in 0..N {
-            let i = (round + order) % N;
-            let elapsed = time(i, counts[i]).as_nanos();
-            let calls = (counts[i] * pairs) as u128;
-            samples[i][round] = ((elapsed + calls / 2) / calls) as usize;
-        }
-    }
-    samples.map(|mut row| { row.sort_unstable(); row[ROUNDS / 2] })
-}
-
-fn peak<A>(probe: &heap::Probe, make: impl FnOnce() -> A, mut sweep: impl FnMut(&mut A)) -> usize {
-    // Include cold growth, reuse and owned results, never another task's buffers.
-    probe.begin();
-    let mut a = make();
-    sweep(&mut a);
-    sweep(&mut a);
-    drop(a);
-    probe.end()
+    samples(inputs.len(), |i| TASKS[i].sweep(&mut aligners[i], mode, inputs)).map(median)
 }
 
 // [prefix, suffix] limits for the query and target, respectively.
@@ -155,7 +123,7 @@ fn replay_charges_only_the_unpadded_part_of_terminal_gaps() {
     assert_eq!(replay(b"", b"AC", Mode::Infix, false, [(Op::Delete, 2)].into_iter()), 0);
 }
 
-fn measure(mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::Probe>, inputs: &[Pair]) -> [usize; 3] {
+fn measure(mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::Probe>, inputs: &[Pair]) -> Measurement<3> {
     let (operation, scope, model) = match task {
         Comparison::Score => (Task::Score, AlignmentScope::Score, MemoryModel::MemoryHigh),
         Comparison::Path => (Task::Align, AlignmentScope::Alignment, MemoryModel::MemorySingletrack),
@@ -189,10 +157,10 @@ fn measure(mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::P
     };
     let models = [model, MemoryModel::MemoryUltraLow];
     if let Some(probe) = probe {
-        let b = peak(probe, bitfront, bf_sweep);
-        let [wfa, bi] = models.map(|model| peak(probe, || native(model), native_sweep));
+        let b = probe.peak(bitfront, bf_sweep);
+        let [wfa, bi] = models.map(|model| probe.peak(|| native(model), native_sweep));
         assert!(wfa > 0 && bi > 0, "heap sampler did not observe WFA2");
-        return [b, wfa, bi];
+        return Measurement::Heap([b, wfa, bi]);
     }
     let mut b = bitfront();
     let mut w = models.map(native);
@@ -218,9 +186,15 @@ fn measure(mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::P
             }
         }
     }
-    medians(inputs.len(), |i| {
+    Measurement::Time(samples(inputs.len(), |i| {
         if i == 0 { bf_sweep(&mut b); } else { native_sweep(&mut w[i - 1]); }
-    })
+    }))
+}
+
+#[cfg(feature = "figures")]
+pub(super) fn global_paths(bp: usize, probe: Option<&heap::Probe>) -> Measurement<3> {
+    let inputs = pairs(Template::Global, bp, 100, 0);
+    measure(Mode::Global, Comparison::Path, false, probe, &inputs)
 }
 
 const USAGE: &str = "Usage: --bench affine -- [[--two-piece] [--task score|path] --case MODE TEMPLATE_BP RATE_BP [--flank BP] [--free-ends BP]]\n  \
@@ -283,7 +257,10 @@ fn comparison(mut args: impl Iterator<Item = String>, probe: Option<&heap::Probe
             return Err("--free-ends exceeds a generated query or target length");
         }
     }
-    let [b, wfa, bi] = measure(mode, task, two_piece, probe, &inputs);
+    let [b, wfa, bi] = match measure(mode, task, two_piece, probe, &inputs) {
+        Measurement::Time(rows) => rows.map(median),
+        Measurement::Heap(bytes) => bytes,
+    };
     let scoring = if two_piece { "two-piece affine" } else { "affine" };
     let (label, model) = match task {
         Comparison::Score => ("score", "High"),
@@ -333,7 +310,7 @@ fn operations(probe: Option<&heap::Probe>, unit: &str) {
     ] {
         let row = |name: &str, mode, inputs: &[Pair]| {
             let values = match probe {
-                Some(probe) => TASKS.map(|task| peak(probe, make, |a| task.sweep(a, mode, inputs))),
+                Some(probe) => TASKS.map(|task| probe.peak(make, |a| task.sweep(a, mode, inputs))),
                 None => times(make, mode, inputs),
             };
             print!("| {model} | {name} |");
