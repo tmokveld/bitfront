@@ -9,6 +9,25 @@ const SEED: usize = 16;
 pub(crate) const MIN_INDEX: usize = 256;
 const TILE: usize = 64 * 1024;
 
+// Unlike pairwise location, best-hit search must keep the earliest tied end.
+// Each seed window visits diagonals in increasing order at a given score,
+// and stream_tile compares (score, end) across windows. A dense scan must
+// restart in end order, not through the pairwise locator.
+pub(crate) fn best_endpoint(query: &[u8], target: &[u8], k: usize) -> Result<Option<Endpoint>, Error> {
+    let (n, m) = (query.len(), target.len());
+    if n.saturating_sub(m) > k { return Ok(None); }
+    if m >= MIN_INDEX && k < n / SEED
+        && k <= dispatch::infix_budget(n.min(m)) && wavefront::coordinates_fit(n, m)
+    {
+        match stream_tile(&Index::<SEED>::new(query, k + 1), target, k) {
+            Probe::Hit(hit) => return Ok(Some(hit)),
+            Probe::Exhausted { .. } => return Ok(None),
+            Probe::Switch(_) => {}
+        }
+    }
+    crate::endpoints::best_at_most(query, target, k)
+}
+
 pub(crate) fn search<T>(
     query: &[u8], target: &[u8], k: usize,
     hit: impl FnOnce(usize, usize) -> Result<Option<T>, Error>,
@@ -45,7 +64,8 @@ pub(crate) fn search<T>(
         } else if m >= MIN_INDEX && k <= 3 && n >= 5 * count {
             // Short seeds occur frequently. Merge their candidate intervals
             // and score each with a single word instead of one wavefront per hit.
-            crate::endpoints::short_best(query, target, k)?
+            crate::endpoints::best_at_most(query, target, k)?
+                .map_or(Probe::Exhausted { through: k }, Probe::Hit)
         } else if n >= 8 * count {
             short_seeds::<8>(query, target, k)
         } else if k <= 3 && n >= 6 * count {
@@ -104,6 +124,8 @@ fn streamed<const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINK
     Ok(best.map_or(Probe::Exhausted { through: k }, Probe::Hit))
 }
 
+// Keep the index scan local to both the tiled and single-window hot paths.
+#[inline(always)]
 fn stream_tile<const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: usize>(
     index: &Index<'_, LEN, KEY, BUCKETS, LINKS>, target: &[u8], k: usize,
 ) -> Probe<Endpoint> {
@@ -113,15 +135,20 @@ fn stream_tile<const LEN: usize, const KEY: usize, const BUCKETS: usize, const L
     let mut best: Option<Endpoint> = None;
     // Charge each distinct window in bytes of progress. Allow eight in a
     // burst, but never bank unused credit across a long empty prefix.
-    let price = if k <= 3 { 128 } else { 512 };
+    let price = match k {
+        // An exact prefix decoy can cost a full query comparison.
+        0 => query.len() as u64,
+        1..=3 => 128,
+        _ => 512,
+    };
     let mut paid_until = 0;
     let complete = index.scan(target, |i, j| {
         let d = j as i32 - i as i32;
         let limit = best.as_ref().map_or(k, |hit| hit.score);
         let drift = limit as i32;
         if d == previous || d < -drift || d > delta + drift { return true; }
-        if paid_until > j + 7 * price { return false; }
-        paid_until = paid_until.max(j) + price;
+        if paid_until > j as u64 + 7 * price { return false; }
+        paid_until = paid_until.max(j as u64) + price;
         previous = d;
         match seed_window(query, target, d, limit) {
             Probe::Hit(hit) => {
@@ -129,6 +156,8 @@ fn stream_tile<const LEN: usize, const KEY: usize, const BUCKETS: usize, const L
                 if best.as_ref().is_none_or(|b| (hit.score, hit.consumed) < (b.score, b.consumed)) {
                     best = Some(hit);
                 }
+                // Any earlier exact match has a prefix seed already visited
+                // or lies in this window, which checks starts left to right.
                 !exact
             }
             Probe::Exhausted { .. } => true,

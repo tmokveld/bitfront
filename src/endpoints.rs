@@ -1,6 +1,6 @@
 //! Enumerate qualifying ends without collecting paths or rescanning a search tree.
 
-use crate::dispatch::{Endpoint, Probe};
+use crate::dispatch::Endpoint;
 use crate::infix::MIN_INDEX;
 use crate::seed::{Index, MAX_SEEDS, prefer_nine};
 use crate::Error;
@@ -73,7 +73,14 @@ pub fn infix_pair_endpoints_at_most(
     })
 }
 
-pub(crate) fn short_best(query: &[u8], target: &[u8], k: usize) -> Result<Probe<Endpoint>, Error> {
+// Ends arrive in order, so only a strictly lower score can improve the winner.
+pub(crate) fn best_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<Endpoint>, Error> {
+    if k == 0 {
+        return Ok(memchr::memmem::find(target, query).map(|start| Endpoint {
+            score: 0,
+            consumed: start + query.len(),
+        }));
+    }
     let mut best: Option<Endpoint> = None;
     scan(query, target, k, |consumed, score| {
         if best.as_ref().is_none_or(|b| score < b.score) {
@@ -81,7 +88,7 @@ pub(crate) fn short_best(query: &[u8], target: &[u8], k: usize) -> Result<Probe<
         }
         if score == 0 { Break(()) } else { Continue(()) }
     })?;
-    Ok(best.map_or(Probe::Exhausted { through: k }, Probe::Hit))
+    Ok(best)
 }
 
 type Verify<'a> = dyn FnMut(usize, usize) -> bool + 'a;

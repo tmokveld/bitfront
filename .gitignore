@@ -1,3 +1,8 @@
 /target/
 /tools/align-bench/target/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/coverage/
+/fuzz/corpus/*/*
+!/fuzz/corpus/*/seed-*
 .DS_Store

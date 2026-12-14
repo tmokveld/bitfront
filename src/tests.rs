@@ -7,33 +7,9 @@ use super::{
 mod alignment;
 mod endpoints;
 mod mapping;
+mod oracle;
 
-fn scalar_row(a: &[u8], b: &[u8]) -> Vec<usize> {
-    scalar_from(a, b, (0..=b.len()).collect())
-}
-
-fn scalar_infix(query: &[u8], target: &[u8]) -> usize {
-    // Every start is free in the first row; every end is eligible in the last.
-    scalar_from(query, target, vec![0; target.len() + 1]).into_iter().min().unwrap()
-}
-
-// Wagner–Fischer DP, independent of both the diagonal frontier and Myers.
-fn scalar_from(a: &[u8], b: &[u8], mut row: Vec<usize>) -> Vec<usize> {
-    for (i, x) in a.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (diagonal + usize::from(x != y)).min(above.min(row[j]) + 1);
-            diagonal = above;
-        }
-    }
-    row
-}
-
-fn scalar(a: &[u8], b: &[u8]) -> usize {
-    scalar_row(a, b)[b.len()]
-}
+use oracle::{scalar, scalar_from, scalar_infix, scalar_row};
 
 fn check(a: &[u8], b: &[u8], d: usize) {
     assert_eq!(distance(a, b), Ok(d));

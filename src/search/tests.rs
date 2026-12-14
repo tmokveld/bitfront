@@ -32,6 +32,60 @@ fn panel_preserves_indices_orientation_and_order_across_records() {
 }
 
 #[test]
+fn best_prefers_the_earliest_end_over_tied_substitutions() {
+    let mut query = [b'A'; 65];
+    query[..13].fill(b'G');
+    query[40..53].fill(b'G');
+    let mut target = [b'T'; 114];
+    target[..65].fill(b'A');
+
+    // Deleting all 26 Gs ends at 39. Substituting them ends at 65 for the same cost.
+    let options = Options {
+        mode: Mode::Best,
+        ..Options::default()
+    };
+    let hits = Searcher::new(&[&query], 26, options)
+        .unwrap()
+        .search(&target)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    assert_eq!(hit.strand, Strand::Forward);
+    assert_eq!((hit.alignment.score, hit.alignment.target.end), (26, 39));
+}
+
+#[test]
+fn best_keeps_earliest_ends_in_sparse_and_repetitive_text() {
+    let query: Vec<u8> = (0..65).collect();
+    let options = Options {
+        mode: Mode::Best,
+        ..Options::literal()
+    };
+    let best = |text: &[u8], k| {
+        let searcher = Searcher::new(&[&query], k, options).unwrap();
+        let hits = searcher.search(text).unwrap();
+        let hit = &hits[0].alignment;
+        (hit.score, hit.target.end)
+    };
+    let mut text = [255; 1024];
+    for start in [31, 700] {
+        text[start..start + 64].copy_from_slice(&query[..64]);
+    }
+    // Deleting the last byte beats the tied substitution on each copy.
+    assert_eq!(best(&text, 3), (1, 95));
+    text[764] = query[64];
+    assert_eq!(best(&text, 3), (0, 765));
+    text[95] = query[64];
+    assert_eq!(best(&text, 0), (0, 96));
+
+    // Enough prefix decoys to exhaust the sparse verifier's work budget.
+    let mut dense = query[..16].repeat(32);
+    dense.extend_from_slice(&text);
+    assert_eq!(best(&dense, 0), (0, 512 + 96));
+    assert_eq!(best(&dense, 3), (0, 512 + 96));
+}
+
+#[test]
 fn rejects_bad_panel_settings_without_searching() {
     let opts = Options::default();
     assert!(Searcher::new(&[], 0, opts).is_err());

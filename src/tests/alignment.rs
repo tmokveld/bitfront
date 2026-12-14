@@ -1,93 +1,9 @@
+use super::oracle::{Anchor, check_paths, replay};
 use super::{scalar, scalar_infix, scalar_row};
 use crate::{
-    Alignment, AlignmentSteps, Error, Op, Step, align, align_at_most, infix_align, infix_align_at_most,
-    infix_distance, infix_distance_at_most, infix_locate, infix_locate_at_most, prefix_align,
-    prefix_align_at_most, suffix_align, suffix_align_at_most,
+    align_at_most, infix_align, infix_align_at_most, infix_distance, infix_distance_at_most,
+    infix_locate, infix_locate_at_most, prefix_align_at_most,
 };
-
-#[derive(Clone, Copy, Debug)]
-enum Anchor {
-    Global,
-    Prefix,
-    Suffix,
-    Infix,
-}
-
-type Unbounded = fn(&[u8], &[u8]) -> Result<Alignment, Error>;
-type Bounded = fn(&[u8], &[u8], usize) -> Result<Option<Alignment>, Error>;
-
-fn take<'a>(rest: &mut &'a [u8], len: usize) -> &'a [u8] {
-    let (head, tail) = rest.split_at_checked(len).expect("run overruns its input");
-    *rest = tail;
-    head
-}
-
-fn replay(anchor: Anchor, mut query: &[u8], target: &[u8], path: &Alignment, optimum: usize) {
-    let mut span = target.get(path.target.clone()).expect("invalid target range");
-    match anchor {
-        Anchor::Global => assert_eq!(path.target, 0..target.len()),
-        Anchor::Prefix => assert_eq!(path.target.start, 0),
-        Anchor::Suffix => assert_eq!(path.target.end, target.len()),
-        Anchor::Infix => {} // Neither endpoint is pinned.
-    }
-
-    let mut cost = 0;
-    let mut previous = None;
-    let query_len = query.len();
-    let mut steps = path.steps();
-    for run in &path.runs {
-        let q = query_len - query.len();
-        let t = path.target.end - span.len();
-        let (op, len) = (run.op, run.len);
-        assert!(len > 0, "empty {op:?} run");
-        assert_ne!(previous, Some(op), "adjacent {op:?} runs are not coalesced");
-        previous = Some(op);
-        match op {
-            Op::Match => assert_eq!(take(&mut query, len), take(&mut span, len)),
-            Op::Mismatch => assert!(
-                take(&mut query, len)
-                    .iter()
-                    .zip(take(&mut span, len))
-                    .all(|(q, t)| q != t),
-                "mismatch run contains equal bytes"
-            ),
-            Op::Insert => {
-                take(&mut query, len);
-            }
-            Op::Delete => {
-                take(&mut span, len);
-            }
-        }
-        assert_eq!(steps.next(), Some(Step {
-            op, query: q..query_len - query.len(), target: t..path.target.end - span.len(),
-        }));
-        if op != Op::Match {
-            cost += len;
-        }
-    }
-    assert_eq!(steps.next(), None);
-    assert!(query.is_empty(), "unconsumed query bytes");
-    assert!(span.is_empty(), "unconsumed bytes in the aligned target range");
-    assert_eq!(cost, path.score, "script disagrees with the reported score");
-    assert_eq!(cost, optimum, "{anchor:?} script is not optimal");
-}
-
-fn check_paths(anchor: Anchor, query: &[u8], target: &[u8], score: usize, cutoffs: &[usize]) {
-    let (unbounded, bounded): (Unbounded, Bounded) = match anchor {
-        Anchor::Global => (align, align_at_most),
-        Anchor::Prefix => (prefix_align, prefix_align_at_most),
-        Anchor::Suffix => (suffix_align, suffix_align_at_most),
-        Anchor::Infix => (infix_align, infix_align_at_most),
-    };
-    replay(anchor, query, target, &unbounded(query, target).unwrap(), score);
-    for &k in cutoffs {
-        let path = bounded(query, target, k).unwrap();
-        assert_eq!(path.is_some(), score <= k, "{anchor:?}, optimum={score}, k={k}");
-        if let Some(path) = path {
-            replay(anchor, query, target, &path, score);
-        }
-    }
-}
 
 #[test]
 fn exhaustive_binary_alignment_paths_through_four_bytes() {

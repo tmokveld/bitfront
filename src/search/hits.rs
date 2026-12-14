@@ -1,5 +1,5 @@
 use super::{Overhang, dna, overhang};
-use crate::{infix_distance_at_most, infix_locate_at_most};
+use crate::{infix, infix_distance_at_most};
 use rayon::prelude::*;
 use std::io;
 use std::ops::Range;
@@ -132,7 +132,7 @@ impl<'a> Chunks<'a> {
         }
 
         // Select by distance, breaking ties by chunk index (so an overlap
-        // never wins over its owner). Trace back only the winning window.
+        // never wins over its owner). Resolve end ties in the winner only.
         let (start, window, limit) = if self.count <= 1 {
             (0, text, k)
         } else {
@@ -151,8 +151,8 @@ impl<'a> Chunks<'a> {
             let window = self.window(index);
             (window.start, &text[window], score)
         };
-        infix_locate_at_most(query, window, limit)
-            .map(|hit| hit.map(|h| (h.score, 0, start + h.target.end)))
+        infix::best_endpoint(query, window, limit)
+            .map(|hit| hit.map(|h| (h.score, 0, start + h.consumed)))
             .map_err(io::Error::other)
     }
 

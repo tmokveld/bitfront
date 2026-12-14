@@ -271,6 +271,10 @@ fn main() -> Result<(), bitfront::affine::Error> {
 
 Run `cargo test --locked` for the library tests and API examples.
 
+### Differential fuzzing
+
+**1 bug fixed**.
+
 ## License
 
 [MIT](LICENSE).

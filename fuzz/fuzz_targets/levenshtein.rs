@@ -1,0 +1,64 @@
+#![no_main]
+
+use bitfront::*;
+use bitfront_fuzz::{pair, unit::{Anchor, check_paths, scalar, scalar_from, scalar_row}};
+use libfuzzer_sys::fuzz_target;
+
+type Distance = fn(&[u8], &[u8]) -> Result<usize, Error>;
+type Bounded = fn(&[u8], &[u8], usize) -> Result<Option<usize>, Error>;
+type Locate = fn(&[u8], &[u8]) -> Result<Location, Error>;
+type LocateBounded = fn(&[u8], &[u8], usize) -> Result<Option<Location>, Error>;
+
+fuzz_target!(|data: &[u8]| {
+    let Some((&[mode, split, limit], bytes)) = data.split_first_chunk::<3>() else { return };
+    let (q, t) = pair(bytes, split, 255, 512);
+    let (anchor, distance, bounded, locate): (Anchor, Distance, Bounded, Option<(Locate, LocateBounded)>) =
+        match mode % 4 {
+            0 => (Anchor::Global, distance, distance_at_most, None),
+            1 => (Anchor::Prefix, prefix_distance, prefix_distance_at_most, Some((prefix_locate, prefix_locate_at_most))),
+            2 => (Anchor::Suffix, suffix_distance, suffix_distance_at_most, Some((suffix_locate, suffix_locate_at_most))),
+            _ => (Anchor::Infix, infix_distance, infix_distance_at_most, Some((infix_locate, infix_locate_at_most))),
+        };
+    // The first row determines whether the target start is free. The last
+    // column vs. the minimum of the final row determines whether its end is.
+    let row = match anchor {
+        Anchor::Global | Anchor::Prefix => scalar_row(q, t),
+        Anchor::Suffix | Anchor::Infix => scalar_from(q, t, vec![0; t.len() + 1]),
+    };
+    let d = match anchor {
+        Anchor::Global | Anchor::Suffix => row[t.len()],
+        Anchor::Prefix | Anchor::Infix => *row.iter().min().unwrap(),
+    };
+    let k = if limit == u8::MAX { usize::MAX } else { usize::from(limit) };
+    let bounds = [d.saturating_sub(1), d, k];
+    let end = if bounds[..2].contains(&k) { 2 } else { 3 };
+    let cutoffs = &bounds[usize::from(d == 0)..end];
+    assert_eq!(distance(q, t), Ok(d));
+    for &k in cutoffs {
+        assert_eq!(bounded(q, t, k), Ok((d <= k).then_some(d)));
+    }
+    check_paths(anchor, q, t, d, cutoffs);
+    if let Some((locate, at_most)) = locate {
+        // Tied spans need not agree. Score each returned span globally.
+        let check = |hit: &Location| {
+            if matches!(anchor, Anchor::Prefix) { assert_eq!(hit.target.start, 0); }
+            if matches!(anchor, Anchor::Suffix) { assert_eq!(hit.target.end, t.len()); }
+            assert_eq!(hit.score, d);
+            assert_eq!(scalar(q, &t[hit.target.clone()]), d);
+        };
+        let first = locate(q, t).unwrap();
+        check(&first);
+        for &k in cutoffs {
+            let hit = at_most(q, t, k).unwrap();
+            assert_eq!(hit.is_some(), d <= k);
+            if let Some(hit) = hit && hit != first { check(&hit); }
+        }
+    }
+    if matches!(anchor, Anchor::Infix) {
+        let mut expected = row.into_iter().enumerate().filter(|&(_, score)| score <= k);
+        infix_endpoints_at_most(q, t, k, |end, score| {
+            assert_eq!(expected.next(), Some((end, score)));
+        }).unwrap();
+        assert_eq!(expected.next(), None);
+    }
+});
