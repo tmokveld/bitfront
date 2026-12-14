@@ -2,6 +2,8 @@
 
 Install Bitfront from the repository root with `cargo install --locked --path cli`. To run without installing, use `cargo run --release --locked -p bitfront-cli --` in place of `bitfront`. For the Rust library, see [Searching records in Rust](search.md).
 
+The [worked examples](examples.md) include input files and expected output for all four commands.
+
 ## Choosing a command
 
 ```sh

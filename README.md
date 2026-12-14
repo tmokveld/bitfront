@@ -55,7 +55,9 @@ printf '>ref\nTTACCTACGG\n' | bitfront search -p ACGTAC -k 1 --best
 | `bitfront filter` | Selected records on stdout, preserving wrapping and qualities |
 | `bitfront agrep PATTERN K` | Matching text lines on stdout |
 
-For `search`, `grep` and `filter`, use `-p` for an inline pattern, `-f` for FASTA patterns or `-l` for one pattern per line. `-k` sets the maximum number of edits (default `0`). See the [command-line guide](docs/cli.md) for examples, matching rules, output formats and exit codes.
+For `search`, `grep` and `filter`, use `-p` for an inline pattern, `-f` for FASTA patterns or `-l` for one pattern per line. `-k` sets the maximum number of edits (default `0`).
+
+Try the [worked examples](docs/examples.md) to compare a sickle-cell hemoglobin sequence with GRCh38, filter FASTQ reads or count overlapping repeats. See the [command-line guide](docs/cli.md) for matching rules, output formats and exit codes.
 
 ## Choosing an alignment mode
 
