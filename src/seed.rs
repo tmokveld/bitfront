@@ -65,7 +65,7 @@ impl Regions {
         let mut len = 0;
         let mut checked_prefix = false;
         let mut exact = None;
-        let complete = scan::<LEN>(query, target, count, |q, j| {
+        let complete = Index::<LEN>::new(query, count).scan(target, |q, j| {
             // Occurrences are ordered for each seed. Verify the first
             // prefix once; don't rescan long common prefixes on repeats.
             if q == 0 && !checked_prefix {
@@ -111,46 +111,74 @@ impl Regions {
     }
 }
 
-// Return false on early termination, including excessive hash collisions.
-// Only a complete scan can exclude placements elsewhere in the target.
-fn scan<const LEN: usize>(
-    query: &[u8], target: &[u8], count: usize, mut visit: impl FnMut(usize, usize) -> bool,
-) -> bool {
-    const WORD: usize = size_of::<u64>();
-    const HASH_BITS: usize = 10;
+const WORD: usize = size_of::<u64>();
+
+// The query index is independent of the target and its tile boundaries.
+// Short queries need only a few links, even with a large bucket table.
+pub(crate) struct Index<
+    'a, const LEN: usize, const KEY: usize = WORD, const BUCKETS: usize = 1024,
+    const LINKS: usize = { MAX_SEEDS * WORD },
+> {
+    pub(crate) query: &'a [u8],
+    heads: [u16; BUCKETS],
+    next: [u16; LINKS],
+}
+
+impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: usize>
+    Index<'a, LEN, KEY, BUCKETS, LINKS>
+{
+    // Index all phases so at least one key in every intact seed lands
+    // on a probe. A nine-byte seed permits four phases of a six-byte key.
+    fn stride() -> usize { (LEN - KEY + 1).min(WORD) }
+
     fn bucket(bytes: &[u8]) -> usize {
-        let word = u64::from_le_bytes(*bytes.first_chunk().unwrap());
-        (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - HASH_BITS)) as usize
+        const { assert!(BUCKETS.is_power_of_two() && BUCKETS > 1 && (KEY == 6 || KEY == WORD)); }
+        let word = if KEY == WORD {
+            u64::from_le_bytes(*bytes.first_chunk().unwrap())
+        } else {
+            // The last key can end exactly at the end of the target.
+            let lo = u32::from_le_bytes(*bytes.first_chunk().unwrap());
+            let hi = u16::from_le_bytes(*bytes[4..].first_chunk().unwrap());
+            u64::from(lo) | (u64::from(hi) << 32)
+        };
+        (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - BUCKETS.ilog2())) as usize
     }
 
-    // A 16-byte seed contains an aligned word at any of eight phases.
-    // An eight-byte seed needs a probe at every target byte. Index every
-    // phase and chain collisions so no occurrence is lost.
-    let stride = (LEN - WORD + 1).min(WORD);
-    let mut heads = [0u16; 1 << HASH_BITS];
-    let mut next = [0u16; MAX_SEEDS * WORD];
-    for (i, seed) in query.chunks_exact(LEN).take(count).enumerate() {
-        for phase in 0..stride {
-            let head = &mut heads[bucket(&seed[phase..])];
-            let id = i * stride + phase;
-            next[id] = *head;
-            *head = (id + 1) as u16;
-        }
-    }
-    let mut work = target.len();
-    for (i, word) in target.windows(WORD).step_by(stride).enumerate() {
-        let mut link = heads[bucket(word)];
-        while link != 0 {
-            if work == 0 { return false; }
-            work -= 1;
-            let id = link as usize - 1;
-            link = next[id];
-            let q = id / stride * LEN;
-            let Some(j) = (i * stride).checked_sub(id % stride) else { continue };
-            if target.get(j..j + LEN) == Some(&query[q..q + LEN]) && !visit(q, j) {
-                return false;
+    #[inline]
+    pub(crate) fn new(query: &'a [u8], count: usize) -> Self {
+        let stride = Self::stride();
+        debug_assert!(count * stride <= LINKS);
+        let mut index = Self { query, heads: [0; BUCKETS], next: [0; LINKS] };
+        for (i, seed) in query.chunks_exact(LEN).take(count).enumerate() {
+            for phase in 0..stride {
+                let head = &mut index.heads[Self::bucket(&seed[phase..])];
+                let id = i * stride + phase;
+                index.next[id] = *head;
+                *head = (id + 1) as u16;
             }
         }
+        index
     }
-    true
+
+    // Return false on early termination, including excessive hash collisions.
+    // Only a complete scan can exclude placements elsewhere in the target.
+    pub(crate) fn scan(&self, target: &[u8], mut visit: impl FnMut(usize, usize) -> bool) -> bool {
+        let stride = Self::stride();
+        let mut work = target.len();
+        for (i, key) in target.windows(KEY).step_by(stride).enumerate() {
+            let mut link = self.heads[Self::bucket(key)];
+            while link != 0 {
+                if work == 0 { return false; }
+                work -= 1;
+                let id = link as usize - 1;
+                link = self.next[id];
+                let q = id / stride * LEN;
+                let Some(j) = (i * stride).checked_sub(id % stride) else { continue };
+                if target.get(j..j + LEN) == Some(&self.query[q..q + LEN]) && !visit(q, j) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }

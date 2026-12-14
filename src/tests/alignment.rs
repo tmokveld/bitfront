@@ -252,6 +252,161 @@ fn infix_keeps_the_only_intact_seed_at_every_target_word_phase() {
 }
 
 #[test]
+fn short_infix_keeps_a_single_intact_seed_through_indels_and_partial_blocks() {
+    // Force all k edits to one side of the only intact seed. With the
+    // last seed intact, its start is the last valid start in the target.
+    for (len, k) in [(6, 2), (6, 3), (8, 2), (8, 7), (9, 6), (16, 3)] {
+        let query: Vec<u8> = (0..(k + 1) * len).map(|i| i as u8).collect();
+        for intact in [0, k] {
+            for insert in [false, true] {
+                let mut core = Vec::new();
+                for (i, seed) in query.chunks_exact(len).enumerate() {
+                    core.extend_from_slice(&seed[..3]);
+                    if i == intact || insert { core.push(seed[3]); }
+                    if i != intact && insert { core.push(255); }
+                    core.extend_from_slice(&seed[4..]);
+                }
+                for phase in 0..16 {
+                    let mut target = vec![254; if len >= 9 { 256 + phase } else { 32 + phase }];
+                    target.extend_from_slice(&core);
+                    check_infix(&query, &target);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn short_infix_checks_each_offset_of_a_repeated_seed() {
+    // The middle copy is the only intact seed. Both other diagonals miss.
+    let query = b"abcdefghabcdefghabcdefgh";
+    let mut target = [255; 79];
+    target[29..53].copy_from_slice(query);
+    target[31] = 0;
+    target[50] = 0;
+    check_infix(query, &target);
+    assert_eq!(infix_locate_at_most(query, &target, 2).unwrap().unwrap().target, 29..53);
+}
+
+#[test]
+fn short_infix_restarts_after_decoys_without_losing_a_better_match() {
+    for (n, k) in [(18, 2), (24, 2), (64, 3)] {
+        let query: Vec<u8> = (0..n as u8).collect();
+        let mut target = query.clone();
+        target[3] = 255;
+        for _ in 0..20 {
+            target.extend_from_slice(&query[..n / (k + 1)]);
+            target.extend_from_slice(&[254; 16]);
+        }
+        // Keep the incumbent if nothing improves it, but not if a later
+        // exact match was still unseen when the scan became too expensive.
+        for score in [1, 0] {
+            if score == 0 { target.extend_from_slice(&query); }
+            assert_eq!(infix_distance_at_most(&query, &target, k), Ok(Some(score)));
+            let hit = infix_locate_at_most(&query, &target, k).unwrap().unwrap();
+            assert_eq!(hit.score, score);
+            assert_eq!(scalar(&query, &target[hit.target]), score);
+            check_paths(Anchor::Infix, &query, &target, score, &[k]);
+        }
+    }
+}
+
+fn check_streamed_hit(q: &[u8], t: &[u8], k: usize, score: usize, span: std::ops::Range<usize>) {
+    assert_eq!(infix_distance_at_most(q, t, k), Ok(Some(score)));
+    let loc = infix_locate_at_most(q, t, k).unwrap().unwrap();
+    assert_eq!(loc.score, score);
+    assert_eq!(loc.target, span);
+    let path = infix_align_at_most(q, t, k).unwrap().unwrap();
+    assert_eq!(path.target, span);
+    replay(Anchor::Infix, q, t, &path, score);
+}
+
+#[test]
+fn short_infix_distinguishes_full_seeds_with_the_same_six_byte_key() {
+    // Every seed has the same leading key. The first is the sole intact
+    // seed and is last in its collision chain. Exercise both table sizes.
+    for len in [8, 9] {
+        let q: Vec<u8> = (0..7 * len).map(|i| if i % len < 6 { 0 } else { i as u8 }).collect();
+        for size in [255, 256, 257, 258, 16383, 16384, 16385, 16386] {
+            let start = size - q.len();
+            let mut t = vec![255; start];
+            t.extend_from_slice(&q);
+            for i in 1..7 { t[start + i * len + 6] = 254; }
+            check_streamed_hit(&q, &t, 6, 6, start..size);
+            t[start + 6] = 254;
+            assert_eq!(infix_distance_at_most(&q, &t, 6), Ok(None));
+            assert_eq!(infix_locate_at_most(&q, &t, 6), Ok(None));
+            assert_eq!(infix_align_at_most(&q, &t, 6), Ok(None));
+        }
+    }
+}
+
+#[test]
+fn short_infix_constant_seed_keeps_the_hit_crossing_a_tile_boundary() {
+    let mut q: Vec<u8> = (0..64).collect();
+    q[18..31].fill(127);
+    let mut core = q.clone();
+    for j in [44, 36, 28, 20, 12, 4] { core.insert(j, 254); }
+    let start = 64 * 1024 - 1;
+    let mut t = vec![127; start];
+    t.extend_from_slice(&core);
+    t.extend_from_slice(&[255; 80]);
+    check_streamed_hit(&q, &t, 6, 6, start..start + core.len());
+}
+
+#[test]
+fn streamed_infix_includes_the_last_byte_of_the_overlap() {
+    const TILE: usize = 64 * 1024;
+    let q: Vec<u8> = (0..64).collect();
+    let mut core = q.clone();
+    for j in [39, 23, 7] { core.insert(j, 255); }
+    // The only intact seed is in the next tile. Starting one byte later
+    // would lose the first query byte and exceed the inclusive cutoff.
+    let mut t = vec![254; TILE - 1];
+    t.extend_from_slice(&core);
+    t.extend_from_slice(&[253; 100]);
+    check_streamed_hit(&q, &t, 3, 3, TILE - 1..TILE + 66);
+    assert_eq!(infix_distance_at_most(&q, &t, 2), Ok(None));
+    assert_eq!(infix_locate_at_most(&q, &t, 2), Ok(None));
+    assert_eq!(infix_align_at_most(&q, &t, 2), Ok(None));
+}
+
+#[test]
+fn streamed_infix_dense_tile_can_miss_win_or_be_improved_later() {
+    const TILE: usize = 64 * 1024;
+    let q: Vec<u8> = (0..64).collect();
+    let mut t = vec![255; 2 * TILE + 1024];
+    t[100..164].copy_from_slice(&q);
+    t[103] = 254;
+    t[119] = 254;
+    // Repeated partial matches exhaust the second tile's work budget.
+    for pos in (TILE + 512..TILE + 4096).step_by(32) {
+        t[pos..pos + 16].copy_from_slice(&q[..16]);
+    }
+    check_streamed_hit(&q, &t, 3, 2, 100..164);
+    let second = TILE + 8000..TILE + 8064;
+    t[second.clone()].copy_from_slice(&q);
+    t[second.start + 5] = 254;
+    check_streamed_hit(&q, &t, 3, 1, second);
+    let third = t.len() - q.len()..t.len();
+    t[third.clone()].copy_from_slice(&q);
+    check_streamed_hit(&q, &t, 3, 0, third);
+}
+
+#[test]
+fn streamed_infix_finds_the_only_good_hit_after_many_scattered_decoys() {
+    let q: Vec<u8> = (0..128).collect();
+    let mut t = vec![255; 90_000];
+    for start in (0..60_000).step_by(600) {
+        t[start..start + 16].copy_from_slice(&q[..16]);
+    }
+    let span = 80_000..80_128;
+    t[span.clone()].copy_from_slice(&q);
+    for j in (3..96).step_by(16) { t[span.start + j] = 254; }
+    check_streamed_hit(&q, &t, 6, 6, span);
+}
+
+#[test]
 fn infix_regions_rank_equal_and_improving_distant_windows() {
     let query: Vec<u8> = (0..112).collect();
     let mut t = [254; 1450];

@@ -1,10 +1,13 @@
 use crate::dispatch::{self, Endpoint, Probe};
-use crate::seed::{Region, Regions, Scan};
+use crate::seed::{Index, Region, Regions, Scan};
 use crate::wavefront::{self, inline_step, matching_words};
 use crate::Error;
 
 // Fixed scratch capacity, independent of the speculative score budget.
 const MAX_STARTS: usize = 513;
+const SEED: usize = 16;
+const MIN_INDEX: usize = 256;
+const TILE: usize = 64 * 1024;
 
 pub(crate) fn search<T>(
     query: &[u8], target: &[u8], k: usize,
@@ -25,17 +28,127 @@ pub(crate) fn search<T>(
     let slack = dispatch::infix_slack(budget).min(MAX_STARTS - 1);
     let result = if m - (n - limit) <= slack {
         window(query, target, limit, 0, true)
+    } else if limit == k && k < n / SEED && (n > u64::BITS as usize || m >= MIN_INDEX) {
+        streamed(&Index::<SEED>::new(query, k + 1), target, k)?
+    } else if n <= u64::BITS as usize {
+        // A speculative scan followed by one-word Myers rarely pays off.
+        if k > 7 || m < n + 12 { return myers(); }
+        let count = k + 1;
+        if m >= MIN_INDEX && n >= 8 * count {
+            // The disjoint seeds cover the full cutoff, even when the
+            // speculative wavefront budget for a short query is smaller.
+            // Repartition constant seeds to avoid bursts of identical hits.
+            if n >= 9 * count && !query.chunks_exact(9).take(count).any(|s| s[1..] == s[..8]) {
+                short_stream::<9>(query, target, k)?
+            } else {
+                short_stream::<8>(query, target, k)?
+            }
+        } else if n >= 8 * count {
+            short_seeds::<8>(query, target, k)
+        } else if k <= 3 && n >= 6 * count {
+            short_seeds::<6>(query, target, k)
+        } else {
+            return myers();
+        }
     } else {
-        if n <= u64::BITS as usize { return myers(); }
         seeded(query, target, k, limit, slack)
     };
     result.finish(k, |end| hit(end.score, end.consumed), |_| myers())
 }
 
-// With s disjoint seeds, at most s-1 edits leave at least one intact,
-// even with indels. Each missing seed costs at least one edit.
+fn short_stream<const LEN: usize>(query: &[u8], target: &[u8], k: usize) -> Result<Probe<Endpoint>, Error> {
+    // At most eight seeds with at most four phases each. Only long scans
+    // amortize clearing the larger table to reduce hash collisions.
+    if target.len() >= 16 * 1024 {
+        streamed(&Index::<LEN, 6, 4096, 32>::new(query, k + 1), target, k)
+    } else {
+        streamed(&Index::<LEN, 6, 1024, 32>::new(query, k + 1), target, k)
+    }
+}
+
+// With k+1 disjoint seeds at least one survives k edits, even with indels.
+// Partition possible starts, not bytes: a match starting on the last byte
+// of a tile can still consume query.len()+k bytes. Bound overlap work for
+// unusually long queries by making the step at least as large as the overlap.
+fn streamed<const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: usize>(
+    index: &Index<'_, LEN, KEY, BUCKETS, LINKS>, target: &[u8], k: usize,
+) -> Result<Probe<Endpoint>, Error> {
+    let query = index.query;
+    let overlap = query.len() + k - 1;
+    let step = TILE.max(overlap);
+    let mut best: Option<Endpoint> = None;
+    for base in (0..target.len()).step_by(step) {
+        let end = (base + step + overlap).min(target.len());
+        let tile = &target[base..end];
+        // Earlier tiles already own ties. A zero score returns immediately.
+        let limit = best.as_ref().map_or(k, |hit| hit.score - 1);
+        let found = match stream_tile(index, tile, limit) {
+            Probe::Hit(hit) => Some(hit),
+            Probe::Exhausted { .. } => None,
+            Probe::Switch(_) if tile.len() == target.len() => return Ok(Probe::Switch(None)),
+            // Only a dense tile needs Myers. Keep the endpoint in the same
+            // coordinates as a wavefront hit until we add the tile offset.
+            Probe::Switch(_) => rust_edlib::infix_locate_at_most(query, tile, limit)?
+                .map(|hit| Endpoint { score: hit.score, consumed: hit.target.end }),
+        };
+        if let Some(mut hit) = found {
+            hit.consumed += base;
+            if hit.score == 0 { return Ok(Probe::Hit(hit)); }
+            best = Some(hit);
+        }
+        if end == target.len() { break; }
+    }
+    Ok(best.map_or(Probe::Exhausted { through: k }, Probe::Hit))
+}
+
+fn stream_tile<const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: usize>(
+    index: &Index<'_, LEN, KEY, BUCKETS, LINKS>, target: &[u8], k: usize,
+) -> Probe<Endpoint> {
+    let query = index.query;
+    let delta = target.len() as i32 - query.len() as i32;
+    let mut previous = i32::MIN;
+    let mut best: Option<Endpoint> = None;
+    // Charge each distinct window in bytes of progress. Allow eight in a
+    // burst, but never bank unused credit across a long empty prefix.
+    let price = if k <= 3 { 128 } else { 512 };
+    let mut paid_until = 0;
+    let complete = index.scan(target, |i, j| {
+        let d = j as i32 - i as i32;
+        let limit = best.as_ref().map_or(k, |hit| hit.score);
+        let drift = limit as i32;
+        if d == previous || d < -drift || d > delta + drift { return true; }
+        if paid_until > j + 7 * price { return false; }
+        paid_until = paid_until.max(j) + price;
+        previous = d;
+        match seed_window(query, target, d, limit) {
+            Probe::Hit(hit) => {
+                let exact = hit.score == 0;
+                if best.as_ref().is_none_or(|b| (hit.score, hit.consumed) < (b.score, b.consumed)) {
+                    best = Some(hit);
+                }
+                !exact
+            }
+            Probe::Exhausted { .. } => true,
+            Probe::Switch(_) => false,
+        }
+    });
+    if !complete && !best.as_ref().is_some_and(|hit| hit.score == 0) {
+        return Probe::Switch(None);
+    }
+    best.map_or(Probe::Exhausted { through: k }, Probe::Hit)
+}
+
+// An intact seed fixes a diagonal. Either endpoint can drift by at most
+// k bytes. A poor candidate cannot force a restart of the entire search.
+fn seed_window(query: &[u8], target: &[u8], d: i32, k: usize) -> Probe<Endpoint> {
+    let lo = (d - k as i32).max(0) as usize;
+    let hi = ((d + k as i32) as usize + query.len()).min(target.len());
+    window(query, &target[lo..hi], k, lo, false)
+}
+
+// A reduced probe can prove a hit, but not a miss at the caller's cutoff.
+// Keep support ranking and the substitution proof for these speculative calls.
 fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> Probe<Endpoint> {
-    const SEED: usize = 16;
     let count = (query.len() / SEED).min(limit + 1).min(crate::seed::MAX_SEEDS);
     let limit = count - 1;
     // Two drift margins plus the extra starts for a shorter alignment.
@@ -47,12 +160,12 @@ fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> 
         Scan::Complete(items) => items,
     };
     let Some(first) = candidates.first() else { return Probe::Exhausted { through: limit } };
-    let result = if limit < k && dispatch::skip_infix_window(count, first.support()) {
+    let result = if dispatch::skip_infix_window(count, first.support()) {
         Probe::Switch(None)
     } else {
         windows(query, target, candidates, limit)
     };
-    if limit < k && !matches!(result, Probe::Hit(_)) {
+    if !matches!(result, Probe::Hit(_)) {
         // The seeds cannot exclude a better match elsewhere at larger
         // scores. Try a global lower bound before restarting Myers.
         let start = first.diagonal().max(0) as usize;
@@ -65,6 +178,68 @@ fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> 
         }
     }
     result
+}
+
+// Compare all 16 overlapping starts together. A lane survives if every
+// byte of at least one seed matches. Fixed-width loops allow vectorization.
+#[inline(always)]
+fn seed_mask<const LEN: usize>(block: &[u8], seeds: &[[u8; LEN]]) -> [u8; 16] {
+    let mut mask = [0u8; 16];
+    for seed in seeds {
+        let mut diff = [0u8; 16];
+        for j in 0..LEN {
+            for i in 0..16 { diff[i] |= block[j + i] ^ seed[j]; }
+        }
+        for i in 0..16 { mask[i] |= u8::from(diff[i] == 0); }
+    }
+    mask
+}
+
+fn short_seeds<const LEN: usize>(query: &[u8], target: &[u8], k: usize) -> Probe<Endpoint> {
+    if target.starts_with(query) {
+        return Probe::Hit(Endpoint { score: 0, consumed: query.len() });
+    }
+    let seeds = &query.as_chunks::<LEN>().0[..k + 1];
+    let starts = target.len() - LEN + 1;
+    let delta = (target.len() - query.len()) as i32;
+    let drift = k as i32;
+    let mut best: Option<Endpoint> = None;
+    let mut previous = i32::MIN;
+    let mut checked = 0;
+    // Wider windows cost more. Limit verification work in proportion to
+    // bytes already scanned, restarting Myers on the entire target if dense.
+    let bytes_per_window = if k <= 3 { 64 } else { 256 };
+    for start in (0..starts).step_by(16) {
+        // Back up the final load and discard starts already examined.
+        let base = start.min(starts - 16);
+        let mask = seed_mask(&target[base..base + LEN + 15], seeds);
+        if mask == [0; 16] { continue; }
+        let mut bits = u128::from_le_bytes(mask) >> (8 * (start - base));
+        let budget = 3 + start / bytes_per_window;
+        while bits != 0 {
+            let j = start + bits.trailing_zeros() as usize / 8;
+            bits &= bits - 1;
+            for (s, seed) in seeds.iter().enumerate() {
+                if target[j..j + LEN] != *seed { continue; }
+                let d = j as i32 - (s * LEN) as i32;
+                if d == previous || d < -drift || d > delta + drift { continue; }
+                if checked >= budget { return Probe::Switch(None); }
+                checked += 1;
+                previous = d;
+
+                match seed_window(query, target, d, k) {
+                    Probe::Hit(hit) if hit.score != 0 => {
+                        if best.as_ref().is_none_or(|b| (hit.score, hit.consumed) < (b.score, b.consumed)) {
+                            best = Some(hit);
+                        }
+                    }
+                    Probe::Exhausted { .. } => {}
+                    other => return other,
+                }
+            }
+        }
+    }
+    best.map_or(Probe::Exhausted { through: k }, Probe::Hit)
 }
 
 fn windows(query: &[u8], target: &[u8], candidates: &[Region], limit: usize) -> Probe<Endpoint> {
