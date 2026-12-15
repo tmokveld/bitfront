@@ -32,6 +32,45 @@ fn panel_preserves_indices_orientation_and_order_across_records() {
     assert!(!literal.contains(b"A\0\xff").unwrap());
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn windowed_hits_retain_plateau_direction_and_full_paths_at_every_cut() {
+    // CAA rises onto a long plateau, AAA descends; Ns can make a gap,
+    // and a later indel can use the entire history retained at the cut.
+    let text = b"CAAAAAAAAAAAAAAAAAAAAAAAAAAANNTTTTTTAAGGCTATTAGNTTAGCTA";
+    let patterns: &[&[u8]] = &[b"CAA", b"AAA", b"AAA", b"AAW", b"AAGCTA"];
+    for mode in [Mode::Minima, Mode::All] {
+        let opts = Options { mode, max_n_frac: 0.0, ..Options::default() };
+        let searcher = Searcher::new(patterns, 1, opts).unwrap();
+        let lane = |m: &Match| 2 * m.pattern_index + usize::from(m.strand == Strand::Reverse);
+        let mut expected = vec![Vec::new(); 2 * patterns.len()];
+        for m in searcher.search(text).unwrap() {
+            expected[lane(&m)].push(m.alignment);
+        }
+        let mut scan = WindowSearch::default();
+        let mut buffers = Buffers::default();
+        for step in 1..text.len() - 7 {
+            let mut actual = vec![Vec::new(); expected.len()];
+            let mut base = 0;
+            loop {
+                let stop = text.len().min(base + step + 8);
+                let more = stop < text.len();
+                let part = &text[base..stop];
+                let cut = part.len() - usize::from(more);
+                scan.visit(&searcher, &part, &mut buffers, cut, more.then_some(step), |mut m| {
+                    m.alignment.target.start += base;
+                    m.alignment.target.end += base;
+                    actual[lane(&m)].push(m.alignment);
+                    Ok(())
+                }).unwrap();
+                if !more { break; }
+                base += step;
+            }
+            assert_eq!(actual, expected, "{mode:?} step={step}");
+        }
+    }
+}
+
 #[test]
 fn exact_panel_paths_use_the_verified_end_on_both_strands() {
     let panel = Searcher::new(&[b"AAC", b"CCC"], 0, Options::default()).unwrap();
@@ -236,6 +275,89 @@ fn compare_clipped(panel: &Searcher<'_>, records: &[&[u8]], buffers: &mut Buffer
 }
 
 #[test]
+fn ambiguous_anchors_keep_the_original_lanes_and_plateaus() {
+    let mut motifs = vec![b"NNNNNNNNNN".as_slice(), b"TTTGCAAGCT", b"AAAAAAWAAA"];
+    // Cross a packed group with duplicates, U, and spellings that share
+    // an eight-base prefix after a single edit.
+    motifs.extend([b"TUTGCWAGCT".as_slice(); 17]);
+    motifs.extend([b"AARAGCTCAW".as_slice(), b"TGTANATA", b"AWTAAA"]);
+    let mut text = vec![b'C'; 8192];
+    for end in [10, 513, 1024, 2049, 4096, 8192] {
+        text[end - 10..end].copy_from_slice(b"TTTGCAAGCT");
+    }
+    text[4010..4100].fill(b'A');
+    text[6000..6020].copy_from_slice(b"TGTAGATATTTGCWAGCTNN");
+    let records: &[&[u8]] = &[
+        &text, b"TTTGAAGCT", b"TTTGCTAAGCT", b"TTTGCTAGCT", b"AGCTTGCAAA",
+        b"TTNGCAAGCT", b"TTGGCAAGCT", b"AAAGCTCAAT", b"TGTAUATA", b"ATTAAA",
+    ];
+    let mut buffers = Buffers::default();
+    for mode in [Mode::All, Mode::Minima, Mode::Best] {
+        for k in [0, 1] {
+            for (max_n_frac, overhang) in [
+                (0.0, None), (0.2, Some(Overhang { cost: 0.5, max: Some(3) })), (1.0, None),
+            ] {
+                let options = Options { mode, max_n_frac, overhang, ..Options::default() };
+                let panel = Searcher::new(&motifs, k, options).unwrap().into_owned();
+                compare_clipped(&panel, records, &mut buffers);
+            }
+        }
+    }
+}
+
+#[test]
+fn canonical_certificates_follow_the_compiled_iupac_index() {
+    let selective = b"ACGTRACGTACGTACG".as_slice();
+    // Enough fixed bases on average, but one piece needs 4^8 spellings.
+    let dense = b"AAAAAAAANNNNNNNN".as_slice();
+    let mut buffers = Buffers::default();
+    for reverse_complement in [false, true] {
+        let options = Options { mode: Mode::All, reverse_complement, ..Options::default() };
+        let compile = |patterns: &[&[u8]]| Searcher::new(patterns, 1, options).unwrap().into_owned();
+        assert!(compile(&[b"AAAAWAAAAA"]).uses_canonical_spans());
+        assert!(!compile(&[dense]).uses_canonical_spans());
+        // With a 7+8 split, only the reverse strand is over the limit.
+        assert_eq!(compile(&[b"ACGTACGTACNNNNN"]).uses_canonical_spans(), !reverse_complement);
+        for patterns in [[dense, selective], [selective, dense]] {
+            let panel = compile(&patterns);
+            assert!(panel.uses_canonical_spans());
+            compare_clipped(&panel, &[
+                b"ACGTGACGTACGTACG", b"AAAAAAAACCTAGCTG", b"CGTACGTACGTCACGT",
+                b"ACGTRACGTACGTACG", b"CTGATCGATTTTTTTT", b"CCCCCCCCCCCCCCCC",
+            ], &mut buffers);
+        }
+    }
+}
+
+#[test]
+fn selected_iupac_seeds_survive_indels_and_unexpandable_siblings() {
+    let query = b"NNACGTGCGTACNNNTAGCGGANN";
+    let pattern = b"TTACGTGCGTACGTATAGCGGATT";
+    let mut records = Vec::new();
+    for cut in 0..pattern.len() {
+        let mut word = pattern.to_vec();
+        word.remove(cut);
+        word.insert(13, b'T');
+        word.insert(2, b'C');
+        let mut text = vec![b'T'; 512];
+        text.extend_from_slice(&word);
+        records.push(text);
+    }
+    let mut patterns = [query.as_slice(); 18];
+    // Neither orientation matches the T run. An all-N sibling would fill
+    // the report and compare the streaming fallback against itself.
+    patterns[1] = b"CCCCCCCCCCCCNNNNNNNNNNNN";
+    let mut records: Vec<_> = records.iter().map(Vec::as_slice).collect();
+    records.push(b"CCCCCCCCCCCCAGCTACTACGAT");
+    records.push(&[b'T'; 512]);
+    let mut buffers = Buffers::default();
+    let options = Options { mode: Mode::All, ..Options::default() };
+    let panel = Searcher::new(&patterns, 3, options).unwrap();
+    assert!(panel.uses_canonical_spans());
+    compare_clipped(&panel, &records, &mut buffers);
+}
+
+#[test]
 fn clipped_panels_match_streaming_across_modes_and_reused_worker_slots() {
     let queries: &[&[u8]] = &[b"AACA", b"ACGT", b"ARYA", b"ATA", b"AACA", b"AA", &[b'A'; 65]];
     let samples: &[&[u8]] = &[
@@ -311,6 +433,20 @@ fn seeded_panels_keep_strand_and_clip_ties_across_ambiguous_runs() {
                 let panel = Searcher::new(&[q, q, &reverse], 3, options).unwrap();
                 compare_clipped(&panel, &[&text, &text[21..]], &mut buffers);
             }
+        }
+    }
+}
+
+#[test]
+fn degenerate_neighborhoods_match_streaming_across_the_density_limit() {
+    let mut buffers = Buffers::default();
+    let records = [b"ACGAGTCGTTACGAGCGTT".as_slice(), b"ACGNGCGTTACCGCGTT", b"AAACGACTGT"];
+    // Sixteen oriented lanes, with 16 or 64 concrete alternatives per anchor.
+    for q in [b"ACNNGTCGTT", b"ACNNNGCGTT"] {
+        for mode in [Mode::All, Mode::Minima, Mode::Best] {
+            let options = Options { mode, ..Options::default() };
+            let panel = Searcher::new(&[q.as_slice(); 8], 1, options).unwrap();
+            compare_clipped(&panel, &records, &mut buffers);
         }
     }
 }

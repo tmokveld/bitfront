@@ -1,8 +1,11 @@
 //! Shared seed probes for many equal-width queries.
 
+mod anchors;
 mod neighborhood;
+mod triads;
 
-use super::packed::one_edit;
+pub(crate) use anchors::AnchorLayout;
+use super::packed::{digit, key, one_edit};
 use crate::Error;
 use neighborhood::Neighborhood;
 use rust_edlib::{EqualityPair, ShortInfixBatch};
@@ -31,6 +34,8 @@ struct Index<Q> {
 enum Filter<Q> {
     Exact(Seeds<Q>),
     Neighborhood(Neighborhood),
+    Triads(triads::Triads),
+    Ambiguous(anchors::Anchors),
 }
 
 const MAX_TILE: usize = 4096;
@@ -67,20 +72,33 @@ struct Window {
 struct Candidates<'a> {
     slots: &'a mut [Window],
     used: usize,
-    budget: usize,
+    work: usize,
+    groups: usize,
+    cost: usize,
     n: usize,
     k: usize,
     first: usize,
     last: usize,
 }
 
+fn packed_groups(count: usize, n: usize) -> usize {
+    count.div_ceil(if n <= 32 { 16 } else { 8 })
+}
+
 impl Candidates<'_> {
-    // Charge both collision-chain traversal and the more expensive
-    // verification windows against the cost of a dense scan of this tile.
+    // One chain probe costs roughly one packed group column. Give a burst
+    // one word of headroom, then tolerate four times the expected density
+    // (as in Tiles). Don't spend a long tile's entire budget on a repeat
+    // at its start. Check accumulated verifier costs at the next probe.
     #[inline]
-    fn probe(&mut self) -> Option<()> {
-        self.budget = self.budget.checked_sub(2)?;
-        Some(())
+    fn probe(&mut self, pos: usize) -> Option<()> {
+        self.probe_chain((4 * pos + 64).min(self.last))
+    }
+
+    #[inline]
+    fn probe_chain(&mut self, columns: usize) -> Option<()> {
+        self.work += 1;
+        (self.work <= self.groups * columns).then_some(())
     }
 
     #[inline]
@@ -88,7 +106,7 @@ impl Candidates<'_> {
         let (lo, hi) = super::end_bounds(start..end, self.n - offset, self.k, self.last);
         let lo = lo.max(self.first);
         if lo <= hi {
-            self.budget = self.budget.checked_sub(20)?;
+            self.work += self.cost;
             *self.slots.get_mut(self.used)? = Window {
                 id,
                 lo: lo as u16,
@@ -149,6 +167,15 @@ impl BatchIndex {
         Index::new(queries, k, pairs, allow_seeds, || queries.concat()).map(Self)
     }
 
+    pub(crate) fn index_ambiguity(
+        &mut self, queries: &[&[u8]], layout: AnchorLayout, mask: &[u8; 256], remaining: &mut usize,
+    ) {
+        if let Some(anchors) = anchors::Anchors::new(queries, layout, mask, remaining) {
+            self.0.tiles = Tiles::new(anchors.estimated_windows(MAX_TILE));
+            self.0.filter = Some(Filter::Ambiguous(anchors));
+        }
+    }
+
     pub(crate) fn has_seeds(&self) -> bool {
         self.0.filter.is_some()
     }
@@ -178,6 +205,9 @@ impl<Q: QueryBytes> Index<Q> {
         } else if let Some(index) = Neighborhood::new(queries, n, k) {
             let expected = index.estimated_windows(MAX_TILE);
             (Some(Filter::Neighborhood(index)), expected)
+        } else if let Some(index) = triads::Triads::new(queries, n, k) {
+            let expected = index.estimated_windows(MAX_TILE);
+            (Some(Filter::Triads(index)), expected)
         } else if let Some(seeds) = Seeds::new(queries, n, k, store) {
             // Each seed contributes one probe per phase. Sampling every
             // stride cancels those extra entries. Budget one prediction per
@@ -214,21 +244,28 @@ impl<Q: QueryBytes> Index<Q> {
         // Own ends (base, end]. Even the first of these can consume n+k
         // bytes. Decide whether to use lanes *before* emitting from a tile,
         // so a repeat never forces a replay or a per-query progress array.
+        // For short exact keys we can report a confirmed end directly.
+        // Leave room for a hit at every position of a single rolling scan.
+        let bytes = if k == 0 && n <= 8 { self.tiles.capacity } else { self.tiles.bytes };
         let slots: &mut [Window] = match self.tiles.capacity {
             128 => &mut [Window::default(); 128],
             256 => &mut [Window::default(); 256],
             _ => &mut [Window::default(); MAX_WINDOWS],
         };
-        for base in (0..target.len()).step_by(self.tiles.bytes) {
+        for base in (0..target.len()).step_by(bytes) {
             let origin = (base + 1).saturating_sub(n + k);
-            let tile = &target[origin..target.len().min(base + self.tiles.bytes)];
+            let tile = &target[origin..target.len().min(base + bytes)];
             let first = (base + 1 - origin).max(n - k);
             let mut out = Candidates {
                 slots,
                 used: 0,
-                // A fixed allowance can cost more than a dense pass on
-                // short tiles. Charge probes against the actual lane work.
-                budget: self.count.saturating_mul(tile.len()) / 32,
+                work: 0,
+                // ShortInfixBatch packs 16 u32 or 8 u64 lanes per group.
+                // More groups than slots cannot buy any more predictions.
+                groups: packed_groups(self.count, n).min(MAX_WINDOWS),
+                // A verifier reads n+k history and up to 2k drift. In probe
+                // units allow two for setup and one per four scalar columns.
+                cost: if k == 0 { 0 } else { 2 + (n + 3 * k).div_ceil(4) },
                 n,
                 k,
                 first,
@@ -236,9 +273,16 @@ impl<Q: QueryBytes> Index<Q> {
             };
             let complete = match filter {
                 Filter::Exact(seeds) => seeds.collect(tile, &mut out),
+                Filter::Ambiguous(index) => index.collect(tile, &mut out),
+                Filter::Triads(index) => index.collect(tile, &mut out),
                 Filter::Neighborhood(index) => index.collect(tile, &mut out),
             };
             if complete.is_none() {
+                // A failed first tile says nothing about a sparse tail.
+                // Only skip later probes if the same tile repeats to EOF.
+                if base == 0 && target[tile.len()..] == target[..target.len() - tile.len()] {
+                    return self.profiles.endpoints_at_most(target, k, visit).map_err(Error::from_edlib);
+                }
                 let flow = self.profiles.endpoints_at_most(tile, k, |i, end, score| {
                     if end < first {
                         Continue(())
@@ -252,9 +296,21 @@ impl<Q: QueryBytes> Index<Q> {
                 continue;
             }
 
+            let ranges = &mut out.slots[..out.used];
+            if k == 0 {
+                // One anchor per lane, already checked through both flanks.
+                // Strided probes visit shifts in descending order, hence
+                // starts in ascending order, exactly once per occurrence.
+                for w in ranges {
+                    let flow = visit(w.id as usize, origin + usize::from(w.lo), 0);
+                    if flow.is_break() {
+                        return Ok(flow);
+                    }
+                }
+                continue;
+            }
             // Different seeds predict ends out of order. Group by query and
             // merge whenever the next verifier would rescan the same history.
-            let ranges = &mut out.slots[..out.used];
             ranges.sort_unstable();
             let mut ranges = ranges
                 .iter()
@@ -305,14 +361,19 @@ struct Seeds<Q> {
     stride: usize,
 }
 
-// As in the packed scan, this projection distinguishes A/C/G/T but is
-// only a fingerprint. Confirm every seed against the original bytes.
-fn digit(byte: u8) -> usize {
-    usize::from((byte & 6) >> 1)
+#[inline]
+fn roll(word: usize, b: u8, mask: usize) -> usize {
+    ((word << 2) | digit(b)) & mask
 }
 
-fn key(bytes: &[u8]) -> usize {
-    bytes.iter().fold(0, |bits, &b| (bits << 2) | digit(b))
+#[inline]
+fn rolling_keys(tile: &[u8], width: usize, mask: usize) -> impl Iterator<Item = usize> + '_ {
+    let (first, rest) = tile.split_at(width - 1);
+    let mut word = key(first);
+    rest.iter().map(move |&b| {
+        word = roll(word, b, mask);
+        word
+    })
 }
 
 // The strided scan needs a fresh eight-digit key at every probe. Pack four
@@ -384,7 +445,7 @@ impl<Q: QueryBytes> Seeds<Q> {
     fn collect(&self, tile: &[u8], out: &mut Candidates<'_>) -> Option<()> {
         let mut probe = |pos: usize, mut link: u32| {
             while link != 0 {
-                out.probe()?;
+                out.probe(pos)?;
                 let p = &self.probes[(link - 1) as usize];
                 link = p.next;
                 let Some(j) = pos.checked_sub(usize::from(p.shift)) else {
@@ -419,10 +480,7 @@ impl<Q: QueryBytes> Seeds<Q> {
         // Choose the key update once per tile. Most buckets are empty;
         // keep those positions out of the collision and verification loop.
         if self.stride == 1 {
-            let (first, rest) = tile.split_at(self.width - 1);
-            let mut hash = key(first);
-            for (pos, &b) in rest.iter().enumerate() {
-                hash = ((hash << 2) | digit(b)) & (self.heads.len() - 1);
+            for (pos, hash) in rolling_keys(tile, self.width, self.heads.len() - 1).enumerate() {
                 let link = self.heads[hash];
                 if link != 0 { probe(pos, link)?; }
             }

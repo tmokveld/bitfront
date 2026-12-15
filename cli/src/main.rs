@@ -4,6 +4,7 @@ mod args;
 mod input;
 mod pair;
 mod render;
+mod windows;
 
 use args::{Cli, Color, Command, Input, Pattern, Search, at};
 use bitfront::search::{Alphabet, Buffers, Detail, Event, Options, Overhang, PreparedText, Searcher, Strand};
@@ -64,8 +65,9 @@ impl Writer {
         record: &Record,
         searcher: &Searcher<'_>,
         patterns: &[Pattern],
-        original: &[u8],
+        (offset, original): (usize, &[u8]),
         event: Event,
+        mut pending: Option<&mut windows::Rows>,
     ) -> io::Result<()> {
         let score = match event {
             Event::End { found } => {
@@ -109,13 +111,17 @@ impl Writer {
                     oriented,
                     strand,
                     text: original,
+                    offset,
                     alignment: &m.alignment,
                 };
+                let lane = 2 * m.pattern_index + usize::from(m.strand == Strand::Reverse);
                 if let Some(context) = self.context {
-                    hit.grep(&mut self.display, context, self.color)?;
+                    windows::write_row(&mut self.display, pending.as_deref_mut(), lane, false, |mut out| {
+                        hit.grep(&mut out, context, self.color)
+                    })?;
                 }
                 if let Some(tsv) = &mut self.tsv {
-                    hit.tsv(tsv, self.sam)?;
+                    windows::write_row(tsv, pending, lane, true, |mut out| hit.tsv(&mut out, self.sam))?;
                 }
                 m.alignment.score
             }
@@ -236,7 +242,7 @@ fn run(cli: Cli) -> io::Result<bool> {
     let detail = writer.detail();
     let mut buffers = Buffers::default();
     for path in &input.paths {
-        let reader = Records::open(path, input.format).map_err(|e| at(path, e))?;
+        let mut reader = Records::open(path, input.format).map_err(|e| at(path, e))?;
         let sequence = reader.format != Format::Text;
         let fold = sequence || input.ignore_case;
         let alphabet = if sequence {
@@ -261,12 +267,21 @@ fn run(cli: Cli) -> io::Result<bool> {
         let prefix = (input.paths.len() > 1 && (writer.context.is_some() || writer.tsv.is_some()))
             .then(|| format!("{}:", path.display()));
         let parallel = threads > 1 && path != Path::new("-");
+        let mut windows = windows::Windows::default();
+        if !preserve && reader.format == Format::Fasta {
+            windows.configure(&mut reader, &bytes, input.k, options, context.unwrap_or(0));
+        }
         reader
             .for_each_batch(preserve, fold, parallel, classify, |records| {
                 if let Some(prefix) = &prefix {
                     for record in records.iter_mut() {
                         record.id.insert_str(0, prefix);
                     }
+                }
+                if let [part] = records
+                    && (part.more || windows.active())
+                {
+                    return windows.process(part, &searcher, &patterns, &mut buffers, &mut writer);
                 }
                 searcher.visit_batch(records, &mut buffers, detail, |index, event| {
                     let record = &records[index];
@@ -275,7 +290,7 @@ fn run(cli: Cli) -> io::Result<bool> {
                     } else {
                         &record.data
                     };
-                    writer.event(record, &searcher, &patterns, original, event)
+                    writer.event(record, &searcher, &patterns, (0, original), event, None)
                 })?;
                 Ok(())
             })

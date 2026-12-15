@@ -31,7 +31,7 @@ pub(crate) fn best_endpoint(query: &[u8], target: &[u8], k: usize) -> Result<Opt
 pub(crate) fn search<T>(
     query: &[u8], target: &[u8], k: usize,
     hit: impl FnOnce(usize, usize) -> Result<Option<T>, Error>,
-    myers: impl FnOnce() -> Result<Option<T>, Error>,
+    myers: impl FnOnce(Option<Endpoint>) -> Result<Option<T>, Error>,
 ) -> Result<Option<T>, Error> {
     let (n, m) = (query.len(), target.len());
     let gap = n.saturating_sub(m);
@@ -39,10 +39,10 @@ pub(crate) fn search<T>(
     if n == 0 || m == 0 { return hit(n, 0); }
     // The backend uses linear substring search at zero, even when there
     // are only a few hundred possible starts with long common prefixes.
-    if k == 0 { return myers(); }
+    if k == 0 { return myers(None); }
     let budget = dispatch::infix_budget(n.min(m));
     let limit = k.min(n).min(budget);
-    if gap > limit || !wavefront::coordinates_fit(n, m) { return myers(); }
+    if gap > limit || !wavefront::coordinates_fit(n, m) { return myers(None); }
 
     let slack = dispatch::infix_slack(budget).min(MAX_STARTS - 1);
     let result = if m - (n - limit) <= slack {
@@ -51,7 +51,7 @@ pub(crate) fn search<T>(
         streamed(&Index::<SEED>::new(query, k + 1), target, k)?
     } else if n <= u64::BITS as usize {
         // A speculative scan followed by one-word Myers rarely pays off.
-        if k > 7 || m < n + 12 { return myers(); }
+        if k > 7 || m < n + 12 { return myers(None); }
         let count = k + 1;
         if m >= MIN_INDEX && n >= 8 * count {
             // The disjoint seeds cover the full cutoff, even when the
@@ -71,12 +71,24 @@ pub(crate) fn search<T>(
         } else if k <= 3 && n >= 6 * count {
             short_seeds::<6>(query, target, k)
         } else {
-            return myers();
+            return myers(None);
         }
     } else {
         seeded(query, target, k, limit, slack)
     };
-    result.finish(k, |end| hit(end.score, end.consumed), |_| myers())
+    // A complete but speculative miss can still avoid a dense restart
+    // with shorter paired seeds. Leave room for two verification windows
+    // (each <= n + 3*k). Five-byte anchors rarely save work in score mode.
+    if let Probe::Exhausted { through } = result
+        && through < k && n <= m / 4
+    {
+        return match crate::endpoints::paired_retry(query, target, k)? {
+            Probe::Hit(end) => myers(Some(end)),
+            Probe::Exhausted { .. } => Ok(None),
+            Probe::Switch(_) => myers(None),
+        };
+    }
+    result.finish(k, |end| hit(end.score, end.consumed), |_| myers(None))
 }
 
 fn short_stream<const LEN: usize>(query: &[u8], target: &[u8], k: usize) -> Result<Probe<Endpoint>, Error> {
@@ -142,8 +154,8 @@ fn stream_tile<const LEN: usize, const KEY: usize, const BUCKETS: usize, const L
         _ => 512,
     };
     let mut paid_until = 0;
-    let complete = index.scan(target, |i, j| {
-        let d = j as i32 - i as i32;
+    let complete = index.scan(target, |_, seed, j| {
+        let d = j as i32 - seed.start as i32;
         let limit = best.as_ref().map_or(k, |hit| hit.score);
         let drift = limit as i32;
         if covered.contains(&d) || d < -drift || d > delta + drift { return true; }
@@ -221,8 +233,11 @@ fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> 
         Scan::Complete(items) => items,
     };
     let Some(first) = candidates.first() else { return Probe::Exhausted { through: limit } };
-    let result = if dispatch::skip_infix_window(count, first.support()) {
-        Probe::Switch(None)
+    let missing = first.missing(count);
+    let result = if missing > 0 && dispatch::skip_infix_window(count, first.support()) {
+        // The best-supported region is missing at least `missing` disjoint
+        // seeds, so a complete scan excludes all smaller distances.
+        Probe::Exhausted { through: missing - 1 }
     } else {
         // Only a lone speculative window may abandon verification early.
         windows(query, target, candidates, limit, candidates.len() == 1)

@@ -20,14 +20,21 @@ fn endpoints(q: &[u8], t: &[u8], k: usize) {
     }).unwrap();
     assert!(pair.iter_mut().all(|it| it.next().is_none()));
     if (1..=64).contains(&q.len()) {
-        let mut batch = expected();
-        let panel = InfixBatch::new(&queries, k).unwrap();
+        // Cross a packed group with duplicate lanes for four-byte pieces,
+        // including literal bytes that collide in the two-bit projection.
+        let lanes = if (2..=5).contains(&k) && q.len() / (k + 1) == 4 { 16 } else { 2 };
+        let panel = std::array::from_fn::<_, 16, _>(|i| queries[i % 2]);
+        let panel = InfixBatch::new(&panel[..lanes], k).unwrap();
+        let mut batch = std::array::from_fn::<_, 16, _>(|i| {
+            rows[i % 2].iter().copied().enumerate().filter(|&(_, score)| score <= k)
+        });
         let flow = panel.endpoints(t, |i, end, score| {
+            assert!(i < lanes);
             assert_eq!(batch[i].next(), Some((end, score)));
             Continue(())
         }).unwrap();
         assert_eq!(flow, Continue(()));
-        assert!(batch.iter_mut().all(|it| it.next().is_none()));
+        assert!(batch[..lanes].iter_mut().all(|it| it.next().is_none()));
     }
 }
 
@@ -82,8 +89,14 @@ fn iupac(q: &[u8], t: &[u8], k: usize, flags: u8, panel: bool) {
     };
     let extra = (flags >> 2) % 4;
     let index = |x: &u8| usize::from(x % if panel { 4 } else { 16 });
-    let forward: Vec<_> = q.iter().map(|x| LETTERS[index(x)]).collect();
-    let reverse: Vec<_> = q.iter().rev().map(|x| COMPLEMENTS[index(x)]).collect();
+    let mut forward: Vec<_> = q.iter().map(|x| LETTERS[index(x)]).collect();
+    let mut reverse: Vec<_> = q.iter().rev().map(|x| COMPLEMENTS[index(x)]).collect();
+    if panel && flags & 32 != 0 {
+        let pos = usize::from(flags) % q.len();
+        let code = 4 + usize::from(q[pos]) % 12;
+        forward[pos] = LETTERS[code];
+        reverse[q.len() - 1 - pos] = COMPLEMENTS[code];
+    }
     let mut text: Vec<_> = t.iter().map(|x| LETTERS[index(x)].to_ascii_lowercase()).collect();
     if panel {
         text[usize::from(flags) % t.len()] = LETTERS[4 + usize::from(flags) % 12].to_ascii_lowercase();
@@ -107,8 +120,8 @@ fn iupac(q: &[u8], t: &[u8], k: usize, flags: u8, panel: bool) {
         .then_some(Overhang { cost: 0.5, max: Some(2) });
     let cap = if overhang.is_some() { 2.min(q.len() - 1) } else { 0 };
     let options = Options { mode, overhang, max_n_frac: 1.0, ..Options::default() };
-    let copies = if panel { 2 } else { 1 };
-    let panel = Searcher::new(&[forward.as_slice(); 2][..copies], k, options).unwrap();
+    let copies = if !panel { 1 } else if flags & 128 != 0 { 16 } else { 2 };
+    let panel = Searcher::new(&[forward.as_slice(); 16][..copies], k, options).unwrap();
     let patterns = [&forward, &reverse];
     let mut expected = Vec::new();
     for (lane, pattern) in patterns.into_iter().enumerate() {
@@ -159,12 +172,43 @@ fuzz_target!(|data: &[u8]| {
     if flags % 4 == 0 || q.is_empty() {
         let k = if limit == u8::MAX { usize::MAX } else { usize::from(limit) % (q.len() + 1) };
         endpoints(q, t, k);
+        // Exercise both suffix filters and exact striped scoring without
+        // requiring multi-kilobyte fuzz inputs. Include saturated cutoffs.
+        if flags & 64 != 0 && q.len() >= 24 {
+            let mut text = vec![limit; 2048 + usize::from(split)];
+            let start = 1024 + usize::from(limit) - q.len();
+            text[start..start + q.len()].copy_from_slice(q);
+            let cutoff = if flags & 32 == 0 { (q.len() / 4).min(12) } else { k };
+            let changes = cutoff.min(q.len());
+            for i in 0..changes {
+                text[start + i * q.len() / changes] ^= 0x20;
+            }
+            endpoints(q, &text, cutoff);
+        }
+        // Exercise full and partial SIMD blocks with an actual survivor.
+        // Random byte strings rarely contain even one intact seed.
+        if flags & 128 != 0 && (12..=63).contains(&q.len()) {
+            let width = 4 + usize::from((flags >> 2) & 3);
+            let count = (q.len() / width).min(8);
+            if count >= 3 {
+                let mut planted = vec![limit; 256 + usize::from(flags & 15)];
+                let start = planted.len() - q.len();
+                planted[start..].copy_from_slice(q);
+                for seed in 0..count {
+                    if seed != usize::from(split) % count {
+                        planted[start + seed * q.len() / count + 1] ^= 0x20;
+                    }
+                }
+                endpoints(q, &planted, count - 1);
+            }
+        }
     } else {
         iupac(q, t, usize::from(limit) % q.len(), flags, false);
-        // Also force a compiled panel with usable literal seeds, crossing
-        // an ambiguous byte. Replay both copies in pattern and strand order.
+        // Exercise exact, one-edit and triad witnesses, with ambiguity in
+        // the text or both sides. Check every lane in pattern/strand order.
         if flags & 64 != 0 && (5..=64).contains(&q.len()) && t.len() >= q.len() {
-            iupac(q, t, usize::from(limit) % (q.len() / 5), flags, true);
+            let width = if flags & 32 == 0 { 4 } else { 5 };
+            iupac(q, t, usize::from(limit) % (q.len() / width), flags, true);
         }
     }
 });

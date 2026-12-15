@@ -1,9 +1,10 @@
 //! A worker emits coordinates only. The caller owns traceback, output and record selection.
 use super::{
     Error, Overhang, PreparedText, Query,
-    dna::{self, Panel, Target},
+    dna::{self, Panel, SeedPolicy, Target},
     hits::{self, CHUNK, Minima, Mode},
 };
+use crate::endpoints::AnchorLayout;
 use rayon::prelude::*;
 use std::ops::ControlFlow::{self, Break, Continue};
 
@@ -29,6 +30,7 @@ struct Group {
 pub(super) struct Panels {
     groups: Vec<Group>,
     singles: Vec<usize>,
+    pub(super) classify: bool,
 }
 
 pub(super) struct Plan<'a> {
@@ -110,31 +112,79 @@ impl Scratch {
     }
 }
 
+#[derive(Default)]
+struct Width {
+    literal: Vec<usize>,
+    dense: Vec<usize>,
+    anchors: Vec<usize>,
+}
+
+impl Width {
+    fn split(mut self, n: usize, k: usize, queries: &[Query<'_>]) -> [(SeedPolicy, Vec<usize>); 3] {
+        let lanes = self.anchors.iter().map(|&i| 1 + usize::from(queries[i].reverse.is_some())).sum();
+        let layout = AnchorLayout::new(n, k, lanes);
+        // Uneven partitions can put different bases in the two orientations'
+        // seeds. Keep a pattern together if either strand exceeds the cap.
+        self.anchors.retain(|&i| {
+            let q = &queries[i];
+            let fits = layout.accepts(&q.bytes, &dna::MASK)
+                && q.reverse.as_deref().is_none_or(|rc| layout.accepts(rc, &dna::MASK));
+            if !fits { self.dense.push(i); }
+            fits
+        });
+        [
+            (SeedPolicy::Literal, self.literal),
+            (SeedPolicy::Dense, self.dense),
+            (SeedPolicy::Anchors(layout), self.anchors),
+        ]
+    }
+}
+
 impl Panels {
     pub fn new(queries: &[Query<'_>], k: usize, iupac: bool, overhang: Option<Overhang>) -> Self {
+        let mut classify = false;
         let mut singles = Vec::new();
-        let mut widths = std::collections::BTreeMap::<_, Vec<usize>>::new();
+        let mut widths = std::collections::BTreeMap::<_, Width>::new();
         for (i, q) in queries.iter().enumerate() {
-            if (overhang.is_none() && queries.len() == 1) || q.bytes.len() > 64 {
+            let n = q.bytes.len();
+            if n > 64 {
                 singles.push(i);
+                continue;
+            }
+            let fixed = if iupac { q.bytes.iter().filter(|&&b| dna::base(b)).count() } else { n };
+            let literal = fixed == n;
+            // Aim for at least three fixed bases per piece on average
+            // (1/64 random background frequency), then check the actual seeds.
+            let anchors = !literal && n / (k + 1) >= 5 && fixed >= 3 * (k + 1);
+            classify |= iupac && literal;
+            if overhang.is_none() && queries.len() == 1 && (!anchors || k == 0) {
+                singles.push(i);
+                continue;
+            }
+            let width = widths.entry(n).or_default();
+            if literal {
+                width.literal.push(i);
+            } else if anchors {
+                width.anchors.push(i);
             } else {
-                let ambiguous = iupac && !dna::canonical(&q.bytes);
-                widths.entry((q.bytes.len(), ambiguous)).or_default().push(i);
+                width.dense.push(i);
             }
         }
-        if overhang.is_none() {
-            widths.retain(|_, ids| {
-                if ids.len() == 1 {
-                    singles.push(ids[0]);
-                    false
-                } else {
-                    true
-                }
-            });
+        // Each group embeds a packed profile. Don't reserve one for
+        // every distinct length in a collection of individual patterns.
+        let min_group = if overhang.is_some() { 1 } else { 2 };
+        let mut admitted = Vec::new();
+        for (policy, ids) in widths.into_iter().flat_map(|(n, width)| width.split(n, k, queries)) {
+            if ids.len() >= min_group || (k > 0 && !ids.is_empty() && matches!(policy, SeedPolicy::Anchors(_))) {
+                admitted.push((policy, ids));
+            } else {
+                singles.extend(ids);
+            }
         }
-        // Each group embeds a packed profile. Reserve only actual panels.
-        let mut groups = Vec::with_capacity(widths.len());
-        for ids in widths.into_values() {
+        let mut groups = Vec::with_capacity(admitted.len());
+        // Bound concrete alternatives across all widths and both strands.
+        let mut remaining = 8 * 1024 * 1024;
+        for (policy, ids) in admitted {
             let mut lanes = Vec::with_capacity(ids.len() * 2);
             let mut bytes = Vec::with_capacity(ids.len() * 2);
             for &id in &ids {
@@ -145,7 +195,8 @@ impl Panels {
                     bytes.push(rc);
                 }
             }
-            if let Some(panel) = Panel::new(&bytes, k, iupac, overhang) {
+            if let Some(panel) = Panel::new(&bytes, k, iupac, overhang, policy, &mut remaining) {
+                classify |= iupac && panel.has_seeds();
                 groups.push(Group { panel, lanes });
             } else {
                 // Even valid widths can exceed the packed mask capacity.
@@ -154,7 +205,15 @@ impl Panels {
             }
         }
         singles.sort_unstable();
-        Self { groups, singles }
+        // Streaming and traceback can also use certificates. In particular
+        // a pattern containing U can have a canonical reverse complement.
+        if iupac && !classify {
+            classify = queries.iter().any(|q| {
+                (q.bytes.len() > 64 && dna::canonical(&q.bytes))
+                    || q.reverse.as_deref().is_some_and(dna::canonical)
+            });
+        }
+        Self { groups, singles, classify }
     }
 }
 

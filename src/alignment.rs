@@ -103,7 +103,16 @@ fn infix_path(query: &[u8], target: &[u8], cutoff: Option<usize>) -> Result<Opti
     // it. Any such suffix already has the original target coordinates.
     infix::search(query, target, cutoff.unwrap_or(query.len()), |score, end| {
         suffix_align_at_most(query, &target[..end], score)
-    }, || Alignment::from_edlib(rust_edlib::align_runs(query, target, AlignmentMode::Infix, cutoff, &[])))
+    }, |known| {
+        // Keep the backend's longest-suffix and run tie breaks. An extra
+        // edit avoids its gap-only global shortcut when the optimal end
+        // consumes exactly query.len() - score bytes.
+        let (text, mode, bound) = match known {
+            Some(end) => (&target[..end.consumed], AlignmentMode::Suffix, Some(end.score + 1)),
+            None => (target, AlignmentMode::Infix, cutoff),
+        };
+        Alignment::from_edlib(rust_edlib::align_runs(query, text, mode, bound, &[]))
+    })
 }
 
 fn unbounded<const ANCHORED: bool, const REVERSE: bool>(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {

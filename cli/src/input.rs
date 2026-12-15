@@ -29,6 +29,8 @@ pub struct Record {
     pub raw: Vec<u8>,
     /// Coalesced A/C/G/T spans proven during decoding, in data coordinates.
     pub clean: Vec<std::ops::Range<usize>>,
+    /// This FASTA window has a continuation, possibly just the final overlap.
+    pub more: bool,
 }
 
 impl Record {
@@ -51,9 +53,13 @@ impl Record {
             + self.clean.capacity() * size_of::<std::ops::Range<usize>>()
     }
 
-    // Reuse initialized storage across long sequences, but don't keep a
-    // chromosome-sized buffer around once we're back to short reads.
-    fn release_excess(&mut self) {
+    fn release_excess(&mut self, windowed: bool) {
+        // A chromosome's final fragment can be much shorter than the
+        // preceding windows. Reuse their bounded allocation until we
+        // actually transition to short records.
+        if windowed && self.batch_limit() == LONG_BATCH_BYTES {
+            return;
+        }
         let capacity = self.storage();
         if capacity >= BATCH_BYTES
             && self.data.len() + self.raw.len() + self.id.len() + size_of_val(&self.clean[..]) < capacity / 4
@@ -68,6 +74,7 @@ pub struct Records {
     regular: bool,
     prefetch: bool,
     pub format: Format,
+    windows: fasta::Windows,
     line: Vec<u8>,
     // Streaming input can contain more than usize::MAX lines on 32-bit hosts.
     number: u64,
@@ -125,9 +132,17 @@ impl Records {
             regular: size.is_some(),
             prefetch,
             format,
+            windows: fasta::Windows::default(),
             line: Vec::new(),
             number: 0,
         })
+    }
+
+    pub fn split_fasta(&mut self, overlap: usize) {
+        // A huge query or flank is better served by the whole-record path.
+        if overlap <= BATCH_BYTES {
+            self.windows.overlap = overlap;
+        }
     }
 
     fn line(&mut self, record: &mut Record, preserve: bool) -> io::Result<bool> {
@@ -151,16 +166,19 @@ impl Records {
         mut visit: impl FnMut(&mut [Record]) -> io::Result<()>,
     ) -> io::Result<()> {
         let parallel = parallel && self.regular && self.format != Format::Text;
+        let windowed = self.windows.overlap != 0;
         let mode = Decode {
             fold,
-            parallel,
+            // The parser can fill the next window while Rayon searches this
+            // one. Don't make it queue behind the search in the same pool.
+            parallel: parallel && !windowed,
             classify: fold && classify,
         };
         if !parallel {
             let mut record = Record::default();
             while self.read_record(&mut record, preserve, mode)? {
                 visit(std::slice::from_mut(&mut record))?;
-                record.release_excess();
+                record.release_excess(windowed);
             }
             return Ok(());
         }
@@ -191,7 +209,7 @@ impl Records {
                 let limit = batch[0].batch_limit();
                 if let Some((last, prefix)) = batch.split_last_mut()
                     && !prefix.is_empty()
-                    && last.storage() >= limit
+                    && (last.more || last.storage() >= limit)
                 {
                     // The next length isn't known until decoded. Search an
                     // oversized tail alone and never recycle it in a later slot.
@@ -203,7 +221,7 @@ impl Records {
                 }
                 if limit == LONG_BATCH_BYTES || batch.len() == 1 {
                     for record in &mut batch {
-                        record.release_excess();
+                        record.release_excess(windowed);
                     }
                 }
                 // The parser may already have reached EOF or an input error.
@@ -219,6 +237,7 @@ impl Records {
             if i == batch.len() {
                 batch.push(Record::default());
             }
+            let continuation = self.windows.continuing();
             let record = &mut batch[i];
             match self.read_record(record, preserve, mode) {
                 Ok(true) => bytes += record.storage(),
@@ -227,8 +246,11 @@ impl Records {
                     return end;
                 }
             }
-            if bytes >= BATCH_BYTES
-                && (record.batch_limit() == BATCH_BYTES || bytes >= batch[0].batch_limit())
+            // A short final window must not pick up unrelated records.
+            if continuation
+                || record.more
+                || bytes >= BATCH_BYTES
+                    && (record.batch_limit() == BATCH_BYTES || bytes >= batch[0].batch_limit())
             {
                 batch.truncate(i + 1);
                 break;
@@ -245,7 +267,8 @@ impl Records {
 
     fn read_record(&mut self, record: &mut Record, preserve: bool, mode: Decode) -> io::Result<bool> {
         // FASTQ qualities and text lines can be as large as a whole sequence.
-        if self.line.capacity() >= BATCH_BYTES
+        if !self.windows.continuing()
+            && self.line.capacity() >= BATCH_BYTES
             && self.line.len().max(record.data.len()) < self.line.capacity() / 4
         {
             self.line = Vec::new();
@@ -256,7 +279,8 @@ impl Records {
         if self.format != Format::Fasta {
             record.data.clear();
         }
-        if !self.line(record, preserve)? {
+        // FASTA bodies never use `line`, so a continuation reuses its header.
+        if !self.windows.continuing() && !self.line(record, preserve)? {
             return Ok(false);
         }
         if self.format == Format::Text {
@@ -286,7 +310,7 @@ impl Records {
                 .map_err(|_| invalid(format!("line {}: invalid UTF-8 record ID", self.number)))?,
         );
         if self.format == Format::Fasta {
-            self.number += fasta::read(self.reader.as_mut(), record, preserve, mode)?;
+            self.number += fasta::read(self.reader.as_mut(), record, preserve, mode, &mut self.windows)?;
         } else {
             loop {
                 if !self.line(record, preserve)? {
@@ -327,6 +351,7 @@ mod tests {
             regular: true,
             prefetch: false,
             format,
+            windows: fasta::Windows::default(),
             line: Vec::new(),
             number: 0,
         }
@@ -373,6 +398,7 @@ mod tests {
             regular: false,
             prefetch: false,
             format: Format::Fasta,
+            windows: fasta::Windows::default(),
             line: Vec::new(),
             number: u64::from(u32::MAX) - 1,
         };
@@ -409,6 +435,43 @@ mod tests {
     }
 
     #[test]
+    fn regular_fasta_copies_overlapping_row_ends_and_replays_hidden_crlf() {
+        for width in [31, 32, 33, 60, 63, 64, 65] {
+            let mut row = b"aCgT".repeat(17);
+            row.truncate(width);
+            row.extend_from_slice(b"\r\n");
+            let mut input = b">one\n".to_vec();
+            let start = input.len();
+            input.extend_from_slice(&row.repeat(160));
+            let end = input.len();
+            input.extend_from_slice(b">two\n");
+            let pos = start + 17 * row.len() + width / 2;
+            // Keep both predicted line endings intact. An additional
+            // separator inside a row must still be removed on replay.
+            input[pos..pos + 4].copy_from_slice(b"n>\xffa");
+            for hidden in [false, true] {
+                if hidden {
+                    input[pos + 4..pos + 6].copy_from_slice(b"\r\n");
+                }
+                let want: Vec<_> = input[start..end].iter()
+                    .filter(|&&c| c != b'\r' && c != b'\n')
+                    .map(u8::to_ascii_uppercase)
+                    .collect();
+                let mut reader = records(Format::Fasta, input.clone(), input.len());
+                let mut record = Record::default();
+                let mode = Decode { fold: true, classify: true, parallel: false };
+                assert!(reader.read_record(&mut record, true, mode).unwrap());
+                assert_eq!(record.data, want);
+                assert_eq!(record.raw, input[..end]);
+                assert_eq!(reader.number, 161 + u64::from(hidden));
+                for span in record.clean {
+                    assert!(record.data[span].iter().all(|b| b"ACGT".contains(b)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn prefetched_crlf_and_canonical_hints_survive_partial_rows_and_reuse() {
         let mut raw = b">one\n".to_vec();
         raw.extend_from_slice(&b"acgtACGT\r\n".repeat(600));
@@ -420,6 +483,7 @@ mod tests {
             regular: true,
             prefetch: true,
             format: Format::Fasta,
+            windows: fasta::Windows::default(),
             line: Vec::new(),
             number: 0,
         };
@@ -577,6 +641,32 @@ mod tests {
     }
 
     #[test]
+    fn window_release_precedes_eof_and_keeps_physical_line_numbers() {
+        let mut raw = b">one\n".to_vec();
+        raw.resize(2 * fasta::BUFFER - 1, b'a');
+        raw.extend_from_slice(b"\r\n>two\ntt\n> \n");
+        let mut input = records(Format::Fasta, raw, fasta::BUFFER);
+        input.split_fasta(6);
+        let mut parts = Vec::new();
+        let error = input
+            .for_each_batch(false, true, false, true, |batch| {
+                let [r] = batch else { panic!("unexpected batch") };
+                parts.push((r.id.clone(), r.more, r.data.len(), *r.data.last().unwrap()));
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(
+            parts,
+            [
+                ("one".into(), true, 2 * fasta::BUFFER - 5, b'\r'),
+                ("one".into(), false, 5, b'A'),
+                ("two".into(), false, 2, b'T'),
+            ]
+        );
+        assert_eq!(error.to_string(), "line 5: expected > followed by a record ID");
+    }
+
+    #[test]
     fn streams_and_serial_search_stop_before_the_next_read() {
         struct UnexpectedRead;
         impl Read for UnexpectedRead {
@@ -592,6 +682,7 @@ mod tests {
                 regular,
                 prefetch: false,
                 format: Format::Fastq,
+                windows: fasta::Windows::default(),
                 line: Vec::new(),
                 number: 0,
             };

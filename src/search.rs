@@ -35,6 +35,63 @@ pub use dna::{Alphabet, complement};
 pub use error::{Error, VisitError};
 pub use hits::Mode;
 
+// Private protocol between the library and the package's CLI binary.
+// Keep selection here so only winning endpoints pay for traceback.
+#[cfg(feature = "cli")]
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WindowSearch {
+    minima: Vec<hits::Minima>,
+    after: usize,
+}
+
+#[cfg(feature = "cli")]
+impl WindowSearch {
+    /// Visit a prepared FASTA window through the exclusive end `cut`.
+    /// For a continuation, the next window starts at `advance` and must
+    /// retain m+k bytes before the cut: a rise can select the cut itself.
+    /// Pass `None` at EOF. Ends increase per lane; strands may interleave.
+    pub fn visit(
+        &mut self,
+        searcher: &Searcher<'_>,
+        record: &impl PreparedText,
+        buffers: &mut Buffers,
+        cut: usize,
+        advance: Option<usize>,
+        mut emit: impl FnMut(Match) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        debug_assert!(matches!(searcher.options.mode, Mode::All | Mode::Minima));
+        debug_assert!(searcher.options.overhang.is_none());
+        let plan = searcher.plan(Some(Mode::All));
+        let reports = plan.search(std::slice::from_ref(record), buffers)?;
+        let target = plan.target(record);
+        let mut report = |hit| emit(searcher.trace(&target, 0, hit, None)?);
+        let lanes = if searcher.options.mode == Mode::Minima { 2 * searcher.queries.len() } else { 0 };
+        self.minima.resize(lanes, hits::Minima::default());
+        plan.deliver(&target, reports.first(), |hit| {
+            if hit.end <= self.after || hit.end > cut {
+                return Ok(());
+            }
+            if self.minima.is_empty() {
+                return report(hit);
+            }
+            if let Some((end, score)) = self.minima[hit.lane].push(hit.end, hit.end, hit.score) {
+                report(Hit { end, score, ..hit })?;
+            }
+            Ok(())
+        })?;
+        // A gap closes the last plateau. Only a lane reaching the cut
+        // needs to carry its slope and score into the next window.
+        for (lane, state) in self.minima.iter_mut().enumerate() {
+            if let Some((end, score)) = state.advance(cut, advance) {
+                report(Hit { lane, end, score })?;
+            }
+        }
+        self.after = advance.map_or(0, |step| cut - step);
+        Ok(())
+    }
+}
+
 /// Discount query bytes beyond either actual target boundary. Each side
 /// contributes `floor(cost * clipped_bytes)` independently. A hit must still
 /// consume at least one target byte and one unclipped query byte.
@@ -256,7 +313,6 @@ impl Query<'_> {
 pub struct Searcher<'a> {
     queries: Vec<Query<'a>>,
     panels: Panels,
-    classify: bool,
     k: usize,
     options: Options,
 }
@@ -306,15 +362,10 @@ impl<'a> Searcher<'a> {
             queries.push(Query { bytes, reverse });
         }
         let iupac = options.alphabet == Alphabet::Iupac;
-        let classify = iupac
-            && queries
-                .iter()
-                .any(|q| dna::canonical(&q.bytes) || q.reverse.as_deref().is_some_and(dna::canonical));
         let panels = Panels::new(&queries, k, iupac, options.overhang);
         Ok(Self {
             queries,
             panels,
-            classify,
             k,
             options,
         })
@@ -333,7 +384,6 @@ impl<'a> Searcher<'a> {
                 })
                 .collect(),
             panels: self.panels,
-            classify: self.classify,
             k: self.k,
             options: self.options,
         }
@@ -351,17 +401,17 @@ impl<'a> Searcher<'a> {
 
     /// Whether a decoder can accelerate this panel by certifying A/C/G/T spans.
     pub fn uses_canonical_spans(&self) -> bool {
-        self.classify
+        self.panels.classify
     }
 
     /// Search one record. For very dense results use [`Self::visit_batch`].
     pub fn search(&self, text: &[u8]) -> Result<Vec<Match>, Error> {
-        self.search_prepared(&[prepare::one(self.options, self.classify, text)])
+        self.search_prepared(&[prepare::one(self.options, self.uses_canonical_spans(), text)])
     }
 
     /// Search the Cartesian product in record order. Does not concatenate targets.
     pub fn search_many(&self, texts: &[impl AsRef<[u8]>]) -> Result<Vec<Match>, Error> {
-        self.search_prepared(&prepare::many(self.options, self.classify, texts))
+        self.search_prepared(&prepare::many(self.options, self.uses_canonical_spans(), texts))
     }
 
     /// Search already normalized records without another case-folding pass.
@@ -400,7 +450,7 @@ impl<'a> Searcher<'a> {
     pub fn contains(&self, text: &[u8]) -> Result<bool, Error> {
         let mut any = false;
         self.visit_batch(
-            &[prepare::one(self.options, self.classify, text)],
+            &[prepare::one(self.options, self.uses_canonical_spans(), text)],
             &mut Buffers::default(),
             Detail::Presence,
             |_, event| {
@@ -450,7 +500,7 @@ impl<'a> Searcher<'a> {
         partial: bool,
         mut visit: impl FnMut(bool, Match<&Alignment>) -> Continuation,
     ) -> Result<ControlFlow<()>, Error> {
-        let record = prepare::one(self.options, self.classify, text);
+        let record = prepare::one(self.options, self.uses_canonical_spans(), text);
         let plan = self.plan(Some(Mode::Alignments));
         self.walk(&plan, &record, None, 0, partial, &mut visit)
     }

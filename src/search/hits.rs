@@ -21,9 +21,8 @@ pub const CHUNK: usize = 128 * 1024;
 // work small for filter and --best, where one hit can finish a record.
 const PROBE_CHUNK: usize = 16 * 1024;
 
-fn can_pair(query: &[u8], target: &dna::Target<'_>, k: usize) -> bool {
-    target.text.len() >= 256
-        && matches!((k, query.len()), (3, 20..=31) | (2, 15..=23))
+fn use_literal_chunks(query: &[u8], target: &dna::Target<'_>, k: usize) -> bool {
+    crate::endpoints::literal_run(query.len(), target.text.len(), k).is_some()
         && (target.max_n.is_none() || dna::canonical(query))
 }
 
@@ -191,7 +190,7 @@ pub fn contains(
     target: &dna::Target<'_>,
     k: usize,
 ) -> Result<bool, Error> {
-    let pair = reverse.filter(|_| can_pair(query, target, k));
+    let pair = reverse.filter(|_| use_literal_chunks(query, target, k));
     let size = if pair.is_some() { PROBE_CHUNK } else { CHUNK };
     let chunks = Chunks::new(target, query.len() + k, size);
     if chunks.contains(query, pair, k)? {
@@ -216,18 +215,22 @@ pub fn visit<E: From<Error>>(
     if target.text.len() < query.len() - k {
         return Ok(());
     }
-    let pair = reverse.filter(|_| can_pair(query, target, k));
-    let size = if pair.is_some() && mode == Mode::Best {
+    let literal = reverse.filter(|_| use_literal_chunks(query, target, k));
+    let size = if literal.is_some() && mode == Mode::Best {
         PROBE_CHUNK
+    } else if literal.is_some() && target.text.len() > CHUNK && rayon::current_num_threads() > 1 {
+        // Give workers smaller units to steal when a repeat or ambiguity
+        // makes one part of an otherwise sparse scan much more expensive.
+        CHUNK / 4
     } else {
         CHUNK
     };
     let chunks = Chunks::new(target, query.len() + k, size);
     if mode == Mode::Best {
-        let best = chunks.best(query, pair, k)?;
+        let best = chunks.best(query, literal, k)?;
         // When the strands were not scanned together, only a strict
         // improvement can displace the forward winner.
-        if pair.is_none()
+        if literal.is_none()
             && let Some(rc) = reverse
             && let Some(limit) = best.map_or(Some(k), |(score, _, _)| score.checked_sub(1))
             && let Some((score, _, end)) = chunks.best(rc, None, limit)?
@@ -240,6 +243,9 @@ pub fn visit<E: From<Error>>(
         return Ok(());
     }
 
+    // Delaying reverse plateaus (and possibly rescanning them) only
+    // buys something when a single probe covers both orientations.
+    let pair = literal.filter(|_| crate::endpoints::shares_probes(query.len(), target.text.len(), k));
     let mut delayed = None;
     for (strand, q) in std::iter::once(query).chain(reverse).enumerate() {
         let mut report = |end, score| emit(strand, end, score);
@@ -345,6 +351,16 @@ impl Minima {
     pub fn finish(self) -> Option<(usize, usize)> {
         self.descending.then_some((self.previous, self.cost))
     }
+
+    #[cfg(feature = "cli")]
+    pub(super) fn advance(&mut self, cut: usize, advance: Option<usize>) -> Option<(usize, usize)> {
+        if self.previous == cut && let Some(step) = advance {
+            self.previous -= step;
+            None
+        } else {
+            std::mem::take(self).finish()
+        }
+    }
 }
 
 // A constant-score run needs only its two ends, even for --all. Do not
@@ -405,9 +421,12 @@ fn scan_ordered<E: From<Error>>(
             scanned?;
         }
     } else {
-        // Keep at most two chunks per worker in flight. Reuse their buffers
-        // across batches, draining on the caller's thread in reference order.
-        let batch = chunks.count.min(2 * chunks.workers);
+        // Small literal jobs cover both strands, either together or in
+        // two passes. In the latter case give each worker twice as many
+        // single-strand jobs so we don't also double the barrier count.
+        let work = if chunks.step < CHUNK && reverse.is_none() { 4 } else { 2 };
+        let per_worker = work * (CHUNK / chunks.step).max(1);
+        let batch = chunks.count.min(per_worker * chunks.workers);
         let mut buffers: Vec<_> = (0..batch).map(|_| [Vec::new(), Vec::new()]).collect();
         for first in (0..chunks.count).step_by(batch) {
             let buffers = &mut buffers[..batch.min(chunks.count - first)];
@@ -607,6 +626,28 @@ mod tests {
     }
 
     #[test]
+    fn dense_reverse_runs_preserve_every_score_and_minimum() {
+        for (n, k, gap, copies) in [(23, 10, 11, 256), (36, 12, 36, 200)] {
+            let query = vec![b'A'; n];
+            let reverse = vec![b'T'; n];
+            let text = [reverse.as_slice(), &vec![b'C'; gap]].concat().repeat(copies);
+            for mode in [Mode::All, Mode::Minima] {
+                let mut got = Vec::new();
+                visit(&query, Some(&reverse), &literal(&text), k, mode, |strand, end, score| {
+                    got.push((strand, end, score));
+                    Ok::<_, Error>(())
+                }).unwrap();
+                let radius = if mode == Mode::All { k } else { 0 };
+                let expected: Vec<_> = (0..copies).flat_map(|i| {
+                    let center = i * (n + gap) + n;
+                    (center - radius..=center + radius).map(move |end| (1, end, center.abs_diff(end)))
+                }).collect();
+                assert_eq!(got, expected);
+            }
+        }
+    }
+
+    #[test]
     fn paired_chunks_preserve_strand_order_and_forward_ties() {
         let mut text = vec![b'C'; 3 * CHUNK + 256];
         // The first exact hit is reverse, right at a chunk boundary.
@@ -622,6 +663,9 @@ mod tests {
         text[3 * CHUNK - 8..][..REVERSE.len()].copy_from_slice(REVERSE);
         let clean = [0..CHUNK + 50, CHUNK + 501..text.len()];
         compare_strands(&text, 3, Some(0.05), &clean);
+        compare_strands(&text, 6, Some(0.05), &clean);
+        compare_strands(&text, 10, Some(0.05), &clean);
+        compare_strands(&text, QUERY.len().div_ceil(2), Some(0.05), &clean);
         compare_strands(&text, 2, None, &[]);
     }
 

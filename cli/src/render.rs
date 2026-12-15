@@ -11,6 +11,8 @@ pub struct Hit<'a> {
     pub oriented: &'a [u8],
     pub strand: char,
     pub text: &'a [u8],
+    /// Reference coordinate of text[0]. Alignment steps index the local slice.
+    pub offset: usize,
     pub alignment: &'a Alignment,
 }
 
@@ -167,7 +169,7 @@ impl Hit<'_> {
         let left = &self.text[start.saturating_sub(context)..start];
         let right = &self.text[end..end.saturating_add(context).min(self.text.len())];
         field(out, self.record_id.as_bytes())?;
-        write!(out, ":{start}-{end} {} ", self.strand)?;
+        write!(out, ":{}-{} {} ", self.offset + start, self.offset + end, self.strand)?;
         field(out, self.pattern_id.as_bytes())?;
         write!(out, " cost={} {}", hit.score, hit.cigar(CigarFormat::Extended))?;
         if self.span.len() != self.pattern.len() {
@@ -201,7 +203,11 @@ impl Hit<'_> {
         field(out, self.pattern_id.as_bytes())?;
         out.write_all(b"\t")?;
         field(out, self.record_id.as_bytes())?;
-        write!(out, "\t{}\t{}\t{start}\t{end}\t", hit.score, self.strand)?;
+        write!(
+            out,
+            "\t{}\t{}\t{}\t{}\t",
+            hit.score, self.strand, self.offset + start, self.offset + end
+        )?;
         if self.strand == '-' && !sam {
             // Reverse the aligned slice and the path, never the reference coordinates.
             let mut buf = [0; 256];
@@ -260,6 +266,7 @@ mod tests {
     #[test]
     fn reverse_hit_reorients_only_the_tsv_region_and_path() {
         let hit = Hit {
+            offset: 0,
             pattern_id: "p",
             record_id: "r",
             pattern: b"TCAYTA",
@@ -315,6 +322,7 @@ mod tests {
     #[test]
     fn plain_and_tsv_escape_ids_context_and_sequences() {
         let hit = Hit {
+            offset: 0,
             pattern_id: "p\\",
             record_id: "r\t",
             pattern: b"\t\\\x7f",

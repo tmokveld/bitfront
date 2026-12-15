@@ -1,5 +1,5 @@
-//! Decode a single record into its reusable sequence buffer. Raw offsets
-//! stay with the reader; only normalized sequence offsets leave this module.
+//! Decode complete FASTA records or overlapping windows of a long record.
+//! Raw offsets stay with the reader; only normalized sequence offsets leave it.
 use super::Record;
 use memchr::{memchr, memchr_iter};
 use rayon::prelude::*;
@@ -85,23 +85,29 @@ pub(super) struct Decode {
     pub parallel: bool,
 }
 
-impl Decode {
-    // A positive result proves the whole range is uppercase A/C/G/T. False
-    // means unknown, never a reason to reject a hit. Fold only ASCII letters.
-    fn normalize(self, bytes: &mut [u8]) -> bool {
-        if !self.classify {
-            if self.fold {
-                bytes.make_ascii_uppercase();
-            }
-            return false;
-        }
+// Reduce blocks to vectorize the common uppercase case, but stop at
+// the first dirty block on lowercase and ambiguous references.
+fn canonical(bytes: &[u8]) -> bool {
+    bytes.chunks(1024).all(|chunk| {
         let mut clean = true;
-        for b in bytes {
-            let c = b.to_ascii_uppercase();
-            *b = c;
+        for &c in chunk {
             clean &= (c == b'A') | (c == b'C') | (c == b'G') | (c == b'T');
         }
         clean
+    })
+}
+
+impl Decode {
+    // Prove uppercase A/C/G/T without rewriting an already clean range.
+    // A failed certificate means unknown, never a reason to reject a hit.
+    fn normalize(self, bytes: &mut [u8]) -> bool {
+        if self.classify && canonical(bytes) {
+            return true;
+        }
+        if self.fold {
+            bytes.make_ascii_uppercase();
+        }
+        self.classify && canonical(bytes)
     }
 }
 
@@ -130,10 +136,26 @@ impl Rows {
             if line[self.stride - 1] != b'\n' || (line[self.stride - 2] == b'\r') != crlf {
                 return None;
             }
-            dest.copy_from_slice(&line[..self.bases]);
+            if (32..=64).contains(&self.bases) {
+                // Two fixed-size copies cover the row, overlapping for short widths.
+                dest[..32].copy_from_slice(&line[..32]);
+                dest[self.bases - 32..].copy_from_slice(&line[self.bases - 32..self.bases]);
+            } else {
+                dest.copy_from_slice(&line[..self.bases]);
+            }
         }
         let clean = mode.normalize(data);
         (clean || memchr(b'\n', data).is_none()).then_some(clean)
+    }
+}
+
+// Recycle chromosome-size buffers without reserving nearly twice a
+// record's length. Grow geometrically, rounded up to whole input blocks.
+fn grow(bytes: &mut Vec<u8>, end: usize) {
+    let capacity = bytes.capacity();
+    if end >= BUFFER && end > capacity {
+        let target = end.max(capacity + capacity / 4).next_multiple_of(BUFFER);
+        bytes.reserve_exact(target.min(isize::MAX as usize) - bytes.len());
     }
 }
 
@@ -149,6 +171,7 @@ impl Body<'_> {
     fn output(&mut self, len: usize) -> &mut [u8] {
         let end = self.written + len;
         if end > self.record.data.len() {
+            grow(&mut self.record.data, end);
             self.record.data.resize(end, 0);
         }
         &mut self.record.data[self.written..end]
@@ -193,7 +216,8 @@ impl Body<'_> {
             return 0;
         }
         let mode = self.mode;
-        let dest = self.output(raw.len());
+        // Don't grow a full sequence buffer just for a final separator.
+        let dest = self.output(raw.len() - usize::from(raw.ends_with(b"\n")));
         let (mut from, mut to, mut lines) = (0, 0, 0);
         for lf in memchr_iter(b'\n', raw) {
             let line = &raw[from..lf];
@@ -211,18 +235,39 @@ impl Body<'_> {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Windows {
+    pub overlap: usize,
+    carry: Vec<u8>,
+    at_start: bool,
+}
+
+impl Windows {
+    pub fn continuing(&self) -> bool {
+        !self.carry.is_empty()
+    }
+}
+
 pub(super) fn read(
     reader: &mut dyn BufRead,
     record: &mut Record,
     preserve: bool,
     mode: Decode,
+    windows: &mut Windows,
 ) -> io::Result<u64> {
     let mut body = Body {
         record,
         written: 0,
         mode,
     };
+    body.record.more = false;
     let mut at_start = true;
+    if windows.continuing() {
+        body.output(windows.overlap).copy_from_slice(&windows.carry);
+        body.written = windows.overlap;
+        at_start = windows.at_start;
+        windows.carry.clear();
+    }
     let mut lines = 0;
     loop {
         // Match read_until's retry behavior for headers and FASTQ/text.
@@ -241,6 +286,8 @@ pub(super) fn read(
             break;
         }
         if preserve {
+            let end = body.record.raw.len() + raw.len();
+            grow(&mut body.record.raw, end);
             body.record.raw.extend_from_slice(raw);
         }
         // Only a CR immediately before LF is a separator. A trailing CR
@@ -263,6 +310,17 @@ pub(super) fn read(
         at_start = raw.last() == Some(&b'\n');
         reader.consume(consumed);
         if header.is_some() {
+            break;
+        }
+        // Aim for two raw blocks, allowing a stripe for line endings and
+        // the initial header. Publish now, without waiting for another read.
+        if windows.overlap != 0 && body.written >= 2 * BUFFER - STRIPE {
+            debug_assert!(!preserve && windows.overlap <= STRIPE);
+            windows
+                .carry
+                .extend_from_slice(&body.record.data[body.written - windows.overlap..body.written]);
+            windows.at_start = at_start;
+            body.record.more = true;
             break;
         }
     }

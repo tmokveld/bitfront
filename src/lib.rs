@@ -169,7 +169,8 @@ pub fn infix_distance(query: &[u8], target: &[u8]) -> Result<usize, Error> {
 /// # Errors
 /// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
 pub fn infix_distance_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<usize>, Error> {
-    infix::search(query, target, k, |score, _| Ok(Some(score)), || {
+    infix::search(query, target, k, |score, _| Ok(Some(score)), |known| {
+        if let Some(end) = known { return Ok(Some(end.score)); }
         rust_edlib::infix_distance_at_most(query, target, k).map_err(Error::from_edlib)
     })
 }
@@ -200,8 +201,11 @@ pub fn infix_locate_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Opt
         }
         // Fixing an optimal end turns start recovery into a suffix search.
         suffix_locate_at_most(query, &target[..end], score)
-    }, || {
-        let hit = rust_edlib::infix_locate_at_most(query, target, k).map_err(Error::from_edlib)?;
+    }, |known| {
+        let hit = match known {
+            Some(end) => rust_edlib::suffix_locate_at_most(query, &target[..end.consumed], end.score),
+            None => rust_edlib::infix_locate_at_most(query, target, k),
+        }.map_err(Error::from_edlib)?;
         Ok(hit.map(|h| Location { score: h.score, target: h.target }))
     })
 }

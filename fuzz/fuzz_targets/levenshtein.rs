@@ -63,6 +63,27 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(expected.next(), Some((end, score)));
         }).unwrap();
         assert_eq!(expected.next(), None);
+
+        // Keep exactly one intact short seed after a long free prefix.
+        // Every other seed contains an absent byte, so the constructed
+        // deletion/substitution script gives the exact optimum.
+        if mode & 0x3c == 0x10 && !bytes.is_empty() {
+            let width = 5 + usize::from(limit % 5);
+            let count = 16 + 2 * usize::from(split % 8);
+            let intact = usize::from(limit) % count;
+            let mut query = Vec::with_capacity(count * width);
+            let mut text = vec![253; 1024 + intact];
+            for (i, &x) in bytes.iter().cycle().take(count * width).enumerate() {
+                if i / width != intact && i % width == usize::from(split) % width {
+                    query.push(255);
+                    if x & 1 != 0 { text.push(254); }
+                } else {
+                    query.push(x & 127);
+                    text.push(x & 127);
+                }
+            }
+            check(&query, &text, count - 1, &[count - 2, count - 1, count]);
+        }
     }
 
     // Cross the dense/checkpoint and replay-stride boundaries. The absent

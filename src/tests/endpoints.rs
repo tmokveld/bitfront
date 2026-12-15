@@ -52,6 +52,145 @@ fn infix_endpoints_cover_empty_overlapping_and_wide_scores() {
 }
 
 #[test]
+fn exact_endpoints_keep_overlaps_in_the_last_partial_block() {
+    for n in [1, 2, 3, 4, 5, 6, 15, 16, 64, 65, 128, 129, 256, 257] {
+        let query = &b"\0\xff".repeat(n)[..n];
+        for starts in [1, 15, 16, 17, 31, 32, 33, 255, 256] {
+            let mut target = b"\0\xff".repeat(n + starts);
+            target.truncate(n + starts - 1);
+            target[starts - 1..].copy_from_slice(query);
+            check(query, &target, 0);
+        }
+    }
+}
+
+#[test]
+fn exact_endpoints_resume_after_periodic_false_candidates() {
+    let query = b"ACATACACACACACAC";
+    let mut target = [query.as_slice(), &b"AC".repeat(256), query].concat();
+    check(query, &target, 0);
+    target[32..48].copy_from_slice(query);
+    check(query, &target, 0);
+    let mut runs = [b'A'; 129];
+    runs[17] = b'T';
+    runs[64] = b'C';
+    check(b"AAAAAAA", &runs, 0);
+}
+
+#[test]
+fn short_endpoints_keep_disjoint_and_overlapping_verification_windows() {
+    for k in 1..=3 {
+        let n = 8 * (k + 1);
+        let query: Vec<_> = (0..n as u8).collect();
+        for m in [n + 62 - k, n + 63 - k, 255, 256, 384, 385, 512, 513] {
+            let mut target = vec![255; m];
+            for start in [0, n + 1, m - n] {
+                target[start..start + n].copy_from_slice(&query);
+            }
+            check(&query, &target, k);
+        }
+    }
+}
+
+#[test]
+fn short_endpoints_keep_the_only_intact_seed_after_indels() {
+    for k in 1..=3 {
+        let n = 5 * (k + 1) + k;
+        let query: Vec<_> = (0..n as u8).collect();
+        for saved in 0..=k {
+            for insert in [false, true] {
+                let mut text = query.clone();
+                for i in (0..=k).rev().filter(|&i| i != saved) {
+                    if insert { text.insert(5 * i + 2, 255); } else { text.remove(5 * i + 2); }
+                }
+                for m in [text.len(), 64, 254, 255, 256] {
+                    let mut target = vec![254; m];
+                    target[m - text.len()..].copy_from_slice(&text);
+                    check(&query, &target, k);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn multiword_one_edit_pairs_keep_both_seed_sides_and_last_phase() {
+    use super::oracle::{Anchor, replay};
+
+    // Every seed but one is damaged. The surviving seed's partner may
+    // require either indel, at the first or last byte of that partner.
+    for (width, extra) in [(5, 3), (6, 0), (6, 7), (7, 5), (8, 0), (9, 0)] {
+        let count = 16;
+        let k = count - 1;
+        let q: Vec<_> = (0..(width * count + extra) as u8).collect();
+        for intact in [0, 1, 6, 7, 14, 15] {
+            for insert in [false, true] {
+                let mut core = q.clone();
+                for seed in (0..count).rev() {
+                    if seed == intact { continue; }
+                    let start = seed * width + seed.min(extra);
+                    if seed == (intact ^ 1) {
+                        let edge = if seed < intact { start + width - 1 } else { start };
+                        if insert { core.insert(edge, 255); } else { core.remove(edge); }
+                    } else {
+                        core[start + 2] = 255;
+                    }
+                }
+                let mut t = vec![254; 8 * q.len() + intact % 4];
+                t.extend_from_slice(&core);
+                let want = check(&q, &t, k);
+                assert_eq!(want.iter().map(|&(_, s)| s).min(), Some(k));
+                assert_eq!(infix_distance_at_most(&q, &t, k - 1), Ok(None));
+                assert_eq!(infix_distance_at_most(&q, &t, k), Ok(Some(k)));
+                let path = infix_align_at_most(&q, &t, k).unwrap().unwrap();
+                replay(Anchor::Infix, &q, &t, &path, k);
+            }
+        }
+    }
+}
+
+#[test]
+fn multiword_tied_windows_recover_the_first_end_and_longest_suffix() {
+    use super::oracle::{Anchor, replay};
+
+    // No exact 16-byte stretch survives. A mismatch or insertion at
+    // the left edge costs the same; the original location uses the
+    // longer span. End with many unsupported exact short anchors.
+    let q: Vec<u8> = (0..136).collect();
+    let mut core = q.clone();
+    for x in core.iter_mut().step_by(7) { *x = 255; }
+    let mut t = vec![254; 600];
+    let start = t.len();
+    t.extend_from_slice(&core);
+    let end = t.len();
+    t.extend_from_slice(&[254; 512]);
+    t.extend_from_slice(&core);
+    for _ in 0..40 { t.extend_from_slice(&q[..7]); }
+    for k in [20, 21] {
+        check(&q, &t, k);
+        let hit = infix_locate_at_most(&q, &t, k).unwrap().unwrap();
+        assert_eq!((hit.score, hit.target), (20, start..end));
+        let path = infix_align_at_most(&q, &t, k).unwrap().unwrap();
+        assert_eq!(path.target, start..end);
+        replay(Anchor::Infix, &q, &t, &path, 20);
+    }
+}
+
+#[test]
+fn multiword_partner_burst_never_replays_accepted_ends() {
+    let mut q: Vec<_> = (0..120u8).collect();
+    q.extend_from_slice(&[250; 12]);
+    let mut t = q.clone();
+    t.extend_from_slice(&[255; 640]);
+    t.extend_from_slice(&[250; 1024]);
+    t.extend_from_slice(&q);
+    // A run of intact pairs forces a restart after the first window.
+    let hits = check(&q, &t, 20);
+    let exact: Vec<_> = hits.into_iter().filter(|&(_, s)| s == 0).collect();
+    assert_eq!(exact, [(q.len(), 0), (t.len(), 0)]);
+}
+
+#[test]
 fn infix_endpoints_keep_the_last_seed_phase_and_the_first_unfiltered_cutoff() {
     // Every target prefix is a subsequence: the length difference is exact.
     // The 256th seed alone survives at k=255, and starts at 15*255 = 1
@@ -90,20 +229,113 @@ fn infix_endpoints_resume_after_a_multiword_collision_burst() {
 }
 
 #[test]
+fn suffix_filter_keeps_full_span_indels_at_stripe_and_tile_seams() {
+    let pattern = b"ACGCTAGCTTGCAGCTGATATCCGACGATAGGTTGCCAAGTTGTAACTCCGAGGCAGTACGTCA";
+    let pattern = pattern.repeat(2);
+    for (n, k) in [(31, 8), (32, 8), (36, 10), (48, 8), (64, 12), (65, 8), (65, 11), (65, 12)] {
+        let query = &pattern[..n];
+        let mut inserted = query.to_vec();
+        let mut deleted = query.to_vec();
+        for i in 1..=k {
+            inserted.insert(n - 2 * i, 255);
+            deleted.remove(n - 2 * i);
+        }
+        let mut text = vec![0; 32_831];
+        text[..deleted.len()].copy_from_slice(&deleted);
+        // Three history bins leave 976 new bytes in each full stripe.
+        // The suffix filter needs less history than full verification.
+        for end in [1025, 2000, 15_664, 16_641, text.len()] {
+            text[end - inserted.len()..end].copy_from_slice(&inserted);
+        }
+        check(query, &text, k);
+    }
+}
+
+#[test]
+fn suffix_filter_verifies_collisions_and_resumes_after_a_dense_tile() {
+    let query = [b'A'; 36];
+    let mut text = vec![b'C'; 34_513];
+    text[1010..1050].fill(b'A');
+    // Same projection, different bytes. Force a dense handoff between
+    // two sparse regions and put literal overlaps inside the dense tile.
+    text[16_000..31_000].fill(b'a');
+    text[20_000..20_100].fill(b'A');
+    text[32_000..32_036].fill(b'A');
+    let hits = check(&query, &text, 10);
+    assert_eq!(hits.iter().filter(|&&(_, score)| score == 0).count(), 5 + 65 + 1);
+}
+
+#[test]
+fn striped_distances_keep_word_carries_and_full_span_indels_at_seams() {
+    for (n, k, stripes) in [
+        (48, 15, 12), (64, 24, 12), (65, 25, 8), (128, 48, 8),
+        (129, 49, 6), (192, 72, 6), (193, 73, 4), (256, 87, 4),
+    ] {
+        let query: Vec<_> = (0..n).map(|i| (i % 251) as u8).collect();
+        let mut longer = query.clone();
+        let mut shorter = query.clone();
+        for i in (1..=k).rev() {
+            longer.insert(2 * i, 255);
+            shorter.remove(2 * i);
+        }
+        let tile = 1024 * stripes;
+        let mut target = vec![254; tile + 513];
+        target[..shorter.len()].copy_from_slice(&shorter);
+        for end in [1025, tile + 1, target.len()] {
+            target[end - longer.len()..end].copy_from_slice(&longer);
+        }
+        let hits = check(&query, &target, k);
+        assert!(hits.contains(&(tile + 1, k)));
+    }
+}
+
+#[test]
+fn striped_dense_ends_include_zero_only_at_saturation() {
+    for n in [3, 32, 64, 65, 128, 129, 193, 256] {
+        let query = &b"\0\xff".repeat(n)[..n];
+        let target = &b"\xff\0\xff".repeat(1366)[..4097];
+        for k in [n - 1, n, usize::MAX] {
+            check(query, target, k);
+        }
+    }
+}
+
+#[test]
+fn striped_suffix_checks_full_bytes_and_never_replays_a_sparse_prefix() {
+    for (n, k) in [(65, 24), (96, 21), (128, 20), (160, 32), (256, 55), (320, 73)] {
+        let mut query = vec![b'A'; n];
+        query[..n / 6].fill(b'G');
+        let mut text = vec![b'C'; 8213];
+        text[10..10 + n].copy_from_slice(&query);
+        text[3000..5100].fill(b'A');
+        text[4080..4080 + n].copy_from_slice(&query);
+        text[8213 - n..].copy_from_slice(&query);
+        check(&query, &text, k);
+    }
+}
+
+#[test]
+fn uniform_literal_ends_saturate_when_matching_query_bytes_run_out() {
+    let query = b"ACGGGT".repeat(8);
+    for byte in [b'G', b'N', 0xff] {
+        let target = vec![byte; 2048];
+        for k in [23, 24, 25, 47, 48, usize::MAX] {
+            check(&query, &target, k);
+        }
+    }
+}
+
+#[test]
 fn mixed_infix_seeds_keep_every_single_survivor_through_indels() {
     // Exercise all key phases, including the last key ending at EOF.
     for (n, k) in [
-        (15, 2),
-        (17, 2),
-        (20, 2),
-        (23, 2),
-        (20, 3),
-        (23, 3),
-        (26, 3),
-        (31, 3),
+        (12usize, 2), (15, 2), (17, 2), (20, 2), (23, 2),
+        (16, 3), (20, 3), (23, 3), (26, 3), (31, 3),
+        (21, 4), (29, 5), (35, 6), (36, 6), (40, 7), (63, 7),
     ] {
         let q: Vec<u8> = (0..n as u8).collect();
         let width = n / (k + 1);
+        let short = k + 1 - n % (k + 1);
         for intact in 0..=k {
             for phase in 0..4 {
                 for op in 0..3 {
@@ -112,7 +344,7 @@ fn mixed_infix_seeds_keep_every_single_survivor_through_indels() {
                         if seed == intact {
                             continue;
                         }
-                        let i = seed * width + seed.min(n % (k + 1)) + 2;
+                        let i = seed * width + seed.saturating_sub(short) + 2;
                         match op {
                             0 => core[i] = 255,
                             1 => core.insert(i, 255),
@@ -181,7 +413,10 @@ fn infix_pair_keeps_both_indices_for_empty_unequal_and_identical_queries() {
 
 #[test]
 fn infix_pair_distinguishes_binary_seeds_at_every_start_phase() {
-    for (n, k) in [(15usize, 2), (19, 2), (23, 2), (20, 3), (23, 3), (26, 3), (31, 3)] {
+    for (n, k) in [
+        (12usize, 2), (15, 2), (19, 2), (23, 2), (20, 3), (23, 3), (26, 3), (31, 3),
+        (25, 4), (30, 5), (36, 6), (32, 7), (39, 7), (48, 7), (63, 7),
+    ] {
         // The queries and their substitutions have identical low-bit fingerprints.
         let a: Vec<_> = (0..n as u8).map(|i| i.wrapping_mul(73)).collect();
         let b: Vec<_> = a.iter().map(|&x| x ^ 0x20).collect();
@@ -192,7 +427,7 @@ fn infix_pair_distinguishes_binary_seeds_at_every_start_phase() {
             let start = phase * 81;
             t[start..start + n].copy_from_slice(if phase % 2 == 0 { &a } else { &b });
             for i in 1..=k {
-                t[start + i * n.div_ceil(k + 1)] ^= 0x80;
+                t[start + i * n / (k + 1) + 2] ^= 0x80;
             }
         }
         check_pair([&a, &b], &t, k);
@@ -346,6 +581,83 @@ fn infix_batch_keeps_single_surviving_seeds_at_every_stride_phase() {
 }
 
 #[test]
+fn exact_batch_preserves_close_ends_and_duplicates_across_fallbacks() {
+    for n in [100, 351, 352, 703, 704] {
+        let mut text = vec![b'C'; n];
+        text[5..11].copy_from_slice(b"AATAAA");
+        text[n - 10..].copy_from_slice(b"AATAAATAAA");
+        check_batch(&[b"AATAAA", b"ATTAAA", b"AATAAA"], &text, 0);
+    }
+    let mut text = vec![b'C'; 8700];
+    text[503..528].fill(b'A');
+    text[4080..8260].fill(b'A');
+    text[8511..8528].fill(b'A');
+    // Overlaps within one strided bucket, a dense tile and sparse tails.
+    for n in [6, 9, 13] {
+        let a = &[b'A'; 13][..n];
+        check_batch(&[a, a, &[b'T'; 13][..n]], &text, 0);
+    }
+}
+
+#[test]
+fn dense_prefix_does_not_lose_later_exact_hits() {
+    let panel: &[&[u8]] = &[b"AAAAAA", b"AAAAAA", b"GGGGGG"];
+    for len in [4095, 4096, 4097] {
+        let mut target = vec![b'C'; len];
+        // The duplicate lanes exhaust the first tile. Include an overlap
+        // at its right seam and a different lane that matches only at EOF.
+        target[..70].fill(b'A');
+        target[124..132].fill(b'A');
+        target[len - 6..].fill(b'G');
+        check_batch(panel, &target, 0);
+        target.fill(b'A');
+        check_batch(panel, &target, 0);
+    }
+}
+
+#[test]
+fn infix_batch_keeps_shifted_triads_and_complementary_edges() {
+    let mut state = 17u32;
+    let mut base = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        b"ACGT"[(state >> 30) as usize]
+    };
+    let panel: [[u8; 29]; 129] = std::array::from_fn(|_| std::array::from_fn(|_| base()));
+    // Exercise the two-edit lookbehind and lookahead on a ten-byte record.
+    let queries = panel.each_ref().map(|q| &q[..12]);
+    for (a, b) in [(2, 4), (5, 6), (7, 9)] {
+        let mut hit = queries[64].to_vec();
+        hit.remove(b);
+        hit.remove(a);
+        check_panel(&queries, &hit, 2, (64, 10));
+    }
+    for (n, k, edits) in [
+        (12, 2, &[3, 7][..]),
+        // Three edits inside both overlapping blocks: only the edges survive.
+        (16, 3, &[5, 7, 9]),
+        (20, 4, &[3, 9, 10, 16]),
+        (24, 5, &[2, 6, 9, 15, 20]),
+        (29, 5, &[3, 8, 19, 23, 25]),
+    ] {
+        let mut queries = panel.each_ref().map(|q| &q[..n]);
+        queries[128] = queries[63];
+        let mut target: Vec<_> = (0..4097).map(|_| base()).collect();
+        for (end, insert) in [(513, false), (4097, true)] {
+            let mut hit = queries[63].to_vec();
+            for &at in edits.iter().rev() {
+                if insert {
+                    hit.insert(at, b'N');
+                } else {
+                    hit.remove(at);
+                }
+            }
+            target[end - hit.len()..end].copy_from_slice(&hit);
+        }
+        check_panel(&queries, &target, k, (128, target.len()));
+    }
+}
+
+#[test]
 fn infix_batch_never_replays_ends_across_sparse_and_dense_tiles() {
     let q = b"ACGCTAGCTTGCAGCTGATATCC";
     let mut spanning = q.to_vec();
@@ -371,7 +683,7 @@ fn infix_batch_break_stops_all_streams_including_later_tiles() {
         t[at..at + q.len()].copy_from_slice(q);
     }
     let dense = vec![b'A'; t.len()];
-    for (target, k) in [(&t, 3), (&dense, 3), (&t, usize::MAX)] {
+    for (target, k) in [(&t, 0), (&t, 3), (&dense, 3), (&t, usize::MAX)] {
         let batch = InfixBatch::new(&[q, q, &[b'A'; 23]], k).unwrap();
         let mut calls = 0;
         let flow = batch.endpoints(target, |_, _, _| {

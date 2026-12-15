@@ -520,6 +520,60 @@ fn worker_count_does_not_change_strands_coordinates_context_or_filters() {
 }
 
 #[test]
+fn grep_reports_both_sides_of_a_fasta_window_in_strand_order() {
+    let path = std::env::temp_dir().join(format!("bitfront-windows-{}.fa", std::process::id()));
+    let seam = 8 * 1024 * 1024 - 1;
+    let mut text = vec![b'C'; seam + 200];
+    text[12..18].copy_from_slice(b"TAGCTT");
+    text[32..38].copy_from_slice(b"AAGCTA");
+    text[seam - 3..seam + 3].copy_from_slice(b"aagcta");
+    text[seam + 60..seam + 66].copy_from_slice(b"TAGCTT");
+    fs::write(&path, [b">x\n".as_slice(), &text, b"\n>empty\n>last\nAAGCTA"].concat()).unwrap();
+    let expected = format!(
+        "x:32-38 + pattern cost=0 6=  CCCCC[AAGCTA]CCCCC\n\
+         x:{}-{} + pattern cost=0 6=  CCCCC[AAGCTA]CCCCC\n\
+         x:12-18 - pattern cost=0 6=  CCCCC[TAGCTT]CCCCC\n\
+         x:{}-{} - pattern cost=0 6=  CCCCC[TAGCTT]CCCCC\n\
+         last:0-6 + pattern cost=0 6=  [AAGCTA]\n",
+        seam - 3, seam + 3, seam + 60, seam + 66
+    );
+    for j in ["1", "4"] {
+        let args = ["grep", "-p", "AAGCTA", "-j", j, "-C", "5", "--color", "never", path.to_str().unwrap()];
+        assert_eq!(cli(&args, b"", 0), expected.as_bytes());
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn grep_preserves_a_gapped_hit_across_a_wrapped_chunk_boundary() {
+    let q = "TTAGGGTTAGGGTTACCACGGGAGGGGAGGTTAGGG";
+    let hit = "TTAGGGTTAGGGTTACAACGGGCTGGGAGGGGGG";
+    let start = 32 * 1024 - 17;
+    let mut text = vec![b'C'; 140_000];
+    text[start..start + hit.len()].copy_from_slice(hit.to_ascii_lowercase().as_bytes());
+    // Force a switch between canonical seeds and IUPAC scoring near the hit.
+    text[start - 42] = b'N';
+    text[start + hit.len()] = b'Y';
+    let mut input = b">chr\n".to_vec();
+    for line in text.chunks(60) {
+        input.extend_from_slice(line);
+        input.extend_from_slice(b"\r\n");
+    }
+    let file = std::env::temp_dir().join(format!("bitfront-gap-{}.fa", std::process::id()));
+    fs::write(&file, input).unwrap();
+    let expected = format!(
+        "chr:{start}-{} + pattern cost=6 16=1X5=2X6=1X2I3=  [{hit}]\n",
+        start + hit.len()
+    );
+    for j in ["1", "3"] {
+        let args = ["grep", "-j", j, "-p", q, "-k", "6", "-C", "0", "--color", "never"];
+        let got = cli(&[&args[..], &[file.to_str().unwrap()]].concat(), b"", 0);
+        assert_eq!(got, expected.as_bytes());
+    }
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn changed_fasta_wrapping_preserves_boundary_hits_and_raw_records() {
     let row = format!("{}\n", "C".repeat(64));
     let mut input = b">wrapped description\n".to_vec();

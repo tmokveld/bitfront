@@ -65,7 +65,8 @@ impl Regions {
         let mut len = 0;
         let mut checked_prefix = false;
         let mut exact = None;
-        let complete = Index::<LEN>::new(query, count).scan(target, |q, j| {
+        let complete = Index::<LEN>::new(query, count).scan(target, |_, seed, j| {
+            let q = seed.start;
             // Occurrences are ordered for each seed. Verify the first
             // prefix once; don't rescan long common prefixes on repeats.
             if q == 0 && !checked_prefix {
@@ -146,7 +147,7 @@ impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: 
     // For short, common seeds distribute the spare bytes to the first
     // seeds. Every phase still fits in the shortest one. In particular,
     // 23 bytes at k=3 give 6+6+6+5 rather than four truncated seeds.
-    fn bounds(&self, seed: usize) -> std::ops::Range<usize> {
+    pub(crate) fn bounds(&self, seed: usize) -> std::ops::Range<usize> {
         let start = seed * LEN;
         if LEN >= WORD { return start..start + LEN; }
         let start = start + seed.min(self.longer);
@@ -193,7 +194,9 @@ impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: 
     // puts every next start past that entire group, even across buckets.
     // Return false on early termination, including excessive hash collisions.
     // Only a complete scan can exclude placements elsewhere in the target.
-    pub(crate) fn scan(&self, target: &[u8], mut visit: impl FnMut(usize, usize) -> bool) -> bool {
+    pub(crate) fn scan(
+        &self, target: &[u8], mut visit: impl FnMut(usize, std::ops::Range<usize>, usize) -> bool,
+    ) -> bool {
         let stride = Self::stride();
         let mut work = target.len();
         for (i, key) in target.windows(KEY).step_by(stride).enumerate() {
@@ -205,7 +208,7 @@ impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: 
                 link = self.next[id];
                 let q = self.bounds(id / stride);
                 let Some(j) = (i * stride).checked_sub(id % stride) else { continue };
-                if target.get(j..j + q.len()) == Some(&self.query[q.clone()]) && !visit(q.start, j) {
+                if target.get(j..j + q.len()) == Some(&self.query[q.clone()]) && !visit(id / stride, q, j) {
                     return false;
                 }
             }

@@ -138,6 +138,8 @@ Bitfront escapes ASCII control bytes and backslashes as `\xHH` in TSV fields, co
 
 Use `-j N` or `--threads N` to set the number of search workers (default: available CPUs). Workers split long records into overlapping chunks and search batches of short FASTA and FASTQ records in parallel. Each match is reported once even when it spans a chunk boundary. `-j 1` disables both parallel search and read-ahead.
 
+For long FASTA records, `grep` and `search` can start searching before the entire sequence has been read. They keep enough overlap for alignments and context, even when a minimum spans several windows. To preserve hit order, they buffer output and spill large results to the system temporary directory until the record ends. Copying original records (`-o`), `--best`, `--overhang`, `--all-alignments` and unusually large patterns or flanks use whole records.
+
 Bitfront automatically groups short patterns of the same length (up to 64 bytes) for batch search. You can mix lengths in the same file. Results stay in record and pattern order, with forward hits before reverse hits.
 
 ## Exit status

@@ -29,9 +29,7 @@ pub(super) struct Neighborhood {
 
 // Insertions of a symbol identical to its predecessor can be shifted to
 // the start of that run. Likewise, delete just one representative per run.
-fn spellings(block: &[u8], mut emit: impl FnMut(usize, usize)) {
-    let len = block.len();
-    let word = key(block);
+pub(super) fn spellings(word: usize, len: usize, mut emit: impl FnMut(usize, usize)) {
     emit(word, len);
     for i in 0..len {
         let shift = 2 * i;
@@ -83,7 +81,7 @@ impl Neighborhood {
             for b in 0..blocks {
                 let offset = b * n / blocks;
                 let block = &query[offset..(b + 1) * n / blocks];
-                spellings(block, |word, len| {
+                spellings(key(block), block.len(), |word, len| {
                     let prefix = word >> (2 * (len - PREFIX));
                     present[prefix / 64] |= 1 << (prefix % 64);
                     entries.push(Entry {
@@ -133,7 +131,9 @@ impl Neighborhood {
             }
             let mut link = self.heads[rank(&self.ranks, prefix, bits)];
             while link != 0 {
-                out.probe()?;
+                // Many one-edit spellings can share a prefix. One busy
+                // bucket doesn't predict the density of later positions.
+                out.probe_chain(out.last)?;
                 let entry = &self.entries[link as usize - 1];
                 link = entry.next;
                 if word >> entry.shift == entry.word as usize {

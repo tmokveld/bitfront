@@ -1,7 +1,8 @@
 use super::{Overhang, overhang};
 use crate::{
-    Alignment, Error, endpoints::BatchIndex, infix_endpoints_at_most, infix_pair_endpoints_at_most,
-    suffix_align_at_most,
+    Alignment, Error,
+    endpoints::{AnchorLayout, BatchIndex, literal_run},
+    infix_endpoints_at_most, infix_pair_endpoints_at_most, suffix_align_at_most,
 };
 use rust_edlib::{AlignmentMode, EqualityPair, InfixQuery, ShortOverhang, align_runs};
 use std::ops::{
@@ -25,7 +26,7 @@ pub enum Alphabet {
 // Overlap is symmetric, but not transitive: A matches R, R matches G,
 // and A must still differ from G. U and T denote the same base.
 const CODES: &[u8; 16] = b"-ACMGRSVTWYHKDBN";
-const MASK: [u8; 256] = {
+pub(super) const MASK: [u8; 256] = {
     let mut map = [0; 256];
     let mut i = 1;
     while i < CODES.len() {
@@ -147,25 +148,60 @@ impl Target<'_> {
     ) -> Result<(), Error> {
         // The two strands share the same window, including its left overlap.
         let text = &self.text[range.clone()];
-        let Some(limit) = self.iupac(query, range) else {
-            return match reverse {
-                Some(rc) => infix_pair_endpoints_at_most([query, rc], text, k, visit),
-                None => infix_endpoints_at_most(query, text, k, |end, score| visit(0, end, score)),
-            };
+        let limit = self.iupac(query, range);
+        let Some(min_run) = limit
+            .and_then(|_| literal_run(query.len(), text.len(), k))
+            .filter(|_| canonical(query))
+        else {
+            return scan_part(query, reverse, text, k, limit, visit);
         };
-        if limit < 1.0 && text.first() == Some(&b'N') && n_count(text) == text.len() {
-            return Ok(());
-        }
-        let filter = (limit < 1.0 && memchr::memchr(b'N', text).is_some()).then_some(limit);
-        for (strand, q) in std::iter::once(query).chain(reverse).enumerate() {
-            scan_iupac(q, text, k, filter, |end, score| visit(strand, end, score))?;
-        }
+
+        // A single N need not force a whole chunk through IUPAC scoring.
+        let overlap = query.len() + k - 1;
+        let _ = seed_windows(text, 0..text.len(), overlap, min_run, |owned, literal| {
+            let start = owned.start.saturating_sub(overlap);
+            let limit = if literal { None } else { limit };
+            scan_part(query, reverse, &text[start..owned.end], k, limit, |strand, end, score| {
+                if start + end > owned.start { visit(strand, start + end, score); }
+            })?;
+            Ok(Continue(()))
+        })?;
         Ok(())
     }
 }
 
-// A panel contains one width and one equality policy. A literal seed is a
-// necessary witness only when the query AND the full search window are clean.
+fn scan_part(
+    query: &[u8],
+    reverse: Option<&[u8]>,
+    text: &[u8],
+    k: usize,
+    limit: Option<f32>,
+    mut visit: impl FnMut(usize, usize, usize),
+) -> Result<(), Error> {
+    let Some(limit) = limit else {
+        return match reverse {
+            Some(rc) => infix_pair_endpoints_at_most([query, rc], text, k, visit),
+            None => infix_endpoints_at_most(query, text, k, |end, score| visit(0, end, score)),
+        };
+    };
+    if limit < 1.0 && text.first() == Some(&b'N') && n_count(text) == text.len() {
+        return Ok(());
+    }
+    let filter = (limit < 1.0 && memchr::memchr(b'N', text).is_some()).then_some(limit);
+    for (strand, q) in std::iter::once(query).chain(reverse).enumerate() {
+        scan_iupac(q, text, k, filter, |end, score| visit(strand, end, score))?;
+    }
+    Ok(())
+}
+
+pub(super) enum SeedPolicy {
+    Literal,
+    Dense,
+    Anchors(AnchorLayout),
+}
+
+// A panel contains one width and one equality policy. Concrete anchor
+// spellings are necessary witnesses only on canonical target windows.
 pub struct Panel {
     index: BatchIndex,
     edge: Option<(Overhang, ShortOverhang)>,
@@ -174,11 +210,17 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn new(queries: &[&[u8]], k: usize, iupac: bool, overhang: Option<Overhang>) -> Option<Self> {
+    pub fn new(
+        queries: &[&[u8]], k: usize, iupac: bool, overhang: Option<Overhang>,
+        policy: SeedPolicy, remaining: &mut usize,
+    ) -> Option<Self> {
         // On canonical bases the IUPAC masks already implement literal
         // equality. Reuse them for seed verification and both clipped edges.
-        let seeds = !iupac || queries.iter().all(|q| canonical(q));
-        let index = BatchIndex::new(queries, k, if iupac { &PAIRS } else { &[] }, seeds)?;
+        let pairs = if iupac { PAIRS.as_slice() } else { &[] };
+        let mut index = BatchIndex::new(queries, k, pairs, matches!(policy, SeedPolicy::Literal))?;
+        if let SeedPolicy::Anchors(layout) = policy {
+            index.index_ambiguity(queries, layout, &MASK, remaining);
+        }
         let width = queries[0].len();
         let edge = match overhang {
             Some(o) => Some((o, ShortOverhang::new(width, o.cost, o.max)?)),
@@ -190,6 +232,10 @@ impl Panel {
             k,
             width,
         })
+    }
+
+    pub(super) fn has_seeds(&self) -> bool {
+        self.index.has_seeds()
     }
 
     pub fn scan<'a>(
@@ -287,7 +333,7 @@ impl Panel {
         let base = owned.start.saturating_sub(overlap);
         let window = base..owned.end;
         let text = &target.text[window.clone()];
-        let seeds = self.index.has_seeds();
+        let seeds = self.has_seeds();
         // Whole literal windows need only the chunk's ownership check,
         // not a second set of region offsets on every reported end.
         let Some(limit) = target.max_n.filter(|_| !seeds || !target.canonical(window)) else {
@@ -331,7 +377,7 @@ impl Panel {
         };
         regions(text, overlap, filter, |start, stop| {
             if seeds {
-                seed_windows(text, start..stop, overlap, &mut scan)
+                seed_windows(text, start..stop, overlap, 0, &mut scan)
             } else {
                 scan(start..stop, false)
             }
@@ -347,24 +393,29 @@ fn seed_windows(
     text: &[u8],
     range: Range<usize>,
     overlap: usize,
+    min_run: usize,
     mut scan: impl FnMut(Range<usize>, bool) -> Result<ControlFlow<()>, Error>,
 ) -> Result<ControlFlow<()>, Error> {
     let mut through = range.start;
     let mut left = range.start;
     while left < range.end {
         let first = if left == 0 { 0 } else { left + overlap };
-        if first >= range.end {
+        if first >= range.end || range.end - left < min_run {
             break;
         }
         // Search the minimum useful run backwards. On dense ambiguity
         // one bad base near its right edge rules out most of the run.
-        let probe = (first + overlap + 1).min(range.end);
+        let probe = (first + overlap + 1).max(left + min_run).min(range.end);
         if let Some(i) = text[left..probe].iter().rposition(|&b| !base(b)) {
             left += i + 1;
             continue;
         }
-        let right = text[probe..range.end].iter().position(|&b| !base(b))
-            .map_or(range.end, |i| probe + i);
+        let mut right = probe;
+        while right + 64 <= range.end && canonical(&text[right..right + 64]) {
+            right += 64;
+        }
+        let right = text[right..range.end].iter().position(|&b| !base(b))
+            .map_or(range.end, |i| right + i);
         if first > through && scan(through..first, false)?.is_break() {
             return Ok(Break(()));
         }
@@ -421,6 +472,43 @@ fn passes(query: &[u8], text: &[u8], end: usize, score: usize, limit: f32) -> Re
     Ok(n_count(span) as f32 / span.len() as f32 <= limit)
 }
 
+// Shift-And: bit i represents a prefix of length i+1 ending here. Build the
+// four singleton rows first, then union them for ambiguous target bases.
+fn exact_iupac(
+    query: &[u8], text: &[u8], filter: Option<f32>, mut visit: impl FnMut(usize, usize),
+) -> Result<(), Error> {
+    let mut rows = [0u64; 16];
+    for (i, &b) in query.iter().enumerate() {
+        let mut bits = MASK[b as usize];
+        while bits != 0 {
+            let low = bits & bits.wrapping_neg();
+            rows[low as usize] |= 1 << i;
+            bits ^= low;
+        }
+    }
+    for i in 1usize..16 {
+        let rest = i & (i - 1);
+        rows[i] = rows[rest] | rows[i ^ rest];
+    }
+    let high = 1u64 << (query.len() - 1);
+    let _ = regions(text, query.len() - 1, filter.is_some(), |start, stop| {
+        let mut state = 0u64;
+        for (i, &b) in text[start..stop].iter().enumerate() {
+            state = ((state << 1) | 1) & rows[MASK[b as usize] as usize];
+            if state & high != 0 {
+                let end = start + i + 1;
+                if filter.is_none_or(|limit| {
+                    n_count(&text[end - query.len()..end]) as f32 / query.len() as f32 <= limit
+                }) {
+                    visit(end, 0);
+                }
+            }
+        }
+        Ok(Continue(()))
+    })?;
+    Ok(())
+}
+
 fn scan_iupac(
     query: &[u8],
     text: &[u8],
@@ -428,6 +516,9 @@ fn scan_iupac(
     filter: Option<f32>,
     mut visit: impl FnMut(usize, usize),
 ) -> Result<(), Error> {
+    if k == 0 && query.len() <= 64 {
+        return exact_iupac(query, text, filter, visit);
+    }
     let mut prepared = InfixQuery::with_equalities(query, &PAIRS).map_err(Error::from_edlib)?;
     let _ = regions(text, query.len() + k - 1, filter.is_some(), |start, stop| {
         let mut result = Ok(Continue(()));
