@@ -43,9 +43,20 @@ For [affine gap penalties](#affine-gap-penalties), create a reusable `bitfront::
 
 For [searching records in Rust](docs/search.md), compile patterns with `bitfront::search::Searcher::new(patterns, k, options)`. Use `search` for one record, `search_many` for a batch or `contains` for a yes/no answer. The default searches both strands with IUPAC matching. Use `Options::literal()` for case-sensitive bytes.
 
-## Command-line search
+## Command-line alignment and search
 
-Install from the repository root with `cargo install --locked --path cli`. This example reads FASTA from stdin and reports the best match within one edit:
+Install from the repository root with `cargo install --locked --path cli`. To compare two literal strings, pass the query first and the target second:
+
+```sh
+bitfront align GATTACA GATACA
+bitfront align --mode local GATTACA TTGATTACAGG
+bitfront align --mode global --affine 2,3,1 GATTACA GATACA
+bitfront distance GATTACA GATACA
+```
+
+`align` shows the score, byte ranges, extended CIGAR and aligned rows. Use `--format json`, `--format tsv` or `--format cigar` for scripts. `distance` and `align --score-only` skip traceback. See [pairwise scoring and cutoffs](docs/cli.md#aligning-two-strings).
+
+To search records instead, this example reads FASTA from stdin and reports the best match within one edit:
 
 ```sh
 printf '>ref\nTTACCTACGG\n' | bitfront search -p ACGTAC -k 1 --best

@@ -1,10 +1,48 @@
-# Command-line search
+# Command-line alignment and search
 
 Install Bitfront from the repository root with `cargo install --locked --path cli`. To run without installing, use `cargo run --release --locked -p bitfront-cli --` in place of `bitfront`. For the Rust library, see [Searching records in Rust](search.md).
 
-The [worked examples](examples.md) include input files and expected output for all four commands.
+## Aligning two strings
 
-## Choosing a command
+Pass the query first and the target second. Both are literal, case-sensitive strings, not file names. Bitfront compares UTF-8 bytes, with no case folding, reverse complement or ambiguity matching. Use `--` before strings that start with `-`.
+
+```sh
+bitfront align --mode infix ACGTAC TTACGATACGG
+```
+
+```text
+score=1  query=0..6  target=2..9  cigar=3=1D3=
+
+query   ACG-TAC
+        ||| |||
+target  ACGATAC
+```
+
+Ranges are zero-based and end-exclusive in the original inputs. `|` marks a match, `.` a substitution and `-` a gap. Free flanks are omitted. The extended CIGAR uses `=`, `X`, `I` (query only) and `D` (target only).
+
+Pretty output highlights matches in green, substitutions in yellow, query-only bytes in red and target-only bytes in cyan. `--color auto` (default) uses color only on a terminal without `NO_COLOR`. Override with `--color always` or `--color never`. Other output formats never include color codes.
+
+`bitfront distance QUERY TARGET` prints one number without computing a path. `bitfront align --score-only` and `--format score` do the same. For a path, `align --format` accepts `pretty` (default), `cigar`, `tsv` or `json`. TSV includes a header. TSV and JSON share the fields `score`, `query_start`, `query_end`, `target_start`, `target_end` and `cigar`. An empty path has an empty CIGAR.
+
+### Modes and scoring
+
+- `--mode global` (default) compares both full strings. `prefix`, `suffix` and `infix` compare the full query with the start, end or any substring of the target. The score is the minimum cost, by default one per edit. `-k N` or `--max-cost N` sets an inclusive maximum.
+- `--mode local` compares two substrings. The score is **maximum similarity**, even with `distance`. Defaults are +2 per match, −1 per mismatch and −2 per gap byte. `--match N` sets the reward. Use `--min-score N` for an inclusive minimum. With no shared bytes, the best score is zero.
+- `--affine M,O,E` sets the mismatch penalty to `M` and the cost of a gap of length `n` to `O + n * E`. `--two-piece M,O1,E1,O2,E2` takes the cheaper of the two costs for each whole gap. Only opening penalties may be zero. Both options also work in local mode.
+- For affine overlaps, use `--free-ends QPRE,QPOST,TPRE,TPOST` **instead of** `--mode`. These are the maximum free prefix and suffix lengths in each string. See [overlap alignment](../README.md#aligning-an-overlap).
+
+```sh
+bitfront distance --affine 2,3,1 ACGTAC ACGATAC              # 4
+bitfront align --mode local --min-score 14 GATTACA TTGATTACAGG
+bitfront align --affine 2,3,1 --free-ends 2,0,0,2 TTACGT ACGTAA
+bitfront align --two-piece 4,1,3,4,1 --format json ABC AXYZBC
+```
+
+A cutoff miss writes nothing and exits with status 1. Neither pairwise command prints search statistics.
+
+## Choosing a search command
+
+The [worked examples](examples.md) include input files and expected output for the four record-search commands.
 
 ```sh
 # Write the best forward match per record as TSV.
@@ -67,7 +105,7 @@ If an input ends without a newline, Bitfront inserts a line ending only when ano
 
 `grep` shows 20 flanking bytes on each side by default. Change this with `-C N`. Terminals show the target and query with green matches, yellow substitutions, red query-only bases and cyan target-only bases. `--color auto` respects `NO_COLOR`; `always` and `never` override detection.
 
-All commands print a hit count by distance to stderr, including zero counts. Use `--no-stats` to suppress it.
+All four search commands print a hit count by distance to stderr, including zero counts. Use `--no-stats` to suppress it.
 
 ### TSV columns
 
@@ -91,8 +129,8 @@ Bitfront automatically groups short patterns of the same length (up to 64 bytes)
 
 ## Exit status
 
-- `0`: At least one record was selected (with `-v`, at least one record had no match).
-- `1`: No records were selected.
+- `0`: A pairwise result was reported or at least one record was selected (with `-v`, at least one record had no match).
+- `1`: The pairwise cutoff was missed or no records were selected.
 - `2`: Error. If input parsing fails, output may already contain results for earlier records.
 
 Run `bitfront --help` for the command list or `bitfront search --help` for search options.

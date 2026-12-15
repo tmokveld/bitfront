@@ -1,5 +1,6 @@
 use bitfront::search::complement;
-use bitfront::{Alignment, AlignmentSteps, Cigar, CigarFormat, Op};
+use bitfront::{Alignment, AlignmentSteps, Cigar, CigarFormat, Op, Run, Steps};
+use owo_colors::Style;
 use std::io::{self, Write};
 
 pub struct Hit<'a> {
@@ -37,10 +38,13 @@ pub fn diagnostic(error: &io::Error) -> io::Result<()> {
     writeln!(out)
 }
 
-// A gap occupies one column. An escaped byte occupies four on *both* rows.
 // Quote non-ASCII here too: alignments are byte-based, not character-based.
+fn quoted(b: u8) -> bool {
+    !b.is_ascii() || escape(b)
+}
+
+// A gap occupies one column. An escaped byte occupies four on *both* rows.
 fn cells(out: &mut impl Write, row: &[u8], other: &[u8]) -> io::Result<usize> {
-    let quoted = |b: u8| !b.is_ascii() || escape(b);
     let columns = row.len().max(other.len());
     let mut width = columns;
     for i in 0..columns {
@@ -59,32 +63,102 @@ fn cells(out: &mut impl Write, row: &[u8], other: &[u8]) -> io::Result<usize> {
     Ok(width)
 }
 
+fn edit_style(op: Op) -> Style {
+    let style = Style::new().bold();
+    match op {
+        Op::Match => style.green(),
+        Op::Mismatch => style.yellow(),
+        Op::Insert => style.red(),
+        Op::Delete => style.cyan(),
+    }
+}
+
+fn styled_cells(out: &mut impl Write, style: Style, row: &[u8], other: &[u8]) -> io::Result<usize> {
+    write!(out, "{}", style.prefix_formatter())?;
+    let width = cells(out, row, other)?;
+    write!(out, "{}", style.suffix_formatter())?;
+    Ok(width)
+}
+
+fn pair_line(out: &mut impl Write, row: &[u8], other: &[u8], ops: &[Op], color: bool) -> io::Result<()> {
+    if !color {
+        cells(out, row, other)?;
+        return Ok(());
+    }
+    let mut start = 0;
+    for run in ops.chunk_by(|a, b| a == b) {
+        let end = start + run.len();
+        styled_cells(out, edit_style(run[0]), &row[start..end], &other[start..end])?;
+        start = end;
+    }
+    Ok(())
+}
+
+/// Display only the aligned slices. Wrap before an escape, never within one.
+pub fn pair_rows(out: &mut impl Write, query: &[u8], target: &[u8], runs: &[Run], color: bool) -> io::Result<()> {
+    const WIDTH: usize = 72;
+    let mut qrow = [0; WIDTH];
+    let mut trow = [0; WIDTH];
+    let mut ops = [Op::Match; WIDTH];
+    let mut marks = [b' '; WIDTH];
+    let (mut n, mut width) = (0, 0);
+    let mut block = |q: &[u8], t: &[u8], ops: &[Op], m: &[u8]| -> io::Result<()> {
+        out.write_all(b"\nquery   ")?;
+        pair_line(out, q, t, ops, color)?;
+        out.write_all(b"\n        ")?;
+        out.write_all(m)?;
+        out.write_all(b"\ntarget  ")?;
+        pair_line(out, t, q, ops, color)?;
+        writeln!(out)
+    };
+    for step in Steps::from_runs(runs, 0, 0) {
+        let q = &query[step.query];
+        let t = &target[step.target];
+        for i in 0..q.len().max(t.len()) {
+            let a = q.get(i).copied().unwrap_or(b'-');
+            let b = t.get(i).copied().unwrap_or(b'-');
+            let size = if quoted(a) || quoted(b) { 4 } else { 1 };
+            if width + size > WIDTH {
+                block(&qrow[..n], &trow[..n], &ops[..n], &marks[..width])?;
+                marks.fill(b' ');
+                n = 0;
+                width = 0;
+            }
+            qrow[n] = a;
+            trow[n] = b;
+            ops[n] = step.op;
+            n += 1;
+            marks[width] = match step.op {
+                Op::Match => b'|',
+                Op::Mismatch => b'.',
+                Op::Insert | Op::Delete => b' ',
+            };
+            width += size;
+        }
+    }
+    if width > 0 {
+        block(&qrow[..n], &trow[..n], &ops[..n], &marks[..width])?;
+    }
+    Ok(())
+}
+
 fn flank(out: &mut impl Write, bytes: &[u8]) -> io::Result<usize> {
     if bytes.is_empty() {
         return Ok(0);
     }
-    out.write_all(b"\x1b[2m")?;
-    let width = cells(out, bytes, &[])?;
-    out.write_all(b"\x1b[0m")?;
-    Ok(width)
+    styled_cells(out, Style::new().dimmed(), bytes, &[])
 }
 
 impl Hit<'_> {
     fn row(&self, out: &mut impl Write, query: bool) -> io::Result<()> {
         out.write_all(b"[")?;
         for step in self.alignment.steps() {
-            out.write_all(match step.op {
-                Op::Match => b"\x1b[1;32m",
-                Op::Mismatch => b"\x1b[1;33m",
-                Op::Insert => b"\x1b[1;31m",
-                Op::Delete => b"\x1b[1;36m",
-            })?;
             let q = &self.oriented[step.query];
             let t = &self.text[step.target];
             let (row, other) = if query { (q, t) } else { (t, q) };
-            cells(out, row, other)?;
+            styled_cells(out, edit_style(step.op), row, other)?;
         }
-        out.write_all(b"\x1b[0m]")
+        out.write_all(b"]")
     }
 
     pub fn grep(&self, out: &mut impl Write, context: usize, color: bool) -> io::Result<()> {
@@ -226,8 +300,16 @@ mod tests {
         hit.grep(&mut out, 1, true).unwrap();
         let pretty = String::from_utf8(out).unwrap();
         assert!(pretty.starts_with("r:2-8 - p cost=3 1I4=1X1D\n"));
-        assert!(pretty.contains("\x1b[1;31m-\x1b[1;32mARTG\x1b[1;33mG\x1b[1;36m?"));
-        assert!(pretty.contains("\x1b[1;31mT\x1b[1;32mARTG\x1b[1;33mA\x1b[1;36m-"));
+        let bold = Style::new().bold();
+        for (insert, mismatch, delete) in [("-", "G", "?"), ("T", "A", "-")] {
+            assert!(pretty.contains(&format!(
+                "{}{}{}{}",
+                bold.red().style(insert),
+                bold.green().style("ARTG"),
+                bold.yellow().style(mismatch),
+                bold.cyan().style(delete)
+            )));
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 mod args;
 mod input;
+mod pair;
 mod render;
 
 use args::{Cli, Color, Command, Input, Pattern, Search, at};
@@ -9,7 +10,7 @@ use bitfront::search::{Alphabet, Buffers, Detail, Event, Options, Overhang, Prep
 use clap::Parser;
 use input::{Format, Record, Records};
 use std::fs::File;
-use std::io::{self, BufWriter, IsTerminal, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -141,6 +142,13 @@ fn run(cli: Cli) -> io::Result<bool> {
     let mut context = None;
     let mut color = false;
     let mut search = match cli.command {
+        Command::Align {
+            pair,
+            format,
+            score_only,
+            color,
+        } => return pair.run(if score_only { pair::PairFormat::Score } else { format }, color),
+        Command::Distance(pair) => return pair.run(pair::PairFormat::Score, Color::Never),
         Command::Search(mut search) => {
             search.matches.get_or_insert_with(|| "-".into());
             search
@@ -151,11 +159,7 @@ fn run(cli: Cli) -> io::Result<bool> {
             color: choice,
         } => {
             context = Some(flank);
-            color = match choice {
-                Color::Always => true,
-                Color::Never => false,
-                Color::Auto => io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
-            };
+            color = choice.enabled(&io::stderr());
             search
         }
         Command::Filter(mut search) => {

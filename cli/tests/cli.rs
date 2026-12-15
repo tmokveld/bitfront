@@ -1,4 +1,5 @@
 use flate2::{Compression, write::GzEncoder};
+use owo_colors::Style;
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -33,6 +34,115 @@ fn cli(args: &[&str], input: &[u8], status: i32) -> Vec<u8> {
     } else {
         assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
         out.stdout
+    }
+}
+
+#[test]
+fn pairwise_paths_exclude_free_flanks_and_keep_original_coordinates() {
+    for (mode, target, start) in [
+        ("global", "ACGATAC", 0),
+        ("prefix", "ACGATACzz", 0),
+        ("suffix", "zzACGATAC", 2),
+        ("infix", "zzACGATACzz", 2),
+    ] {
+        let args = ["--mode", mode, "ACGTAC", target];
+        let hit = invoke(&[&["align", "--format", "tsv", "-k", "1"][..], &args].concat(), b"", 0);
+        assert!(hit.stderr.is_empty());
+        let end = start + 7;
+        assert_eq!(
+            hit.stdout,
+            format!("score\tquery_start\tquery_end\ttarget_start\ttarget_end\tcigar\n1\t0\t6\t{start}\t{end}\t3=1D3=\n").as_bytes()
+        );
+        assert_eq!(cli(&[&["distance"][..], &args].concat(), b"", 0), b"1\n");
+        for command in ["align", "distance"] {
+            assert!(cli(&[&[command, "-k", "0"][..], &args].concat(), b"", 1).is_empty());
+        }
+    }
+}
+
+#[test]
+fn local_similarity_and_cutoffs_cover_both_clipped_ranges() {
+    let args = ["--mode", "local", "xxABCDEFy", "zABC!DEFww"];
+    assert_eq!(
+        cli(&[&["align", "--format", "json", "--min-score", "10"][..], &args].concat(), b"", 0),
+        b"{\"score\":10,\"query_start\":2,\"query_end\":8,\"target_start\":1,\"target_end\":8,\"cigar\":\"3=1D3=\"}\n"
+    );
+    assert_eq!(cli(&[&["align", "--score-only"][..], &args].concat(), b"", 0), b"10\n");
+    assert!(cli(&[&["distance", "--min-score", "11"][..], &args].concat(), b"", 1).is_empty());
+    assert_eq!(
+        cli(&["align", "--mode", "local", "--format", "tsv", "A", "B"], b"", 0),
+        b"score\tquery_start\tquery_end\ttarget_start\ttarget_end\tcigar\n0\t0\t0\t0\t0\t\n"
+    );
+}
+
+#[test]
+fn affine_gaps_use_the_cheaper_whole_piece_and_count_the_first_extension() {
+    assert_eq!(cli(&["distance", "--affine", "2,3,1", "-k", "4", "ACGTAC", "ACGATAC"], b"", 0), b"4\n");
+    assert!(cli(&["align", "--affine", "2,3,1", "-k", "3", "ACGTAC", "ACGATAC"], b"", 1).is_empty());
+    assert_eq!(
+        cli(&["align", "--free-ends", "2,0,0,2", "--affine", "2,3,1", "TTACGT", "ACGTAA", "--format", "cigar"], b"", 0),
+        b"4=\n"
+    );
+    let dual = ["--two-piece", "4,1,3,4,1", "AAAAAAAAZZZZZZZZ", "AAAAAAAABBBZZZZZZZZ"];
+    assert_eq!(cli(&[&["distance"][..], &dual].concat(), b"", 0), b"7\n");
+    let local = [&["--mode", "local", "--match", "3"][..], &dual].concat();
+    assert_eq!(cli(&[&["align", "--format", "score"][..], &local].concat(), b"", 0), b"41\n");
+    assert_eq!(
+        cli(&[&["align", "--min-score", "41", "--format", "cigar"][..], &local].concat(), b"", 0),
+        b"8=3D8=\n"
+    );
+}
+
+#[test]
+fn pretty_pairs_wrap_before_escapes_and_preserve_gap_columns() {
+    let hit = invoke(&["align", "ACGTAC", "ACGATAC"], b"", 0);
+    assert!(hit.stderr.is_empty());
+    assert_eq!(hit.stdout, b"score=1  query=0..6  target=0..7  cigar=3=1D3=\n\nquery   ACG-TAC\n        ||| |||\ntarget  ACGATAC\n");
+    let s = "A".repeat(71);
+    let out = cli(&["align", &format!("{s}\tX"), &format!("{s}BX")], b"", 0);
+    assert!(out.ends_with(b"\n\nquery   \\x09X\n        .   |\ntarget  B   X\n"));
+    assert_eq!(cli(&["align", "--format", "cigar", "abc", ""], b"", 0), b"3I\n");
+    assert_eq!(cli(&["distance", "a", "A"], b"", 0), b"1\n");
+}
+
+#[test]
+fn pair_colors_highlight_edits_without_leaking_into_structured_output() {
+    let args = ["align", "--color", "always", "ACGTAC", "ACGATAC"];
+    let out = cli(&args, b"", 0);
+    let pretty = std::str::from_utf8(&out).unwrap();
+    let bold = Style::new().bold();
+    for gap in ["-", "A"] {
+        assert!(pretty.contains(&format!(
+            "{}{}{}",
+            bold.green().style("ACG"),
+            bold.cyan().style(gap),
+            bold.green().style("TAC")
+        )));
+    }
+    for format in ["tsv", "json", "cigar", "score"] {
+        let out = cli(&[&args[..], &["--format", format]].concat(), b"", 0);
+        let plain = cli(&["align", "--color", "never", "--format", format, "ACGTAC", "ACGATAC"], b"", 0);
+        assert_eq!(out, plain);
+        assert!(!out.contains(&0x1b));
+    }
+}
+
+#[test]
+fn invalid_pair_scoring_is_not_a_cutoff_miss() {
+    for options in [
+        &["--affine", "2,1"][..],
+        &["--affine", "2,1,0"],
+        &["--two-piece", "1,2,3,4,5,6"],
+        &["--affine", "1,0,1", "--two-piece", "2,0,1,2,3"],
+        &["--mode", "local", "-k", "1"],
+        &["--mode", "local", "--match", "0"],
+        &["--mode", "prefix", "--min-score", "1"],
+        &["--free-ends", "0,0,1,0"],
+        &["--free-ends", "5,0,0,0", "--affine", "1,0,1"],
+        &["--score-only", "--format", "json"],
+    ] {
+        let result = invoke(&[&["align", "A", "C"][..], options].concat(), b"", 2);
+        assert!(result.stdout.is_empty() && !result.stderr.is_empty());
     }
 }
 
@@ -492,7 +602,7 @@ fn simultaneous_outputs_count_hits_not_records_and_keep_streams_separate() {
     );
     assert_eq!(out.stdout, b"@alpha comment\nACTAGT\n+\n!!!!!!\n");
     let display = String::from_utf8(out.stderr).unwrap();
-    assert!(display.contains("\x1b[1;33mG"), "{display}");
+    assert!(display.contains(&Style::new().bold().yellow().style("G").to_string()), "{display}");
     assert!(
         display.contains("Statistics: total 2\ndist: 0 1 \ncnt:  1 1 "),
         "{display}"
@@ -660,7 +770,7 @@ fn clipped_query_coordinates_stay_in_original_orientation() {
     );
     let pretty = String::from_utf8(pretty).unwrap();
     assert!(pretty.contains("cost=1 3= pattern=2-5"));
-    assert!(pretty.contains("query [\x1b[1;32mACG"));
+    assert!(pretty.contains(&format!("query [{}", Style::new().bold().green().style("ACG"))));
 }
 
 #[test]

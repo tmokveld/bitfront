@@ -1,4 +1,5 @@
 use crate::input::{Format, Record, Records};
+use crate::pair::{Pair, PairFormat};
 use bitfront::search::{Alphabet, Mode};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 #[command(
     name = "bitfront",
     version,
-    about = "Find approximate byte matches in FASTA, FASTQ or text"
+    about = "Align two strings or search FASTA, FASTQ and text for approximate matches"
 )]
 pub struct Cli {
     /// Search workers (default: available CPUs). Use 1 for a serial reader and search.
@@ -24,6 +25,22 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Align two literal strings and print their score, ranges and edit path.
+    Align {
+        #[command(flatten)]
+        pair: Pair,
+        /// Output format. CIGAR uses =, X, I and D.
+        #[arg(long, value_enum, default_value_t = PairFormat::Pretty)]
+        format: PairFormat,
+        /// Print just the score without computing an edit path.
+        #[arg(long, conflicts_with = "format")]
+        score_only: bool,
+        /// Highlight edits in pretty output. Auto respects NO_COLOR.
+        #[arg(long, value_enum, default_value_t = Color::Auto)]
+        color: Color,
+    },
+    /// Print the minimum edit cost, or maximum similarity in local mode, without traceback.
+    Distance(Pair),
     /// Write a TSV of matches to stdout or --matches FILE.
     Search(Search),
     /// Show matches in context on stderr, optionally saving TSV and records.
@@ -59,6 +76,16 @@ pub enum Color {
     Auto,
     Always,
     Never,
+}
+
+impl Color {
+    pub fn enabled(self, stream: &impl io::IsTerminal) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Auto => stream.is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+        }
+    }
 }
 
 #[derive(Args)]

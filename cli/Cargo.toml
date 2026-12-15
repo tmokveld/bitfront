@@ -15,4 +15,5 @@ bitfront = { path = ".." }
 clap = { version = "4.5", features = ["derive"] }
 flate2 = "1"
 memchr = "2"
+owo-colors = "4.4"
 rayon = "1.11"
