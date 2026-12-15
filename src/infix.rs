@@ -131,7 +131,7 @@ fn stream_tile<const LEN: usize, const KEY: usize, const BUCKETS: usize, const L
 ) -> Probe<Endpoint> {
     let query = index.query;
     let delta = target.len() as i32 - query.len() as i32;
-    let mut previous = i32::MIN;
+    let mut covered = i32::MIN..=i32::MIN;
     let mut best: Option<Endpoint> = None;
     // Charge each distinct window in bytes of progress. Allow eight in a
     // burst, but never bank unused credit across a long empty prefix.
@@ -146,11 +146,15 @@ fn stream_tile<const LEN: usize, const KEY: usize, const BUCKETS: usize, const L
         let d = j as i32 - i as i32;
         let limit = best.as_ref().map_or(k, |hit| hit.score);
         let drift = limit as i32;
-        if d == previous || d < -drift || d > delta + drift { return true; }
+        if covered.contains(&d) || d < -drift || d > delta + drift { return true; }
         if paid_until > j as u64 + 7 * price { return false; }
         paid_until = paid_until.max(j as u64) + price;
-        previous = d;
-        match seed_window(query, target, d, limit) {
+        // Nearby intact seeds of an indel-rich match land on different
+        // diagonals. Verify their union once: any later limit is no larger.
+        // Width <= 4 * limit + 1, including the extra free starts.
+        let extra = if limit >= 8 && d.abs_diff(*covered.start()) <= limit as u32 { drift / 2 } else { 0 };
+        covered = d - extra..=d + extra;
+        match seed_window(query, target, d, limit, extra) {
             Probe::Hit(hit) => {
                 let exact = hit.score == 0;
                 if best.as_ref().is_none_or(|b| (hit.score, hit.consumed) < (b.score, b.consumed)) {
@@ -172,13 +176,17 @@ fn stream_tile<const LEN: usize, const KEY: usize, const BUCKETS: usize, const L
 
 // An intact seed fixes a diagonal. Either endpoint can drift by at most
 // k bytes. A poor candidate cannot force a restart of the entire search.
-fn seed_window(query: &[u8], target: &[u8], d: i32, k: usize) -> Probe<Endpoint> {
-    let lo = (d - k as i32).max(0) as usize;
-    let hi = ((d + k as i32) as usize + query.len()).min(target.len());
+fn seed_window(query: &[u8], target: &[u8], d: i32, k: usize, extra: i32) -> Probe<Endpoint> {
+    let lo = (d - k as i32 - extra).max(0) as usize;
+    let hi = ((d + k as i32 + extra) as usize + query.len()).min(target.len());
     window(query, &target[lo..hi], k, lo, false)
 }
 
 fn seeded(query: &[u8], target: &[u8], k: usize, limit: usize, slack: usize) -> Probe<Endpoint> {
+    // No other zero-cost placement can end earlier.
+    if target.starts_with(query) {
+        return Probe::Hit(Endpoint { score: 0, consumed: query.len() });
+    }
     let mut regions = Regions::default();
     // The 16-byte stream didn't fit. With k + 1 disjoint seeds, at least
     // one survives any k edits. Merge nearby hits before verifying them.
@@ -281,7 +289,7 @@ fn short_seeds<const LEN: usize>(query: &[u8], target: &[u8], k: usize) -> Probe
                 checked += 1;
                 previous = d;
 
-                match seed_window(query, target, d, k) {
+                match seed_window(query, target, d, k, 0) {
                     Probe::Hit(hit) if hit.score != 0 => {
                         if best.as_ref().is_none_or(|b| (hit.score, hit.consumed) < (b.score, b.consumed)) {
                             best = Some(hit);
@@ -347,7 +355,7 @@ fn substitution_proof(query: &[u8], target: &[u8], start: usize) -> Option<usize
 // The full-target path caps m - n + limit at the available slack. For
 // a region spanning r diagonals we add at most two drift margins to m,
 // so the row needs at most r + 3*limit + 1 slots. Collection caps r at
-// slack - 3*limit; single-seed windows have r = 0 and limit <= 128.
+// slack - 3*limit; streamed windows add at most one more limit (<=128).
 fn window(query: &[u8], target: &[u8], limit: usize, base: usize, allow_switch: bool) -> Probe<Endpoint> {
     let width = target.len() - (query.len() - limit) + 1;
     let mut offsets = [0; MAX_STARTS];

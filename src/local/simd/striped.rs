@@ -62,7 +62,7 @@ macro_rules! striped {
             let mismatch = V::splat(-(costs.mismatch as T));
             profile[..stride].fill(mismatch.to_ne_bytes());
             for j in 0..stride {
-                let column = V::new(std::array::from_fn(|i| cols.get(i * stride + j).map_or(-1, |&x| x as T)));
+                let column = V::from_array(std::array::from_fn(|i| cols.get(i * stride + j).map_or(-1, |&x| x as T)));
                 for (i, &b) in symbols.iter().enumerate() {
                     let equal = column.simd_eq(V::splat(b as T));
                     profile[(i + 1) * stride + j] = equal.select(reward, mismatch).to_ne_bytes();
@@ -74,7 +74,7 @@ macro_rules! striped {
             let extend = V::splat(gap.extend as T);
             let span = V::splat((stride * gap.extend) as T);
             let tail = V::splat(((stride - 1) * gap.extend) as T);
-            let shift = |v: V| V::new(std::array::from_fn(|i| if i == 0 { T::MIN } else { v.as_array()[i - 1] }));
+            let shift = |v: V| V::from_array(std::array::from_fn(|i| if i == 0 { T::MIN } else { v.as_array()[i - 1] }));
             let (mut best, mut corner, mut incoming) = (zero, zero, zero);
             for &b in rows {
                 let start = index[b as usize] as usize * stride;

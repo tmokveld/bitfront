@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn tight_global_gap_preserves_tied_paths_and_the_second_opening_boundary() {
+    // Compare exact and one-below cutoffs to the unbounded path and the
+    // independent optimum, including ties on either side of a substitution.
+    for costs in [WGS, Costs { mismatch: 4, gaps: &[(4, 1)] }, Costs { mismatch: 2, gaps: &[(71, 3)] }] {
+        let mut a = costs.aligner();
+        for (short, long) in [
+            (b"AAA".as_slice(), b"AXXA".as_slice()),
+            (b"abXdefYh", b"abcd012345efgh"),
+            (b"abcX", b"0123abcd"),
+            (b"Xbcd", b"abcd0123"),
+            (b"ABCDEFGH", b"ABXCDEFGYH"),
+        ] {
+            for (q, t) in [(short, long), (long, short)] {
+                check(&mut a, q, t, Mode::Global, costs);
+            }
+        }
+    }
+}
+
+#[test]
 fn strict_crossover_and_normalization_in_either_order() {
     let q: Vec<_> = (1..=40).collect();
     for costs in [
@@ -219,6 +239,41 @@ fn narrow_meetings_and_last_byte_cross_the_coordinate_limit() {
             let hit = fresh.locate_at_most(&q, &t, Mode::Suffix, costs.mismatch).unwrap().unwrap();
             assert_eq!((hit.score, hit.target), (costs.mismatch, 0..n));
         }
+    }
+}
+
+#[test]
+fn a_clipped_location_trial_may_miss_or_choose_a_later_tied_end() {
+    // Substituting the tail fits the trial band. Leaving the target tail
+    // free instead reaches an earlier end, tied for unit costs and cheaper
+    // for two-piece gaps. All-incompatible inputs exhaust the trial budget.
+    let q = [&[b'A'; 196][..], &[0; 16]].concat();
+    let t = [&[b'A'; 196][..], &[1; 16]].concat();
+    for costs in [UNIT, DUAL] {
+        let mut a = costs.aligner();
+        check(&mut a, &q, &t, Mode::Infix, costs);
+        check(&mut a, &q, &[2; 212], Mode::Infix, costs);
+    }
+}
+
+#[test]
+fn a_pinned_replay_and_a_tight_direct_trace_keep_the_same_predecessors() {
+    // High lags make the unbounded free-end history exceed the split
+    // budget. A tight search fits directly. Exercise either sign of the
+    // winning diagonal, including a gap spanning several score holes.
+    let q: Vec<u8> = (1..=150).collect();
+    let mut t = [&[255; 12][..], &q[..70], &[0; 7], &q[70..], &[255; 11]].concat();
+    t[12] = 254;
+    let swapped = Mode::EndsFree {
+        query_prefix: t.len(), query_suffix: t.len(), target_prefix: 0, target_suffix: 0,
+    };
+    for costs in [
+        Costs { mismatch: 64, gaps: &[(1, 62)] },
+        Costs { mismatch: 64, gaps: &[(1, 62), (6, 57)] },
+    ] {
+        let mut a = costs.aligner();
+        check(&mut a, &q, &t, Mode::Infix, costs);
+        check(&mut a, &t, &q, swapped, costs);
     }
 }
 

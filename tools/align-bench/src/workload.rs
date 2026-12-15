@@ -1,4 +1,10 @@
-use crate::Mode;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Global,
+    Prefix,
+    Suffix,
+    Infix,
+}
 
 const DNA: &[u8; 4] = b"ACGT";
 // Planted edits per 10,000 bases for the matched 1 kb timing plots.

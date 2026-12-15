@@ -40,6 +40,9 @@ pub(super) fn append_tables(mut output: impl Write + Into<Stdio>) -> io::Result<
 pub(super) struct Probe {
     begin: extern "C" fn(),
     live: extern "C" fn() -> usize,
+    reset: extern "C" fn(),
+    allocations: extern "C" fn() -> usize,
+    allocated: extern "C" fn() -> usize,
     end: extern "C" fn() -> usize,
 }
 
@@ -52,14 +55,20 @@ impl Probe {
         let probe = unsafe { Self {
             begin: *process.get(b"bf_heap_begin\0").map_err(io::Error::other)?,
             live: *process.get(b"bf_heap_live\0").map_err(io::Error::other)?,
+            reset: *process.get(b"bf_heap_reset\0").map_err(io::Error::other)?,
+            allocations: *process.get(b"bf_heap_allocations\0").map_err(io::Error::other)?,
+            allocated: *process.get(b"bf_heap_allocated\0").map_err(io::Error::other)?,
             end: *process.get(b"bf_heap_end\0").map_err(io::Error::other)?,
         } };
         // An ignored preload or a non-system Rust allocator must not produce convincing zeros.
         probe.begin();
         let allocation = std::hint::black_box(Box::new([0u8; 64]));
         let live = probe.live();
+        let totals = probe.totals();
+        probe.reset();
         drop(allocation);
-        if probe.end() < 64 || live < 64 {
+        let after = probe.totals();
+        if probe.end() != live || live < 64 || totals != (1, live) || after != (0, 0) {
             return Err(io::Error::other("heap sampler did not observe a Rust allocation"));
         }
         Ok(probe)
@@ -82,5 +91,7 @@ impl Probe {
 
     pub(super) fn begin(&self) { (self.begin)(); }
     pub(super) fn live(&self) -> usize { (self.live)() }
+    pub(super) fn reset(&self) { (self.reset)(); }
+    pub(super) fn totals(&self) -> (usize, usize) { ((self.allocations)(), (self.allocated)()) }
     pub(super) fn end(&self) -> usize { (self.end)() }
 }

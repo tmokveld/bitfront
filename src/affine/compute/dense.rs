@@ -323,9 +323,9 @@ impl Search<'_> {
         if let Some(high) = upper.as_deref_mut() { *high = high.saturating_add(8); }
         for (k, slot) in (lo..).zip(row) {
             let mut h = (*slot).into();
-            // Subtracting a negative sentinel from a slice length can overflow.
-            if REVERSE && h < 0 { continue; }
-            if let (Some(a), Some(b)) = (word_at::<REVERSE>(self.query, h.wrapping_sub(k)), word_at::<REVERSE>(self.target, h)) {
+            // Unreachable diagonals have no bytes to extend in either direction.
+            if h < 0 { continue; }
+            if let (Some(a), Some(b)) = (word_at::<REVERSE>(self.query, h - k), word_at::<REVERSE>(self.target, h)) {
                 let diff = a ^ b;
                 if diff != 0 {
                     let bits = if REVERSE { diff.leading_zeros() } else { diff.trailing_zeros() };
@@ -334,7 +334,7 @@ impl Search<'_> {
                 }
                 h += 8;
             }
-            if h >= 0 && let Some(hit) = self.extend::<REVERSE>(score, k, &mut h) {
+            if let Some(hit) = self.extend::<REVERSE>(score, k, &mut h) {
                 *slot = T::store(h);
                 return Some(hit);
             }
@@ -439,7 +439,17 @@ impl Workspace {
         // Base the choice on the optimum, not the caller's cutoff. Small
         // alignments must follow the same unrestricted Singletrack ties.
         let exact = Scoring { limit, ..scoring };
-        if fits(limit) { return self.run::<N, true, false>(search, exact, limit); }
+        if fits(limit) {
+            // Each legal end has a unique diagonal. Keep the original
+            // rectangle but shrink the return cone to this winner. Every
+            // predecessor of a retained cell is also inside the cone:
+            // moving one diagonal costs at least one extension. This keeps
+            // Singletrack ties even when a tighter cutoff skips the replay.
+            let k = t as i32 - q as i32;
+            let pinned = Search { ends: Band { lo: k, hi: k }, ..*search };
+            let max_cells = trace_cells(&pinned, limit, scoring.min_extend, pad, 0);
+            return self.clipped::<N, true>(&pinned, exact, History { pad, max_cells, clip: Band::ALL });
+        }
         self.recover_endpoint(search, exact, q, t)
     }
 
@@ -463,6 +473,23 @@ impl Workspace {
             && let std::ops::ControlFlow::Break(result) = self.seeded::<N, TRACE>(search, scoring, pad)?
         {
             return Ok(result);
+        }
+        // With many free starts a location search may otherwise carry a
+        // full-width row even on very similar inputs. Limit both dimensions
+        // of the trial: it must at least halve the initial root count and
+        // must fit the narrow band. A miss cannot rule out other placements.
+        if !TRACE && !REVERSE && !anchored && search.goal == Goal::Endpoint
+            && let Some(clip) = search.trial_band(limit / min_extend)
+        {
+            let probe = bidirectional::initial_budget(search, &scoring, pad);
+            let history = History { pad, max_cells: usize::MAX, clip };
+            if probe < limit && let Some(hit) = self.clipped::<N, false>(
+                search, Scoring { limit: probe, ..scoring }, history,
+            )? {
+                // Repeat without the clip to resolve cheaper and tied ends.
+                // At or below the initial budget there is no second probe.
+                return self.run::<N, false, false>(search, scoring, hit.score);
+            }
         }
         if TRACE && recovering {
             if let Some(hit) = self.retrace(search, scoring, pad)? { return Ok(Some(hit)); }
@@ -528,7 +555,9 @@ impl Workspace {
             }
         }
 
-        let max_cells = if !TRACE { usize::MAX } else if N == 2 || !global { cells(limit) } else { TRACE_CELLS };
+        // Cap the last capacity doubling at this search's cone, not the
+        // entire split budget, including for single-piece global histories.
+        let max_cells = if TRACE { cells(limit) } else { usize::MAX };
         let history = History { pad, max_cells, clip: Band::ALL };
         self.forward::<N, TRACE, REVERSE>(search, Scoring { limit, ..scoring }, starts, first, history)
     }

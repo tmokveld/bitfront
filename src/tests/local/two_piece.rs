@@ -203,6 +203,25 @@ fn widening_does_not_pin_the_first_hit_or_clip_a_long_gap() {
 }
 
 #[test]
+fn byte_trace_with_odd_strip_pitch_and_literal_padding() {
+    // 85 matches can score exactly 255. Cross both strip halves with a
+    // short and a long gap, then reuse the workspace with wider scores
+    // or symbols that would collide with either byte sentinel.
+    let costs = [3, 5, 4, 2, 24, 1];
+    let mut a = aligner(costs).unwrap();
+    for n in [84, 85, 86, 85] {
+        let mut q: Vec<u8> = (1..=n).collect();
+        let exact = [&[n; 33][..], &q, &[1]].concat();
+        both(&mut a, &q, &exact, costs);
+        for (x, y) in [(251, 252), (254, 252), (251, 255)] {
+            q[16] = x;
+            let t = [&[n; 33][..], &q[..31], &[y; 2], &q[31..57], &[y; 22], &q[57..], &[1]].concat();
+            both(&mut a, &q, &t, costs);
+        }
+    }
+}
+
+#[test]
 fn an_open_gap_can_cross_the_byte_to_wide_boundary() {
     // The first strip that can score 192 ends five bytes into the
     // insertion. The cheaper plane at that point need not win at the end.

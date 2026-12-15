@@ -1,6 +1,6 @@
-//! A substitution script can certify an infix score without any wavefronts.
+//! Exact shortcuts for searches with restricted edit scripts.
 
-use super::{Aligner, Goal, Hit, Path, Search};
+use super::{Aligner, Goal, Hit, Path, Scoring, Search, dense};
 use crate::wavefront::matching_words;
 use std::ops::ControlFlow::{self, Break, Continue};
 
@@ -12,6 +12,47 @@ impl Search<'_> {
 }
 
 impl Aligner {
+    // Only two diagonals can contain paired bytes. At each substitution
+    // count extend the furthest reach on each, then consider opening the
+    // mandatory gap at the unshifted reach. The exact-gap case ran first.
+    pub(super) fn one_gap<const TRACE: bool>(
+        &self, search: &Search<'_>, cost: usize, prefix: usize, budget: usize,
+    ) -> ControlFlow<Option<Hit>> {
+        let (q, t) = (search.query, search.target);
+        let (short, long) = if q.len() < t.len() { (q, t) } else { (t, q) };
+        let shifted = &long[long.len() - short.len()..];
+        let extend = |i: usize, side: &[u8]| i + matching_words::<false>(&short[i..], &side[i..]);
+        let mut before = prefix;
+        let mut after = extend(prefix, shifted);
+        let (mut split, mut left) = (prefix, 0);
+        for errors in 1..=budget {
+            before = extend(before + 1, long);
+            after = extend(after + 1, shifted);
+            // Singletrack takes a substitution predecessor whenever it
+            // reaches the same cell, including through trailing matches.
+            if after < before {
+                after = extend(before, shifted);
+                split = before;
+                left = errors * self.mismatch;
+            }
+            if after == short.len() {
+                let score = cost + errors * self.mismatch;
+                if !TRACE { return Break(Some(Hit::wavefront(score, q.len(), t.len()))); }
+                // Bidirectional traceback can choose a different tied gap.
+                let scoring = Scoring::new(self.mismatch, [self.first], score);
+                if !dense::singletrack(search, &scoring, score) { return Continue(()); }
+                let path = Path::Split {
+                    query: split..split + (q.len() - short.len()),
+                    target: split..split + (t.len() - short.len()),
+                    left, right: score - cost - left, starts: search.starts,
+                    query_end: q.len(), target_end: t.len(),
+                };
+                return Break(Some(Hit { score, path }));
+            }
+        }
+        Break(None)
+    }
+
     pub(super) fn proof(&self, search: &Search<'_>, cutoff: usize) -> ControlFlow<Option<Hit>> {
         let (q, t) = (search.query, search.target);
         if q.len() < 32 || t.len() < q.len() { return Continue(()); }

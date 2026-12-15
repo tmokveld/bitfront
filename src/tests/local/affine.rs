@@ -167,6 +167,24 @@ fn off_diagonal_gap_crosses_stripes_and_the_byte_ceiling() {
 }
 
 #[test]
+fn dense_score_at_length_and_profile_limits() {
+    let costs = [2, 6, 5, 3];
+    let mut a = aligner(costs);
+    // The planted run is outside the diagonal trial. Cross the striped
+    // dispatch length, its eight-symbol profile limit and a partial lane.
+    for (n, alphabet) in [(255, 8), (256, 8), (257, 9), (257, 4)] {
+        let mut q: Vec<_> = (0..n).map(|i| (1 + i % (alphabet - 1)) as u8).collect();
+        q[52..92].fill(0);
+        let mut t = vec![42; n + 7];
+        t[0] = q[0];
+        t[n + 6] = q[n - 1];
+        t[190..230].copy_from_slice(&q[52..92]);
+        check(&mut a, &q, &t, costs, true);
+        check(&mut a, &t, &q, costs, true);
+    }
+}
+
+#[test]
 fn dense_score_distinguishes_literal_padding_and_opposing_gaps() {
     // A partial last lane must not extend a run of literal 0xff bytes.
     let mut q = [b'X'; 289];
@@ -183,6 +201,22 @@ fn dense_score_distinguishes_literal_padding_and_opposing_gaps() {
     t[239..259].fill(b'A');
     let costs = [2, 7, 0, 1];
     check(&mut aligner(costs), &q, &t, costs, true);
+}
+
+#[test]
+fn reverse_trace_at_the_byte_score_ceiling() {
+    // Too many cells for a direct forward trace. The optimum starts
+    // after the long mismatch run and spans the second mismatch.
+    let costs = [1, 1, 1, 1];
+    let mut a = aligner(costs);
+    for n in [254, 255, 256, 255] {
+        let q: Vec<_> = (0..n).map(|i| (i % 251) as u8).collect();
+        let mut t = q.clone();
+        t[1..95].fill(252);
+        t[197] = 251;
+        check(&mut a, &q, &t, costs, true);
+        check(&mut a, &t, &q, costs, true);
+    }
 }
 
 #[test]

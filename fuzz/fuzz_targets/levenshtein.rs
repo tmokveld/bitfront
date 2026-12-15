@@ -65,6 +65,21 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(expected.next(), None);
     }
 
+    // Cross the dense/checkpoint and replay-stride boundaries. The absent
+    // bytes force one edit each even for free ends, independently of ties.
+    if mode & 0xfc == 0x90 && split & 7 == 0 && !bytes.is_empty() {
+        let edits = [128, 256, 320, 512][usize::from(limit % 4)] + usize::from(split % 3) - 1;
+        let n = 17 * (edits - 1) + 1;
+        let mut q = Vec::with_capacity(n);
+        let mut t = Vec::with_capacity(n);
+        for (i, &x) in bytes.iter().cycle().take(n).enumerate() {
+            let edit = i % 17 == 0;
+            q.push(if edit { 255 } else { x & 127 });
+            if !edit || x & 1 == 0 { t.push(x & 127); }
+        }
+        check(&q, &t, edits, &[edits - 1, edits, edits + 1]);
+    }
+
     // Occasionally cross the 1024-byte dispatch boundary without a quadratic
     // oracle. Every 255 in the query needs an edit in every possible span;
     // deleting or substituting just those bytes yields the entire target.

@@ -4,51 +4,24 @@ use std::fs;
 use std::hint::black_box;
 use std::io;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const ROUNDS: usize = 9;
-pub(super) type Samples = [usize; ROUNDS];
+#[path = "samples.rs"]
+mod rounds;
+pub(super) use rounds::{Samples, median};
 
 pub(super) enum Measurement<const N: usize> {
     Time([Samples; N]),
     Heap([usize; N]),
 }
 
-pub(super) fn median(mut row: Samples) -> usize {
-    row.sort_unstable();
-    row[ROUNDS / 2]
-}
-
-// Calibrate whole sweeps, then rotate the first engine on each round.
-pub(super) fn samples<const N: usize>(units: usize, mut sweep: impl FnMut(usize)) -> [Samples; N] {
-    let mut time = |i: usize, count| {
-        let start = Instant::now();
-        for _ in 0..count { sweep(i); }
-        start.elapsed()
-    };
-    let mut counts = [1; N];
-    for (i, count) in counts.iter_mut().enumerate() {
-        // On Apple Silicon the first short panels can finish while the CPU
-        // is still ramping up. Warm the actual kernel before sizing sweeps.
-        let minimum = if cfg!(feature = "figures") {
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(200) { time(i, 1); }
-            Duration::from_millis(5)
-        } else {
-            Duration::from_micros(500)
-        };
-        while time(i, *count) < minimum { *count *= 2; }
+pub(super) fn samples<const N: usize>(units: usize, sweep: impl FnMut(usize)) -> [Samples; N] {
+    if cfg!(feature = "figures") {
+        // Give Apple Silicon time to ramp up before sizing short panels.
+        rounds::sample(units, sweep, Duration::from_millis(200), Duration::from_millis(5))
+    } else {
+        rounds::sample(units, sweep, Duration::ZERO, Duration::from_micros(500))
     }
-    let mut rows = [[0; ROUNDS]; N];
-    for round in 0..ROUNDS {
-        for order in 0..N {
-            let i = (round + order) % N;
-            let elapsed = time(i, counts[i]).as_nanos();
-            let calls = (counts[i] * units) as u128;
-            rows[i][round] = ((elapsed + calls / 2) / calls) as usize;
-        }
-    }
-    rows
 }
 
 pub(super) struct Pair {

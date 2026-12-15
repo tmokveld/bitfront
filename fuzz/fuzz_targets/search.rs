@@ -74,17 +74,20 @@ fn scores(q: &[u8], t: &[u8], cap: usize) -> Vec<usize> {
     scores
 }
 
-fn iupac(q: &[u8], t: &[u8], k: usize, flags: u8) {
+fn iupac(q: &[u8], t: &[u8], k: usize, flags: u8, panel: bool) {
     let mode = match flags % 4 {
         1 => Mode::All,
         2 => Mode::Best,
         _ => Mode::Minima,
     };
     let extra = (flags >> 2) % 4;
-    let index = |x: &u8| usize::from(x % 16);
+    let index = |x: &u8| usize::from(x % if panel { 4 } else { 16 });
     let forward: Vec<_> = q.iter().map(|x| LETTERS[index(x)]).collect();
     let reverse: Vec<_> = q.iter().rev().map(|x| COMPLEMENTS[index(x)]).collect();
-    let text: Vec<_> = t.iter().map(|x| LETTERS[index(x)].to_ascii_lowercase()).collect();
+    let mut text: Vec<_> = t.iter().map(|x| LETTERS[index(x)].to_ascii_lowercase()).collect();
+    if panel {
+        text[usize::from(flags) % t.len()] = LETTERS[4 + usize::from(flags) % 12].to_ascii_lowercase();
+    }
     if extra == 2 && q.len() <= 16 && text.len() <= 64 && text.contains(&b'n') {
         // With zero Ns permitted, existence reduces to independent N-free
         // runs. One edit keeps alternative traceback cheap even on repeats.
@@ -104,7 +107,8 @@ fn iupac(q: &[u8], t: &[u8], k: usize, flags: u8) {
         .then_some(Overhang { cost: 0.5, max: Some(2) });
     let cap = if overhang.is_some() { 2.min(q.len() - 1) } else { 0 };
     let options = Options { mode, overhang, max_n_frac: 1.0, ..Options::default() };
-    let panel = Searcher::new(&[&forward], k, options).unwrap();
+    let copies = if panel { 2 } else { 1 };
+    let panel = Searcher::new(&[forward.as_slice(); 2][..copies], k, options).unwrap();
     let patterns = [&forward, &reverse];
     let mut expected = Vec::new();
     for (lane, pattern) in patterns.into_iter().enumerate() {
@@ -128,9 +132,10 @@ fn iupac(q: &[u8], t: &[u8], k: usize, flags: u8) {
     }
     assert_eq!(panel.contains(&text).unwrap(), !expected.is_empty());
     let hits = panel.search(&text).unwrap();
-    assert_eq!(hits.len(), expected.len());
-    for (mut hit, (score, lane, end)) in hits.into_iter().zip(expected) {
-        assert_eq!((hit.pattern_index, hit.text_index), (0, 0));
+    assert_eq!(hits.len(), copies * expected.len());
+    let ordered = (0..copies).flat_map(|i| expected.iter().map(move |&hit| (i, hit)));
+    for (mut hit, (index, (score, lane, end))) in hits.into_iter().zip(ordered) {
+        assert_eq!((hit.pattern_index, hit.text_index), (index, 0));
         assert_eq!(hit.strand, [Strand::Forward, Strand::Reverse][lane]);
         assert!(!hit.pattern.is_empty() && hit.pattern.end <= q.len());
         assert!(!hit.alignment.target.is_empty());
@@ -155,6 +160,11 @@ fuzz_target!(|data: &[u8]| {
         let k = if limit == u8::MAX { usize::MAX } else { usize::from(limit) % (q.len() + 1) };
         endpoints(q, t, k);
     } else {
-        iupac(q, t, usize::from(limit) % q.len(), flags);
+        iupac(q, t, usize::from(limit) % q.len(), flags, false);
+        // Also force a compiled panel with usable literal seeds, crossing
+        // an ambiguous byte. Replay both copies in pattern and strand order.
+        if flags & 64 != 0 && (5..=64).contains(&q.len()) && t.len() >= q.len() {
+            iupac(q, t, usize::from(limit) % (q.len() / 5), flags, true);
+        }
     }
 });

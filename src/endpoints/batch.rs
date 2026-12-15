@@ -5,7 +5,7 @@ mod neighborhood;
 use super::packed::one_edit;
 use crate::Error;
 use neighborhood::Neighborhood;
-use rust_edlib::ShortInfixBatch;
+use rust_edlib::{EqualityPair, ShortInfixBatch};
 use std::ops::ControlFlow::{self, Continue};
 
 /// Reusable infix search for equal-length byte strings of length 1 through 64.
@@ -122,7 +122,7 @@ impl<'a> InfixBatch<'a> {
     /// an empty batch, unequal lengths, lengths outside `1..=64`, or if
     /// the query masks cannot be allocated.
     pub fn new(queries: &[&'a [u8]], k: usize) -> Option<Self> {
-        let index = Index::new(queries, k, || queries.to_vec())?;
+        let index = Index::new(queries, k, &[], true, || queries.to_vec())?;
         Some(Self { index })
     }
 
@@ -143,8 +143,14 @@ impl<'a> InfixBatch<'a> {
 }
 
 impl BatchIndex {
-    pub(crate) fn new(queries: &[&[u8]], k: usize) -> Option<Self> {
-        Index::new(queries, k, || queries.concat()).map(Self)
+    pub(crate) fn new(
+        queries: &[&[u8]], k: usize, pairs: &[EqualityPair], allow_seeds: bool,
+    ) -> Option<Self> {
+        Index::new(queries, k, pairs, allow_seeds, || queries.concat()).map(Self)
+    }
+
+    pub(crate) fn has_seeds(&self) -> bool {
+        self.0.filter.is_some()
     }
 
     pub(crate) fn profiles(&self) -> &ShortInfixBatch {
@@ -161,11 +167,15 @@ impl BatchIndex {
 }
 
 impl<Q: QueryBytes> Index<Q> {
-    fn new(queries: &[&[u8]], k: usize, store: impl FnOnce() -> Q) -> Option<Self> {
-        let profiles = ShortInfixBatch::new(queries)?;
+    fn new(
+        queries: &[&[u8]], k: usize, pairs: &[EqualityPair], allow_seeds: bool, store: impl FnOnce() -> Q,
+    ) -> Option<Self> {
+        let profiles = ShortInfixBatch::with_equalities(queries, pairs)?;
         let n = queries[0].len();
         let k = k.min(n);
-        let (filter, expected) = if let Some(index) = Neighborhood::new(queries, n, k) {
+        let (filter, expected) = if !allow_seeds {
+            (None, 0)
+        } else if let Some(index) = Neighborhood::new(queries, n, k) {
             let expected = index.estimated_windows(MAX_TILE);
             (Some(Filter::Neighborhood(index)), expected)
         } else if let Some(seeds) = Seeds::new(queries, n, k, store) {
@@ -216,7 +226,9 @@ impl<Q: QueryBytes> Index<Q> {
             let mut out = Candidates {
                 slots,
                 used: 0,
-                budget: self.count.saturating_mul(tile.len()) / 16 + 32,
+                // A fixed allowance can cost more than a dense pass on
+                // short tiles. Charge probes against the actual lane work.
+                budget: self.count.saturating_mul(tile.len()) / 32,
                 n,
                 k,
                 first,
@@ -303,6 +315,16 @@ fn key(bytes: &[u8]) -> usize {
     bytes.iter().fold(0, |bits, &b| (bits << 2) | digit(b))
 }
 
+// The strided scan needs a fresh eight-digit key at every probe. Pack four
+// digits per multiply: shift the fields at bits 0,8,16,24 by 30,20,10,0
+// respectively. All other products fall outside the high byte.
+#[inline]
+fn key4(bytes: [u8; 4]) -> usize {
+    let digits = (u32::from_le_bytes(bytes) >> 1) & 0x0303_0303;
+    let gather = (1 << 30) | (1 << 20) | (1 << 10) | 1;
+    (digits.wrapping_mul(gather) >> 24) as usize
+}
+
 impl<Q: QueryBytes> Seeds<Q> {
     fn new(queries: &[&[u8]], n: usize, k: usize, store: impl FnOnce() -> Q) -> Option<Self> {
         let count = k + 1;
@@ -360,19 +382,7 @@ impl<Q: QueryBytes> Seeds<Q> {
 
     // Return None to discard this tile's predictions and use dense lanes.
     fn collect(&self, tile: &[u8], out: &mut Candidates<'_>) -> Option<()> {
-        let mut pos = 0;
-        let mut hash = if self.stride == 1 {
-            key(&tile[..self.width - 1])
-        } else {
-            0
-        };
-        while pos + self.width <= tile.len() {
-            hash = if self.stride == 1 {
-                ((hash << 2) | digit(tile[pos + self.width - 1])) & (self.heads.len() - 1)
-            } else {
-                key(&tile[pos..pos + 8])
-            };
-            let mut link = self.heads[hash];
+        let mut probe = |pos: usize, mut link: u32| {
             while link != 0 {
                 out.probe()?;
                 let p = &self.probes[(link - 1) as usize];
@@ -404,7 +414,24 @@ impl<Q: QueryBytes> Seeds<Q> {
                 }
                 out.predict(p.id, j, from, after)?;
             }
-            pos += self.stride;
+            Some(())
+        };
+        // Choose the key update once per tile. Most buckets are empty;
+        // keep those positions out of the collision and verification loop.
+        if self.stride == 1 {
+            let (first, rest) = tile.split_at(self.width - 1);
+            let mut hash = key(first);
+            for (pos, &b) in rest.iter().enumerate() {
+                hash = ((hash << 2) | digit(b)) & (self.heads.len() - 1);
+                let link = self.heads[hash];
+                if link != 0 { probe(pos, link)?; }
+            }
+        } else {
+            for (pos, bytes) in tile.windows(8).enumerate().step_by(self.stride) {
+                let hash = (key4(*bytes.first_chunk().unwrap()) << 8) | key4(*bytes.last_chunk().unwrap());
+                let link = self.heads[hash];
+                if link != 0 { probe(pos, link)?; }
+            }
         }
         Some(())
     }

@@ -248,6 +248,14 @@ impl Front {
         Self { rows, odd: false, lo: 0, width: 1 }
     }
 
+    pub(crate) fn from_row(lo: i32, row: &[i32]) -> Result<Self, TryReserveError> {
+        let mut front = Self::new();
+        front.lo = lo;
+        front.width = row.len();
+        front.rows[0].slots(row.len())?[2..2 + row.len()].copy_from_slice(row);
+        Ok(front)
+    }
+
     pub(crate) fn offsets(&self) -> &[i32] {
         &self.rows[self.odd as usize].stored(self.width)[2..2 + self.width]
     }

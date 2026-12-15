@@ -1,18 +1,30 @@
-//! Global traceback beyond the short trace. Keep the cheap, narrow rows;
-//! thereafter save every sixteenth row from each end. Once the fronts meet,
-//! only a cone of at most 2 * STRIDE + 1 diagonals needs replay per checkpoint.
+//! Keep the cheap, narrow rows, then save periodic checkpoints. Once we
+//! know an endpoint (or the meeting point of two fronts), only the cone
+//! of diagonals leading to it needs replay. A one-sided search can spend
+//! the full history budget on its single front.
 
 use super::{Alignment, Error, Frame, HISTORY_BYTES, Op, Run, push_run, trace_edit};
 use crate::dispatch::{self, Probe, TracePolicy};
-use crate::wavefront::{Front, UNREACHABLE, advance, meeting};
+use crate::wavefront::{Front, Shape, UNREACHABLE, advance, meeting};
 use std::ops::ControlFlow::Break;
 
-const STRIDE: usize = 16;
-const EARLY: usize = 2 * STRIDE;
+const EARLY: usize = 32;
 type Small = [i32; EARLY * (EARLY + 4)];
-const WIDTH: usize = 2 * STRIDE + 3; // One guard at either end.
-type Tile = [[i32; WIDTH]; STRIDE];
-const PER_END: usize = (HISTORY_BYTES - size_of::<Tile>() - 2 * size_of::<Small>()) / (2 * size_of::<i32>());
+const SHORT: usize = 16;
+const LONG: usize = 64;
+const TRANSITION: usize = 256;
+const fn tile_size(stride: usize) -> usize {
+    stride * (2 * stride + 3) // One guard at either end.
+}
+const PER_END: usize = (HISTORY_BYTES - 2 * size_of::<Small>() - tile_size(LONG) * size_of::<i32>())
+    / (2 * size_of::<i32>());
+
+// Keep replay cheap for short traces. As the front widens, trade some
+// extra recomputation along the winning path for fewer saved diagonals.
+// The transition is a multiple of both strides, so replay needs no index.
+const fn stride(depth: usize) -> usize {
+    if depth < TRANSITION { SHORT } else { LONG }
+}
 
 // First depth whose checkpoint a full-width front cannot save. We can reach
 // this depth on both ends: step() saves on departure, not on arrival.
@@ -21,7 +33,7 @@ const FULL_DEPTH: usize = {
     let mut d = EARLY;
     while 2 * d + 1 <= room {
         room -= 2 * d + 1;
-        d += STRIDE;
+        d += stride(d);
     }
     d
 };
@@ -45,6 +57,17 @@ struct Trail {
     upper: i32,
 }
 
+// Save on departure: even when stopping on a checkpoint, the last
+// saved depth is strictly below the endpoint.
+fn save(saved: &mut Vec<i32>, front: &Front, depth: usize, budget: usize) -> bool {
+    if depth % stride(depth) != 0 { return true; }
+    let row = front.offsets();
+    let need = saved.len() + row.len();
+    if !super::reserve_history(saved, need, budget) { return false; }
+    saved.extend_from_slice(row);
+    true
+}
+
 impl Trail {
     fn new() -> Self {
         let history = History { small: [UNREACHABLE; EARLY * (EARLY + 4)], saved: Vec::new() };
@@ -52,21 +75,13 @@ impl Trail {
     }
 
     fn step<const REVERSE: bool>(&mut self, q: &[u8], t: &[u8]) -> bool {
-        // Save on departure: the last saved depth is strictly below the
-        // eventual split depth, including when we meet exactly on a checkpoint.
         let depth = self.depth as usize;
         if depth < EARLY {
             let row = self.front.offsets();
             let start = small_start(depth);
             self.history.small[start..start + row.len()].copy_from_slice(row);
-        } else if depth % STRIDE == 0 {
-            let row = self.front.offsets();
-            let saved = &mut self.history.saved;
-            let need = saved.len() + row.len();
-            if !super::reserve_history(saved, need, PER_END) {
-                return false;
-            }
-            saved.extend_from_slice(row);
+        } else if !save(&mut self.history.saved, &self.front, depth, PER_END) {
+            return false;
         }
         self.depth += 1;
         self.front.expand::<REVERSE>(q, t, self.depth, Some(&mut self.upper)).is_ok()
@@ -75,53 +90,78 @@ impl Trail {
 
 // (i,j) is reachable at exactly `depth`, but need not be the furthest cell on
 // its diagonal (in particular on the reverse side of the meeting point).
-fn replay<const REVERSE: bool>(
-    q: &[u8], t: &[u8], history: &History, mut depth: i32, mut i: i32, mut j: i32,
-    runs: &mut Vec<Run>,
-) -> Result<(), Error> {
-    let (n, m) = (q.len() as i32, t.len() as i32);
-    let mut saved = &history.saved[..];
-    while depth > EARLY as i32 {
-        let base = (depth - 1) / STRIDE as i32 * STRIDE as i32;
+// Keep the replay tile off the stack of paths held entirely in dense rows.
+#[inline(never)]
+fn rewind<const REVERSE: bool>(
+    q: &[u8], t: &[u8], mut saved: &[i32], levels: std::ops::Range<i32>, (mut i, mut j): (i32, i32),
+    band: impl Fn(i32) -> (i32, i32), runs: &mut Vec<Run>,
+) -> Result<(i32, i32), Error> {
+    let mut depth = levels.end;
+    while depth > levels.start {
+        let step = stride((depth - 1) as usize) as i32;
+        let base = (depth - 1) / step * step;
         // At r edits from (i,j), only diagonals within r of j-i can
         // contribute. All three parents lie in the preceding, wider cone;
         // extending matches never leaves the diagonal.
         let radius = depth - base;
         let center = j - i;
         let origin = center - radius - 1; // Local slot zero is a guard.
-        let mut tile = [[UNREACHABLE; WIDTH]; STRIDE];
-        let (left, right) = (-base.min(n), base.min(m));
+        // Do not clear the large tile for each short interval.
+        let (mut small, mut large);
+        let tile = if step == SHORT as i32 {
+            small = [UNREACHABLE; tile_size(SHORT)];
+            &mut small[..]
+        } else {
+            large = [UNREACHABLE; tile_size(LONG)];
+            &mut large[..]
+        };
+        let pitch = 2 * step as usize + 3;
+        let (left, right) = band(base);
         let width = (right - left + 1) as usize;
         let (rest, row) = saved.split_at(saved.len() - width);
         saved = rest;
         let (lo, hi) = (left.max(center - radius), right.min(center + radius));
         let start = (lo - origin) as usize;
         let width = (hi - lo + 1) as usize;
-        tile[0][start..start + width].copy_from_slice(&row[(lo - left) as usize..=(hi - left) as usize]);
+        tile[start..start + width].copy_from_slice(&row[(lo - left) as usize..=(hi - left) as usize]);
         for d in 1..radius {
             let s = base + d;
             let r = radius - d;
-            let (lo, hi) = ((center - r).max(-s.min(n)), (center + r).min(s.min(m)));
+            let (left, right) = band(s);
+            let (lo, hi) = ((center - r).max(left), (center + r).min(right));
             let start = (lo - origin) as usize;
             let end = (hi - origin + 1) as usize;
-            let (earlier, here) = tile.split_at_mut(d as usize);
-            let _ = advance::<false, REVERSE>(q, t, lo, &earlier[d as usize - 1][start - 1..end + 1],
-                &mut here[0][start..end], None);
+            let (earlier, here) = tile.split_at_mut(d as usize * pitch);
+            let prev = &earlier[earlier.len() - pitch..];
+            let _ = advance::<false, REVERSE>(q, t, lo, &prev[start - 1..end + 1],
+                &mut here[start..end], None);
         }
-        for row in tile[..radius as usize].iter().rev() {
+        for row in tile[..radius as usize * pitch].rchunks_exact(pitch) {
             if i == 0 || j == 0 {
                 debug_assert_eq!(depth, i + j);
-                return push_run(runs, if i == 0 { Op::Delete } else { Op::Insert }, depth as usize);
+                return Ok((i, j));
             }
             let z = (j - i - origin) as usize;
             trace_edit(runs, &mut i, &mut j, row[z - 1], row[z], row[z + 1])?;
             depth -= 1;
         }
     }
+    Ok((i, j))
+}
+
+fn replay<const REVERSE: bool>(
+    q: &[u8], t: &[u8], history: &History, mut depth: i32, point: (i32, i32), runs: &mut Vec<Run>,
+) -> Result<(), Error> {
+    let (n, m) = (q.len() as i32, t.len() as i32);
+    let (mut i, mut j) = point;
+    if depth > EARLY as i32 {
+        (i, j) = rewind::<REVERSE>(q, t, &history.saved, EARLY as i32..depth, point,
+            |s| (-s.min(n), s.min(m)), runs)?;
+        depth = EARLY as i32;
+    }
     while depth != 0 {
         if i == 0 || j == 0 {
-            debug_assert_eq!(depth, i + j);
-            return push_run(runs, if i == 0 { Op::Delete } else { Op::Insert }, depth as usize);
+            return push_run(runs, if i == 0 { Op::Delete } else { Op::Insert }, (i + j) as usize);
         }
         depth -= 1;
         let z = (small_start(depth as usize) as i32 + (j - i) + depth.min(n)) as usize;
@@ -130,6 +170,68 @@ fn replay<const REVERSE: bool>(
     }
     debug_assert_eq!((i, j), (0, 0));
     Ok(())
+}
+
+// At this depth an unconstrained trace has used about 64 KiB. Keep
+// that dense prefix, appending checkpoints to the same allocation.
+pub(super) const DENSE: i32 = 128;
+
+// A projection can only trigger a restart. Charge the clipped widths:
+// a narrow deletion strip can stay cheap for thousands of edits.
+fn likely_to_spill(shape: Shape, front: &Front, score: i32, mut room: usize) -> bool {
+    let reached = front.furthest().max(1) as u64;
+    let forecast = (shape.n as u64 * score as u64 / reached).min(shape.limit as u64);
+    let mut depth = score;
+    while (depth as u64) < forecast {
+        let (lo, hi) = shape.band::<true>(depth);
+        let width = (hi - lo + 1) as usize;
+        if width > room { return true; }
+        room -= width;
+        depth += stride(depth as usize) as i32;
+    }
+    false
+}
+
+pub(super) fn resume<const ANCHORED: bool, const REVERSE: bool>(
+    q: &[u8], t: &[u8], shape: Shape, frame: Frame, mut front: Front, mut saved: Vec<i32>,
+) -> Result<Probe<Alignment>, Error> {
+    let prefix = saved.len();
+    let mut inspect = 2 * DENSE;
+    let end = shape.m - shape.n;
+    for score in DENSE + 1..=shape.limit {
+        if !save(&mut saved, &front, (score - 1) as usize, 2 * PER_END) {
+            return Ok(Probe::Switch(None));
+        }
+        let (lo, hi) = shape.band::<ANCHORED>(score);
+        let Ok(reached) = front.step::<ANCHORED, REVERSE>(q, t, lo, hi, None) else {
+            return Ok(Probe::Switch(None));
+        };
+        let h = if ANCHORED {
+            reached
+        } else {
+            ((lo..=hi).contains(&end) && front.offsets()[(end - lo) as usize] == shape.m).then_some(shape.m)
+        };
+        if let Some(h) = h {
+            drop(front);
+            let runs = frame.trace_runs(score as usize, shape.n.min(h) as usize)?;
+            return frame.finish::<REVERSE>(score as usize, h as usize, !REVERSE, runs, |runs| {
+                let (dense, sparse) = saved.split_at(prefix);
+                let (i, j) = rewind::<REVERSE>(q, t, sparse, DENSE..score, (shape.n, h),
+                    |s| shape.band::<ANCHORED>(s), runs)?;
+                super::trace::traceback::<ANCHORED>(dense, shape, DENSE, j, i, runs)
+            }).map(Probe::Hit);
+        }
+        if ANCHORED && score == inspect && score < shape.limit {
+            if dispatch::switch_anchor::<true>(score, front.offsets())
+                || (front.offsets().len() >= EARLY
+                    && likely_to_spill(shape, &front, score, 2 * PER_END - saved.len()))
+            {
+                return Ok(Probe::Switch(None));
+            }
+            inspect = inspect.saturating_mul(2);
+        }
+    }
+    Ok(Probe::Exhausted { through: shape.limit as usize })
 }
 
 pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame) -> Result<Probe<Alignment>, Error> {
@@ -147,16 +249,23 @@ pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame) 
                 let i = j - z;
                 drop((f.front, r.front));
                 let mut runs = frame.trace_runs(score, q.len().min(t.len()))?;
-                replay::<false>(q, t, &f.history, f.depth, i, j, &mut runs)?;
+                replay::<false>(q, t, &f.history, f.depth, (i, j), &mut runs)?;
                 push_run(&mut runs, Op::Match, frame.prefix)?;
                 runs.reverse();
-                replay::<true>(q, t, &r.history, r.depth, n - i, m - j, &mut runs)?;
+                replay::<true>(q, t, &r.history, r.depth, (n - i, m - j), &mut runs)?;
                 push_run(&mut runs, Op::Match, frame.suffix)?;
                 return Ok(Probe::Hit(Alignment { score, target: 0..frame.target_len, runs }));
             }
         }
         if score == inspect && score < limit {
             let reached = f.front.furthest() as u64 + r.front.furthest() as u64;
+            if !wide && n == m && dispatch::try_diagonal(t.len(), score, reached) {
+                let proof = rust_edlib::GlobalProbe::new(q, t);
+                if proof.diagonal_score().is_some() {
+                    let hit = frame.restore::<false>(Alignment::from_edlib(proof.align_runs(Some(limit)))?)?;
+                    return Ok(hit.map_or(Probe::Exhausted { through: limit }, Probe::Hit));
+                }
+            }
             if let Break(hint) = policy.inspect(q, t, score, reached) {
                 return Ok(Probe::Switch(hint));
             }

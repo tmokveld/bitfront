@@ -3,7 +3,7 @@ use crate::{
     Alignment, Error, endpoints::BatchIndex, infix_endpoints_at_most, infix_pair_endpoints_at_most,
     suffix_align_at_most,
 };
-use rust_edlib::{AlignmentMode, EqualityPair, InfixQuery, ShortInfixBatch, ShortOverhang, align_runs};
+use rust_edlib::{AlignmentMode, EqualityPair, InfixQuery, ShortOverhang, align_runs};
 use std::ops::{
     ControlFlow::{self, Break, Continue},
     Range,
@@ -127,6 +127,11 @@ impl Target<'_> {
     }
 
     pub fn traceback(&self, query: &[u8], end: usize, score: usize) -> Result<Alignment, Error> {
+        // A verified zero-cost end fixes the span and the entire path,
+        // even when the matching bytes are different IUPAC symbols.
+        if score == 0 {
+            return Alignment::exact(end - query.len()..end);
+        }
         let start = end.saturating_sub(query.len() + score);
         let iupac = self.iupac(query, start..end).is_some();
         traceback(query, self.text, start..end, score, iupac)
@@ -162,8 +167,7 @@ impl Target<'_> {
 // A panel contains one width and one equality policy. A literal seed is a
 // necessary witness only when the query AND the full search window are clean.
 pub struct Panel {
-    literal: Option<BatchIndex>,
-    iupac: Option<ShortInfixBatch>,
+    index: BatchIndex,
     edge: Option<(Overhang, ShortOverhang)>,
     k: usize,
     width: usize,
@@ -171,27 +175,17 @@ pub struct Panel {
 
 impl Panel {
     pub fn new(queries: &[&[u8]], k: usize, iupac: bool, overhang: Option<Overhang>) -> Option<Self> {
-        // Only the literal accelerator in an IUPAC panel is optional.
-        // Even canonical patterns need the IUPAC profile on ambiguous text.
-        let (literal, iupac) = if iupac {
-            let profile = ShortInfixBatch::with_equalities(queries, &PAIRS)?;
-            let literal = if queries.iter().all(|q| canonical(q)) {
-                BatchIndex::new(queries, k)
-            } else {
-                None
-            };
-            (literal, Some(profile))
-        } else {
-            (Some(BatchIndex::new(queries, k)?), None)
-        };
+        // On canonical bases the IUPAC masks already implement literal
+        // equality. Reuse them for seed verification and both clipped edges.
+        let seeds = !iupac || queries.iter().all(|q| canonical(q));
+        let index = BatchIndex::new(queries, k, if iupac { &PAIRS } else { &[] }, seeds)?;
         let width = queries[0].len();
         let edge = match overhang {
             Some(o) => Some((o, ShortOverhang::new(width, o.cost, o.max)?)),
             None => None,
         };
         Some(Self {
-            literal,
-            iupac,
+            index,
             edge,
             k,
             width,
@@ -214,10 +208,7 @@ impl Panel {
         let boundary = self.width + self.k;
         let last = owned.end == target.text.len();
         let scan_edge = |right: bool, report: &mut dyn FnMut(usize, usize, usize) -> ControlFlow<()>| {
-            let profiles = self
-                .iupac
-                .as_ref()
-                .unwrap_or_else(|| self.literal.as_ref().unwrap().profiles());
+            let profiles = self.index.profiles();
             let n = target.text.len();
             let window = if right {
                 &target.text[n.saturating_sub(boundary)..]
@@ -296,28 +287,32 @@ impl Panel {
         let base = owned.start.saturating_sub(overlap);
         let window = base..owned.end;
         let text = &target.text[window.clone()];
-        if let Some(literal) = &self.literal
-            && (self.iupac.is_none() || target.canonical(window))
-        {
-            return literal.endpoints(text, |i, end, score| {
-                if base + end > owned.start {
-                    visit(i, base + end, score)
-                } else {
-                    Continue(())
-                }
+        let seeds = self.index.has_seeds();
+        // Whole literal windows need only the chunk's ownership check,
+        // not a second set of region offsets on every reported end.
+        let Some(limit) = target.max_n.filter(|_| !seeds || !target.canonical(window)) else {
+            return self.index.endpoints(text, |i, end, score| {
+                if base + end > owned.start { visit(i, base + end, score) } else { Continue(()) }
             });
-        }
-        let batch = self.iupac.as_ref().unwrap();
-        let limit = target.max_n.unwrap();
+        };
         if limit < 1.0 && text.first() == Some(&b'N') && n_count(text) == text.len() {
             return Ok(Continue(()));
         }
         let filter = limit < 1.0 && memchr::memchr(b'N', text).is_some();
-        regions(text, overlap, filter, |start, stop| {
+        let mut scan = |ends: Range<usize>, literal: bool| {
+            let start = ends.start.saturating_sub(overlap);
+            let first = ends.start.max(owned.start - base);
+            let part = &text[start..ends.end];
+            if literal {
+                return self.index.endpoints(part, |i, offset, score| {
+                    let end = start + offset;
+                    if end > first { visit(i, base + end, score) } else { Continue(()) }
+                });
+            }
             let mut error = None;
-            let flow = batch.endpoints_at_most(&text[start..stop], self.k, |i, offset, score| {
+            let flow = self.index.profiles().endpoints_at_most(part, self.k, |i, offset, score| {
                 let end = start + offset;
-                if base + end <= owned.start {
+                if end <= first {
                     return Continue(());
                 }
                 if filter {
@@ -333,8 +328,56 @@ impl Panel {
                 visit(i, base + end, score)
             }).map_err(Error::from_edlib)?;
             error.map_or(Ok(flow), Err)
+        };
+        regions(text, overlap, filter, |start, stop| {
+            if seeds {
+                seed_windows(text, start..stop, overlap, &mut scan)
+            } else {
+                scan(start..stop, false)
+            }
         })
     }
+}
+
+// A noncanonical byte can affect only the next m+k exclusive ends.
+// Keep those ends on the dense IUPAC scan, and seed the intervening runs
+// only when they save more columns than restarting the dense scan costs.
+// As for text chunks, a..b owns (a,b] and reads `overlap` bytes to its left.
+fn seed_windows(
+    text: &[u8],
+    range: Range<usize>,
+    overlap: usize,
+    mut scan: impl FnMut(Range<usize>, bool) -> Result<ControlFlow<()>, Error>,
+) -> Result<ControlFlow<()>, Error> {
+    let mut through = range.start;
+    let mut left = range.start;
+    while left < range.end {
+        let first = if left == 0 { 0 } else { left + overlap };
+        if first >= range.end {
+            break;
+        }
+        // Search the minimum useful run backwards. On dense ambiguity
+        // one bad base near its right edge rules out most of the run.
+        let probe = (first + overlap + 1).min(range.end);
+        if let Some(i) = text[left..probe].iter().rposition(|&b| !base(b)) {
+            left += i + 1;
+            continue;
+        }
+        let right = text[probe..range.end].iter().position(|&b| !base(b))
+            .map_or(range.end, |i| probe + i);
+        if first > through && scan(through..first, false)?.is_break() {
+            return Ok(Break(()));
+        }
+        if scan(first..right, true)?.is_break() {
+            return Ok(Break(()));
+        }
+        through = right;
+        left = right + 1;
+    }
+    if through < range.end {
+        return scan(through..range.end, false);
+    }
+    Ok(Continue(()))
 }
 
 fn traceback(

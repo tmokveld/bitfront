@@ -241,12 +241,11 @@ fn separation(search: &Search<'_>) -> i32 {
 // A loose free-end bound can seed many diagonals that could never
 // return at a low cost. Probe only if this at least halves the root
 // band. A miss must widen all the way to the caller's bound.
-pub(super) fn with_budget<const N: usize>(
+pub(super) fn initial_budget<const N: usize>(
     search: &Search<'_>, scoring: &Scoring<N>, pad: usize,
-    mut attempt: impl FnMut(usize) -> Result<Option<Hit>, Error>,
-) -> Result<Option<Hit>, Error> {
+) -> usize {
     let limit = scoring.limit;
-    if search.starts.lo == search.starts.hi { return attempt(limit); }
+    if search.starts.lo == search.starts.hi { return limit; }
     let initial = (search.query.len().min(search.target.len()) / 8 * scoring.min_extend)
         .max(64).max(4 * pad).min(limit);
     let width = |budget: usize| {
@@ -255,7 +254,15 @@ pub(super) fn with_budget<const N: usize>(
     };
     let probe = initial < limit && scoring.radius(initial) >= separation(search)
         && width(initial) <= width(limit) / 2;
-    let mut budget = if probe { initial } else { limit };
+    if probe { initial } else { limit }
+}
+
+pub(super) fn with_budget<const N: usize>(
+    search: &Search<'_>, scoring: &Scoring<N>, pad: usize,
+    mut attempt: impl FnMut(usize) -> Result<Option<Hit>, Error>,
+) -> Result<Option<Hit>, Error> {
+    let limit = scoring.limit;
+    let mut budget = initial_budget(search, scoring, pad);
     loop {
         let hit = attempt(budget)?;
         if hit.is_some() || budget == limit { return Ok(hit); }

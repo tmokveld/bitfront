@@ -325,6 +325,15 @@ impl Aligner {
                 let path = Path::SingleGap { query: q, target: t, prefix };
                 return Ok(Some(Hit { score: cost, path }));
             }
+            // Fixed ends force this drift. With a single price, every
+            // additional gap costs at least another opening, even on a tie.
+            let slack = cutoff - cost;
+            if !REVERSE && self.second.is_none() && slack < self.first.open
+                && search.starts.lo == search.starts.hi && search.ends.lo == search.ends.hi
+                && let Break(hit) = self.one_gap::<TRACE>(search, cost, prefix, slack / self.mismatch)
+            {
+                return Ok(hit);
+            }
         }
         // Substituting every paired byte and paying that one gap is a legal
         // script. Saturation only weakens the bound; actual scores never wrap.

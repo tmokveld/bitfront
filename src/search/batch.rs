@@ -113,7 +113,6 @@ impl Scratch {
 impl Panels {
     pub fn new(queries: &[Query<'_>], k: usize, iupac: bool, overhang: Option<Overhang>) -> Self {
         let mut singles = Vec::new();
-        let mut groups = Vec::new();
         let mut widths = std::collections::BTreeMap::<_, Vec<usize>>::new();
         for (i, q) in queries.iter().enumerate() {
             if (overhang.is_none() && queries.len() == 1) || q.bytes.len() > 64 {
@@ -123,11 +122,19 @@ impl Panels {
                 widths.entry((q.bytes.len(), ambiguous)).or_default().push(i);
             }
         }
+        if overhang.is_none() {
+            widths.retain(|_, ids| {
+                if ids.len() == 1 {
+                    singles.push(ids[0]);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        // Each group embeds a packed profile. Reserve only actual panels.
+        let mut groups = Vec::with_capacity(widths.len());
         for ids in widths.into_values() {
-            if ids.len() == 1 && overhang.is_none() {
-                singles.push(ids[0]);
-                continue;
-            }
             let mut lanes = Vec::with_capacity(ids.len() * 2);
             let mut bytes = Vec::with_capacity(ids.len() * 2);
             for &id in &ids {

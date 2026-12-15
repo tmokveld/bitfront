@@ -170,7 +170,7 @@ impl Frame {
     }
 
     fn trace_runs(self, score: usize, shorter_core: usize) -> Result<Vec<Run>, Error> {
-        const MAX_INITIAL_RUNS: usize = 32;
+        const MAX_INITIAL_RUNS: usize = 64;
         // d edits separate at most d+1 match runs. Likewise, m bytes of the
         // shorter aligned span separate at most m+1 runs of longer-side gaps.
         let separators = score.min(self.prefix + shorter_core + self.suffix).min(MAX_INITIAL_RUNS / 2);
@@ -194,9 +194,15 @@ impl Frame {
     }
 
     fn single<const REVERSE: bool>(self, op: Op, len: usize) -> Result<Alignment, Error> {
-        let score = if op == Op::Match { 0 } else { len };
+        // One edit run between trimmed matches needs no coalescing.
         let used = if op == Op::Insert { 0 } else { len };
-        self.finish::<REVERSE>(score, used, false, Vec::new(), |runs| push_run(runs, op, len))
+        let mut runs = Vec::new();
+        let count = usize::from(self.prefix != 0) + usize::from(len != 0) + usize::from(self.suffix != 0);
+        runs.try_reserve_exact(count)?;
+        if self.prefix != 0 { runs.push(Run { op: Op::Match, len: self.prefix }); }
+        if len != 0 { runs.push(Run { op, len }); }
+        if self.suffix != 0 { runs.push(Run { op: Op::Match, len: self.suffix }); }
+        Ok(Alignment { score: len, target: self.span::<REVERSE>(used), runs })
     }
 
     fn restore<const REVERSE: bool>(self, hit: Option<Alignment>) -> Result<Option<Alignment>, Error> {
@@ -227,9 +233,10 @@ fn search<const ANCHORED: bool, const REVERSE: bool>(
         return Ok(None);
     }
     let mut frame = Frame { prefix: 0, suffix: 0, target_len: target.len() };
-    if k == 0 {
+    if !ANCHORED || k == 0 {
         let exact = if !ANCHORED { target == query } else if REVERSE { target.ends_with(query) } else { target.starts_with(query) };
-        return exact.then(|| frame.single::<REVERSE>(Op::Match, query.len())).transpose();
+        if exact { return Alignment::exact(frame.span::<REVERSE>(query.len())).map(Some); }
+        if k == 0 { return Ok(None); }
     }
     if ANCHORED && k == gap {
         // At the positive length gap only the whole target is long enough.
@@ -272,7 +279,7 @@ fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
     let mut global = None;
     let native = if !ANCHORED && !dispatch::skip_checkpoints(n, m) && wavefront::coordinates_fit(n, m) {
         let wide = dispatch::wide_cutoff(n, m, limit);
-        global = wide.then(|| GlobalProbe::new(query, target));
+        global = (wide && n == m).then(|| GlobalProbe::new(query, target));
         if let Some(probe) = global.as_ref().filter(|probe| probe.diagonal_score().is_some()) {
             return frame.restore::<REVERSE>(Alignment::from_edlib(probe.align_runs(Some(limit)))?);
         }

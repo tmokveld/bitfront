@@ -101,6 +101,8 @@ fuzz_target!(|data: &[u8]| {
         bytes.split_at(bytes.len() / 2)
     };
     let cost = |byte: u8, small: usize| {
+        // Biased byte scores reach 255, but increments must fit i8.
+        if flags >> 4 == 6 && byte >= 128 { return 126 + usize::from(byte % 4); }
         if flags >> 4 != 7 { return small; }
         match byte % 8 {
             0..=2 => small,

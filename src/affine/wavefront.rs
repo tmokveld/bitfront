@@ -122,11 +122,14 @@ impl<T: Copy + Eq> Rows<T> {
         let end = level.end();
         debug_assert!(end <= max_cells);
         if end > self.cells.len() {
-            // Grow on demand as usual, but don't let the final doubling
-            // overshoot a bounded traceback's entire offset budget.
-            let capacity = self.cells.capacity();
-            if end > capacity && capacity > max_cells / 2 {
-                self.cells.try_reserve_exact(max_cells - self.cells.len())?;
+            if end > self.cells.capacity() && max_cells != usize::MAX {
+                // Double from this history's first row, not the previous
+                // search's (possibly clipped) capacity. Otherwise a smaller
+                // first allocation can inflate the next search's high-water
+                // mark. Bounded histories never exceed TRACE_CELLS.
+                let root = self.levels.first().map_or(end, |l| l.end());
+                let capacity = root * end.div_ceil(root).next_power_of_two();
+                self.cells.try_reserve_exact(capacity.min(max_cells) - self.cells.len())?;
             } else {
                 self.cells.try_reserve(end - self.cells.len())?;
             }

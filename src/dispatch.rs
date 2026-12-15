@@ -156,6 +156,18 @@ fn diagonal_within(a: &[u8], b: &[u8], budget: usize) -> bool {
     true
 }
 
+// At the first density sample, compare a linear diagonal proof with
+// projected frontier work d², where d ≈ score * length / reached.
+// Very sparse reads can finish more cheaply than another full scan.
+pub(crate) fn try_diagonal(length: usize, score: usize, reached: u64) -> bool {
+    score == DENSITY_CHECK as usize && length >= 1024
+        && (score * score) as u64 * length as u64 > reached * reached
+}
+
+// Beyond a long mandatory gap, four more edits keep the exploratory
+// strip at five diagonals. A miss never narrows the caller's cutoff.
+pub(crate) const GAP_SLACK: usize = 4;
+
 pub(crate) fn skip_checkpoints(n: usize, m: usize) -> bool {
     let gap = n.abs_diff(m);
     gap > 32 && gap >= n.min(m).div_ceil(2)
@@ -190,7 +202,10 @@ impl TracePolicy {
         }
         if far_outside { self.wide = false; }
         if !self.forecast { return Continue(()); }
-        let pressure = self.limit > self.history && projected > reached * (self.history + self.history / 4) as u64;
+        // Give early samples room for noisy ends. Once hundreds of
+        // edits agree, avoid filling the history only to restart Myers.
+        let headroom = if score < 4 * DENSITY_CHECK as usize { self.history / 4 } else { 0 };
+        let pressure = self.limit > self.history && projected > reached * (self.history + headroom) as u64;
         let hint = if !pressure && self.crossover < self.history && projected > reached * self.crossover as u64 {
             let d = (projected / reached).min(self.limit as u64);
             // Ignore front work already paid for; allow headroom for uneven progress.
@@ -215,12 +230,26 @@ fn fits_budget(q: &[u8], t: &[u8], budget: usize) -> bool {
     let Some(seed) = q.get(mid..mid + SEED) else { return false };
     let matches = |pos: usize| t.get(pos..pos + SEED) == Some(seed);
     for gap in 1..=budget {
-        if gap <= mid && matches(mid - gap) {
-            return diagonal_within(&q[gap..], t, budget - gap);
+        let j = if gap <= mid && matches(mid - gap) {
+            mid - gap
+        } else if matches(mid + gap) {
+            mid + gap
+        } else {
+            continue;
+        };
+        if diagonal_within(&q[mid.saturating_sub(j)..], &t[j.saturating_sub(mid)..], budget - gap) {
+            return true;
         }
-        if matches(mid + gap) {
-            return diagonal_within(q, &t[gap..], budget - gap);
-        }
+        // Only the interior may be shifted. Place a gap on either side
+        // of its exact match run and compare both flanks on the original
+        // diagonal. Charging a shift through the noisy ends can otherwise
+        // spuriously evict a cheap trace when the history budget grows.
+        if q.len() != t.len() || 2 * gap > budget { return false; }
+        let lo = mid.min(j) - crate::wavefront::matching_words::<true>(&q[..mid], &t[..j]);
+        let hi = mid.max(j) + crate::wavefront::matching_words::<false>(&q[mid..], &t[j..]);
+        let slack = budget - 2 * gap;
+        return q[..lo].iter().zip(&t[..lo]).chain(q[hi..].iter().zip(&t[hi..]))
+            .filter(|(a, b)| a != b).take(slack + 1).count() <= slack;
     }
     false
 }

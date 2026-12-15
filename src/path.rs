@@ -88,6 +88,15 @@ impl Alignment {
         Cigar::from_runs(&self.runs, format)
     }
 
+    pub(crate) fn exact(target: Range<usize>) -> Result<Self, Error> {
+        let mut runs = Vec::new();
+        if !target.is_empty() {
+            runs.try_reserve_exact(1)?;
+            runs.push(Run { op: Op::Match, len: target.len() });
+        }
+        Ok(Self { score: 0, target, runs })
+    }
+
     pub(crate) fn from_edlib(
         result: Result<Option<rust_edlib::RunAlignment>, rust_edlib::AlignError>,
     ) -> Result<Option<Self>, Error> {

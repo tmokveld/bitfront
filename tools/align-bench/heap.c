@@ -45,6 +45,8 @@ extern void *__libc_memalign(size_t alignment, size_t size);
 struct scope {
     size_t live;
     size_t peak;
+    size_t allocations;
+    size_t allocated;
     bool in_allocator;
 };
 
@@ -94,6 +96,25 @@ EXPORT void bf_heap_begin(void) {
 EXPORT size_t bf_heap_live(void) {
     struct scope *scope = active_scope();
     return scope == NULL ? 0 : scope->live;
+}
+
+/* Keep ownership of the warmed buffers, but exclude setup traffic. */
+EXPORT void bf_heap_reset(void) {
+    struct scope *scope = active_scope();
+    if (scope == NULL || scope->in_allocator) {
+        fail("no allocation scope to reset");
+    }
+    *scope = (struct scope){.live = scope->live, .peak = scope->live};
+}
+
+EXPORT size_t bf_heap_allocations(void) {
+    struct scope *scope = active_scope();
+    return scope == NULL ? 0 : scope->allocations;
+}
+
+EXPORT size_t bf_heap_allocated(void) {
+    struct scope *scope = active_scope();
+    return scope == NULL ? 0 : scope->allocated;
 }
 
 EXPORT size_t bf_heap_end(void) {
@@ -146,6 +167,14 @@ static void *finish_allocation(struct scope *scope, void *ptr) {
         size_t bytes = usable_bytes(ptr);
         if (bytes > SIZE_MAX - scope->live) {
             fail("allocation scope's live heap overflowed");
+        }
+        /* A successful realloc is one allocation of the replacement size. */
+        if (ptr != NULL) {
+            if (scope->allocations == SIZE_MAX || bytes > SIZE_MAX - scope->allocated) {
+                fail("allocation totals overflowed");
+            }
+            scope->allocations++;
+            scope->allocated += bytes;
         }
         scope->live += bytes;
         if (scope->live > scope->peak) {

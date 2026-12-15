@@ -9,6 +9,15 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     // The reference enumerates every complete gap at every cell (cubic work).
+    // Two infix flag values exercise broad free-start probes and the
+    // crossover from direct to pinned traceback at the largest dense lag.
+    if matches!(flags, 248 | 253) && bytes.len() >= 272 {
+        let (q, t) = pair(bytes, split, 160, 180);
+        let gaps = [(1, 62), (6, 57)];
+        let costs = Costs { mismatch: 64, gaps: &gaps[..1 + usize::from(flags & 1)] };
+        check(&mut costs.aligner(), q, t, Mode::Infix, costs);
+        return;
+    }
     // Sparse penalties can yield many distinct sums. Keep those pairs
     // small while testing both sides of the dense lag and integer limits.
     let sparse = flags >> 4 == 7;

@@ -4,15 +4,47 @@ Open [Alignment benchmark in GitHub Actions](https://github.com/tmokveld/bitfron
 
 | Artifact | Contents |
 |---|---|
+| `revisions-ubuntu-24.04` | Bitfront v0.1.0 vs the checked-out revision: `revisions.csv` and eight length/rate plots on Linux x86-64 |
+| `revisions-ubuntu-24.04-arm` | The same paired comparison on Linux ARM64 |
 | `alignment-tables` | Levenshtein and affine reports in Markdown, plus Criterion samples and estimates for Levenshtein |
 | `alignment-plots-ubuntu-24.04` | Score and traceback plots, raw CSVs and runner details for Linux x86-64 |
 | `alignment-plots-ubuntu-24.04-arm` | The same plots and measurements on Linux ARM64 |
 | `search-plots-ubuntu-24.04` | Sassy and Sassy2 timing and peak heap plots, `search.csv` and runner details for Linux x86-64 |
 | `search-plots-ubuntu-24.04-arm` | The same search plots and measurements on Linux ARM64 |
 
-The [workflow](../.github/workflows/benchmark.yml) runs on pull requests, pushes to `main` or `master`, and manual dispatch. Compare libraries **within the same job**. GitHub can assign different CPUs to different runs. For a before-and-after comparison on one host, [benchmark two revisions together](../tools/align-bench/README.md#compare-with-a-previous-bitfront-commit).
+The [workflow](../.github/workflows/benchmark.yml) runs on pull requests, pushes to `main` or `master`, and manual dispatch. Compare libraries **within the same job**. GitHub can assign different CPUs to different runs. For a different baseline, [compare Levenshtein scores with another commit](../tools/align-bench/README.md#compare-with-a-previous-bitfront-commit).
 
-## Reading the plots
+## Compare with Bitfront v0.1.0
+
+Run the [revision panel](../tools/align-bench/revisions.py) from the repository root on macOS or glibc Linux. It needs Git with the `v0.1.0` tag, `tar`, Python 3, Rust 1.91.1 via rustup and a C compiler for the heap probe. Only plotting needs Pillow 9.1 or newer and, on Linux, DejaVu fonts. The competitor libraries are not required.
+
+```sh
+rustup toolchain install 1.91.1 --profile minimal
+git fetch origin tag v0.1.0  # only if the tag is missing
+out=tools/align-bench/target/revision-plots
+mkdir -p "$out"
+python3 tools/align-bench/revisions.py --smoke > "$out/revisions.csv"
+python3 tools/align-bench/plot_revisions.py "$out/revisions.csv" "$out"
+```
+
+Remove `--smoke` for the CI panel. The driver verifies the tag against `7941ef9a33e9f6eb80f834cae55cee0d73a6f3be`, exports it to a temporary directory and renames only the exported Cargo package. Both libraries are linked into one release binary with the same flags, dependencies and inputs, without the CLI feature. CI uses portable code generation and one Rayon thread. CPU and compiler details are in the job log. The separate competitor jobs may use native code generation; don't divide measurements across jobs.
+
+The panel checks exact scores and inclusive hit/miss behavior against the release before reporting, replays returned paths and compares search results by pattern, strand, end and score. It also checks edit distances against direct rust-edlib calls and small global and local affine cases against scalar DP. Optimal tied paths need not be identical.
+
+- **Scaling:** The eight PNGs compare score-only and traceback time and peak live heap for global Levenshtein and affine alignment. The length sweep uses 1% planted edits from 64 to 100,000 bp. The rate sweep uses 1,000 bp templates with 0–100% planted substitutions and short indels. `rate_bp` counts edits per 10,000 template bases, not the optimal distance. The logarithmic rate axis omits the 0% control.
+- **Additional CSV rows:** A sparse 1 Mb pair, longer noisy global, prefix and suffix alignments, heavily flanked infix matches, repeats, a homopolymer, a structural deletion with substitutions on both sides, and the checked-in GRCh38 globin records. The panel also measures two-piece gaps, fixed and configurable local scoring, and selected `locate` and `summary` calls. `hit` sets each bound to the optimum; `miss` tightens it by one, increasing the minimum for local alignment.
+- **Search:** A scan covers one target with all patterns on both strands under default IUPAC minima semantics. Cases include the globin patterns, 1–128 canonical 23-mers, a periodic record and 64 patterns against 65,536 bases with one `N` every 4,096 bases. `path` collects owned matches with `Searcher::search`; `endpoints` streams from normalized records with `visit_batch` and reusable `Buffers`. These are different amounts of work.
+
+### Reading `revisions.csv`
+
+`direct` measures a free function. `steady` reuses a warmed aligner or compiled search panel. At representative settings, `compile` measures construction and drop alone, and `cold` builds, calls and drops a fresh engine for every input. Input generation, validation and heap instrumentation are outside the timers.
+
+- `round_1_ns` through `round_9_ns` report nanoseconds per call in separately calibrated rounds, alternating which revision runs first. `median_ns` and `mad_ns` are the median and median absolute deviation. Compare the same case, model, mode, task, bound and phase. A time ratio of `v0.1.0 / working` above one favors the working tree. Inspect variation before attributing small differences to a code change.
+- `calls_per_s` counts alignments, scans or constructions according to the row. `alignments_per_s` is blank for compilation and multi-pattern search. `bases_per_s` counts target bases once per call, not once per pattern. `amortize_calls` estimates `ceil(compile_ns / (cold_ns − steady_ns))` where reuse saves time. This estimate excludes first-call scratch growth; it is blank without a positive measured saving.
+- The separate heap process reports allocator-usable bytes including size-class rounding. `peak_bytes` is the maximum simultaneously live across a sweep, including retained state and owned results. `retained_bytes` is the live heap before that sweep. For `steady`, the probe resets after warm-up without freeing the retained buffers. `allocations` and `allocated_bytes` are totals for **one sweep**; divide by `calls` for per-call averages. A successful reallocation counts once at its full replacement size. Inputs, stack, allocator metadata and RSS are excluded.
+- `scores` and `cutoffs` use semicolon-separated values. The alignment scores are unbounded optima, even on misses. Search scores are in record and hit order. Compilation rows identify the workload for which the engine was built; they perform no alignment.
+
+## Reading the competitor plots
 
 Each [edit-rate sweep](../tools/align-bench/README.md#edit-rate-plots) produces separate **score** and **traceback** PNGs. Each point is the median time per pair over nine rounds on four seeded 1,000 bp templates. Lower is faster. The CSVs include all 20 edit rates and every round. The logarithmic axis omits the 0% control.
 

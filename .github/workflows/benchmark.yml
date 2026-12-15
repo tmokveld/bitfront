@@ -23,6 +23,40 @@ jobs:
       - run: cargo +1.91.1 test --locked
       - run: cargo +1.91.1 test --locked --release
 
+  revisions:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # The driver exports the verified release from refs/tags/v0.1.0.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install benchmark and plot dependencies
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential python3-pil fonts-dejavu-core
+      - name: Compare v0.1.0 with this revision on one runner
+        shell: bash
+        run: |
+          rustc +1.91.1 -Vv
+          lscpu
+          mkdir -p results
+          /usr/bin/python3 tools/align-bench/revisions.py > results/revisions.csv
+          /usr/bin/python3 tools/align-bench/plot_revisions.py results/revisions.csv results --platform "${{ matrix.runner }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: revisions-${{ matrix.runner }}
+          path: |
+            results/revisions.csv
+            results/revisions-*.png
+          if-no-files-found: error
+
   compare:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

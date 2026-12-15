@@ -454,6 +454,44 @@ fn infix_full_width_and_one_more_start_preserve_inclusive_hits() {
 }
 
 #[test]
+fn neighboring_seed_diagonals_cover_drift_and_still_allow_a_later_winner() {
+    let mut state = 0x8ae2_b7d4_8826_445b_u64;
+    for edits in [7, 8, 9, 16, 64, 128] {
+        let n = if edits > 64 { 8192 } else { 2048 };
+        let mut q: Vec<_> = (0..n).map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 57) as u8
+        }).collect();
+        // Each missing marker must be edited. Deleting alternate markers
+        // moves the intact 16-byte seeds across several diagonals.
+        let mut core = q.clone();
+        for j in (0..edits).rev() {
+            let i = 19 + j * n / edits;
+            q[i] = 255;
+            if j % 2 == 0 { core.remove(i); }
+        }
+        let mut target = [&[254; 768][..], &core, &[254; 768]].concat();
+        let end = 768 + core.len();
+        assert_eq!(infix_distance_at_most(&q, &target, edits - 1), Ok(None));
+        check_streamed_hit(&q, &target, edits, edits, 768..end);
+        let start = target.len();
+        target.extend_from_slice(&q);
+        check_streamed_hit(&q, &target, edits, 0, start..start + n);
+    }
+}
+
+#[test]
+fn seeded_infix_prefers_the_first_exact_copy_over_a_long_prefix_decoy() {
+    let query = b"ACGT".repeat(256);
+    let mut target = query.repeat(16);
+    check_streamed_hit(&query, &target, query.len(), 0, 0..query.len());
+    target[query.len() - 1] = b'N';
+    check_streamed_hit(&query, &target, query.len(), 0, query.len()..2 * query.len());
+}
+
+#[test]
 fn infix_across_word_and_cutoff_boundaries() {
     for len in [63, 64, 65, 127, 128, 129, 257] {
         let query: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
@@ -505,10 +543,29 @@ fn global_trace_crosses_a_long_gap_at_the_inline_history_boundary() {
 }
 
 #[test]
-fn thin_anchored_trace_restarts_at_the_history_limit() {
-    // With one edit of slack over the gap, row zero takes five slots
-    // and each later row six. The second case outgrows spill storage by
-    // four slots. Both must restore the pinned match in input coordinates.
+fn long_gap_strips_preserve_the_full_bound_after_a_speculative_miss() {
+    let q: Vec<_> = (0..4096).map(|i| (i % 251) as u8).collect();
+    for gap in [129, 320, 1500] {
+        for extra in [1, 4, 5] {
+            let mut t = q.clone();
+            for i in 0..extra { t[11 + i * 198] = 255; }
+            t.splice(2048..2048, std::iter::repeat_n(254, gap));
+            // Keep both ends of the gap in the core after trimming.
+            t[q.len() + gap - 13] = 255;
+            let d = gap + extra + 1;
+            assert_eq!(rust_edlib::distance(&q, &t), Ok(d));
+            for (a, b) in [(&q, &t), (&t, &q)] {
+                super::check(a, b, d);
+                check_paths(Anchor::Global, a, b, d, &[d - 1, d, gap + 32, gap + 33, usize::MAX]);
+            }
+        }
+    }
+}
+
+#[test]
+fn thin_anchored_trace_restores_the_pinned_match_across_checkpoints() {
+    // One edit of slack over the gap. Both sides of the old dense
+    // storage limit must restore the pinned match in input coordinates.
     for d in [10_718, 10_719] {
         let mut q = b"pin".to_vec();
         q.resize(q.len() + d, 255);
@@ -588,9 +645,8 @@ fn dense_edits_still_give_exact_paths_at_the_cutoff() {
 
 #[test]
 fn many_spaced_substitutions_still_give_an_exact_path() {
-    // Spacing 12 keeps the unbounded search out of the early density and
-    // cost handoffs. Two full-width fronts can reach depth 704 each, but
-    // saving the next checkpoint would exceed the history budget.
+    // Exercise disjoint mismatch alphabets on both sides of the old
+    // checkpoint limit and the denser spacing that favors Myers.
     for (edits, spacing) in [(1408, 12), (1409, 12), (1537, 8)] {
         let query = vec![b'A'; spacing * (edits - 1) + 1];
         let mut target = query.clone();
@@ -600,6 +656,25 @@ fn many_spaced_substitutions_still_give_an_exact_path() {
         // Each C needs an edit, and substitutions suffice. Both ends
         // mismatch so trimming cannot move the checkpoint boundary.
         check_paths(Anchor::Global, &query, &target, edits, &[edits - 1, edits]);
+    }
+}
+
+#[test]
+fn replay_at_both_checkpoint_strides_and_the_history_ceiling() {
+    for d in [127, 128, 129, 255, 256, 257, 319, 320, 321, 512, 513, 2560, 2561] {
+        let mut q: Vec<_> = (0..(d - 1) * 17 + 1).map(|i| (i % 251) as u8).collect();
+        let mut t = q.clone();
+        for x in q.iter_mut().step_by(17) { *x = 255; }
+        t.remove(17);
+        // The unequal lengths rule out a diagonal certificate. Deleting
+        // one marker and substituting the others attains the lower bound
+        // in every span mode: no target byte can match a marker.
+        assert_eq!(rust_edlib::distance(&q, &t), Ok(d));
+        check_paths(Anchor::Global, &q, &t, d, &[d - 1, d]);
+        if d <= 513 {
+            check_paths(Anchor::Prefix, &q, &t, d, &[d - 1, d]);
+            check_paths(Anchor::Suffix, &q, &t, d, &[d - 1, d]);
+        }
     }
 }
 

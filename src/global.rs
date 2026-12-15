@@ -53,6 +53,13 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
         }
         return rust_edlib::distance(short, long).map_err(Error::from_edlib);
     }
+    // A long insertion with a few other edits needs only a thin strip.
+    // Exhaustion here excludes that strip, not a more expensive alignment.
+    if gap > 2 * k && gap < short.len() && coordinates_fit(a.len(), b.len()) {
+        if let Probe::Hit(d) = bounded(a, b, gap + dispatch::GAP_SLACK, &mut None) {
+            return Ok(d);
+        }
+    }
     // If one doubling could cover the gap, the first checkpoint is still a
     // useful density sample even when it cannot yet reach the endpoint.
     if gap <= 2 * k && coordinates_fit(a.len(), b.len()) {
@@ -150,6 +157,11 @@ fn bidirectional(a: &[u8], b: &[u8], first: usize) -> Probe<usize> {
         if score == checkpoint {
             checkpoint *= 2;
             let reached = f.furthest() as u64 + r.furthest() as u64;
+            if end == 0 && dispatch::try_diagonal(upper, score, reached) {
+                if let Some(d) = GlobalProbe::new(a, b).diagonal_score() {
+                    return Probe::Hit(d);
+                }
+            }
             if let Some(hint) = dispatch::global_hint(b.len(), upper, first, score, reached) {
                 return Probe::Switch(Some(hint));
             }

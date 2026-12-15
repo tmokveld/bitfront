@@ -11,8 +11,12 @@ permissions:
 
 jobs:
   fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [levenshtein, affine, local, search]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -21,14 +25,11 @@ jobs:
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Check against the scalar oracles
         env:
-          LIMIT: ${{ github.event_name == 'pull_request' && '-runs=5000' || '-max_total_time=300' }}
-        run: |
-          for target in levenshtein affine local search; do
-            cargo +nightly fuzz run "$target" -- "$LIMIT" -timeout=10
-          done
+          LIMIT: ${{ github.event_name == 'pull_request' && '-runs=5000' || github.event_name == 'workflow_dispatch' && '-runs=1000000' || '-max_total_time=300' }}
+        run: cargo +nightly fuzz run "${{ matrix.target }}" -- "$LIMIT" -timeout=10
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
-          name: fuzz-failures
+          name: fuzz-failures-${{ matrix.target }}
           path: fuzz/artifacts/
           if-no-files-found: ignore

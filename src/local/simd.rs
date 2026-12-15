@@ -8,7 +8,10 @@ use super::{Hit, Scoring, trace};
 use crate::{Error, Run, wavefront::matching_words};
 use wide::{i8x32, i16x32, i32x16};
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(target_arch = "x86_64", target_feature = "avx512bw"),
+))]
 mod striped;
 
 #[derive(Default)]
@@ -27,14 +30,16 @@ struct Band {
 }
 
 impl Band {
-    // SIMD steps per strip, including the skew of the last lane.
-    fn pitch(self, width: usize, cols: usize) -> usize {
-        cols.min(self.below + self.above + width) + width - 1
+    // Include the skew of the last lane. Two byte vectors share a
+    // history block; round up at each strip so it starts on a block.
+    fn pitch<T: Lane>(self, cols: usize) -> usize {
+        let steps = cols.min(self.below + self.above + T::WIDTH) + T::WIDTH - 1;
+        steps.div_ceil(size_of::<Block>() / T::BYTES)
     }
 
-    fn blocks(self, width: usize, rows: usize, cols: usize) -> usize {
-        let strips = rows.min(cols + self.below).div_ceil(width);
-        strips.saturating_mul(self.pitch(width, cols))
+    fn blocks<T: Lane>(self, rows: usize, cols: usize) -> usize {
+        let strips = rows.min(cols + self.below).div_ceil(T::WIDTH);
+        strips.saturating_mul(self.pitch::<T>(cols))
     }
 }
 
@@ -45,13 +50,14 @@ const REVERSE_BLOCKS: usize = 12 * 1024 * 1024 / size_of::<Block>();
 
 trait Lane: Copy + Into<i32> {
     const WIDTH: usize;
+    const BYTES: usize = Self::WIDTH * size_of::<Self>();
     const PAD: Self;
     const ZERO: Self;
 
     fn symbol(byte: u8) -> Self;
     fn widen(score: i8) -> Self;
     fn value(self) -> usize { (self.into() - Self::ZERO.into()) as usize }
-    fn score(block: &Block, lane: usize) -> usize;
+    fn score(strip: &[Block], cell: usize) -> usize;
 
     fn strip<const LOCATE: bool, const REVERSE: bool, const N: usize, const RECORD: bool>(
         rows: &[u8], columns: &[Self], edge: &mut [Self], gaps: [&mut [Self]; N], lo: usize, costs: Scoring,
@@ -74,8 +80,8 @@ macro_rules! lanes {
             fn widen(score: i8) -> Self { (i32::from(Self::ZERO) + score.value() as i32) as Self }
 
             #[inline]
-            fn score(block: &Block, lane: usize) -> usize {
-                let raw = Self::from_ne_bytes(block.as_chunks::<{size_of::<Self>()}>().0[lane]);
+            fn score(strip: &[Block], cell: usize) -> usize {
+                let raw = Self::from_ne_bytes(strip.as_flattened().as_chunks::<{size_of::<Self>()}>().0[cell]);
                 raw.value()
             }
 
@@ -137,7 +143,9 @@ macro_rules! lanes {
                         }
                     };
                     let h = paired.max(gap);
-                    if RECORD { history[k][..size_of::<V>()].copy_from_slice(&h.to_ne_bytes()); }
+                    if RECORD {
+                        history.as_flattened_mut().as_chunks_mut::<{size_of::<V>()}>().0[k] = h.to_ne_bytes();
+                    }
                     if LOCATE {
                         let improved = h.simd_gt(best);
                         ends = improved.select(V::splat(k as Self), ends);
@@ -199,7 +207,7 @@ impl Recording<'_> {
     fn walk<T: Lane, const REVERSE: bool>(
         &mut self, rows: &[u8], cols: &[u8], band: Band, end: &Peak, costs: Scoring,
     ) -> Result<(usize, usize), Error> {
-        let pitch = band.pitch(T::WIDTH, cols.len());
+        let pitch = band.pitch::<T>(cols.len());
         let at = |i: usize, j: usize| {
             if i == 0 || j == 0 { return 0; }
             let lane = (i - 1) % T::WIDTH;
@@ -210,8 +218,8 @@ impl Recording<'_> {
             let hi = ((r + T::WIDTH).min(rows.len()) + band.above).min(cols.len());
             let step = j - 1 + lane;
             if step < lo || step >= hi + T::WIDTH - 1 { return 0; }
-            let k = r / T::WIDTH * pitch + step - lo;
-            T::score(&self.history[k], lane)
+            let offset = r / T::WIDTH * pitch;
+            T::score(&self.history[offset..], (step - lo) * T::WIDTH + lane)
         };
         let (r, c) = (end.row, end.col);
         let (rows, cols) = if REVERSE { (&rows[rows.len() - r..], &cols[cols.len() - c..]) }
@@ -292,7 +300,7 @@ impl<T: Lane> Scratch<'_, T> {
             let window = lo..hi + 2 * pad;
             let mut planes = gaps.chunks_exact_mut(len);
             let vertical = std::array::from_fn(|_| &mut planes.next().unwrap()[window.clone()]);
-            let offset = if RECORD { r / T::WIDTH * band.pitch(T::WIDTH, cols.len()) } else { 0 };
+            let offset = if RECORD { r / T::WIDTH * band.pitch::<T>(cols.len()) } else { 0 };
             let hit = T::strip::<LOCATE, REVERSE, N, RECORD>(
                 block, &symbols[cols.len() - hi..len - lo], &mut edge[window], vertical, lo, self.costs,
                 &mut history[offset..],
@@ -337,7 +345,7 @@ impl<T: Lane> Scratch<'_, T> {
             if width >= 2 * T::WIDTH && (N != 0 || width >= rows.len().min(cols.len()) / 3)
                 && let Some(rec) = record.as_mut()
             {
-                let blocks = band.blocks(T::WIDTH, rows.len(), cols.len());
+                let blocks = band.blocks::<T>(rows.len(), cols.len());
                 if blocks <= REVERSE_BLOCKS {
                     let history = prepare_blocks(rec.history, blocks)?;
                     let back = self.scan::<true, true, N, true>(rows, cols, band, goal, 0, history);
@@ -377,6 +385,13 @@ pub(super) fn search<const LOCATE: bool>(
     Workspace::default().search::<LOCATE, 0>(q, t, minimum, Scoring::FIXED, None)
 }
 
+// Byte lanes use -1 to pad columns and -2 to pad partial row vectors.
+// Neither may occur as a literal on the opposite side, even in reverse.
+fn byte_symbols(q: &[u8], t: &[u8]) -> bool {
+    let (rows, cols) = if q.len() < t.len() { (t, q) } else { (q, t) };
+    memchr::memchr(255, rows).is_none() && memchr::memchr(254, cols).is_none()
+}
+
 impl Workspace {
     pub(super) fn search<const LOCATE: bool, const N: usize>(
         &mut self, q: &[u8], t: &[u8], minimum: usize, costs: Scoring, runs: Option<&mut Vec<Run>>,
@@ -385,9 +400,17 @@ impl Workspace {
         // The biased scores have an unsigned range, but the individual
         // increments and strip positions must fit as signed integers.
         let max_lane = costs.gaps[..N].iter().fold(costs.reward.max(costs.mismatch), |m, g| m.max(g.open).max(g.extend));
-        if (n + i16::WIDTH - 2).max(max_lane) <= i16::MAX as usize && n * costs.reward <= u16::MAX as usize
-        {
-            let bytes = (max_lane <= i8::MAX as usize).then_some(&mut self.bytes);
+        let maximum = n * costs.reward;
+        if (n + i16::WIDTH - 2).max(max_lane) <= i16::MAX as usize && maximum <= u16::MAX as usize {
+            let narrow = max_lane <= i8::MAX as usize;
+            // SSE2 has signed word max but no signed byte max. For the
+            // fixed linear kernel the extra byte operations cost more
+            // than the narrower storage saves.
+            let prefer_bytes = N != 0 || !cfg!(all(target_arch = "x86_64", not(target_feature = "sse4.1")));
+            if prefer_bytes && narrow && maximum <= u8::MAX as usize && byte_symbols(q, t) {
+                return solve::<i8, LOCATE, N>(q, t, minimum, costs, &mut self.bytes, None, &mut self.history, runs);
+            }
+            let bytes = (narrow && maximum > u8::MAX as usize).then_some(&mut self.bytes);
             solve::<i16, LOCATE, N>(q, t, minimum, costs, &mut self.compact, bytes, &mut self.history, runs)
         } else {
             solve::<i32, LOCATE, N>(q, t, minimum, costs, &mut self.wide, None, &mut self.history, runs)
@@ -440,7 +463,8 @@ fn solve<T: Lane, const LOCATE: bool, const N: usize>(
     // A cheap strip around the main diagonal can prove a good lower bound
     // on related sequences. A missed alignment only widens the exact scan.
     let mut floor = minimum;
-    if n - floor.div_ceil(costs.reward) > T::WIDTH + 16 && let Some((offset, rows)) = trial_rows(rows, cols) {
+    let trial = if n - floor.div_ceil(costs.reward) > T::WIDTH + 16 { trial_rows(rows, cols) } else { None };
+    if let Some((offset, rows)) = trial {
         let exact = |i| {
             let (query_end, target_end) = orient(i + n, n);
             Hit { score: maximum as i32, start: orient(i, 0), query_end, target_end }
@@ -469,9 +493,16 @@ fn solve<T: Lane, const LOCATE: bool, const N: usize>(
     }
     // A weak trial leaves most of the matrix in the exact band. For
     // medium inputs the striped profile is small enough to scan it all.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    // On NEON require a trial across all rows. A weak offset window
+    // can hide a high-scoring hit and force two full striped passes.
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "x86_64", target_feature = "avx512bw"),
+    ))]
     if !LOCATE && N == 1 && (256..=4096).contains(&n) && maximum <= u16::MAX as usize
-        && floor <= maximum / 3 && let Some(score) = striped::score(rows, cols, costs, floor, history)?
+        && floor <= maximum / 3
+        && (cfg!(target_arch = "x86_64") || trial.is_some_and(|(_, window)| window.len() == m))
+        && let Some(score) = striped::score(rows, cols, costs, floor, history)?
     {
         return Ok((score >= minimum).then(|| Hit { score: score as i32, ..Hit::default() }));
     }
@@ -482,7 +513,7 @@ fn solve<T: Lane, const LOCATE: bool, const N: usize>(
     // When the entire forward band fits in a small buffer, keep it and
     // walk straight back to zero, avoiding a second scan altogether.
     let mut direct = trace.as_mut().and_then(|rec| {
-        let blocks = band.blocks(T::WIDTH, m, n);
+        let blocks = band.blocks::<T>(m, n);
         (N != 0 && blocks <= FORWARD_BLOCKS).then_some((rec, blocks))
     });
     // Only diagonal matches increase H. If the previous maximum is
@@ -491,13 +522,10 @@ fn solve<T: Lane, const LOCATE: bool, const N: usize>(
     let end = if let Some((rec, blocks)) = direct.as_mut() {
         let history = prepare_blocks(rec.history, *blocks)?;
         prepare::<T, N>(cells, n, costs)?.scan::<true, false, N, true>(rows, cols, band, maximum, 0, history)
-    } else if floor < promote && n >= 128 && let Some(bytes) = bytes
-        && memchr::memchr(255, rows).is_none() && memchr::memchr(254, cols).is_none()
-    {
+    } else if floor < promote && n >= 128 && let Some(bytes) = bytes && byte_symbols(rows, cols) {
         let mut small = prepare::<i8, N>(bytes, n, costs)?;
-        let stop = if maximum <= 255 { maximum } else { promote };
-        let front = small.advance::<LOCATE, false, N, false>(rows, cols, band, (floor, stop), &mut [], Frontier::default());
-        if front.row == m || front.peak.score as usize == maximum { front.peak } else {
+        let front = small.advance::<LOCATE, false, N, false>(rows, cols, band, (floor, promote), &mut [], Frontier::default());
+        if front.row == m { front.peak } else {
             // i8 and i16 use identical strip geometry. Re-bias H and
             // every open vertical gap, not just the winning piece.
             debug_assert_eq!(T::WIDTH, i8::WIDTH);

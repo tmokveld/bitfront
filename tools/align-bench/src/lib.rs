@@ -32,13 +32,7 @@ enum Task {
     Path,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Global,
-    Prefix,
-    Suffix,
-    Infix,
-}
+pub use workload::Mode;
 
 // Generate direct calls for all three engines without adding an indirect
 // call inside the timed loop. Only older revisions need the infix gate.

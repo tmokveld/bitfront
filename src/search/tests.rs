@@ -33,6 +33,17 @@ fn panel_preserves_indices_orientation_and_order_across_records() {
 }
 
 #[test]
+fn exact_panel_paths_use_the_verified_end_on_both_strands() {
+    let panel = Searcher::new(&[b"AAC", b"CCC"], 0, Options::default()).unwrap();
+    let hits = panel.search_many(&[b"TARC".as_slice(), b"TGTT"]).unwrap();
+    let got: Vec<_> = hits.iter().map(|h| {
+        assert_eq!(h.alignment.cigar(CigarFormat::Extended).to_string(), "3=");
+        (h.text_index, h.pattern_index, h.strand, h.alignment.target.clone())
+    }).collect();
+    assert_eq!(got, [(0, 0, Strand::Forward, 1..4), (1, 0, Strand::Reverse, 1..4)]);
+}
+
+#[test]
 fn best_prefers_the_earliest_end_over_tied_substitutions() {
     let mut query = [b'A'; 65];
     query[..13].fill(b'G');
@@ -264,6 +275,61 @@ fn clipped_panels_match_streaming_across_modes_and_reused_worker_slots() {
             }
         }
     });
+}
+
+#[test]
+fn seeded_panels_keep_strand_and_clip_ties_across_ambiguous_runs() {
+    let q = b"CCGGATCCGAGAGCTTAAGGCTA";
+    let reverse: Vec<_> = q.iter().rev().map(|&b| complement(b).unwrap()).collect();
+    let mut text = q[2..].to_vec();
+    // At k=3 the first clean end needs 26 bases. Exercise both sides of
+    // the restart boundary, including a maximum-span match after a wildcard.
+    for len in [25, 26, 49, 50, 51] {
+        text.push(b'R');
+        let start = text.len();
+        text.extend_from_slice(&reverse);
+        if len >= 26 {
+            for i in [19, 13, 7] {
+                text.insert(start + i, b'T');
+            }
+        }
+        text.resize(start + len, b'A');
+        text.push(b'N');
+        text.extend_from_slice(q);
+        text.extend_from_slice(b"UT");
+        text.extend_from_slice(q);
+    }
+    text.extend_from_slice(&[b'N'; 80]);
+    text.extend_from_slice(&reverse);
+    text.extend_from_slice(&q[..20]);
+
+    let mut buffers = Buffers::default();
+    for mode in [Mode::All, Mode::Minima, Mode::Best] {
+        for max_n_frac in [0.0, 0.2, 1.0] {
+            for overhang in [None, Some(Overhang { cost: 0.5, max: Some(3) })] {
+                let options = Options { mode, max_n_frac, overhang, ..Options::default() };
+                let panel = Searcher::new(&[q, q, &reverse], 3, options).unwrap();
+                compare_clipped(&panel, &[&text, &text[21..]], &mut buffers);
+            }
+        }
+    }
+}
+
+#[test]
+fn strided_literal_panels_check_all_bytes_of_colliding_keys() {
+    let q = [0xff, 0xf8, 0x03, 0xae, 0x81, 0x83, 0x05, 0x76, 0x12];
+    let other = q.map(|b| b ^ 0xf9);
+    let panel = Searcher::new(&[&q, &other], 0, Options::literal()).unwrap();
+    // Leave enough sparse text that four matches don't force dense fallback.
+    let mut text = [q, other, other, q].concat();
+    text.resize(1024, 0);
+    let hits: Vec<_> = panel
+        .search(&text)
+        .unwrap()
+        .into_iter()
+        .map(|h| (h.pattern_index, h.alignment.target))
+        .collect();
+    assert_eq!(hits, [(0, 0..9), (0, 27..36), (1, 9..18), (1, 18..27)]);
 }
 
 #[test]
