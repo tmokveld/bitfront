@@ -1,4 +1,4 @@
-use super::oracle::{affine_score, replay_affine};
+use super::oracle::{affine_score, replay_two_piece, single_piece};
 use crate::{AlignmentSteps, CigarFormat, MappedPosition, local::{AffineError, Aligner}};
 
 fn aligner([reward, mismatch, open, extend]: [usize; 4]) -> Aligner {
@@ -18,7 +18,7 @@ fn check(a: &mut Aligner, q: &[u8], t: &[u8], costs: [usize; 4], cutoffs: bool) 
         assert_eq!((location.query, location.target), (0..0, 0..0));
         assert_eq!((&path.query, &path.target), (&(0..0), &(0..0)));
     }
-    replay_affine(&q[path.query], &t[path.target], costs, expected, path.runs.iter().map(|r| (r.op, r.len)));
+    replay_two_piece(&q[path.query], &t[path.target], single_piece(costs), expected, path.runs.iter().map(|r| (r.op, r.len)));
     if cutoffs {
         for k in [expected.saturating_sub(1), expected, expected.saturating_add(1), usize::MAX] {
             let want = (expected >= k).then_some(expected);
@@ -31,7 +31,7 @@ fn check(a: &mut Aligner, q: &[u8], t: &[u8], costs: [usize; 4], cutoffs: bool) 
             let hit = a.align_at_least(q, t, k).unwrap();
             assert_eq!(hit.as_ref().map(|h| h.score), want);
             if let Some(h) = hit {
-                replay_affine(&q[h.query], &t[h.target], costs, expected, h.runs.iter().map(|r| (r.op, r.len)));
+                replay_two_piece(&q[h.query], &t[h.target], single_piece(costs), expected, h.runs.iter().map(|r| (r.op, r.len)));
             }
         }
     }

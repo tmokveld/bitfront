@@ -101,7 +101,7 @@ Every panel replays the paths before timing. Tied alignments can use different s
 cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench local
 ```
 
-The panel times Bitfront's `score`, `locate` and `align` separately. **SW score** is a scalar, rolling-row Smith–Waterman baseline for `score` only, using identical scoring (+2 match, −1 mismatch, −2 per gap byte). Before timing, the runner checks the three similarities against Smith–Waterman, verifies the located spans' edit distance and replays each path. Times are median ns/pair over nine rotating rounds. A separate process measures peak live heap in bytes, including owned results but excluding inputs and stack storage.
+The panel times Bitfront's `score`, `locate` and `align` separately. **SW score** is a scalar, rolling-row Smith–Waterman baseline for `score` only, using the selected scoring scheme (default +2 match, −1 mismatch, −2 per gap byte). Before timing, the runner checks the three similarities against Smith–Waterman, verifies the located spans and replays each path. On exact cores with incompatible padding, matching every core byte attains the score ceiling, so validation does not need a quadratic search. Times are median ns/pair over nine rotating rounds. A separate process measures peak live heap in bytes, including owned results but excluding inputs and stack storage.
 
 `Template bp` is the unedited core. Four fixed-seed pairs share the same template and planted edit sites when only the flanks change. `Q clip` and `T clip` are incompatible bytes added **per end** of the query and target. Additional core bytes may also be clipped by the optimum. `Penalty` is the observed range of combined input lengths minus maximum similarity, including all clips and three units per internal edit.
 
@@ -109,6 +109,57 @@ To run one case, pass `--case TEMPLATE_BP RATE_BP QUERY_CLIP TARGET_CLIP`. For e
 
 ```sh
 cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench local -- --case 1000 100 32 32
+```
+
+Use `--affine MATCH MISMATCH OPEN EXTEND` for single-piece scoring, or `--two-piece MATCH MISMATCH OPEN1 EXTEND1 OPEN2 EXTEND2` for two pieces. Pass the scoring option before `--case` or `--panel`. The second example charges `min(4 + 2n, 24 + n)` for each complete gap of length `n`:
+
+```sh
+cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench local -- --affine 2 6 5 3
+cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench local -- --two-piece 2 6 4 2 24 1
+```
+
+`Penalty` for these models is `MATCH × (query length + target length) − 2 × similarity`, halved for even match rewards. Each Bitfront task reuses its own aligner. The scalar reference scores gaps in the original similarity units. A replayed optimal path certifies the located spans if the ranges agree; a different tied location is checked with a global reference on just those spans.
+
+### Local CSV panels
+
+Run a comma-separated list of distinct panel names or `--panel all`. Repeating a name is an error. For example, on macOS or glibc Linux:
+
+```sh
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --bench local -- --two-piece 2 6 4 2 24 1 --panel rate,clip > dual.csv
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --bench local -- --affine 2 6 5 3 --panel length,extra,held --bitfront-only > affine.csv
+```
+
+| Panel | Four seeded pairs per workload |
+|---|---|
+| `rate` | 1,000 bp, at 0, 10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 3000, 6000 and 10000 edits per 10,000 bases. |
+| `length` | 32, 64, 128, 256, 512, 1,000, 2,048, 4,096 and 10,000 bp at 5% planted edits. |
+| `clip` | Exact 1,000 bp core with 0, 8, 16, 32, 64, 128 or 256 incompatible bytes at each of the four ends. |
+| `extra` | Edited cores with incompatible or independent DNA flanks, exact 288 and 768 bp cores with asymmetric DNA padding, a 128 bp core in an 8,192 bp target, contiguous gaps, unrelated and repetitive DNA, misleading shared ends and minimum-score searches. |
+| `held` | Different seeds, lengths, rates and flanks, including the reverse imbalance. Reserve these cases for evaluating changes after tuning. |
+| `offset` | Six more held-out cases for byte-score overflow and unequal lengths. Both orientations, 157–553 bp cores with DNA flanks, including highly divergent pairs. |
+| `validation` | Repeat `held` and `offset` with template lengths scaled by 9/8 (rounded down) and 10,000 added to the seed indices. Keeps the original panel labels, rates and flanks. |
+| `short` | A separate seed stream at 32, 48, 64, 80, 96, 128, 160, 192 and 256 bp with 1%, 5%, 10%, 25% and 100% planted edits. |
+
+`short-gap` inserts three bytes into the query, `long-gap` inserts 96 into the target and `mixed-gaps` does both at different sites. These gaps are in addition to `rate_bp`. `shared-ends` preserves the outer sixteenth on each side of an otherwise unrelated pair. `tight`, `loose` and `miss` use the same inputs with an inclusive minimum of each pair's optimum, half that optimum (rounded down) and one above it. Only Bitfront runs these bounded searches.
+
+The CSV has one row per workload, task and engine. `--version baseline|initial|previous|final` labels the code you built (default `final`); it does not switch revisions. `model` is `fixed`, `affine` or `dual`. The last six columns give the scoring parameters, repeating a single gap piece. The models normally solve different objectives. For a like-for-like single-piece control, compare `--two-piece 2 6 5 3 5 3` with `--affine 2 6 5 3` on the same panel.
+
+`median_ns` is per pair, after calibrating sweeps and rotating engine order. `peak_bytes` includes cold growth, retained workspace and owned results across two sweeps from a fresh engine per row. `live_first` and `live_second` are bytes still live after each sweep, with results dropped but the engine still alive. The runner joins these measurements from the separate heap process by workload and operation.
+
+`--bitfront-only` skips timing and heap sampling for competitors, including scalar SW, **not** independent validation. This is useful for long sequences. The optional native features below apply to the unbounded `rate` and `clip` CSV panels and the original Markdown runs, never to `--two-piece`. Compare like tasks: `score` to score and `align` to path. No native engine supplies a `locate` row.
+
+The [local comparison](../../assets/benchmarks/local/local.csv) uses Apple M5 Pro (ARM64 NEON), Rust 1.99.1 and `RUSTFLAGS="-C target-cpu=native"`. `baseline` is the working tree before the local changes, including staged work. `initial` is the first exact two-piece version before tuning. `final` pairs the latest `--bitfront-only` measurements with the original reference runs on identical inputs. The [identical-piece control](../../assets/benchmarks/local/degenerate.csv) uses `--two-piece 2 6 5 3 5 3` and compares with the final single-piece rows. Do not merge that file into the main data: both two-piece schemes have the same model label.
+
+`previous` preserves the Bitfront timings from before the clipping and short-input changes. The [validation set](../../assets/benchmarks/local/validation.csv) originally tested dispatch on unseen inputs; its regressions then informed those changes. Use `--panel validation --bitfront-only` to reproduce it. The [short comparison](../../assets/benchmarks/local/short.csv) uses a separate stream for all three scoring models (`--panel short --bitfront-only`). Compare like rows by model, panel, length, rate, padding, case and task.
+
+The [scratch and clipping comparison](../../assets/benchmarks/local/review.csv) is a separate before/after run (`--panel short,rate,extra,offset,validation --bitfront-only`). In this file `previous` is the version before lazy SIMD scratch allocation and exact trial termination; `final` includes both. The 288 and 768 bp `dna-ends` rows in `extra` measure exact containment with shared-alphabet flanks, not the incompatible padding used in `clip`.
+
+`plot_local.py` renders [score](../../assets/benchmarks/local/local-affine-1kb-score.png) and [path](../../assets/benchmarks/local/local-affine-1kb-path.png) comparisons, [model timings](../../assets/benchmarks/local/local-models-1kb-path.png), [heap](../../assets/benchmarks/local/local-models-heap-path.png), [length](../../assets/benchmarks/local/local-length-path.png), [clipping](../../assets/benchmarks/local/local-clip-path.png) and [speedup](../../assets/benchmarks/local/local-speedup-path.png). It uses `baseline`, `initial`, `final` and the unbounded affine competitors. Labels assume fixed `+2/−1/2k`, affine `+2/−6/(5+3k)` and two-piece `+2/−6/min(4+2k,24+k)`. It uses the fastest Parasail median per operation and workload, including that kernel's own heap figure. Zero edits are in the CSV but not on the log-rate axis. With Python 3 and Pillow 9.1 or newer:
+
+```sh
+python3 tools/align-bench/plot_local.py assets/benchmarks/local/local.csv tools/align-bench/target/local-plots
 ```
 
 ### Parasail SIMD comparison
@@ -132,13 +183,13 @@ For affine local alignment, pass `--affine MATCH MISMATCH OPEN EXTEND` before th
 cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --features parasail --bench local -- --affine 2 6 5 3
 ```
 
-Bitfront charges `OPEN + n * EXTEND` per gap. Parasail charges opening **instead of** extension for the first byte, so this example passes Parasail `open=8, extend=3`. `Penalty` is `MATCH * (query length + target length) − 2 * similarity`, halved for even match rewards. The scalar baseline uses the affine Smith–Waterman recurrence. The runner checks both located ranges with a global affine reference and replays each path using the original scores. Each Bitfront task reuses its own aligner; heap measurements include scratch growth from a fresh aligner. Omit `--features parasail` to run the same panel without the native library.
+Bitfront charges `OPEN + n * EXTEND` per gap. Parasail charges opening **instead of** extension for the first byte, so this example passes Parasail `open=8, extend=3`. Omit `--features parasail` to run the same panel without the native library.
 
 Compare `score` with the three Parasail score columns, and `align` with the three path columns. Parasail score calls also report ends, not starting positions. Path calls include native traceback and owned packed CIGAR extraction. All paths are replayed before timing, allowing different optimal spans. Matrix construction is outside timing and heap sampling; query profile creation, result allocation and destruction are included per pair.
 
 ### Local wavefront comparison
 
-The `lwfa` feature adds the [authors’ C++ lWFA and lBiWFA kernels](https://github.com/ljw20180420/wavefront_local/tree/c9a1b4c5740ffe8005f588c7cc02c864ea44454e/cpp/src) to the same panel. It selects `--affine 2 6 5 3` and rejects other scoring schemes. Use a C++23 compiler and either set `LWFA_INCLUDE_DIR` to the checkout's `cpp/src` or run:
+The `lwfa` feature adds the [authors’ C++ lWFA and lBiWFA kernels](https://github.com/ljw20180420/wavefront_local/tree/c9a1b4c5740ffe8005f588c7cc02c864ea44454e/cpp/src) to the same panel. It selects `--affine 2 6 5 3` by default and rejects other single-piece costs. Omit the feature for fixed scores. Use a C++23 compiler and either set `LWFA_INCLUDE_DIR` to the checkout's `cpp/src` or run:
 
 ```sh
 dir=tools/align-bench/target/wavefront_local

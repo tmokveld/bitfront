@@ -75,13 +75,6 @@ pub fn single_piece([reward, mismatch, open, extend]: [usize; 4]) -> [usize; 6] 
     [reward, mismatch, open, extend, open, extend]
 }
 
-pub fn replay_affine(
-    q: &[u8], t: &[u8], costs: [usize; 4], score: usize,
-    runs: impl Iterator<Item = (super::Op, usize)>,
-) {
-    replay_two_piece(q, t, single_piece(costs), score, runs)
-}
-
 pub fn replay_two_piece(
     q: &[u8], t: &[u8], [reward, mismatch, o1, e1, o2, e2]: [usize; 6], score: usize,
     runs: impl Iterator<Item = (super::Op, usize)>,

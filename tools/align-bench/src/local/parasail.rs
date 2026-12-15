@@ -2,7 +2,7 @@
 //! not reusable query profiles: each workload aligns independent pairs.
 
 use crate::native::decode_run;
-use super::replay_affine;
+use super::oracle::{replay_two_piece, single_piece};
 use bitfront::Op;
 use std::{ffi::{CStr, c_char, c_int, c_void}, hint::black_box, slice};
 
@@ -125,6 +125,6 @@ impl Cigar {
             }
         }
         let (q, t) = (&q[i..], &t[j..]);
-        replay_affine(q, t, costs, score, runs);
+        replay_two_piece(q, t, single_piece(costs), score, runs);
     }
 }
