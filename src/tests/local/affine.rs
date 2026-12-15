@@ -141,6 +141,51 @@ fn clipped_middle_match_is_only_a_lower_bound() {
 }
 
 #[test]
+fn off_diagonal_gap_crosses_stripes_and_the_byte_ceiling() {
+    let costs = [2, 2, 6, 1];
+    let mut a = aligner(costs);
+    // Shared endpoints prevent trimming. Only the two separated blocks
+    // away from the diagonal can produce the optimum, 254, 255 or 256.
+    for gap in [36, 35, 34] {
+        let mut q = [b'X'; 513];
+        let mut t = [b'Y'; 521];
+        q[0] = b'C';
+        t[0] = b'C';
+        q[512] = b'C';
+        t[520] = b'C';
+        q[31..105].fill(b'A');
+        q[105 + gap..179 + gap].fill(b'G');
+        t[260..334].fill(b'A');
+        t[334..408].fill(b'G');
+        let expected = 2 * 148 - 6 - gap;
+        assert_eq!(affine_score::<false>(&q, &t, costs), expected as i128);
+        assert_eq!(a.score(&q, &t), Ok(expected));
+        assert_eq!(a.score_at_least(&t, &q, expected), Ok(Some(expected)));
+        assert_eq!(a.score_at_least(&q, &t, expected + 1), Ok(None));
+        assert_eq!(a.align(&q, &t).unwrap().score, expected);
+    }
+}
+
+#[test]
+fn dense_score_distinguishes_literal_padding_and_opposing_gaps() {
+    // A partial last lane must not extend a run of literal 0xff bytes.
+    let mut q = [b'X'; 289];
+    let mut t = [b'Y'; 331];
+    q[0] = 0;
+    t[0] = 0;
+    q[262..].fill(255);
+    t[271..].fill(255);
+    let costs = [2, 6, 5, 3];
+    check(&mut aligner(costs), &q, &t, costs, true);
+
+    // Deleting and inserting the middle is cheaper than mismatching.
+    q[230..250].fill(b'A');
+    t[239..259].fill(b'A');
+    let costs = [2, 7, 0, 1];
+    check(&mut aligner(costs), &q, &t, costs, true);
+}
+
+#[test]
 fn clipped_trace_across_score_widths_and_partial_strips() {
     let core: Vec<_> = (0..91).collect();
     let mut q = [&[250; 3][..], &core, &[251; 3]].concat();

@@ -10,7 +10,7 @@ All three cost models support [global, prefix, suffix and infix alignment](#choo
 
 Bitfront uses a wavefront search inspired by [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib). Each wavefront tracks how far the alignment can advance at a given cost, skipping runs of matching bytes. When the inputs differ in many places, Bitfront can switch to the bit-parallel Myers algorithm from [rust-edlib](https://github.com/tmokveld/rust-edlib) to compute Levenshtein distance. For affine alignment, it can combine [bidirectional wavefront search (BiWFA)](https://doi.org/10.1093/bioinformatics/btad074) with [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) traceback.
 
-The [benchmarks](docs/benchmarks.md) compare Bitfront with Sassy, Sassy2 and WFA2-lib on ARM64 and x86-64 with AVX-512. They also include [Levenshtein comparisons with rust-edlib](docs/benchmarks.md#levenshtein).
+The [benchmark guide](docs/benchmarks.md) links to CI timing and memory reports, x86-64 and ARM64 plots for alignment and search, and instructions for reproducing the comparisons.
 
 ## Add to your project
 

@@ -1,6 +1,10 @@
 use crate::Mode;
 
 const DNA: &[u8; 4] = b"ACGT";
+// Planted edits per 10,000 bases for the matched 1 kb timing plots.
+pub(super) const RATES: &[u32] = &[
+    0, 10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 3000, 6000, 10000,
+];
 const GLOBAL_RATES: &[(usize, &[u32])] = &[
     (64, &[0, 100, 500, 2_000]),
     (256, &[0, 100, 500, 2_000]),

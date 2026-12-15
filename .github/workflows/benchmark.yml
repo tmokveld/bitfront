@@ -25,7 +25,9 @@ jobs:
 
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      CRITERION_HOME: ${{ github.workspace }}/results/criterion
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -41,4 +43,134 @@ jobs:
           c++ --version
           cmake --version
           lscpu
-          sh tools/align-bench/run.sh | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p results
+          sh tools/align-bench/run.sh | tee -a results/levenshtein.md "$GITHUB_STEP_SUMMARY"
+      - name: Measure affine operations and compare global alignments with WFA2
+        shell: bash
+        run: |
+          bench=(cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench affine)
+          "${bench[@]}" > results/affine.md
+          for task in score path; do
+            "${bench[@]}" -- --task "$task" --case global 10000 100 >> results/affine.md
+            "${bench[@]}" -- --two-piece --task "$task" --case global 10000 100 >> results/affine.md
+          done
+          cat results/affine.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: alignment-tables
+          path: results/
+          if-no-files-found: error
+
+  search:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install benchmark and plotting dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake libclang-dev pkg-config \
+            curl python3-pil fonts-dejavu-core
+      - name: Fetch and verify 16 GRCh38 windows
+        shell: bash
+        run: |
+          mkdir -p results
+          /usr/bin/python3 tools/align-bench/fetch_windows.py "$RUNNER_TEMP/grch38.bin" > results/runner.txt
+      - name: Measure Sassy and Sassy2 timing and peak heap
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-cpu=native
+          RAYON_NUM_THREADS: 1
+          OMP_NUM_THREADS: 1
+        run: |
+          {
+            echo "$GITHUB_SHA"
+            rustc -Vv
+            rustc -C target-cpu=native --print cfg
+            lscpu
+          } >> results/runner.txt
+          features=figures
+          if [[ "$RUNNER_ARCH" == X64 ]] && ! grep -qx 'target_feature="avx2"' results/runner.txt; then
+            features+=,sassy/scalar
+          fi
+          cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --features "$features" \
+            --bench figures -- --windows "$RUNNER_TEMP/grch38.bin" > results/search.csv
+          /usr/bin/python3 tools/align-bench/plot_search.py results/search.csv results
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: search-plots-${{ matrix.runner }}
+          path: results/
+          if-no-files-found: error
+
+  plots:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install native build and plotting dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake libclang-dev pkg-config \
+            g++-14 python3-pil fonts-dejavu-core
+      - name: Fetch pinned local alignment libraries
+        shell: bash
+        run: |
+          fetch() {
+            local dir="tools/align-bench/target/$1"
+            git init -q "$dir"
+            git -C "$dir" fetch --depth=1 "https://github.com/$2.git" "$3"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+          }
+          fetch seqan3 seqan/seqan3 a23ab4eb28b5ea39af2353cd691dd2443fcd93a6
+          fetch ssw mengyao/Complete-Striped-Smith-Waterman-Library a66636b79ef36ac178122437053be0d8ef345271
+          fetch wavefront_local ljw20180420/wavefront_local c9a1b4c5740ffe8005f588c7cc02c864ea44454e
+          fetch parasail-2.6.2 jeffdaily/parasail 600fb26151ff19899ee39a214972dcf2b9b11ed7
+      - name: Build Parasail
+        working-directory: tools/align-bench/target
+        run: |
+          cmake -S parasail-2.6.2 -B parasail-build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS=-fno-strict-aliasing -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=OFF -DWITH_OPENMP=OFF
+          cmake --build parasail-build --target parasail --parallel "$(nproc)"
+      - name: Measure edit-rate sweeps and plot scores and paths
+        shell: bash
+        env:
+          CC: gcc-14
+          CXX: g++-14
+          RUSTFLAGS: -C target-cpu=native
+          RAYON_NUM_THREADS: 1
+          OMP_NUM_THREADS: 1
+        run: |
+          cpu=-march=native
+          if [ "$(uname -m)" = aarch64 ]; then cpu=-mcpu=native; fi
+          export CFLAGS="$cpu" CXXFLAGS="$cpu"
+          mkdir -p results
+          {
+            echo "$GITHUB_SHA"
+            rustc -Vv
+            "$CXX" --version
+            lscpu
+          } > results/runner.txt
+          bench=(cargo bench --locked --manifest-path tools/align-bench/Cargo.toml
+                 --features 'rust-wfa2/native,lwfa,parasail,seqan3,ssw')
+          "${bench[@]}" --bench rates > results/rates.csv
+          "${bench[@]}" --bench local -- --affine 2 6 5 3 --panel rate > results/local.csv
+          /usr/bin/python3 tools/align-bench/plot_rates.py results/rates.csv results --platform "${{ matrix.runner }}"
+          /usr/bin/python3 tools/align-bench/plot_local.py results/local.csv results --platform "${{ matrix.runner }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: alignment-plots-${{ matrix.runner }}
+          path: results/
+          if-no-files-found: error

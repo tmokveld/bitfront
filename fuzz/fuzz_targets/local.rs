@@ -1,0 +1,119 @@
+#![no_main]
+
+use bitfront::{affine::Gap, local::{self, AffineError, Aligner}};
+use bitfront_fuzz::{
+    local_oracle::{affine_score, replay_two_piece, single_piece, smith_waterman, two_piece_score},
+    pair, unit::scalar,
+};
+use libfuzzer_sys::fuzz_target;
+use std::ops::Range;
+
+// A cutoff may change which optimum wins. Validate each distinct result,
+// without requiring canonical spans or repeating a quadratic span check.
+fn check<T: PartialEq>(
+    best: usize, limit: u8, first: T, mut at_least: impl FnMut(usize) -> Option<T>, validate: impl Fn(&T),
+) {
+    validate(&first);
+    let k = match limit {
+        0 => best.saturating_sub(1),
+        u8::MAX => usize::MAX,
+        _ => usize::from(limit),
+    };
+    let edge = best..=best.saturating_add(1);
+    let extra = (!edge.contains(&k)).then_some(k);
+    for minimum in edge.chain(extra) {
+        let hit = at_least(minimum);
+        assert_eq!(hit.is_some(), minimum <= best, "best={best}, minimum={minimum}");
+        if let Some(hit) = hit && hit != first { validate(&hit); }
+    }
+}
+
+fn spans<'a>(
+    q: &'a [u8], t: &'a [u8], best: usize, score: usize, query: &Range<usize>, target: &Range<usize>,
+) -> (&'a [u8], &'a [u8]) {
+    assert_eq!(score, best);
+    if best == 0 { assert_eq!((query, target), (&(0..0), &(0..0))); }
+    (&q[query.clone()], &t[target.clone()])
+}
+
+fn fixed(q: &[u8], t: &[u8], limit: u8) {
+    let best = smith_waterman(q, t);
+    check(best, limit, local::score(q, t).unwrap(), |k| local::score_at_least(q, t, k).unwrap(),
+        |&score| assert_eq!(score, best));
+    check(best, limit, local::locate(q, t).unwrap(), |k| local::locate_at_least(q, t, k).unwrap(), |h| {
+        let (x, y) = spans(q, t, best, h.score, &h.query, &h.target);
+        assert_eq!(scalar(x, y), h.edits);
+        assert_eq!(x.len() + y.len(), best + 3 * h.edits);
+    });
+    check(best, limit, local::align(q, t).unwrap(), |k| local::align_at_least(q, t, k).unwrap(), |h| {
+        let (x, y) = spans(q, t, best, h.score, &h.query, &h.target);
+        assert_eq!(x.len() + y.len(), best + 3 * h.edits);
+        replay_two_piece(x, y, single_piece([2, 1, 0, 2]), best, h.runs.iter().map(|r| (r.op, r.len)));
+    });
+}
+
+fn affine(q: &[u8], t: &[u8], limit: u8, dual: bool, [r, x, o, e, p, f]: [usize; 6]) {
+    let single = [r, x, o, e];
+    let (mut a, costs, optimum) = if dual {
+        let costs = [r, x, o, e, p, f];
+        let a = Aligner::two_piece(r, x, Gap { open: o, extend: e }, Gap { open: p, extend: f }).unwrap();
+        (a, costs, two_piece_score::<false>(q, t, costs))
+    } else {
+        (Aligner::new(r, x, o, e).unwrap(), single_piece(single), affine_score::<false>(q, t, single))
+    };
+    let Ok(best) = usize::try_from(optimum) else {
+        assert_eq!(a.score(q, t), Err(AffineError::ScoreOverflow));
+        assert_eq!(a.locate(q, t), Err(AffineError::ScoreOverflow));
+        assert_eq!(a.align(q, t), Err(AffineError::ScoreOverflow));
+        assert_eq!(a.score_at_least(q, t, usize::MAX), Err(AffineError::ScoreOverflow));
+        assert_eq!(a.locate_at_least(q, t, usize::MAX), Err(AffineError::ScoreOverflow));
+        assert_eq!(a.align_at_least(q, t, usize::MAX), Err(AffineError::ScoreOverflow));
+        return;
+    };
+    check(best, limit, a.score(q, t).unwrap(), |k| a.score_at_least(q, t, k).unwrap(),
+        |&score| assert_eq!(score, best));
+    // Transpose between calls on the same workspace. Both gap directions
+    // have the same price, so the reference optimum is unchanged.
+    check(best, limit, a.locate(t, q).unwrap(), |k| a.locate_at_least(t, q, k).unwrap(), |h| {
+        let (u, v) = spans(t, q, best, h.score, &h.query, &h.target);
+        let selected = if dual { two_piece_score::<true>(u, v, costs) } else { affine_score::<true>(u, v, single) };
+        assert_eq!(selected, optimum);
+    });
+    check(best, limit, a.align(q, t).unwrap(), |k| a.align_at_least(q, t, k).unwrap(), |h| {
+        let (u, v) = spans(q, t, best, h.score, &h.query, &h.target);
+        replay_two_piece(u, v, costs, best, h.runs.iter().map(|r| (r.op, r.len)));
+    });
+}
+
+fuzz_target!(|data: &[u8]| {
+    let Some((&[flags, split, limit], bytes)) = data.split_first_chunk::<3>() else { return };
+    if flags & 3 == 0 {
+        let (q, t) = pair(bytes, split, 255, 384);
+        fixed(q, t, limit);
+        return;
+    }
+    let Some((&[r, x, o, e, p, f], bytes)) = bytes.split_first_chunk::<6>() else { return };
+    // Bound scalar work, but let balanced pairs cross the 256-column SIMD threshold.
+    let (q, t) = if flags & 4 == 0 {
+        pair(bytes, split, 255, 384)
+    } else {
+        let bytes = &bytes[..bytes.len().min(640)];
+        bytes.split_at(bytes.len() / 2)
+    };
+    let cost = |byte: u8, small: usize| {
+        if flags >> 4 != 7 { return small; }
+        match byte % 8 {
+            0..=2 => small,
+            3 => 255,
+            4 => 65535,
+            5 => i32::MAX as usize,
+            6 => usize::MAX / (1 + usize::from(byte / 8)),
+            _ => usize::MAX,
+        }
+    };
+    let positive = |b: u8| cost(b, 1 + usize::from(b % 8));
+    let open = |b: u8| cost(b, usize::from(b % 32));
+    affine(q, t, limit, flags & 2 != 0, [
+        positive(r), cost(x, 1 + usize::from(x % 32)), open(o), positive(e), open(p), positive(f),
+    ]);
+});

@@ -3,6 +3,8 @@ use bitfront::*;
 
 #[path = "../../src/affine/tests/oracle.rs"]
 pub mod affine_oracle;
+#[path = "../../src/tests/local/oracle.rs"]
+pub mod local_oracle;
 #[path = "../../src/tests/oracle.rs"]
 pub mod unit;
 

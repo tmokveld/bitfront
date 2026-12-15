@@ -26,8 +26,12 @@ const ARCH: &str = if cfg!(all(target_arch = "aarch64", target_feature = "neon")
     target_feature = "avx512bw"
 )) {
     "avx512"
+} else if cfg!(all(target_arch = "x86_64", target_feature = "avx2")) {
+    "avx2"
+} else if cfg!(target_arch = "x86_64") {
+    "x86_64"
 } else {
-    panic!("build with -C target-cpu=native on ARM64 or an AVX-512 host")
+    panic!("build with -C target-cpu=native on ARM64 or x86-64")
 };
 
 enum Pass<'a> {
@@ -180,14 +184,38 @@ fn best_hits(pass: &mut Pass<'_>, bp: usize, edits: usize, k: usize) {
     );
 }
 
+const RECORD_COUNT: usize = 16;
 const SLICE_BP: usize = 1 << 20;
+
+// CI fetches just these contiguous, uppercase windows in chromosome order.
+// A smoke run uses the same start of each record, not a prefix of the file.
+fn windows(path: &str, smoke: bool) -> io::Result<Vec<Vec<u8>>> {
+    let mut file = fs::File::open(path)?;
+    if file.metadata()?.len() != (RECORD_COUNT * SLICE_BP) as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected 16 GRCh38 windows of 1 MiB each",
+        ));
+    }
+    let len = if smoke { 16 * 1024 } else { SLICE_BP };
+    let mut texts = Vec::with_capacity(RECORD_COUNT);
+    for i in 0..RECORD_COUNT {
+        if smoke {
+            file.seek(SeekFrom::Start((i * SLICE_BP) as u64))?;
+        }
+        let mut text = vec![0; len];
+        file.read_exact(&mut text)?;
+        texts.push(text);
+    }
+    Ok(texts)
+}
 
 // Seek directly to the selected windows in the indexed, uncompressed FASTA.
 fn reference(path: &str) -> io::Result<Vec<Vec<u8>>> {
     let mut file = fs::File::open(path)?;
     let index = fs::read_to_string(format!("{path}.fai"))?;
     let mut texts = Vec::new();
-    for (i, row) in index.lines().take(16).enumerate() {
+    for (i, row) in index.lines().take(RECORD_COUNT).enumerate() {
         let mut fields = row.split_whitespace();
         assert_eq!(fields.next().unwrap(), format!("chr{}", i + 1));
         let [len, offset, width, stride] =
@@ -208,14 +236,14 @@ fn reference(path: &str) -> io::Result<Vec<Vec<u8>>> {
             }
         }
         assert_eq!(t.len(), SLICE_BP);
-        assert!(t.iter().all(|c| b"ACGT".contains(c)));
         texts.push(t);
     }
-    assert_eq!(texts.len(), 16);
     Ok(texts)
 }
 
 fn panels(pass: &mut Pass<'_>, texts: &[Vec<u8>]) {
+    assert_eq!(texts.len(), RECORD_COUNT);
+    assert!(texts.iter().flatten().all(|c| b"ACGT".contains(c)));
     let mut rng = SplitMix64::held_out(0);
     let queries: Vec<_> = texts
         .iter()
@@ -293,7 +321,7 @@ fn panels(pass: &mut Pass<'_>, texts: &[Vec<u8>]) {
             })),
         };
         pass.report(
-            &format!("Sassy2,scan,{n},23,3,,{},{SLICE_BP},{hits}", texts.len()),
+            &format!("Sassy2,scan,{n},23,3,,{},{},{hits}", texts.len(), texts[0].len()),
             ["Bitfront", "search_encoded_patterns"],
             rows,
         );
@@ -301,10 +329,22 @@ fn panels(pass: &mut Pass<'_>, texts: &[Vec<u8>]) {
 }
 
 pub fn run_figures() -> io::Result<()> {
-    let reference_path = env::args()
-        .nth(1)
-        .filter(|p| p != "--bench")
-        .expect("expected indexed GRCh38 FASTA path or --sassy");
+    enum Input<'a> {
+        Sassy,
+        Windows(&'a str, bool),
+        Indexed(&'a str),
+    }
+    let args: Vec<_> = env::args().skip(1).filter(|s| s != "--bench").collect();
+    let input = match args.as_slice() {
+        [flag] if flag == "--sassy" => Input::Sassy,
+        [path] if !path.starts_with("--") => Input::Indexed(path),
+        [flag, path] if flag == "--windows" => Input::Windows(path, false),
+        [flag, path, smoke] if flag == "--windows" && smoke == "--smoke" => Input::Windows(path, true),
+        _ => return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected indexed GRCh38 FASTA path, --sassy or --windows FILE [--smoke]",
+        )),
+    };
     assert_eq!(
         env::var("RAYON_NUM_THREADS").as_deref(),
         Ok("1"),
@@ -316,10 +356,14 @@ pub fn run_figures() -> io::Result<()> {
     } else {
         eprintln!("Native build: {ARCH}");
         let mut child = heap::worker()?;
-        if reference_path == "--sassy" {
-            child.arg("--sassy");
-        } else {
-            child.arg(env::current_dir()?.join(&reference_path));
+        // The heap worker runs in OUT_DIR, so resolve file arguments here.
+        match input {
+            Input::Sassy => { child.arg("--sassy"); }
+            Input::Windows(path, smoke) => {
+                child.arg("--windows").arg(env::current_dir()?.join(path));
+                if smoke { child.arg("--smoke"); }
+            }
+            Input::Indexed(path) => { child.arg(env::current_dir()?.join(path)); }
         }
         let output = child.stderr(Stdio::inherit()).output()?;
         if !output.status.success() {
@@ -342,8 +386,10 @@ pub fn run_figures() -> io::Result<()> {
     ] {
         best_hits(&mut pass, bp, edits, k);
     }
-    if reference_path != "--sassy" {
-        panels(&mut pass, &reference(&reference_path)?);
+    if let Input::Windows(path, smoke) = input {
+        panels(&mut pass, &windows(path, smoke)?);
+    } else if let Input::Indexed(path) = input {
+        panels(&mut pass, &reference(path)?);
         for bp in [1000, 2000, 5000, 10000, 20000, 50000, 100000] {
             let probe = match &pass {
                 Pass::Heap(p) => Some(p),

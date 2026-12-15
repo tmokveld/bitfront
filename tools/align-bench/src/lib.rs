@@ -11,6 +11,8 @@ mod memory;
 mod native;
 mod options;
 mod path;
+mod rates;
+pub use rates::run_rates;
 mod timing;
 mod workload;
 

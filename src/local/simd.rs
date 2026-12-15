@@ -8,6 +8,9 @@ use super::{Hit, Scoring, trace};
 use crate::{Error, Run, wavefront::matching_words};
 use wide::{i8x32, i16x32, i32x16};
 
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+mod striped;
+
 #[derive(Default)]
 struct Peak {
     score: i32,
@@ -35,8 +38,7 @@ impl Band {
     }
 }
 
-// Both traceback widths fill a 64-byte vector. The byte pass does not
-// record history. Only the cells walked by traceback are read.
+// Traceback and striped scoring reuse the same 64-byte blocks.
 type Block = [u8; 64];
 const FORWARD_BLOCKS: usize = 64 * 1024 / size_of::<Block>();
 const REVERSE_BLOCKS: usize = 12 * 1024 * 1024 / size_of::<Block>();
@@ -185,15 +187,15 @@ struct Recording<'a> {
     swapped: bool,
 }
 
-impl Recording<'_> {
-    fn prepare(&mut self, blocks: usize) -> Result<&mut [Block], Error> {
-        if self.history.len() < blocks {
-            self.history.try_reserve_exact(blocks - self.history.len())?;
-            self.history.resize(blocks, [0; size_of::<Block>()]);
-        }
-        Ok(&mut self.history[..blocks])
+fn prepare_blocks(storage: &mut Vec<Block>, blocks: usize) -> Result<&mut [Block], Error> {
+    if storage.len() < blocks {
+        storage.try_reserve_exact(blocks - storage.len())?;
+        storage.resize(blocks, [0; size_of::<Block>()]);
     }
+    Ok(&mut storage[..blocks])
+}
 
+impl Recording<'_> {
     fn walk<T: Lane, const REVERSE: bool>(
         &mut self, rows: &[u8], cols: &[u8], band: Band, end: &Peak, costs: Scoring,
     ) -> Result<(usize, usize), Error> {
@@ -337,7 +339,8 @@ impl<T: Lane> Scratch<'_, T> {
             {
                 let blocks = band.blocks(T::WIDTH, rows.len(), cols.len());
                 if blocks <= REVERSE_BLOCKS {
-                    let back = self.scan::<true, true, N, true>(rows, cols, band, goal, 0, rec.prepare(blocks)?);
+                    let history = prepare_blocks(rec.history, blocks)?;
+                    let back = self.scan::<true, true, N, true>(rows, cols, band, goal, 0, history);
                     if back.score as usize == goal {
                         let start = rec.walk::<T, true>(rows, cols, band, &back, costs)?;
                         debug_assert_eq!(start, (0, 0));
@@ -378,8 +381,6 @@ impl Workspace {
     pub(super) fn search<const LOCATE: bool, const N: usize>(
         &mut self, q: &[u8], t: &[u8], minimum: usize, costs: Scoring, runs: Option<&mut Vec<Run>>,
     ) -> Result<Option<Hit<(i32, i32)>>, Error> {
-        let swapped = q.len() < t.len();
-        let trace = runs.map(|runs| Recording { history: &mut self.history, runs, swapped });
         let n = q.len().min(t.len());
         // The biased scores have an unsigned range, but the individual
         // increments and strip positions must fit as signed integers.
@@ -387,9 +388,9 @@ impl Workspace {
         if (n + i16::WIDTH - 2).max(max_lane) <= i16::MAX as usize && n * costs.reward <= u16::MAX as usize
         {
             let bytes = (max_lane <= i8::MAX as usize).then_some(&mut self.bytes);
-            solve::<i16, LOCATE, N>(q, t, minimum, costs, &mut self.compact, bytes, trace)
+            solve::<i16, LOCATE, N>(q, t, minimum, costs, &mut self.compact, bytes, &mut self.history, runs)
         } else {
-            solve::<i32, LOCATE, N>(q, t, minimum, costs, &mut self.wide, None, trace)
+            solve::<i32, LOCATE, N>(q, t, minimum, costs, &mut self.wide, None, &mut self.history, runs)
         }
     }
 }
@@ -429,7 +430,7 @@ fn trial_rows<'a>(rows: &'a [u8], cols: &[u8]) -> Option<(usize, &'a [u8])> {
 
 fn solve<T: Lane, const LOCATE: bool, const N: usize>(
     q: &[u8], t: &[u8], minimum: usize, costs: Scoring, cells: &mut Vec<T>,
-    bytes: Option<&mut Vec<i8>>, mut trace: Option<Recording<'_>>,
+    bytes: Option<&mut Vec<i8>>, history: &mut Vec<Block>, runs: Option<&mut Vec<Run>>,
 ) -> Result<Option<Hit<(i32, i32)>>, Error> {
     let swapped = q.len() < t.len();
     let (rows, cols) = if swapped { (t, q) } else { (q, t) };
@@ -466,6 +467,15 @@ fn solve<T: Lane, const LOCATE: bool, const N: usize>(
         }
         floor = floor.max(hit.score as usize);
     }
+    // A weak trial leaves most of the matrix in the exact band. For
+    // medium inputs the striped profile is small enough to scan it all.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
+    if !LOCATE && N == 1 && (256..=4096).contains(&n) && maximum <= u16::MAX as usize
+        && floor <= maximum / 3 && let Some(score) = striped::score(rows, cols, costs, floor, history)?
+    {
+        return Ok((score >= minimum).then(|| Hit { score: score as i32, ..Hit::default() }));
+    }
+    let mut trace = runs.map(|runs| Recording { history, runs, swapped });
     // At (i,j) at most min(i,j)+min(m-i,n-j) bytes can be paired.
     let pairs = floor.div_ceil(costs.reward);
     let band = Band { below: m - pairs, above: n - pairs };
@@ -479,7 +489,8 @@ fn solve<T: Lane, const LOCATE: bool, const N: usize>(
     // below this threshold even an entire matching strip fits in u8.
     let promote = 256usize.saturating_sub(costs.reward.saturating_mul(i8::WIDTH));
     let end = if let Some((rec, blocks)) = direct.as_mut() {
-        prepare::<T, N>(cells, n, costs)?.scan::<true, false, N, true>(rows, cols, band, maximum, 0, rec.prepare(*blocks)?)
+        let history = prepare_blocks(rec.history, *blocks)?;
+        prepare::<T, N>(cells, n, costs)?.scan::<true, false, N, true>(rows, cols, band, maximum, 0, history)
     } else if floor < promote && n >= 128 && let Some(bytes) = bytes
         && memchr::memchr(255, rows).is_none() && memchr::memchr(254, cols).is_none()
     {
@@ -530,9 +541,10 @@ mod tests {
         for minimum in [0, score, score + 1] {
             if minimum > 2 * a.len().min(b.len()) { continue; }
             let want = (score >= minimum).then_some(score as i32);
-            let run = solve::<T, false, 0>(a, b, minimum, Scoring::FIXED, &mut vec![], None, None).unwrap();
+            let mut history = vec![];
+            let run = solve::<T, false, 0>(a, b, minimum, Scoring::FIXED, &mut vec![], None, &mut history, None).unwrap();
             assert_eq!(run.map(|h| h.score), want);
-            let located = solve::<T, true, 0>(a, b, minimum, Scoring::FIXED, &mut vec![], None, None).unwrap();
+            let located = solve::<T, true, 0>(a, b, minimum, Scoring::FIXED, &mut vec![], None, &mut history, None).unwrap();
             assert_eq!(located.as_ref().map(|h| h.score), want);
             if let Some(h) = located {
                 let q = h.start.0 as usize..h.query_end as usize;

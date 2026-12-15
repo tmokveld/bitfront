@@ -1,5 +1,5 @@
 use crate::{Mode as Template, Task as Comparison, heap, native::decode_run, options::Options,
-    timing::{Measurement, median, samples}, workload::{Case, Scenario}};
+    timing::{Measurement, Samples, median, samples}, workload::{Case, Scenario}};
 use bitfront::{Op, affine::{Aligner, Gap, Mode}};
 use rust_wfa2::aligner::{AlignmentScope, AlignmentStatus, Heuristics, MemoryModel, WFAligner};
 use std::{hint::black_box, io::{self, Write}};
@@ -189,6 +189,15 @@ fn measure(mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::P
     Measurement::Time(samples(inputs.len(), |i| {
         if i == 0 { bf_sweep(&mut b); } else { native_sweep(&mut w[i - 1]); }
     }))
+}
+
+// Keep one set of inputs for both tasks and both gap models.
+pub(super) fn global_timings(bp: usize, rate: u32) -> impl Fn(Comparison, bool) -> [Samples; 3] {
+    let inputs = pairs(Template::Global, bp, rate, 0);
+    move |task, two_piece| {
+        let Measurement::Time(rows) = measure(Mode::Global, task, two_piece, None, &inputs) else { unreachable!() };
+        rows
+    }
 }
 
 #[cfg(feature = "figures")]

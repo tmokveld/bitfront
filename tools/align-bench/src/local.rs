@@ -1,6 +1,9 @@
-use crate::{heap, path::check_edits, timing::{median, samples}, write_bounds};
+use crate::{heap, path::check_edits, timing::{Samples, median, samples}, write_bounds};
 use bitfront::{Op, affine::Gap, local};
-use std::{env, hint::black_box, io::{self, Write}, process::Stdio, str::Lines};
+use std::{
+    env, hash::{DefaultHasher, Hash, Hasher}, hint::black_box, io::{self, Write},
+    process::Stdio, str::Lines, time::Instant,
+};
 
 mod panel;
 use panel::Workload;
@@ -13,6 +16,8 @@ use oracle::{affine_score, replay_two_piece, smith_waterman, two_piece_score};
 mod lwfa;
 #[cfg(feature = "parasail")]
 mod parasail;
+#[cfg(any(feature = "seqan3", feature = "ssw"))]
+mod sw;
 
 // Template length, planted edits per 10,000, query and target padding per end.
 type Template = (usize, u32, usize, usize);
@@ -128,6 +133,8 @@ enum Task {
     Wavefront(lwfa::Kernel),
     #[cfg(feature = "parasail")]
     Parasail(parasail::Kernel),
+    #[cfg(any(feature = "seqan3", feature = "ssw"))]
+    NativeSw(sw::Kernel, bool),
 }
 
 type Job = (&'static str, &'static str, Task);
@@ -137,7 +144,7 @@ const ALIGN: Job = ("Bitfront", "align", Task::Align);
 const SW: Job = ("SW", "score", Task::SmithWaterman);
 
 enum Measurement {
-    Time(usize, usize),
+    Time(usize, Samples),
     Heap(usize, [usize; 2]),
 }
 
@@ -194,10 +201,14 @@ impl Report<'_> {
                 };
                 assert_eq!(score as i128, expected, "{} on {:?}, pair {i}", work.label(), work.template);
                 model.validate(reference.as_mut(), &pair);
-                #[cfg(feature = "parasail")]
+                #[cfg(any(feature = "parasail", feature = "seqan3", feature = "ssw"))]
                 for (_, _, task) in jobs {
-                    if let Task::Parasail(kernel) = task {
-                        matrix.unwrap().run(kernel, &pair.q, &pair.t, Some(score));
+                    match task {
+                        #[cfg(feature = "parasail")]
+                        Task::Parasail(k) => matrix.unwrap().run(k, &pair.q, &pair.t, Some(score)),
+                        #[cfg(any(feature = "seqan3", feature = "ssw"))]
+                        Task::NativeSw(k, trace) => k.run(&pair.q, &pair.t, model.penalties(), trace, Some(score)),
+                        _ => {}
                     }
                 }
             }
@@ -244,6 +255,8 @@ impl Report<'_> {
                         (Task::Wavefront(_), _, _) => wavefront.as_mut().unwrap().run(q, t, None),
                         #[cfg(feature = "parasail")]
                         (Task::Parasail(kernel), _, _) => matrix.unwrap().run(kernel, q, t, None),
+                        #[cfg(any(feature = "seqan3", feature = "ssw"))]
+                        (Task::NativeSw(k, trace), _, _) => k.run(q, t, model.penalties(), trace, None),
                     }
                 }
             }
@@ -260,7 +273,21 @@ impl Report<'_> {
             }),
             None => {
                 let mut engines = jobs.map(|(_, _, task)| make(task));
-                samples(pairs.len(), |i| engines[i]()).map(|s| Measurement::Time(median(s), s.len()))
+                if self.version.is_some() {
+                    let mut hash = DefaultHasher::new();
+                    for pair in &pairs {
+                        (&pair.q, &pair.t, pair.score, pair.minimum).hash(&mut hash);
+                    }
+                    eprintln!("validated {} {:?} {}: inputs and scores {:016x}",
+                        work.panel, work.template, work.label(), hash.finish());
+                }
+                let first = engines.each_mut().map(|engine| {
+                    let start = Instant::now();
+                    engine();
+                    (start.elapsed().as_nanos() as usize + pairs.len() / 2) / pairs.len()
+                });
+                let rows: [Samples; N] = samples(pairs.len(), |i| engines[i]());
+                std::array::from_fn(|i| Measurement::Time(first[i], rows[i]))
             }
         };
         if let Some(version) = self.version {
@@ -269,12 +296,14 @@ impl Report<'_> {
                     model.name(), work.panel, work.label());
                 match value {
                     Measurement::Heap(peak, [a, b]) => writeln!(out, "{key}|{peak},{a},{b}")?,
-                    Measurement::Time(ns, rounds) => {
+                    Measurement::Time(first, samples) => {
                         let row = self.peaks.next().expect("missing local heap row");
                         let (id, metrics) = row.split_once('|').unwrap();
                         assert_eq!(id, key, "heap and timing workloads differ");
                         let [a, b, o, e, p, f] = model.penalties();
-                        writeln!(out, "{key},{ns},{metrics},{},{rounds},{a},{b},{o},{e},{p},{f}", pairs.len())?;
+                        write!(out, "{key},{},{metrics},{},{},{first}", median(samples), pairs.len(), samples.len())?;
+                        for ns in samples { write!(out, ",{ns}")?; }
+                        writeln!(out, ",{a},{b},{o},{e},{p},{f}")?;
                     }
                 }
             }
@@ -282,7 +311,10 @@ impl Report<'_> {
             write!(out, "| {length} | {:.2}% | {qp} | {tp} | ", f64::from(rate) / 100.)?;
             write_bounds(out, penalty)?;
             for value in values {
-                let (Measurement::Heap(v, _) | Measurement::Time(v, _)) = value;
+                let v = match value {
+                    Measurement::Heap(peak, _) => peak,
+                    Measurement::Time(_, samples) => median(samples),
+                };
                 write!(out, " | {v}")?;
             }
             writeln!(out, " |")?;
@@ -355,7 +387,9 @@ pub fn run_local() -> io::Result<()> {
             return Err(io::Error::other(format!("heap measurement failed: {}", output.status)));
         }
         peaks = String::from_utf8(output.stdout).map_err(io::Error::other)?;
-        println!("version,model,panel,length,rate_bp,q_clip,t_clip,case,task,engine,median_ns,peak_bytes,live_first,live_second,pairs,rounds,reward,mismatch,open1,extend1,open2,extend2");
+        print!("version,model,panel,length,rate_bp,q_clip,t_clip,case,task,engine,median_ns,peak_bytes,live_first,live_second,pairs,rounds,first_ns");
+        for round in 1..=Samples::default().len() { print!(",round_{round}_ns"); }
+        println!(",reward,mismatch,open1,extend1,open2,extend2");
     }
     let native = |w: &Workload| !only && !matches!(model, Model::Dual(_)) && matches!(w.panel, "" | "rate" | "clip");
     let mut report = Report {
@@ -395,6 +429,14 @@ pub fn run_local() -> io::Result<()> {
                 ("Scan", "align", simd(c"sw_trace_scan_16")),
                 #[cfg(feature = "parasail")]
                 ("Diag", "align", simd(c"sw_trace_diag_16")),
+                #[cfg(feature = "seqan3")]
+                ("SeqAn3", "score", Task::NativeSw(sw::Kernel::SeqAn3, false)),
+                #[cfg(feature = "seqan3")]
+                ("SeqAn3", "align", Task::NativeSw(sw::Kernel::SeqAn3, true)),
+                #[cfg(feature = "ssw")]
+                ("SSW", "score", Task::NativeSw(sw::Kernel::Ssw, false)),
+                #[cfg(feature = "ssw")]
+                ("SSW", "align", Task::NativeSw(sw::Kernel::Ssw, true)),
             ], i == 0)?;
         }
     }

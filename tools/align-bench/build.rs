@@ -1,6 +1,36 @@
 use std::{env, path::PathBuf};
 
 fn main() {
+    #[cfg(any(feature = "seqan3", feature = "ssw"))]
+    {
+        let mut cpp = cc::Build::new();
+        cpp.cpp(true).std("c++23").file("src/local/sw.cpp");
+        println!("cargo:rerun-if-changed=src/local/sw.cpp");
+        #[cfg(feature = "seqan3")]
+        {
+            println!("cargo:rerun-if-env-changed=SEQAN3_INCLUDE_DIR");
+            let dir = env::var_os("SEQAN3_INCLUDE_DIR").map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/seqan3/include"));
+            assert!(dir.join("seqan3/version.hpp").is_file(), "set SEQAN3_INCLUDE_DIR to seqan3/include (see README.md)");
+            println!("cargo:rerun-if-changed={}", dir.join("seqan3").display());
+            cpp.define("BF_SEQAN3", None).flag("-isystem").flag(dir.as_os_str());
+        }
+        #[cfg(feature = "ssw")]
+        let ssw = {
+            println!("cargo:rerun-if-env-changed=SSW_SRC_DIR");
+            let dir = env::var_os("SSW_SRC_DIR").map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ssw/src"));
+            assert!(dir.join("ssw.c").is_file(), "set SSW_SRC_DIR to ssw/src (see README.md)");
+            for file in ["ssw.c", "ssw.h", "sse2neon.h"] {
+                println!("cargo:rerun-if-changed={}", dir.join(file).display());
+            }
+            cpp.define("BF_SSW", None).include(&dir);
+            dir.join("ssw.c")
+        };
+        cpp.compile("local_sw");
+        #[cfg(feature = "ssw")]
+        cc::Build::new().file(ssw).compile("ssw");
+    }
     #[cfg(feature = "lwfa")]
     {
         println!("cargo:rerun-if-env-changed=LWFA_INCLUDE_DIR");

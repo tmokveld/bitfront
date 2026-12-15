@@ -21,10 +21,12 @@ PANELS = {
 BLUE, RUST, INK, MUTED, LINE = "#1d61ba", "#ae4a14", "#102941", "#4b6279", "#dbe4ed"
 
 
-def load(directory, arch):
-    cases = {name: {} for name in PANELS}
-    with (directory / f"{arch}.csv").open(newline="") as source:
+def load(path, *, arch=None, panels=PANELS):
+    cases = {name: {} for name in panels}
+    with path.open(newline="") as source:
         for row in csv.DictReader(source):
+            if arch is None:
+                arch = row["arch"]
             name, method = row["comparison"], row["engine"]
             key = tuple(row[k] for k in ("patterns", "pattern_bp", "k", "template_bp", "unit", "records", "target_bp", "hits"))
             times = cases[name].setdefault(key, {})
@@ -37,7 +39,7 @@ def load(directory, arch):
     for name, groups in cases.items():
         if len(groups) != 7 or any(t.keys() != METHODS[name] | {"Bitfront"} for t in groups.values()):
             raise ValueError(f"Incomplete {arch} measurements for {name}")
-    return cases
+    return arch, cases
 
 
 def label(key):
@@ -143,5 +145,5 @@ def draw(arm, x86):
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
-    arm, x86 = (load(directory, arch) for arch in ARCHES)
+    arm, x86 = (load(directory / f"{arch}.csv", arch=arch)[1] for arch in ARCHES)
     (directory / "comparison.svg").write_text(draw(arm, x86), encoding="utf-8")

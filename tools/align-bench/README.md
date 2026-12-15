@@ -4,7 +4,7 @@ The benchmark compares Bitfront, direct calls to [the same rust-edlib release fr
 
 Score rows request no traceback. Path rows time production and drop of the owned result: Bitfront and rust-edlib both return one optimal target span and coalesced runs (`align_runs` for direct rust-edlib); WFA2 returns a packed SAM CIGAR. The heap comparison uses the same calls. WFA2 reuses one single-threaded `MemoryHigh` aligner per case and task, with heuristics disabled; only path rows use alignment scope. Before timing, each path is replayed against the original query and reported target range, and its edit cost is checked against the unbounded distance. Ties need not choose the same path or span.
 
-The [CI benchmark](../../.github/workflows/benchmark.yml) builds WFA2-lib with a C/C++ toolchain, Make, CMake 3.16 or newer, and `libclang`. Bitfront itself does not need these tools.
+[Download the CI reports and plots](../../docs/benchmarks.md) to inspect a commit without running the benchmarks yourself. The [workflow](../../.github/workflows/benchmark.yml) builds WFA2-lib with a C/C++ toolchain, Make, CMake 3.16 or newer, and `libclang`. Bitfront itself does not need these tools.
 
 From the repository root, run the locked release benchmark:
 
@@ -14,7 +14,7 @@ RUSTUP_TOOLCHAIN=1.99.1 sh tools/align-bench/run.sh
 
 By default, Criterion takes 30 samples per engine and workload. One iteration aligns all four fixed-seed pairs; the table divides Criterion’s median time per iteration by four. `--smoke` uses one pair, a smaller panel, and 10 samples per engine. Use `--samples N` (or `--sample-size N`) to override either default; Criterion requires at least 10.
 
-The script writes the timing table to stdout first, followed by a **Score memory** table, a **Path memory** table, or both, according to `--task`. Criterion’s progress and confidence intervals go to stderr. Estimates and samples are saved under `tools/align-bench/target/criterion` by default (`CRITERION_HOME` overrides this). Path group IDs end in `-path`; their direct rust-edlib series is `rust-edlib-runs`, distinct from older unit-path measurements. Score IDs are unchanged. For timing only, with native Criterion filters, run `cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench align -- --help`. The [benchmark results](../../docs/benchmarks.md#levenshtein) show score-only and score-plus-path timings separately for the same workloads.
+The script writes the timing table to stdout first, followed by a **Score memory** table, a **Path memory** table, or both, according to `--task`. Criterion’s progress and confidence intervals go to stderr. Estimates and samples are saved under `tools/align-bench/target/criterion` by default (`CRITERION_HOME` overrides this). CI includes them in the `alignment-tables` artifact alongside `levenshtein.md` and `affine.md`. Path group IDs end in `-path`; their direct rust-edlib series is `rust-edlib-runs`, distinct from older unit-path measurements. Score IDs are unchanged. For timing only, with native Criterion filters, run `cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench align -- --help`.
 
 Memory is measured in a separate process on macOS and glibc Linux; the timing process never loads allocation hooks. **Peak B** is the most live heap for one engine across the same seeded pairs, not a sum or a median. It counts allocator-usable bytes (including size-class rounding) for Rust and native C allocations. WFA2 starts with a fresh aligner per row; its construction, retained buffers and owned results all count. Each result is dropped before the next pair. **Returned B** is the largest amount freed by dropping a path result, already included in peak; the two maxima can come from different pairs. On a cutoff miss, work can use heap without returning any. A zero peak means no heap allocation, not zero memory: stack, input buffers, allocator metadata and process RSS are not measured.
 
@@ -65,11 +65,45 @@ Run one without the rest of the panel:
 sh tools/align-bench/run.sh --case mixed-below   # also: mixed-at, sparse-loose
 ```
 
+## Edit-rate plots
+
+CI produces separate score and traceback plots for all four Levenshtein modes and for global affine and two-piece affine alignment. To reproduce those plots with Python 3 and Pillow 9.1 or newer:
+
+```sh
+out=tools/align-bench/target/plots
+mkdir -p "$out"
+RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features rust-wfa2/native --bench rates > "$out/rates.csv"
+python3 tools/align-bench/plot_rates.py "$out/rates.csv" "$out"
+```
+
+Append `-- --smoke` before the redirect for just 0%, 1%, 10% and 100% edits. The full sweep uses the [local rate panel](#local-csv-panels)'s 20 rates and four seeded 1,000 bp templates. Prefix, suffix and infix use 3,000 additional target bases at the free ends. All calls are unbounded. The runner checks scores and replays paths before timing. It rotates engine order over nine calibrated rounds and writes the median and each round in ns/pair. This is separate from the Criterion tables.
+
+Levenshtein compares Bitfront, rust-edlib and WFA2 High. Both [global affine models](#affine-searches) compare Bitfront and BiWFA with WFA2 High for score or Singletrack for traceback. The 0% control stays in the CSV but has no position on the logarithmic axis. Each CI alignment plot artifact also includes the [local affine plots](#local-affine-on-arm64-and-avx-512) and `runner.txt`.
+
+## Search plots
+
+CI runs the Sassy and Sassy2 comparisons on Linux x86-64 and ARM64. Each `search-plots-*` artifact contains `sassy-time.png`, `sassy-heap.png`, `sassy2-time.png`, `sassy2-heap.png`, `search.csv` and `runner.txt`. To reproduce them on macOS or glibc Linux, use the native build dependencies above, Python 3, curl and Pillow 9.1 or newer:
+
+```sh
+out=tools/align-bench/target/search
+mkdir -p "$out"
+python3 tools/align-bench/fetch_windows.py "$out/grch38.bin"
+RAYON_NUM_THREADS=1 RUSTFLAGS="-C target-cpu=native" \
+  cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features figures --bench figures -- --windows "$PWD/$out/grch38.bin" > "$out/search.csv"
+python3 tools/align-bench/plot_search.py "$out/search.csv" "$out"
+```
+
+The fetcher reads a pinned FASTA index and requests only the 16 windows from the Broad Institute's public GRCh38 assembly. It checks the SHA-256 of the uppercase bases in chromosome order before saving the 16 MiB file. Pass `--smoke` after the window file to use only the first 16,384 bases of each record. CI uses full windows. The `--windows` mode skips the separate WFA2 length sweep.
+
+Plots label the compiled target: ARM64 NEON, x86-64 AVX-512 or x86-64 AVX2. On x86-64 without AVX2, use `--features figures,sassy/scalar` as CI does for a portable build. The workloads and measurements are the same as the Sassy and Sassy2 rows below.
+
 ## ARM64 and AVX-512 figures
 
-The [cross-platform figure](../../docs/benchmarks.md#arm64-and-avx-512) compares Bitfront with both search engines in [sassy 0.3.1](https://crates.io/crates/sassy/0.3.1) and the pinned WFA2 fork. The `figures` feature enables Sassy and native WFA2 code generation only in this benchmark workspace.
+This separate hardware benchmark compares Bitfront with both search engines in [sassy 0.3.1](https://crates.io/crates/sassy/0.3.1) and the pinned WFA2 fork. The `figures` feature enables Sassy and native WFA2 code generation only in this benchmark workspace.
 
-Build and run **on each machine**, using Rust 1.99.1 and its native C toolchain. Pass the uncompressed GRCh38 no-alt analysis set FASTA with its `.fai` index alongside it. On a cluster, run the entire command on the allocated compute node, not the login node. The runner requires NEON on ARM64 or AVX-512F and AVX-512BW on x86-64.
+Build and run **on each machine**, using Rust 1.99.1 and its native C toolchain. Pass the uncompressed GRCh38 no-alt analysis set FASTA with its `.fai` index alongside it. On a cluster, run the entire command on the allocated compute node, not the login node. The paired SVG expects NEON on ARM64 and AVX-512F and AVX-512BW on x86-64.
 
 ```sh
 RAYON_NUM_THREADS=1 RUSTFLAGS="-C target-cpu=native" \
@@ -79,10 +113,10 @@ RAYON_NUM_THREADS=1 RUSTFLAGS="-C target-cpu=native" \
 
 To rerun just the best-hit comparison, replace the FASTA path with `--sassy`. This produces only the Sassy rows; keep the other two comparisons when updating an existing CSV.
 
-Use `avx512.csv` for the x86-64 run. Compare the input fingerprints printed to stderr. Put both CSVs in the same directory and pass it to the Python 3 renderer to generate `comparison.svg`:
+Use `avx512.csv` for the x86-64 run. Compare the input fingerprints printed to stderr. With both CSVs in the repository root, run the Python 3 renderer to generate `comparison.svg`:
 
 ```sh
-python3 tools/align-bench/plot.py assets/benchmarks
+python3 tools/align-bench/plot.py .
 ```
 
 The CSVs contain all nine rounds in nanoseconds per record, scan or pair. For each workload the runner warms each engine for at least 200 ms, then doubles its sweep count until the sample takes at least 5 ms. It rotates engine order between rounds and excludes input generation, reusable panel construction, validation and file I/O. It times the libraries' native results without converting them to a common representation.
@@ -146,21 +180,50 @@ RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/alig
 
 The CSV has one row per workload, task and engine. `--version baseline|initial|previous|final` labels the code you built (default `final`); it does not switch revisions. `model` is `fixed`, `affine` or `dual`. The last six columns give the scoring parameters, repeating a single gap piece. The models normally solve different objectives. For a like-for-like single-piece control, compare `--two-piece 2 6 5 3 5 3` with `--affine 2 6 5 3` on the same panel.
 
-`median_ns` is per pair, after calibrating sweeps and rotating engine order. `peak_bytes` includes cold growth, retained workspace and owned results across two sweeps from a fresh engine per row. `live_first` and `live_second` are bytes still live after each sweep, with results dropped but the engine still alive. The runner joins these measurements from the separate heap process by workload and operation.
+`median_ns` is per pair, after calibrating sweeps and rotating engine order. New CSVs include the first timed sweep after validation (`first_ns`, not a cold-cache measurement) separately from the nine calibrated samples (`round_1_ns` through `round_9_ns`). Only those nine enter the median. The runner prints a fingerprint of each workload's pairs and verified scores to stderr. `peak_bytes` includes cold growth, retained workspace and owned results across two sweeps from a fresh engine per row. `live_first` and `live_second` are bytes still live after each sweep, with results dropped but the engine still alive. The runner joins these measurements from the separate heap process by workload and operation.
 
 `--bitfront-only` skips timing and heap sampling for competitors, including scalar SW, **not** independent validation. This is useful for long sequences. The optional native features below apply to the unbounded `rate` and `clip` CSV panels and the original Markdown runs, never to `--two-piece`. Compare like tasks: `score` to score and `align` to path. No native engine supplies a `locate` row.
 
-The [local comparison](../../assets/benchmarks/local/local.csv) uses Apple M5 Pro (ARM64 NEON), Rust 1.99.1 and `RUSTFLAGS="-C target-cpu=native"`. `baseline` is the working tree before the local changes, including staged work. `initial` is the first exact two-piece version before tuning. `final` pairs the latest `--bitfront-only` measurements with the original reference runs on identical inputs. The [identical-piece control](../../assets/benchmarks/local/degenerate.csv) uses `--two-piece 2 6 5 3 5 3` and compares with the final single-piece rows. Do not merge that file into the main data: both two-piece schemes have the same model label.
+Keep the identical-piece control separate from the other two-piece runs: both schemes have the same model label. Compare rows by model, panel, length, rate, padding, case and task. Use `--panel validation --bitfront-only` for the scaled holdouts or `--panel short --bitfront-only` for the separate short-input stream. The 288 and 768 bp `dna-ends` rows in `extra` measure exact containment with shared-alphabet flanks, not the incompatible padding used in `clip`.
 
-`previous` preserves the Bitfront timings from before the clipping and short-input changes. The [validation set](../../assets/benchmarks/local/validation.csv) originally tested dispatch on unseen inputs; its regressions then informed those changes. Use `--panel validation --bitfront-only` to reproduce it. The [short comparison](../../assets/benchmarks/local/short.csv) uses a separate stream for all three scoring models (`--panel short --bitfront-only`). Compare like rows by model, panel, length, rate, padding, case and task.
-
-The [scratch and clipping comparison](../../assets/benchmarks/local/review.csv) is a separate before/after run (`--panel short,rate,extra,offset,validation --bitfront-only`). In this file `previous` is the version before lazy SIMD scratch allocation and exact trial termination; `final` includes both. The 288 and 768 bp `dna-ends` rows in `extra` measure exact containment with shared-alphabet flanks, not the incompatible padding used in `clip`.
-
-`plot_local.py` renders [score](../../assets/benchmarks/local/local-affine-1kb-score.png) and [path](../../assets/benchmarks/local/local-affine-1kb-path.png) comparisons, [model timings](../../assets/benchmarks/local/local-models-1kb-path.png), [heap](../../assets/benchmarks/local/local-models-heap-path.png), [length](../../assets/benchmarks/local/local-length-path.png), [clipping](../../assets/benchmarks/local/local-clip-path.png) and [speedup](../../assets/benchmarks/local/local-speedup-path.png). It uses `baseline`, `initial`, `final` and the unbounded affine competitors. Labels assume fixed `+2/−1/2k`, affine `+2/−6/(5+3k)` and two-piece `+2/−6/min(4+2k,24+k)`. It uses the fastest Parasail median per operation and workload, including that kernel's own heap figure. Zero edits are in the CSV but not on the log-rate axis. With Python 3 and Pillow 9.1 or newer:
+`plot_local.py` renders score, path, model timing, heap, length, clipping and speedup comparisons. For the full set, combine the `baseline`, `initial`, `final` and unbounded affine competitor rows in `local.csv` with one header. Labels assume fixed `+2/−1/2k`, affine `+2/−6/(5+3k)` and two-piece `+2/−6/min(4+2k,24+k)`. The renderer uses the fastest Parasail median per operation and workload, including that kernel's own heap figure. Zero edits are in the CSV but not on the log-rate axis. With Python 3 and Pillow 9.1 or newer:
 
 ```sh
-python3 tools/align-bench/plot_local.py assets/benchmarks/local/local.csv tools/align-bench/target/local-plots
+python3 tools/align-bench/plot_local.py local.csv tools/align-bench/target/local-plots
 ```
+
+### Local affine on ARM64 and AVX-512
+
+The [1,000 bp comparison](../../docs/benchmarks.md#local-affine-alignment) uses the same four pairs at each rate on both hosts. CI labels its plots with `--platform ubuntu-24.04` or `--platform ubuntu-24.04-arm`. The `arm64` and `avx512` labels below are for the Apple M5 Pro and AMD EPYC 9654P respectively. The log axis starts at 0.1%; the CSV also includes exact pairs. Parasail shows the fastest of its three kernels for each task and rate. lBiWFA has no score-only operation.
+
+The optional `seqan3` and `ssw` features need a C++23 compiler. Build [Parasail](#parasail-simd-comparison) and check out [lWFA](#local-wavefront-comparison) as below, then run on each host with Rust 1.99.1. Set `SEQAN3_INCLUDE_DIR` or `SSW_SRC_DIR` to use other source locations.
+
+Build on the CPU you will measure. On x86-64, `-C target-cpu=native` enables Bitfront's striped affine score kernel when the build CPU supports AVX-512BW. A generic x86-64 build uses the portable search instead.
+
+```sh
+dir=tools/align-bench/target
+git clone --depth 1 --branch 3.4.2 https://github.com/seqan/seqan3.git "$dir/seqan3"
+git clone https://github.com/mengyao/Complete-Striped-Smith-Waterman-Library.git "$dir/ssw"
+git -C "$dir/ssw" checkout --detach a66636b79ef36ac178122437053be0d8ef345271
+platform=arm64  # avx512 on the EPYC
+cpu=-mcpu=native
+if [ "$platform" = avx512 ]; then cpu=-march=native; fi
+out=tools/align-bench/target/local-plots/$platform
+mkdir -p "$out"
+RAYON_NUM_THREADS=1 RUSTFLAGS="-C target-cpu=native" CFLAGS="$cpu" CXXFLAGS="$cpu" \
+  cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+  --features lwfa,parasail,seqan3,ssw --bench local -- --affine 2 6 5 3 --panel rate > "$out/local.csv"
+python3 tools/align-bench/plot_local.py "$out/local.csv" "$out" --platform "$platform"
+```
+
+Once both platform directories are on the same machine, assemble the four-panel figure without rescaling or overwriting the individual plots:
+
+```sh
+dir=tools/align-bench/target/local-plots
+python3 tools/align-bench/plot_local.py --combine "$dir" "$dir/local-affine-1kb.png"
+```
+
+[SeqAn3 3.4.2](https://github.com/seqan/seqan3/releases/tag/3.4.2) uses `align_pairwise` on one pair at a time, not SIMD across a batch. It requests just the score or also both spans and the gapped alignment. [SSW](https://github.com/mengyao/Complete-Striped-Smith-Waterman-Library/tree/a66636b79ef36ac178122437053be0d8ef345271) uses a 16-bit striped profile, SSE2 on x86-64 and the bundled SSE-to-NEON port on ARM64. It charges 8 for the first gap byte and 3 thereafter, equivalent to SeqAn3's −5 opening and −3 extension. Flag 0 skips traceback; flag 1 requests a packed CIGAR. Both timings include input encoding, SSW profile construction when applicable, native result construction and destruction. Path validation replays each result on the original bytes outside timing and allows optimal ties.
 
 ### Parasail SIMD comparison
 
@@ -170,10 +233,14 @@ The optional `parasail` benchmark feature adds [Parasail 2.6.2](https://github.c
 dir=tools/align-bench/target
 git clone --depth 1 --branch v2.6.2 https://github.com/jeffdaily/parasail.git "$dir/parasail-2.6.2"
 cmake -S "$dir/parasail-2.6.2" -B "$dir/parasail-build" -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=OFF -DWITH_OPENMP=OFF
+  -DCMAKE_C_FLAGS=-fno-strict-aliasing \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+  -DBUILD_SHARED_LIBS=OFF -DWITH_OPENMP=OFF
 cmake --build "$dir/parasail-build" --target parasail --parallel
 cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --features parasail --bench local
 ```
+
+Use position-independent objects for Linux's default PIE executables. With GCC 14.3 at `-O3`, Parasail 2.6.2's diagonal reduction can return −32,759 even for one matching base. `-fno-strict-aliasing` fixes the SIMD lane reads without lowering the optimization level. To check an existing build, append `-- --affine 2 6 5 3 --case 1 0 0 0`; every kernel must score 2.
 
 Append the same `-- --case` arguments for a single workload. Use nonempty inputs up to 16,382 bytes each. The runner checks that the 16-bit dispatchers return SIMD results without saturation. The default matrix scores matches +2 and mismatches −1, including distinct `X` and `Y` flank symbols.
 

@@ -2,7 +2,7 @@
 //! both seeds and workload dimensions, not just the order of the sweeps.
 
 use super::Template;
-use crate::{Mode, workload::{Case, HELD_OUT, SplitMix64}};
+use crate::{Mode, workload::{Case, HELD_OUT, RATES, SplitMix64}};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -18,9 +18,6 @@ pub(super) struct Workload {
     seed_offset: usize,
 }
 
-const RATES: &[u32] = &[
-    0, 10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 3000, 6000, 10000,
-];
 const LENGTHS: &[usize] = &[32, 64, 128, 256, 512, 1000, 2048, 4096, 10000];
 const CLIPS: &[usize] = &[0, 8, 16, 32, 64, 128, 256];
 const EXTRA: &[(Kind, Template)] = &[

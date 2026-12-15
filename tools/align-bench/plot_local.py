@@ -1,8 +1,8 @@
-"""python3 tools/align-bench/plot_local.py FILE.csv OUTPUT_DIR  (requires Pillow)."""
+"""Render the local benchmark CSV with Pillow."""
 
+import argparse
 import csv
 import math
-import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import NamedTuple
@@ -17,12 +17,28 @@ MODELS = {
     "affine": ("Affine", BLUE, "+2 / −6 / (5 + 3k)"),
     "dual": ("Two-piece", "#D39AFF", "+2 / −6 / min(4 + 2k, 24 + k)"),
 }
+
+
+class Axis(NamedTuple):
+    context: str
+    label: str
+    scale: str = "log"
+    unit: str = "pair"
+
+
+RATE = Axis("1,000 bp", "Planted edit rate", "rate")
 PANELS = {
-    "rate": ("1,000 bp", "Planted edit rate"),
-    "length": ("5% planted edits", "Template length (bp)"),
-    "clip": ("1,000 bp exact core", "Padding per end of both inputs (bp)"),
+    "rate": RATE,
+    "length": Axis("5% planted edits", "Template length (bp)"),
+    "clip": Axis("1,000 bp exact core", "Padding per end of both inputs (bp)", "linear"),
 }
 KERNELS = ("Striped", "Scan", "Diag")
+PLATFORMS = {
+    "arm64": "Apple M5 Pro · ARM64 NEON",
+    "avx512": "AMD EPYC 9654P · AVX-512",
+    "ubuntu-24.04": "Ubuntu 24.04 · x86-64",
+    "ubuntu-24.04-arm": "Ubuntu 24.04 · ARM64",
+}
 
 
 def load(path):
@@ -61,24 +77,30 @@ class Curve(NamedTuple):
     name: str
     color: str
     points: dict
-    earlier: bool = False
+    dashed: bool = False
 
 
-def curves(data, panel, task, metric, peers):
+def curves(data, panel, task, metric, peers, platform=None):
     def samples(model, version, engine="Bitfront"):
         pairs = data[panel, task, model, version].get(engine, {})
         return {x: pair[1 if metric == "heap" else 0] for x, pair in pairs.items()}
 
     if peers:
-        yield Curve("Baseline", "#BEA2FA", samples("affine", "baseline"), True)
+        if not platform:
+            yield Curve("Baseline", "#BEA2FA", samples("affine", "baseline"), True)
+        versions = ("final",) if platform else ("final", "baseline", "initial")
         for name, color in (("lWFA", RED), ("lBiWFA", GREEN), ("Parasail", GOLD)):
             if name == "lBiWFA" and task == "score":
                 continue
-            for version in ("final", "baseline", "initial"):
+            for version in versions:
                 points = samples("affine", version, name)
                 if points:
                     break
             yield Curve(name, color, points)
+        if platform:
+            yield Curve("SeqAn3", "#D39AFF", samples("affine", "final", "SeqAn3"))
+            # SSW and Parasail often coincide. Leave the solid line visible in the gaps.
+            yield Curve("SSW", INK, samples("affine", "final", "SSW"), True)
         yield Curve("Bitfront", BLUE, samples("affine", "final"))
         return
 
@@ -191,8 +213,29 @@ def label_rows(ends):
             i += 1
 
 
-def draw(path, lines, panel, task, metric, peers):
-    xs = sorted(lines[0].points)
+def draw(path, lines, panel, task, metric, peers, platform=None):
+    subject = "Local affine alignment" if peers else "Bitfront"
+    if task == "score":
+        title = subject + " · Score only"
+    else:
+        title = "Local affine alignment with traceback" if peers else "Bitfront · Alignment with traceback"
+    if peers:
+        details = [("+2 match   ·   −6 mismatch   ·   5 + 3k gap cost", MUTED),
+                   (PLATFORMS[platform] if platform else "Baseline = previous Bitfront", INK if platform else MUTED),
+                   ("Parasail = fastest of Striped, Scan, Diag", MUTED)]
+    else:
+        details = [("Match / mismatch / gap cost", MUTED)]
+        details.extend((f"{name}   {cost}", color) for name, color, cost in MODELS.values())
+    note = ""
+    if metric == "speedup":
+        note = "Baseline / final   ·   Initial / final for two-piece"
+    elif panel != "rate":
+        note = "Solid: final   ·   Dashed: baseline or two-piece initial"
+    render(path, lines, PANELS[panel], metric, title, details, overlay=bool(platform), note=note)
+
+
+def render(path, lines, axis, metric, title, details, *, overlay=False, note=""):
+    xs = list(lines[0].points) if axis.scale == "category" else sorted(lines[0].points)
     if len(xs) < 2 or any(line.points.keys() != lines[0].points.keys() for line in lines):
         raise ValueError(f"Missing or unmatched samples for {path.name}")
     y, ticks, zeros = vertical(lines, metric)
@@ -201,7 +244,10 @@ def draw(path, lines, panel, task, metric, peers):
     left = max(452, max(TICK.getlength(value(v, metric, True)) for v in ticks) + 144)
     labels = max(NAME.getlength(line.name) + NUMBER.getlength(num) for _, line, num in ends)
     right = min(4456, WIDTH - MARGIN - 260 - labels)
-    scale = float if panel == "clip" else math.log
+    if axis.scale == "category":
+        scale = {label: i for i, label in enumerate(xs)}.__getitem__
+    else:
+        scale = float if axis.scale == "linear" else math.log
 
     def x(v):
         return left + (scale(v) - scale(xs[0])) / (scale(xs[-1]) - scale(xs[0])) * (right - left)
@@ -212,22 +258,10 @@ def draw(path, lines, panel, task, metric, peers):
     def text(a, b, s, face, color=MUTED, anchor="lm"):
         pen.text((a, b), s, font=face, fill=color, anchor=anchor)
 
-    subject = "Local affine alignment" if peers else "Bitfront"
-    if task == "score":
-        title = subject + " · Score only"
-    else:
-        title = "Local affine alignment with traceback" if peers else "Bitfront · Alignment with traceback"
-    context, axis = PANELS[panel]
-    description = {"time": "Median time per pair   ·   Lower is faster", "heap": "Peak live heap   ·   Lower is better",
+    description = {"time": f"Median time per {axis.unit}   ·   Lower is faster", "heap": "Peak live heap   ·   Lower is better",
                    "speedup": "Time ratio   ·   Above 1× favors final"}[metric]
     text(MARGIN, 174, title, TITLE, INK)
-    text(WIDTH - MARGIN, 184, f"{context}   ·   {description}", SUB, anchor="rm")
-    if peers:
-        details = [("+2 match   ·   −6 mismatch   ·   5 + 3k gap cost", MUTED),
-                   ("Baseline = previous Bitfront", MUTED), ("Parasail = fastest of Striped, Scan, Diag", MUTED)]
-    else:
-        details = [("Match / mismatch / gap cost", MUTED)]
-        details.extend((f"{name}   {cost}", color) for name, color, cost in MODELS.values())
+    text(WIDTH - MARGIN, 184, f"{axis.context}   ·   {description}", SUB, anchor="rm")
     gap = (WIDTH - 2 * MARGIN - sum(DETAIL.getlength(s) for s, _ in details)) / (len(details) - 1)
     pos = MARGIN
     for s, color in details:
@@ -238,30 +272,25 @@ def draw(path, lines, panel, task, metric, peers):
         parity = metric == "speedup" and v == 1
         pen.line((left, y(v), right, y(v)), "#818891" if parity else GRID, 6)
         text(left - 74, y(v), value(v, metric, True), TICK, INK if parity else MUTED, "rm")
-    if panel == "rate":
+    if axis.scale == "rate":
         xticks = [n * 10**i for i in range(1, 5) for n in (1, 2, 5)]
-    elif panel == "clip":
-        xticks = range(0, xs[-1] + 1, 32)
+        labels = [(v, f"{v / 100:g}%") for v in xticks if xs[0] <= v <= xs[-1]]
+    elif axis.scale == "linear":
+        labels = [(v, f"{v:,}") for v in range(xs[0], xs[-1] + 1, 32)]
+    elif axis.scale == "category":
+        labels = [(v, v) for v in xs]
     else:
-        xticks = xs
-    for v in xticks:
-        if xs[0] <= v <= xs[-1]:
-            label = f"{v / 100:g}%" if panel == "rate" else f"{v:,}"
-            text(x(v), 2246, label, TICK, anchor="mm")
-    text((left + right) / 2, 2430, axis, SUB, INK, "mm")
-    if metric == "speedup":
-        note = "Baseline / final   ·   Initial / final for two-piece"
-    elif panel != "rate":
-        note = "Solid: final   ·   Dashed: baseline or two-piece initial"
-    elif zeros:
+        labels = [(v, f"{v:,}") for v in xs]
+    for v, label in labels:
+        text(x(v), 2246, label, TICK, anchor="mm")
+    text((left + right) / 2, 2430, axis.label, SUB, INK, "mm")
+    if zeros and not note:
         note = "0 B shown separately below positive values"
-    else:
-        note = ""
     text(WIDTH - MARGIN, 2430, note, DETAIL, anchor="rm")
 
-    for line in sorted(lines, key=lambda c: not c.earlier):
+    for line in sorted(lines, key=lambda c: c.dashed if overlay else not c.dashed):
         points = [(x(v), y(line.points[v])) for v in xs]
-        if line.earlier:
+        if line.dashed:
             for (a, b), (c, d) in zip(points, points[1:]):
                 length = math.hypot(c - a, d - b)
                 dx, dy = (c - a) / length, (d - b) / length
@@ -271,8 +300,9 @@ def draw(path, lines, panel, task, metric, peers):
         else:
             pen.line(points, line.color, 16, joint="curve")
         for a, b in points:
-            r = (29 if a == right else 20) + (9 if line.earlier else 0)
-            pen.ellipse((a - r, b - r, a + r, b + r), BG if line.earlier else line.color, line.color, 8)
+            r = (29 if a == right else 20) + (9 if line.dashed else 0)
+            fill = (None if overlay else BG) if line.dashed else line.color
+            pen.ellipse((a - r, b - r, a + r, b + r), fill, line.color, 8)
 
     for (end, line, num), row in zip(ends, label_rows(ends)):
         pen.line([(right, end), (right + 120, row), (right + 146, row)], line.color, 5)
@@ -281,10 +311,14 @@ def draw(path, lines, panel, task, metric, peers):
     image.resize((WIDTH // 2, HEIGHT // 2), Image.Resampling.LANCZOS).save(path)
 
 
-def main(source, directory):
+def main(source, directory, platform):
     data = load(source)
     directory.mkdir(parents=True, exist_ok=True)
     for task, suffix in (("score", "score"), ("align", "path")):
+        if platform:
+            lines = list(curves(data, "rate", task, "time", True, platform))
+            draw(directory / f"local-affine-1kb-{suffix}.png", lines, "rate", task, "time", True, platform)
+            continue
         for name, panel, metric in (
             ("affine-1kb", "rate", "time"), ("affine-heap", "rate", "heap"),
             ("models-1kb", "rate", "time"), ("models-heap", "rate", "heap"),
@@ -295,7 +329,30 @@ def main(source, directory):
             draw(directory / f"local-{name}-{suffix}.png", lines, panel, task, metric, peers)
 
 
+def combine(directory, output):
+    """Tile the original, full-resolution panels without resampling."""
+    width, height = WIDTH // 2, HEIGHT // 2
+    gutter = 4
+    image = Image.new("RGB", (2 * width + gutter, 2 * height + gutter), GRID)
+    for col, platform in enumerate(("arm64", "avx512")):
+        for row, task in enumerate(("path", "score")):
+            path = directory / platform / f"local-affine-1kb-{task}.png"
+            with Image.open(path) as panel:
+                if panel.size != (width, height):
+                    raise ValueError(f"Unexpected panel size for {path}: {panel.size}")
+                image.paste(panel, (col * (width + gutter), row * (height + gutter)))
+    image.save(output)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="CSV, or parent of the platform directories for --combine")
+    parser.add_argument("output", type=Path, help="output directory, or a PNG path for --combine")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--platform", choices=PLATFORMS, help="render only the matched 1 kb affine comparisons")
+    mode.add_argument("--combine", action="store_true", help="tile the four rendered platform panels")
+    args = parser.parse_args()
+    if args.combine:
+        combine(args.source, args.output)
+    else:
+        main(args.source, args.output, args.platform)

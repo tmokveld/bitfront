@@ -28,6 +28,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "local"
+path = "fuzz_targets/local.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "search"
 path = "fuzz_targets/search.rs"
 test = false
