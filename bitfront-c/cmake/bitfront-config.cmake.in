@@ -1,0 +1,24 @@
+@PACKAGE_INIT@
+
+if(NOT TARGET bitfront::bitfront)
+    add_library(bitfront::bitfront SHARED IMPORTED)
+    set_target_properties(bitfront::bitfront PROPERTIES
+        IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/@shared_path@"
+        INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include")
+    if(WIN32)
+        set_property(TARGET bitfront::bitfront PROPERTY IMPORTED_IMPLIB
+            "${PACKAGE_PREFIX_DIR}/lib/bitfront.lib")
+    else()
+        set_property(TARGET bitfront::bitfront PROPERTY IMPORTED_SONAME "@soname@")
+    endif()
+endif()
+
+if(NOT TARGET bitfront::bitfront_static)
+    add_library(bitfront::bitfront_static STATIC IMPORTED)
+    set_target_properties(bitfront::bitfront_static PROPERTIES
+        IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/lib-static/@static_name@"
+        INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include"
+        INTERFACE_LINK_LIBRARIES "@cmake_private@")
+endif()
+
+check_required_components(bitfront)

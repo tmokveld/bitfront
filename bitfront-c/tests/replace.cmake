@@ -1,0 +1,15 @@
+get_filename_component(directory "${program}" DIRECTORY)
+get_filename_component(name "${candidate}" NAME)
+set(slot "${directory}/${name}")
+
+function(run_with library)
+    message(STATUS "Running ${program} with ${library}")
+    file(REMOVE "${slot}")
+    file(COPY_FILE "${library}" "${slot}")
+    execute_process(COMMAND "${program}" "${slot}" COMMAND_ERROR_IS_FATAL ANY)
+endfunction()
+
+if(baseline)
+    run_with("${baseline}")
+endif()
+run_with("${candidate}")

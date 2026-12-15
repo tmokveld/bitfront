@@ -1,0 +1,122 @@
+name: C ABI
+
+on:
+  pull_request:
+    paths: &c-paths
+      - .github/workflows/c.yml
+      - .github/workflows/release.yml
+      - bitfront-c/**
+      - src/**
+      - Cargo.toml
+      - Cargo.lock
+      - docs/c-api.md
+  push:
+    branches: [main, master]
+    paths: *c-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.91.1
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check out the previous interface on pull requests
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: previous
+          persist-credentials: false
+      - name: Test against the native Rust interface at the MSRV
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo test --locked --manifest-path bitfront-c/Cargo.toml --lib
+      - name: Install SDK and run native consumers
+        run: |
+          install_sdk() {
+            cmake -S "$1" -B "$2-build" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX:PATH="$GITHUB_WORKSPACE/$2"
+            cmake --build "$2-build" --config Release
+            cmake --install "$2-build" --config Release
+          }
+          install_sdk bitfront-c sdk
+          args=()
+          # The initial v1 PR has no predecessor. The frozen v1 client still
+          # runs in that case and on push. Never link it again after the swap.
+          if [[ -f previous/bitfront-c/CMakeLists.txt ]]; then
+            install_sdk previous/bitfront-c previous-sdk
+            args+=(-DBITFRONT_BASELINE_PREFIX:PATH="$GITHUB_WORKSPACE/previous-sdk")
+          fi
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            export CC=clang CXX=clang++
+            args+=(-DBITFRONT_SANITIZE=ON)
+          fi
+          cmake -S bitfront-c/tests -B consumers -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH:PATH="$GITHUB_WORKSPACE/sdk" "${args[@]}"
+          cmake --build consumers --config Release
+          ctest --test-dir consumers -C Release --output-on-failure
+      - name: Compile the distributed C examples with pkg-config
+        if: runner.os != 'Windows'
+        run: |
+          export PKG_CONFIG_PATH="$PWD/sdk/lib/pkgconfig"
+          pkg-config --cflags --libs bitfront > shared.rsp
+          pkg-config --cflags --libs bitfront-static > static.rsp
+          for name in distance alignment search; do
+            cc -std=c99 -Wall -Wextra -Werror -pedantic "sdk/share/bitfront/examples/$name.c" \
+              @shared.rsp -Wl,-rpath,"$PWD/sdk/lib" -o "$name"
+            ./"$name"
+          done
+          test "$(./distance)" = 'distance=1'
+          test "$(./alignment)" = 'score=1 target=[2,9) cigar=3=1D3='
+          ./search | grep -Fx 'record=0 pattern=0 score=1 target=[2,9) cigar=3=1D3='
+          cc -std=c99 sdk/share/bitfront/examples/alignment.c @static.rsp -o static-example
+          test "$(./static-example)" = 'score=1 target=[2,9) cigar=3=1D3='
+      - name: Exercise Go with the shared library
+        if: matrix.runner == 'ubuntu-22.04' || runner.os == 'macOS'
+        run: |
+          export PKG_CONFIG_PATH="$PWD/sdk/lib/pkgconfig"
+          go build -ldflags="-extldflags=-Wl,-rpath,$PWD/sdk/lib" -o go-example bitfront-c/examples/distance.go
+          test "$(./go-example)" = 1
+      - name: Instrument both sides of the C ABI with AddressSanitizer
+        if: matrix.runner == 'ubuntu-22.04' || runner.os == 'macOS'
+        env:
+          RUSTUP_TOOLCHAIN: nightly-2026-07-11
+          CC: clang
+          CXX: clang++
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          RUSTFLAGS=-Zsanitizer=address cargo test --locked --manifest-path bitfront-c/Cargo.toml \
+            --target "$(rustc --print host-tuple)" --lib
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Apple Clang's private ASan ABI differs from Rust's upstream LLVM ABI.
+            brew list --versions llvm > /dev/null || brew install llvm
+            llvm=$(brew --prefix llvm)
+            export PATH="$llvm/bin:$PATH"
+          fi
+          cmake -S bitfront-c -B asan-build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX:PATH="$GITHUB_WORKSPACE/asan-sdk"
+          # Share Clang's ASan runtime with the consumers. rustc's default
+          # -nodefaultlibs would suppress the runtime on macOS.
+          flags="-Zsanitizer=address -Zexternal-clangrt -Clinker=clang"
+          RUSTFLAGS="$flags -Cdefault-linker-libraries=yes -Clink-arg=-fsanitize=address" \
+            cmake --build asan-build --config Release
+          cmake --install asan-build --config Release
+          cmake -S bitfront-c/tests -B asan-consumers -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH:PATH="$GITHUB_WORKSPACE/asan-sdk" -DBITFRONT_SANITIZE=ON
+          cmake --build asan-consumers --config Release
+          ctest --test-dir asan-consumers -C Release --output-on-failure

@@ -1,0 +1,76 @@
+cmake_minimum_required(VERSION 3.22)
+project(bitfront_consumers LANGUAGES C CXX)
+
+find_package(bitfront CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+enable_testing()
+
+option(BITFRONT_SANITIZE "Instrument native consumers with ASan and UBSan" OFF)
+set(BITFRONT_BASELINE_PREFIX "" CACHE PATH "Previous installed ABI 1 SDK for the replacement test")
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_NO_SYSTEM_FROM_IMPORTED ON)
+if(MSVC)
+    set(CMAKE_C_STANDARD 11) # MSVC has no /std:c99 switch.
+    add_compile_options(/W4)
+else()
+    add_compile_options(-Wall -Wextra -pedantic-errors)
+endif()
+if(BITFRONT_SANITIZE)
+    if(MSVC OR NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR "BITFRONT_SANITIZE requires GCC or Clang with ASan and UBSan")
+    endif()
+    add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+function(consume name source library)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE ${library} ${ARGN})
+    add_test(NAME ${name} COMMAND ${name})
+    if(WIN32 AND library STREQUAL "bitfront::bitfront")
+        set_tests_properties(${name} PROPERTIES ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:bitfront::bitfront>")
+    endif()
+endfunction()
+
+consume(c_shared consumer.c bitfront::bitfront)
+consume(c_static consumer.c bitfront::bitfront_static)
+consume(cxx_shared consumer.cpp bitfront::bitfront Threads::Threads)
+consume(cxx_static consumer.cpp bitfront::bitfront_static Threads::Threads)
+
+# Link the frozen caller once. Never embed the SDK path: the loader must use
+# the copy beside the executable, not silently fall back to the old SDK.
+if(WIN32)
+    set(runtime bitfront_1.dll)
+elseif(APPLE)
+    set(runtime libbitfront.1.dylib)
+    set(origin "@loader_path")
+else()
+    set(runtime libbitfront.so.1)
+    set(origin "$ORIGIN")
+endif()
+set(link_library bitfront::bitfront)
+if(BITFRONT_BASELINE_PREFIX)
+    if(WIN32)
+        set(link_library "${BITFRONT_BASELINE_PREFIX}/lib/bitfront.lib")
+        set(baseline "${BITFRONT_BASELINE_PREFIX}/bin/${runtime}")
+    else()
+        set(baseline "${BITFRONT_BASELINE_PREFIX}/lib/${runtime}")
+        set(link_library "${baseline}")
+    endif()
+endif()
+add_executable(abi_v1 v1.c)
+target_link_libraries(abi_v1 PRIVATE "${link_library}" ${CMAKE_DL_LIBS})
+set_target_properties(abi_v1 PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/v1"
+    BUILD_WITH_INSTALL_RPATH YES INSTALL_RPATH "${origin}")
+add_test(NAME abi_v1 COMMAND "${CMAKE_COMMAND}"
+    "-Dprogram=$<TARGET_FILE:abi_v1>" "-Dbaseline=${baseline}"
+    "-Dcandidate=$<TARGET_FILE_DIR:bitfront::bitfront>/${runtime}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/replace.cmake")

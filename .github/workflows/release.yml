@@ -21,11 +21,17 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Match the tag to the package version
+      - name: Match the C SDK, library and release tag
         id: package
         shell: bash
         run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "bitfront") | .version')
+          metadata=$(cargo metadata --locked --manifest-path bitfront-c/Cargo.toml --format-version 1)
+          version=$(jq -er '.packages[] | select(.name == "bitfront") | .version' <<< "$metadata")
+          sdk=$(jq -er '.packages[] | select(.name == "bitfront-c") | .version' <<< "$metadata")
+          if [[ "$sdk" != "$version" ]]; then
+            echo "bitfront-c $sdk does not match bitfront $version" >&2
+            exit 1
+          fi
           if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "Expected tag v$version, got $GITHUB_REF_NAME" >&2
             exit 1
@@ -76,6 +82,42 @@ jobs:
           test "$("$bin" distance ACGTAC ACGATAC)" = 1
           mkdir dist
           cp "$bin" "dist/bitfront-$TARGET$suffix"
+      - name: Package the C SDK and test a relocated archive
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: 1.91.1
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          sdk="bitfront-c-$VERSION-$TARGET"
+          cmake -S bitfront-c -B "sdk build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX:PATH="$GITHUB_WORKSPACE/sdk stage/$sdk"
+          cmake --build "sdk build" --config Release
+          cmake --install "sdk build" --config Release
+          tar -czf "dist/$sdk.tar.gz" -C "sdk stage" "$sdk"
+
+          # Make the original prefix unavailable. Test the files and relative
+          # links that recipients actually get, not Cargo's build products.
+          mv "sdk stage" original-stage
+          mkdir "installed SDK"
+          tar -xzf "dist/$sdk.tar.gz" -C "installed SDK"
+          sdk="installed SDK/$sdk"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            test -L "$sdk/lib/libbitfront.so"
+            readelf -d "$sdk/lib/libbitfront.so" | grep -F 'Library soname: [libbitfront.so.1]'
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            test -L "$sdk/lib/libbitfront.dylib"
+            otool -D "$sdk/lib/libbitfront.dylib" | grep -Fx '@rpath/libbitfront.1.dylib'
+          fi
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            test -f "$sdk/lib-static/libbitfront_static.a"
+            export PKG_CONFIG_PATH="$PWD/$sdk/lib/pkgconfig"
+            test "$(pkg-config --modversion bitfront)" = "$VERSION"
+            test "$(pkg-config --modversion bitfront-static)" = "$VERSION"
+          fi
+          cmake -S bitfront-c/tests -B sdk-tests -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH:PATH="$GITHUB_WORKSPACE/$sdk"
+          cmake --build sdk-tests --config Release
+          ctest --test-dir sdk-tests -C Release --output-on-failure
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: binary-${{ matrix.target }}
@@ -83,7 +125,7 @@ jobs:
           if-no-files-found: error
 
   assemble:
-    needs: build
+    needs: [check, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -95,9 +137,15 @@ jobs:
           merge-multiple: true
       - name: Check the asset set and generate SHA-256 checksums
         working-directory: dist
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           sha256sum bitfront-aarch64-apple-darwin bitfront-aarch64-unknown-linux-gnu \
-            bitfront-x86_64-unknown-linux-gnu bitfront-x86_64-pc-windows-msvc.exe > SHA256SUMS
+            bitfront-x86_64-unknown-linux-gnu bitfront-x86_64-pc-windows-msvc.exe \
+            "bitfront-c-$VERSION-aarch64-apple-darwin.tar.gz" \
+            "bitfront-c-$VERSION-aarch64-unknown-linux-gnu.tar.gz" \
+            "bitfront-c-$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
+            "bitfront-c-$VERSION-x86_64-pc-windows-msvc.tar.gz" > SHA256SUMS
           sha256sum --check SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name == 'workflow_dispatch'
@@ -112,6 +160,8 @@ jobs:
           NOTES: |
             Download the executable for your platform and verify it against `SHA256SUMS`.
             On Linux and macOS, make it executable with `chmod +x`.
+            For C or C++, verify and extract `bitfront-c-<version>-<target>.tar.gz`.
+            Pass the extracted directory to CMake as `CMAKE_PREFIX_PATH`.
             Install the CLI with `cargo install bitfront`, add the Rust library with `cargo add bitfront`,
             or install the Python bindings with `python -m pip install bitfront`.
         run: |

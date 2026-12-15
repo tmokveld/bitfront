@@ -1,4 +1,5 @@
 /target/
+/bitfront-c/target/
 /bitfront-py/target/
 /bitfront-py/.venv/
 /bitfront-py/**/__pycache__/

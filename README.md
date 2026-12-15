@@ -4,7 +4,7 @@
   <img src="https://raw.githubusercontent.com/tmokveld/bitfront/main/assets/bitfront.png" width="128" alt="Bitfront logo">
 </p>
 
-Bitfront provides exact pairwise alignment and [approximate search](https://github.com/tmokveld/bitfront/blob/main/docs/search.md) in [Rust](#rust-api), [Python](#python) and on the [command line](#command-line-alignment-and-search). Use it to count edits between two sequences, locate a read in a reference or search FASTA, FASTQ and plain text.
+Bitfront provides exact pairwise alignment and [approximate search](https://github.com/tmokveld/bitfront/blob/main/docs/search.md) in [Rust](#rust-api), [C and C++](#c-and-c), [Python](#python) and on the [command line](#command-line-alignment-and-search). Use it to count edits between two sequences, locate a read in a reference or search FASTA, FASTQ and plain text.
 
 You choose the [alignment mode](#choosing-an-alignment-mode) and scoring model. Bitfront’s adaptive aligner chooses the algorithm for each pair and can switch algorithms mid-search without changing the optimal score.
 
@@ -58,6 +58,30 @@ printf '>ref\nTTACCTACGG\n' | bitfront search -p ACGTAC -k 1 --best
 For `search`, `grep` and `filter`, use `-p` for an inline pattern, `-f` for FASTA patterns or `-l` for one pattern per line. `-k` sets the maximum number of edits (default `0`).
 
 Try the [worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) to compare a sickle-cell hemoglobin sequence with GRCh38, filter FASTQ reads or count overlapping repeats. See the [command-line guide](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md) for matching rules, output formats and exit codes.
+
+## C and C++
+
+Download the `bitfront-c-<version>-<target>.tar.gz` SDK for your platform from [GitHub Releases](https://github.com/tmokveld/bitfront/releases/latest). It includes `bitfront.h`, shared and static libraries, CMake and pkg-config metadata, and runnable C99 examples. Consumers need neither Rust nor Python. A program dynamically linked against ABI 1 can use later compatible libraries on the same platform without recompiling.
+
+```c
+#include <bitfront.h>
+#include <stdio.h>
+
+int main(void) {
+    bitfront_bytes query = {(const uint8_t *)"ACGTAC", 6};
+    bitfront_bytes target = {(const uint8_t *)"ACGATAC", 7};
+    bitfront_results *results = NULL;
+    bitfront_hit hit;
+    bitfront_status s = bitfront_align(query, target, NULL, &results);
+    if (s == BITFRONT_OK) s = bitfront_results_get(results, 0, &hit);
+    if (s == BITFRONT_OK) puts(hit.cigar); /* 3=1D3= */
+    else fprintf(stderr, "%s\n", bitfront_status_message(s));
+    bitfront_results_free(results);
+    return s != BITFRONT_OK;
+}
+```
+
+For just the distance, use `bitfront_score`. See the [C guide](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md) for compilation, linking, ownership, cutoffs, parallel batches, reusable search panels and a Go example.
 
 ## Python
 
@@ -421,7 +445,7 @@ fn main() -> Result<(), bitfront::local::AffineError> {
 
 ## Tests
 
-Run `cargo test --locked` for the Rust library, CLI and API examples. For Python, install the checkout in a virtual environment with `python -m pip install ./bitfront-py`, then run `python -m unittest discover -s bitfront-py/tests`.
+Run `cargo test --locked` for the Rust library, CLI and API examples. For Python, install the checkout in a virtual environment with `python -m pip install ./bitfront-py`, then run `python -m unittest discover -s bitfront-py/tests`. The [C test instructions](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#building-and-testing-from-source) cover native consumers and binary compatibility.
 
 ## License
 

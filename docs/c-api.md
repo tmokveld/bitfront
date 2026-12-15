@@ -1,0 +1,170 @@
+# Bitfront from C, C++ and other languages
+
+Use the [C99 header](../bitfront-c/include/bitfront.h) and the SDK for your machine. A C or C++ compiler and the platform runtime are enough to use a prebuilt SDK. You do not need Cargo, Rust, Python or the Bitfront CLI.
+
+## Install a release and run an alignment
+
+Download `SHA256SUMS` and **one** `bitfront-c-<version>-<target>.tar.gz` from the same [release](https://github.com/tmokveld/bitfront/releases/latest). `<version>` omits the tag's `v`. The similarly named standalone executables are the CLI, not the SDK.
+
+| Platform | Target | Shared library to deploy |
+| --- | --- | --- |
+| Linux x86-64, glibc | `x86_64-unknown-linux-gnu` | `lib/libbitfront.so.1` |
+| Linux ARM64, glibc | `aarch64-unknown-linux-gnu` | `lib/libbitfront.so.1` |
+| macOS Apple silicon | `aarch64-apple-darwin` | `lib/libbitfront.1.dylib` |
+| Windows x64, MSVC | `x86_64-pc-windows-msvc` | `bin/bitfront_1.dll` |
+
+On Linux or macOS, substitute the downloaded name below. Keep the symlinks when extracting. This example uses only files from the archive:
+
+```sh
+archive=bitfront-c-0.1.0-aarch64-apple-darwin.tar.gz
+# Use sha256sum instead of shasum -a 256 on Linux if needed.
+grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - && tar -xzf "$archive"
+sdk="$PWD/${archive%.tar.gz}"
+cc -std=c99 -I"$sdk/include" "$sdk/share/bitfront/examples/alignment.c" \
+   -L"$sdk/lib" -lbitfront -Wl,-rpath,"$sdk/lib" -o alignment
+./alignment
+```
+
+On Windows, use a Visual Studio x64 Developer PowerShell. Compare the SHA-256 hash to the entry in `SHA256SUMS` before extraction:
+
+```powershell
+$archive = 'bitfront-c-0.1.0-x86_64-pc-windows-msvc.tar.gz'
+Get-FileHash $archive -Algorithm SHA256
+Select-String -SimpleMatch $archive SHA256SUMS
+tar -xzf $archive
+$sdk = (Resolve-Path ($archive -replace '\.tar\.gz$','')).Path
+cl /std:c11 /I"$sdk\include" "$sdk\share\bitfront\examples\alignment.c" "$sdk\lib\bitfront.lib"
+Copy-Item "$sdk\bin\bitfront_1.dll" .
+.\alignment.exe
+```
+
+Expected output: `score=1 target=[2,9) cigar=3=1D3=`. The example aligns `ACGTAC` inside `TTACGATACGG`. Substitute [distance.c](../bitfront-c/examples/distance.c) or [search.c](../bitfront-c/examples/search.c) for [alignment.c](../bitfront-c/examples/alignment.c) to run the other examples.
+
+For deployment, keep the versioned library name. On Windows put the DLL beside the executable. On Linux and macOS, instead of embedding the SDK's absolute path, you can package a `lib` directory next to `bin` and set the executable's run path to `'$ORIGIN/../lib'` or `'@loader_path/../lib'` respectively. Restart the application after replacing the library.
+
+**Keep the shared library loaded until process exit once parallel work has started.** Batch operations can initialize a persistent worker pool. Even after every call returns and every handle is freed, workers may still execute library code. Do not call `dlclose` or `FreeLibrary` on the last reference. In plugin hosts and managed runtimes, retain a process-lifetime reference rather than unloading the library with the plugin.
+
+## CMake and pkg-config
+
+Pass the extracted directory as `-DCMAKE_PREFIX_PATH="/path/to/sdk"` at configure time. In your `CMakeLists.txt`:
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(example LANGUAGES C)
+find_package(bitfront CONFIG REQUIRED)
+add_executable(example alignment.c)
+target_link_libraries(example PRIVATE bitfront::bitfront)
+```
+
+For static linking, use `bitfront::bitfront_static` instead. It supplies the archive and required system libraries. On Windows `lib/bitfront.lib` is the DLL import library; `lib-static/bitfront_1.lib` is the static library. Use the default dynamic MSVC runtime. On Unix the static archive is `lib-static/libbitfront_static.a`. Keep `lib-static` separate from `lib` so tools such as cgo can use the shared library without processing the archive. Static applications must relink to pick up updates.
+
+For a shared build with pkg-config, use a prefix without spaces for shell word splitting:
+
+```sh
+export PKG_CONFIG_PATH="$sdk/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+cc -std=c99 "$sdk/share/bitfront/examples/distance.c" \
+   $(pkg-config --cflags --libs bitfront) -Wl,-rpath,"$sdk/lib" -o distance
+./distance
+```
+
+Use `pkg-config --cflags --libs bitfront-static` to select the archive and its system dependencies instead, omitting `-Wl,-rpath,...`. The two libraries have distinct linker names so `-lbitfront` always selects the shared library. `pkg-config --variable=staticlib bitfront` gives the archive path.
+
+### Go example
+
+The [Go 1.20+ example](../bitfront-c/examples/distance.go) uses cgo and the same pkg-config file. From the checkout, with `PKG_CONFIG_PATH` set as above and a C compiler on `PATH`:
+
+```sh
+CGO_ENABLED=1 go run -ldflags="-extldflags=-Wl,-rpath,$sdk/lib" bitfront-c/examples/distance.go
+# 1
+```
+
+Other FFIs should use the platform C calling convention, natural alignment, unsigned pointer-sized `size_t`, and the exact integer widths from the header. Pass a `bitfront_bytes` descriptor **by value**, options and outputs by pointer. Pin managed buffers through the whole call, including any parallel work. No callback or foreign allocator is required.
+
+## Choose an operation
+
+Pairwise calls compare literal bytes, query first. `bitfront_bytes` contains a `const uint8_t *` and a length, not a C string. Include embedded NULs in the length; exclude a string literal's trailing terminator unless it is part of the sequence. `{NULL, 0}` is empty.
+
+| Call | Successful output |
+| --- | --- |
+| `bitfront_score` | `uint64_t` edit distance, affine cost or local similarity; no traceback |
+| `bitfront_locate` | Score and both ranges; no traceback |
+| `bitfront_align` | One result, index 0, including an extended CIGAR |
+| `bitfront_score_many` | One caller-provided `bitfront_score_result` per target, in order |
+| `bitfront_align_many` | One results slot per target, including misses |
+| `bitfront_contains` | `uint32_t` 0 or 1 without collecting hits |
+| `bitfront_search`, `bitfront_search_many` | All reported hits, possibly zero |
+
+Pass `NULL` options for unbounded global edit distance. To change a setting, initialize the complete options object before writing fields:
+
+```c
+bitfront_options o;
+bitfront_status s = bitfront_options_init(&o, sizeof o);
+if (s != BITFRONT_OK) return 1;
+o.mode = BITFRONT_INFIX;
+o.has_cutoff = 1;
+o.cutoff = 1;
+uint64_t edits;
+s = bitfront_score(query, target, &o, &edits);
+```
+
+- `GLOBAL`, `PREFIX`, `SUFFIX` and `INFIX` consume the whole query and respectively all, a prefix, a suffix or a substring of the target. The allowed target span can be empty. Constants use the `BITFRONT_` prefix.
+- `UNIT` minimizes edits. `AFFINE` minimizes cost, with a positive `mismatch` and gaps priced as `gap_open + n * gap_extend`, **including the first extension**. `TWO_PIECE` uses the cheaper formula per whole gap, adding `second_gap_open` and `second_gap_extend` as the alternative. Extensions are positive; opens may be zero. With either affine model, `ENDS_FREE` accepts four separate [free-end limits](../README.md#aligning-an-overlap).
+- `LOCAL` maximizes similarity between substrings. `UNIT` uses +2 per match, −1 per mismatch and −2 per gap byte. With affine scoring, set positive `reward`, mismatch and gap penalties. When nothing matches, zero and two empty ranges at the origin are optimal.
+- With `has_cutoff = 1`, the bound is an **inclusive maximum** except for `LOCAL`, where it is an **inclusive minimum**. Zero is a valid bound. Tied optimal placements and paths are not canonical. Compare scores, not byte-identical CIGARs across versions, bounds or operations.
+
+All ranges are zero-based, half-open byte intervals in the original inputs. The CIGAR excludes clipped ends. `=` and `X` consume both inputs, `I` only query bytes and `D` only target bytes. For a reverse hit the CIGAR follows the forward target; the query coordinates still refer to the original pattern.
+
+### Compile and reuse a panel
+
+Call `bitfront_search_options_init(&o, sizeof o)` on a `bitfront_search_options` or pass `NULL` for defaults. `bitfront_searcher_new` compiles one or more patterns, preserving duplicates and indices. `max_distance` must be smaller than every pattern length. The defaults are exact matching with case-insensitive IUPAC ambiguity, both strands and a maximum `N` fraction of 0.2 per matched target span. For arbitrary binary patterns set `alphabet = BITFRONT_LITERAL`; automatic strand selection then uses only the forward pattern. `BITFRONT_DNA` requires A/C/G/T patterns.
+
+Reuse the searcher with `bitfront_contains`, `bitfront_search` or `bitfront_search_many`. Records never join. Hits are ordered by record, pattern, forward before reverse, then end. The [selection modes](search.md#choosing-which-hits-to-report) are `MINIMA`, `BEST`, `ALL` and `ALIGNMENTS`. The last can generate exponentially many paths. Search with no hits returns `BITFRONT_OK` and a results count of zero, not a cutoff miss.
+
+## Errors, memory and threads
+
+`bitfront_status` is a signed 32-bit integer. `BITFRONT_OK` (0) means success. `BITFRONT_MISS` (1) means the optimum was excluded. For batches, check the call first, then each score's `status` or the return from `bitfront_results_get`. A miss does not shift later indices. Negative values indicate errors: invalid arguments (−1), invalid options (−2), overflow or storage limits (−3), invalid panel or cutoff (−4), bad index (−5), or a caught panic (−6). Use `bitfront_status_message(s)` for display, never for control flow. No thread-local last-error state is needed.
+
+- Keep each input and array readable, contiguous, initialized and unchanged through return. Counts are elements; lengths are bytes. `NULL` is valid for zero-length buffers and zero-count arrays. Positive lengths must fit `PTRDIFF_MAX` in bytes. Even valid sizes can exceed algorithm limits; for example, local alignment requires a combined length below `INT32_MAX`.
+- Output pointers must be writable, naturally aligned and disjoint from inputs and each other. Handle outputs require fresh slots and become `NULL` on miss or error. Do not read other outputs unless the call succeeded. Discard the entire batch on error.
+- The library checks nulls, alignment, size arithmetic and configuration values. It cannot detect forged or expired pointers, incorrect allocation sizes, races, or double frees. These violate the interface. Panics are caught at the boundary; fatal process failures such as allocator aborts are not recoverable statuses.
+- You may release the original patterns immediately after compilation. Results survive input changes and destruction of the searcher. Use `bitfront_results_count`, then `bitfront_results_get` for zero-based indices. Each copied `bitfront_hit` borrows its immutable NUL-terminated `cigar` **only until `bitfront_results_free`**. Its `cigar_len` excludes the terminator. Copy the bytes before freeing if needed later.
+- Free each owned handle exactly once with `bitfront_results_free` or `bitfront_searcher_free` from the same loaded library. Both accept `NULL`. Never call `free` on handles, CIGARs, status messages or version strings. Status and version strings remain valid while the library is loaded.
+- Independent calls can run concurrently. Immutable searchers and results can be shared across threads. Synchronize destruction with every call and borrowed view. Batch tasks finish before the call returns, but the worker threads stay available. Set `RAYON_NUM_THREADS` before starting the process to limit the worker pool.
+
+## Binary compatibility
+
+`bitfront_abi_version()` returns the ABI major (`BITFRONT_ABI_VERSION`, currently 1). `bitfront_version()` returns the package version as a NUL-terminated string. They are independent. On the same supported OS, architecture, C ABI and compatible system runtime, a **binary linked against ABI 1 keeps working with later ABI 1 shared libraries without recompilation or relinking**.
+
+- The ELF SONAME `libbitfront.so.1`, Mach-O install name `@rpath/libbitfront.1.dylib` and Windows import name `bitfront_1.dll` stay fixed. Breaking changes require another ABI major and loader name.
+- Existing symbols, calling conventions, types, numeric constants, field offsets, alignment, array strides, defaults, ownership and operation semantics are preserved. The byte descriptor and output structures never grow. Handles stay opaque. New operations can use new symbols. Exact error wording, dispatch strategy and the choice among tied optima are not fixed.
+- Only the two options structures can grow. Always pass the caller's `sizeof` to the initializer. It writes the largest complete supported prefix that fits and records its size in `struct_size`. Never overwrite this field or rely on zero initialization. New libraries accept every previously published size and preserve the defaults for absent fields. Old libraries ignore unknown tails. Check the initialized size before using new fields and check symbol availability before using new operations.
+- Each extension must have a strictly larger `sizeof` and keep the same alignment. Freeze every published prefix, including padding. Start new fields at or beyond the previous `sizeof` and explicitly reserve and zero any trailing padding. For example, adding a 32-bit field to the 104-byte pair options requires four reserved bytes to bring the size to 112. The next extension starts at offset 112, never 108. Otherwise two revisions would advertise the same size.
+- The frozen [v1 client](../bitfront-c/tests/v1.c) does not include the current header. The test suite checks signatures, layouts, constants and exported names. With a previous SDK it links the client once, runs it, replaces only the shared library and runs the same executable again.
+
+## Building and testing from source
+
+Only SDK developers need Rust 1.91.1 or newer. Use a native toolchain matching the target table and CMake 3.20+ (3.22+ for the tests). The C compiler must target the Rust host architecture. On macOS use native `arm64`, not an Intel or universal build. From the repository root:
+
+```sh
+sdk="$PWD/bitfront-c/target/sdk"
+cmake -S bitfront-c -B bitfront-c/target/build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$sdk"
+cmake --build bitfront-c/target/build --config Release
+cmake --install bitfront-c/target/build --config Release
+cargo test --locked --manifest-path bitfront-c/Cargo.toml --lib
+cmake -S bitfront-c/tests -B bitfront-c/target/consumers -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$sdk"
+cmake --build bitfront-c/target/consumers --config Release
+ctest --test-dir bitfront-c/target/consumers -C Release --output-on-failure
+```
+
+For the consumer configure step add `-DBITFRONT_BASELINE_PREFIX=/path/to/previous/sdk` to test binary replacement and `-DBITFRONT_SANITIZE=ON` for ASan and UBSan with a supported Clang or GCC toolchain. A standalone `cargo build --locked --release --manifest-path bitfront-c/Cargo.toml` produces raw library files; use the CMake install for the matching loader names, import library and metadata.
+
+To measure the installed shared call against direct Rust on Linux or macOS, build both with the same toolchain and use an SDK path without spaces:
+
+```sh
+RUSTFLAGS="-Lnative=$sdk/lib -Clink-arg=-Wl,-rpath,$sdk/lib" \
+  cargo bench --locked --manifest-path bitfront-c/Cargo.toml --bench overhead
+```
+
+The benchmark checks equal scores, then times global `bitfront_score` with default settings and direct `bitfront::distance` on the same preallocated DNA pairs. It alternates order over nine rounds and reports median nanoseconds per call. Small differences on long inputs can be timing noise. This measures the C ABI and shared call, not a particular language runtime's marshalling.

@@ -1,0 +1,2 @@
+Linux=libbitfront.so.1
+Darwin=@rpath/libbitfront.1.dylib

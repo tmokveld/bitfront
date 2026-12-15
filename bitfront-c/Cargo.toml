@@ -1,0 +1,22 @@
+[package]
+name = "bitfront-c"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91.1"
+publish = false
+license = "MIT"
+description = "Stable C ABI for Bitfront alignment and approximate search"
+repository = "https://github.com/tmokveld/bitfront"
+
+[lib]
+# The Windows import table records the DLL basename, including the ABI major.
+name = "bitfront_1"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+bitfront = { path = "..", default-features = false }
+rayon = "1.11"
+
+[[bench]]
+name = "overhead"
+harness = false
