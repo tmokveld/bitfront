@@ -1,0 +1,47 @@
+[build-system]
+requires = ["maturin>=1.12,<2"]
+build-backend = "maturin"
+
+[project]
+name = "bitfront"
+dynamic = ["version"]
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE-MIT"]
+keywords = ["alignment", "levenshtein", "bioinformatics", "sequence-search"]
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+
+[project.readme]
+content-type = "text/markdown"
+text = """
+# Bitfront
+
+Exact pairwise alignment and approximate search for byte sequences and ASCII strings.
+Install with `uv add bitfront` or `python -m pip install bitfront`.
+
+```python
+import bitfront
+
+hit = bitfront.align("ACGTAC", "TTACGATACGG", mode="infix")
+assert (hit.score, hit.target, hit.cigar) == (1, (2, 9), "3=1D3=")
+```
+
+The Rust implementation selects the algorithm automatically. See the
+[Python examples](https://github.com/tmokveld/bitfront#python) for batch search,
+affine gap penalties and local alignment.
+"""
+
+[project.urls]
+Repository = "https://github.com/tmokveld/bitfront"
+Documentation = "https://github.com/tmokveld/bitfront#python"
+
+[tool.maturin]
+python-source = "python"
+module-name = "bitfront._native"
+locked = true
+strip = true

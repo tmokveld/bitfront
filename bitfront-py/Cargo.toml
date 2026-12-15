@@ -1,0 +1,18 @@
+[package]
+name = "bitfront-py"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91.1"
+publish = false
+license = "MIT"
+description = "Exact pairwise alignment and approximate sequence search in Python"
+repository = "https://github.com/tmokveld/bitfront"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+bitfront = { path = "..", default-features = false }
+pyo3 = { version = "0.30.1", features = ["abi3-py311"] }
+rayon = "1.11"

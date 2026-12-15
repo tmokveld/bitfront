@@ -76,7 +76,7 @@ path = {json.dumps(str(BENCH / "revision.rs"), ensure_ascii=False)}
 harness = false
 
 [dependencies]
-previous = {{ package = "bitfront", git = "{ROOT.as_uri()}", rev = "{commit}" }}
+previous = {{ package = "bitfront", git = "{ROOT.as_uri()}", rev = "{commit}", default-features = false }}
 
 [dev-dependencies]
 bitfront-bench = {{ path = {json.dumps(str(BENCH), ensure_ascii=False)} }}

@@ -304,7 +304,8 @@ fn named_patterns_files_and_existing_outputs() {
     assert!(!output.exists());
     cli(&["search", "-f", p, "--matches", out, t, "-"], b"bye\n", 0);
     let results = fs::read_to_string(&output).unwrap();
-    assert!(results.contains(&format!("first\t{t}:1\t0\t+\t0\t5\thello\t5=")));
+    let file_id = t.replace('\\', "\\x5c");
+    assert!(results.contains(&format!("first\t{file_id}:1\t0\t+\t0\t5\thello\t5=")));
     assert!(results.contains("second\t-:1\t0\t+\t0\t3\tbye\t3="));
     assert_eq!(cli(&["filter", "-l", "-", t], b"other\nhello\n", 0), b"hello\n");
     cli(&["filter", "-p", "hello", "-o", t, t], b"", 2);

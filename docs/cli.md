@@ -1,6 +1,19 @@
 # Command-line alignment and search
 
-Install Bitfront from the repository root with `cargo install --locked --path cli`. To run without installing, use `cargo run --release --locked -p bitfront-cli --` in place of `bitfront`. For the Rust library, see [Searching records in Rust](search.md).
+## Installation
+
+Install with `cargo install bitfront` (Rust 1.91.1 or newer), or download a binary and `SHA256SUMS` from [GitHub Releases](https://github.com/tmokveld/bitfront/releases/latest). The binaries are not archives.
+
+| Platform | File |
+|---|---|
+| macOS, Apple silicon | `bitfront-aarch64-apple-darwin` |
+| Linux, ARM64 with glibc | `bitfront-aarch64-unknown-linux-gnu` |
+| Linux, x86-64 with glibc | `bitfront-x86_64-unknown-linux-gnu` |
+| Windows, x86-64 | `bitfront-x86_64-pc-windows-msvc.exe` |
+
+On macOS or Linux, compare the output of `shasum -a 256 FILE` or `sha256sum FILE` with the matching entry in `SHA256SUMS`. Then run `install -m 755 FILE ~/.local/bin/bitfront` if `~/.local/bin` exists and is on your `PATH`. On Windows, use `Get-FileHash FILE -Algorithm SHA256` in PowerShell, then rename the download to `bitfront.exe` and put it on your `PATH`. Check the installation with `bitfront --version`.
+
+From a source checkout, use `cargo install --locked --path .` in the repository root or run `cargo run --release --locked --` in place of `bitfront`. For the Rust library, see [Searching records in Rust](search.md).
 
 ## Aligning two strings
 

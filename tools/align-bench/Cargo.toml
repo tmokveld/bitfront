@@ -43,7 +43,7 @@ seqan3 = []
 ssw = []
 
 [dependencies]
-bitfront = { path = "../.." }
+bitfront = { path = "../..", default-features = false }
 criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
 libloading = "0.9"
 pa-types = { version = "1.5.0", optional = true }

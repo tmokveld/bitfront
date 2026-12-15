@@ -95,10 +95,10 @@ macro_rules! lanes {
                 for (i, dst) in symbols[..rows.len()].iter_mut().enumerate() {
                     *dst = Self::symbol(rows[if REVERSE { rows.len() - 1 - i } else { i }]);
                 }
-                let symbols = V::new(symbols);
+                let symbols = V::from_array(symbols);
                 let mut corner = [Self::ZERO; $width];
                 corner[0] = edge[$width - 2];
-                let mut diag = V::new(corner);
+                let mut diag = V::from_array(corner);
                 let mut left = V::splat(Self::ZERO);
                 let (mut horizontal, mut vertical) = (left, left);
                 let (mut long_h, mut long_v) = (left, left);
@@ -109,9 +109,9 @@ macro_rules! lanes {
                 for (k, bytes) in columns.windows($width).rev().enumerate() {
                     // A fixed shuffle keeps the carry between SIMD registers;
                     // rotating the full array can spill every lane to the stack.
-                    let shift = |v: V, top| V::new(std::array::from_fn(|i| if i == 0 { top } else { v.as_array()[i - 1] }));
+                    let shift = |v: V, top| V::from_array(std::array::from_fn(|i| if i == 0 { top } else { v.as_array()[i - 1] }));
                     let up = shift(left, edge[k + $width - 1]);
-                    let equal = symbols.simd_eq(V::new(bytes.try_into().unwrap()));
+                    let equal = symbols.simd_eq(V::from_array(bytes.try_into().unwrap()));
                     let paired = diag.saturating_add(equal.select(reward, mismatch));
                     let gap = if N == 0 {
                         left.max(up).saturating_sub(extend)

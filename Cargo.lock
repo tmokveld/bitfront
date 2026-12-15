@@ -62,22 +62,13 @@ dependencies = [
 name = "bitfront"
 version = "0.1.0"
 dependencies = [
- "memchr",
- "rayon",
- "rust-edlib",
- "wide",
-]
-
-[[package]]
-name = "bitfront-cli"
-version = "0.1.0"
-dependencies = [
- "bitfront",
  "clap",
  "flate2",
  "memchr",
  "owo-colors",
  "rayon",
+ "rust-edlib",
+ "wide",
 ]
 
 [[package]]
@@ -274,15 +265,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "097307ea3cc0d6ba408435d3231310c77f430c033c8a779aee4e060305c9437c"
 
 [[package]]
-name = "safe_arch"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -319,12 +301,11 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "wide"
-version = "1.7.1"
+version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d920ac99c3c8edce110cb8d07dbb324d6d026011dce85b1e9355b70f0adacc4f"
+checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
 dependencies = [
  "bytemuck",
- "safe_arch",
 ]
 
 [[package]]

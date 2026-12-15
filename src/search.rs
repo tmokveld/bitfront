@@ -320,6 +320,25 @@ impl<'a> Searcher<'a> {
         })
     }
 
+    /// Keep the compiled panel independently of its input patterns.
+    /// Only pattern bytes that are still borrowed are copied.
+    pub fn into_owned(self) -> Searcher<'static> {
+        Searcher {
+            queries: self
+                .queries
+                .into_iter()
+                .map(|query| Query {
+                    bytes: Cow::Owned(query.bytes.into_owned()),
+                    reverse: query.reverse,
+                })
+                .collect(),
+            panels: self.panels,
+            classify: self.classify,
+            k: self.k,
+            options: self.options,
+        }
+    }
+
     /// The normalized bytes for a searched orientation. Palindromes are
     /// searched forward only. Unknown indices and absent strands return `None`.
     pub fn pattern(&self, index: usize, strand: Strand) -> Option<&[u8]> {

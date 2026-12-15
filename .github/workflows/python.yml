@@ -1,0 +1,132 @@
+name: Python
+
+on:
+  pull_request:
+    paths: &python-paths
+      - .github/workflows/python.yml
+      - bitfront-py/**
+      - src/**
+      - Cargo.toml
+      - Cargo.lock
+      - LICENSE
+      - README.md
+  push:
+    branches: [main, master]
+    paths: *python-paths
+  # Rehearse every platform without publishing or modifying the GitHub release.
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.91.1
+  MATURIN_VERSION: 1.16.0
+
+jobs:
+  sdist:
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Match the bindings, library and release tag
+        id: package
+        shell: bash
+        run: |
+          metadata=$(cargo metadata --locked --manifest-path bitfront-py/Cargo.toml --format-version 1)
+          version=$(jq -er '.packages[] | select(.name == "bitfront") | .version' <<< "$metadata")
+          bindings=$(jq -er '.packages[] | select(.name == "bitfront-py") | .version' <<< "$metadata")
+          if [[ "$bindings" != "$version" ]]; then
+            echo "bitfront-py $bindings does not match bitfront $version" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$version" || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Expected a stable release tagged v$version, got $GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build, install and test the source distribution
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          python -m pip install "maturin==$MATURIN_VERSION" "mypy==2.4.1"
+          maturin sdist --manifest-path bitfront-py/Cargo.toml --out dist
+          python -m pip install "dist/bitfront-$VERSION.tar.gz"
+          python -m unittest discover -s bitfront-py/tests
+          python -m mypy.stubtest bitfront
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'release'
+        with:
+          name: python-sdist
+          path: dist/bitfront-${{ steps.package.outputs.version }}.tar.gz
+          if-no-files-found: error
+
+  wheels:
+    needs: sdist
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: >-
+          ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.event_name == 'release')
+            && '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-2022"]'
+            || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Build the stable ABI wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          working-directory: bitfront-py
+          rust-toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+          maturin-version: v${{ env.MATURIN_VERSION }}
+          manylinux: '2_28'
+          args: >-
+            --release --locked --compatibility pypi --out ../dist
+            --interpreter ${{ runner.os == 'Linux' && 'python3.11' || 'python' }}
+      - name: Install and test the wheel on its native platform
+        shell: bash
+        env:
+          VERSION: ${{ needs.sdist.outputs.version }}
+        run: |
+          python -m pip install --no-index dist/bitfront-"$VERSION"-cp311-abi3-*.whl
+          python -m unittest discover -s bitfront-py/tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'release'
+        with:
+          name: python-${{ matrix.runner }}
+          path: dist/bitfront-${{ needs.sdist.outputs.version }}-cp311-abi3-*.whl
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    needs: [sdist, wheels]
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/bitfront/${{ needs.sdist.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: python-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

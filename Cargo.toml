@@ -2,17 +2,39 @@
 name = "bitfront"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89.0"
+rust-version = "1.91.1"
 license = "MIT"
-description = "Exact Levenshtein, affine and two-piece affine alignments for byte slices"
-include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
+description = "Exact pairwise alignment and approximate search for byte strings, FASTA and FASTQ"
+repository = "https://github.com/tmokveld/bitfront"
+documentation = "https://docs.rs/bitfront"
+readme = "README.md"
+keywords = ["alignment", "levenshtein", "edit-distance", "bioinformatics", "fuzzy-search"]
+categories = ["algorithms", "science::bioinformatics", "command-line-utilities"]
+include = ["/src/**", "/cli/src/**", "/cli/tests/**", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
+
+[[bin]]
+name = "bitfront"
+path = "cli/src/main.rs"
+required-features = ["cli"]
+doc = false
+
+[[test]]
+name = "cli"
+path = "cli/tests/cli.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["dep:clap", "dep:flate2", "dep:owo-colors"]
 
 [dependencies]
+clap = { version = "4.5", features = ["derive"], optional = true }
+flate2 = { version = "1", optional = true }
 memchr = "2"
+owo-colors = { version = "4.4", optional = true }
 rayon = "1.11"
 rust-edlib = { version = "0.8.0", features = ["avx512"] }
-wide = "1.7.1"
+wide = "1.8.0"
 
-[workspace]
-members = ["cli"]
-default-members = [".", "cli"]
+[package.metadata.docs.rs]
+no-default-features = true

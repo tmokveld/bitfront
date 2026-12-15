@@ -1,4 +1,9 @@
 /target/
+/bitfront-py/target/
+/bitfront-py/.venv/
+/bitfront-py/**/__pycache__/
+/bitfront-py/python/bitfront/_native*.so
+/bitfront-py/python/bitfront/_native*.pyd
 /tools/align-bench/target/
 /tools/align-bench/__pycache__/
 /fuzz/target/

@@ -10,7 +10,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
-bitfront = { path = ".." }
+bitfront = { path = "..", default-features = false }
 libfuzzer-sys = "0.4"
 
 [[bin]]

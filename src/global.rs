@@ -12,7 +12,7 @@ use rust_edlib::GlobalProbe;
 /// sizes cannot be represented. Exceeding the wavefront budget is not an error.
 ///
 /// ```
-/// assert_eq!(bitfront::distance(b"kitten", b"sitting")?, 3);
+/// assert_eq!(bitfront::distance(b"ACGTAC", b"ACGATAC")?, 1);
 /// assert_eq!(bitfront::distance(b"\x00\xff", b"\xff")?, 1);
 /// # Ok::<(), bitfront::Error>(())
 /// ```
@@ -168,8 +168,8 @@ fn bidirectional(a: &[u8], b: &[u8], first: usize) -> Probe<usize> {
 /// buffers cannot be accommodated. This is not a bound miss.
 ///
 /// ```
-/// assert_eq!(bitfront::distance_at_most(b"kitten", b"sitting", 2)?, None);
-/// assert_eq!(bitfront::distance_at_most(b"kitten", b"sitting", 3)?, Some(3));
+/// assert_eq!(bitfront::distance_at_most(b"ACGTAC", b"ACGATAC", 0)?, None);
+/// assert_eq!(bitfront::distance_at_most(b"ACGTAC", b"ACGATAC", 1)?, Some(1));
 /// # Ok::<(), bitfront::Error>(())
 /// ```
 pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, Error> {
