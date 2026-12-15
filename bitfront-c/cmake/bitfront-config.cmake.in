@@ -18,7 +18,8 @@ if(NOT TARGET bitfront::bitfront_static)
     set_target_properties(bitfront::bitfront_static PROPERTIES
         IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/lib-static/@static_name@"
         INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include"
-        INTERFACE_LINK_LIBRARIES "@cmake_private@")
+        INTERFACE_LINK_LIBRARIES "@cmake_private@"
+        INTERFACE_LINK_OPTIONS "@cmake_options@")
 endif()
 
 check_required_components(bitfront)
