@@ -119,6 +119,22 @@ fn main() -> Result<(), local::AffineError> {
 
 `score`, `locate` and `align` have the same inclusive `_at_least` variants as the free functions. Affine results report similarity rather than an edit count. `AlignmentSteps` maps the path in the original inputs.
 
+For different short- and long-gap rates, use `local::Aligner::two_piece` with the same `affine::Gap` values as global alignment. Each insertion or deletion pays the cheaper price for its **whole** length, including the first extension. Here one gap costs `4 + 2 × 1 = 6`, the other `24 + 32 = 56`. Neither the score nor the path includes a clipping penalty.
+
+```rust
+use bitfront::{affine::Gap, local::Aligner, CigarFormat};
+
+fn main() -> Result<(), bitfront::local::AffineError> {
+    let mut a = Aligner::two_piece(2, 6, Gap { open: 4, extend: 2 }, Gap { open: 24, extend: 1 })?;
+    let q = [[b'A'; 64], [b'C'; 64], [b'G'; 64]].concat();
+    let t = [&q[..64], b"T", &q[64..128], &[b'T'; 32], &q[128..]].concat();
+    let hit = a.align_at_least(&q, &t, 322)?.unwrap();
+    assert_eq!(hit.score, 322);
+    assert_eq!(hit.cigar(CigarFormat::Extended).to_string(), "64=1D64=32D64=");
+    Ok(())
+}
+```
+
 ## Comparing a read with a reference
 
 Pass the read (query) first and the reference (target) second. `distance` returns the minimum number of edits needed to turn one into the other. Here the read `ACGTAC` is missing the middle `A` in the reference `ACGATAC`.

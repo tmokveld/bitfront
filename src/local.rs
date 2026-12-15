@@ -1,5 +1,5 @@
 //! Exact local alignment of literal bytes. Use [`Aligner`] for configurable
-//! match rewards and affine gap penalties. The free functions use +2 for a
+//! match rewards and one- or two-piece affine gaps. The free functions use +2 for a
 //! match, −1 for a mismatch and −2 per gap byte. Both inputs may be clipped.
 //! Scores are similarities to **maximize**, not edit distances. A minimum
 //! score is inclusive; a miss is `Ok(None)`. Ties are not canonical.
@@ -27,7 +27,7 @@
 //! # Ok::<(), bitfront::Error>(())
 //! ```
 
-use crate::{Cigar, CigarFormat, Error, Op, Run};
+use crate::{Cigar, CigarFormat, Error, Op, Run, affine::Gap};
 use std::ops::Range;
 
 mod affine;
@@ -41,12 +41,41 @@ use wavefront::Probe;
 struct Scoring {
     reward: usize,
     mismatch: usize,
-    open: usize,
-    extend: usize,
+    gaps: [Gap; 2],
 }
 
 impl Scoring {
-    const FIXED: Self = Self { reward: 2, mismatch: 1, open: 0, extend: 2 };
+    const FIXED: Self = Self { reward: 2, mismatch: 1, gaps: [Gap { open: 0, extend: 2 }; 2] };
+
+    // Witness a score, not an endpoint. Try one-byte shifts supported by
+    // five equal bytes and clip the unexamined tail. Charging adjacent
+    // gaps separately can only *underestimate* the score of their union.
+    // A failed lookahead stops the trial, never the exact search.
+    fn witness(self, mut q: &[u8], mut t: &[u8]) -> usize {
+        let gap = self.gaps[0].open.saturating_add(self.gaps[0].extend);
+        let (mut score, mut best) = (0, 0);
+        loop {
+            let same = crate::wavefront::matching_words::<false>(q, t);
+            score += same * self.reward;
+            best = best.max(score);
+            q = &q[same..];
+            t = &t[same..];
+            if q.len().min(t.len()) < 6 { return best; }
+            if q[1..6] == t[1..6] {
+                q = &q[1..];
+                t = &t[1..];
+                score = score.saturating_sub(self.mismatch);
+            } else if q[1..6] == t[..5] {
+                q = &q[1..];
+                score = score.saturating_sub(gap);
+            } else if t[1..6] == q[..5] {
+                t = &t[1..];
+                score = score.saturating_sub(gap);
+            } else {
+                return best;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -55,6 +84,33 @@ struct Hit<T> {
     start: T,
     query_end: i32,
     target_end: i32,
+}
+
+// A nonempty optimum starts and ends with a match: dropping a terminal
+// mismatch or gap strictly improves it. Remove only bytes absent from the
+// *entire* opposite input. Usually the two endpoint probes suffice and
+// there is no need to build an alphabet.
+fn matchable(a: &[u8], b: &[u8]) -> Range<usize> {
+    if a.len() < 32 || b.is_empty() { return 0..a.len(); }
+    let absent = |x| memchr::memchr(x, b).is_none();
+    if (a[0] == b[0] || !absent(a[0])) && (a.last() == b.last() || !absent(a[a.len() - 1])) {
+        return 0..a.len();
+    }
+    let mut seen = [false; 256];
+    for &x in b { seen[x as usize] = true; }
+    let present = |&x: &u8| seen[x as usize];
+    let Some(first) = a.iter().position(present) else { return 0..0 };
+    first..a.iter().rposition(present).unwrap() + 1
+}
+
+fn cores(q: &[u8], t: &[u8], minimum: usize, reward: usize) -> Result<(Range<usize>, Range<usize>), Error> {
+    if !crate::wavefront::coordinates_fit(q.len(), t.len()) { return Err(Error::InputTooLong); }
+    // Leave a trivially impossible request to the existing constant-time
+    // cutoff check, without touching the inputs to find their alphabets.
+    if minimum > q.len().min(t.len()).saturating_mul(reward) { return Ok((0..q.len(), 0..t.len())); }
+    let query = matchable(q, t);
+    let target = matchable(t, &q[query.clone()]);
+    Ok((query, target))
 }
 
 /// One optimal pair of substrings, without an edit path.
@@ -99,6 +155,8 @@ pub fn score(query: &[u8], target: &[u8]) -> Result<usize, Error> {
 
 /// Return the exact [`score`] if it is at least `minimum`, otherwise `None`.
 pub fn score_at_least(query: &[u8], target: &[u8], minimum: usize) -> Result<Option<usize>, Error> {
+    let (q, t) = cores(query, target, minimum, 2)?;
+    let (query, target) = (&query[q], &target[t]);
     Ok(match wavefront::probe(query, target, minimum, |_, _| ())? {
         Probe::Done(hit) => hit.map(|h| h.score as usize),
         Probe::Switch(floor) => simd::search::<false>(query, target, floor)?.map(|h| h.score as usize),
@@ -112,14 +170,21 @@ pub fn locate(query: &[u8], target: &[u8]) -> Result<Location, Error> {
 
 /// Like [`locate`], returning `None` only if the maximum similarity is below `minimum`.
 pub fn locate_at_least(query: &[u8], target: &[u8], minimum: usize) -> Result<Option<Location>, Error> {
+    location(query, target, minimum, None)
+}
+
+fn location(query: &[u8], target: &[u8], minimum: usize, runs: Option<&mut Vec<Run>>) -> Result<Option<Location>, Error> {
+    let (q, t) = cores(query, target, minimum, 2)?;
+    let (query, target) = (&query[q.clone()], &target[t.clone()]);
     let hit = match wavefront::probe(query, target, minimum, |i, j| (i, j))? {
         Probe::Done(hit) => hit,
-        Probe::Switch(floor) => simd::search::<true>(query, target, floor)?,
+        Probe::Switch(floor) => simd::Workspace::default().search::<true, 0>(query, target, floor, Scoring::FIXED, runs)?,
     };
     Ok(hit.map(|h| {
-        let query = h.start.0 as usize..h.query_end as usize;
-        let target = h.start.1 as usize..h.target_end as usize;
         let score = h.score as usize;
+        let (i, j) = if score == 0 { (0, 0) } else { (q.start, t.start) };
+        let query = i + h.start.0 as usize..i + h.query_end as usize;
+        let target = j + h.start.1 as usize..j + h.target_end as usize;
         let edits = (query.len() + target.len() - score) / 3;
         Location { score, query, target, edits }
     }))
@@ -132,18 +197,17 @@ pub fn align(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
 
 /// Like [`align`], returning `None` only if the maximum similarity is below `minimum`.
 pub fn align_at_least(query: &[u8], target: &[u8], minimum: usize) -> Result<Option<Alignment>, Error> {
-    let Some(Location { score, query: q, target: t, edits }) = locate_at_least(query, target, minimum)? else {
+    let mut runs = Vec::new();
+    let Some(Location { score, query: q, target: t, edits }) = location(query, target, minimum, Some(&mut runs))? else {
         return Ok(None);
     };
     // With the ranges fixed, any cheaper global path would strictly improve
     // the local score. Only the runs are slice-relative; keep both origins.
-    let runs = if edits == 0 {
-        let mut runs = Vec::new();
+    if edits == 0 {
         crate::alignment::push_run(&mut runs, Op::Match, q.len())?;
-        runs
-    } else {
-        crate::align_at_most(&query[q.clone()], &target[t.clone()], edits)?
-            .expect("the local optimum supplies the exact global distance").runs
-    };
+    } else if runs.is_empty() {
+        runs = crate::align_at_most(&query[q.clone()], &target[t.clone()], edits)?
+            .expect("the local optimum supplies the exact global distance").runs;
+    }
     Ok(Some(Alignment { score, query: q, target: t, edits, runs }))
 }

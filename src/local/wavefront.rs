@@ -5,9 +5,20 @@
 //! maximizing similarity is exactly maximizing reach. Store the former so a
 //! mismatch subtracts one, a gap subtracts two and a match adds two.
 
-use super::Hit;
+use super::{Hit, Scoring};
 use crate::Error;
-use crate::wavefront::{Shape, coordinates_fit, matching_words};
+use crate::wavefront::{Shape, matching_ends, matching_words, word_at};
+
+// Most live diagonals stop within one word. Avoid constructing both
+// iterators (including their tails) until a full word actually matches.
+#[inline(always)]
+pub(super) fn extend(q: &[u8], t: &[u8], i: usize, j: usize) -> usize {
+    if let (Some(a), Some(b)) = (word_at::<false>(q, i as i32), word_at::<false>(t, j as i32)) {
+        if a != b { return (a ^ b).trailing_zeros() as usize / 8; }
+        return 8 + matching_words::<false>(&q[i + 8..], &t[j + 8..]);
+    }
+    matching_words::<false>(&q[i..], &t[j..])
+}
 
 // T is () for scores or two i32 coordinates for locations. Zero is also
 // the missing sentinel: any edit from a zero score loses to a fresh start.
@@ -17,7 +28,7 @@ struct Cell<T> {
     start: T,
 }
 
-const INLINE: usize = 33;
+const INLINE: usize = 49;
 // Between s-3 and s the active band expands by at most three diagonals
 // on each side. An indel can read one more. Tightening only shrinks it.
 const PAD: usize = 4;
@@ -70,27 +81,46 @@ pub(super) fn probe<T: Copy + Default>(
 ) -> Result<Probe<T>, Error> {
     use Probe::{Done, Switch};
     let (n, m) = (query.len(), target.len());
-    if !coordinates_fit(n, m) { return Err(Error::InputTooLong); }
     let maximum = 2 * n.min(m);
     if minimum > maximum { return Ok(Done(None)); }
     if maximum == 0 { return Ok(Done(Some(Hit::default()))); }
 
-    // Only exact containment attains the ceiling. Check it up front for a
-    // large length gap, where reaching a late exact start can be expensive.
-    if n == m || minimum == maximum || n.abs_diff(m) >= n.min(m) {
-        let (short, long) = if n <= m { (query, target) } else { (target, query) };
-        let found = if n == m { (query == target).then_some(0) } else { memchr::memmem::find(long, short) };
-        if let Some(offset) = found {
-            let (i, j) = if n <= m { (0, offset) } else { (offset, 0) };
-            return Ok(Done(Some(Hit {
-                score: maximum as i32, start: origin(i as i32, j as i32),
-                query_end: (i + short.len()) as i32, target_end: (j + short.len()) as i32,
-            })));
-        }
-        if minimum == maximum { return Ok(Done(None)); }
-    }
-
     let total = (n + m) as i32;
+    let exact = |i: usize, j: usize, len: usize| Hit {
+        score: (2 * len) as i32, start: origin(i as i32, j as i32),
+        query_end: (i + len) as i32, target_end: (j + len) as i32,
+    };
+    if n == m && query == target { return Ok(Done(Some(exact(0, 0, n)))); }
+    if n.abs_diff(m) <= 1 {
+        // A single global edit costs three. Only a pure match with at
+        // most two clipped bytes can improve it. Check both shifts even
+        // for an interior edit: a repeated run may hide a free flank.
+        let len = n.max(m) - 1;
+        let (prefix, suffix) = matching_ends(query, target);
+        if prefix + suffix == len {
+            let hit = if prefix == len {
+                exact(0, 0, len)
+            } else if suffix == len {
+                exact(n - len, m - len, len)
+            } else if n >= m && query[1..] == target[..len] {
+                exact(1, 0, len)
+            } else if m >= n && query[..len] == target[1..] {
+                exact(0, 1, len)
+            } else {
+                Hit { score: total - 3, start: origin(0, 0), query_end: n as i32, target_end: m as i32 }
+            };
+            return Ok(Done((hit.score >= minimum as i32).then_some(hit)));
+        }
+    } else if minimum == maximum || n.abs_diff(m) >= n.min(m) {
+        // Only exact containment attains the ceiling. Also check it for
+        // a large length gap, where reaching a late start can be expensive.
+        let (short, long) = if n <= m { (query, target) } else { (target, query) };
+        if let Some(offset) = memchr::memmem::find(long, short) {
+            let (i, j) = if n <= m { (0, offset) } else { (offset, 0) };
+            return Ok(Done(Some(exact(i, j, short.len()))));
+        }
+    }
+    if minimum == maximum { return Ok(Done(None)); }
     // |z| <= s and s + |m-n-z| <= limit, since even clipping costs one
     // per diagonal. Intersect before allocating: width is at most 2*min(n,m).
     // Keep threshold ties until we have a witness; the empty hit is known.
@@ -102,12 +132,16 @@ pub(super) fn probe<T: Copy + Default>(
     let short = n.min(m) as i32;
     let gap = n.abs_diff(m) as i32;
     let budget = (short / 16 + 2 * short.isqrt()).max(24);
-    let sample = (budget / 3).max(16);
+    let sample = (short.isqrt() / 2 + short / 128).max(8);
     let mut checkpoint = sample;
     let mut previous = 0;
     // A large mandatory gap skips the probe unless the threshold limits
     // every row to a sliver of the shorter input.
     if gap >= budget && shape.limit - gap > short / 32 { return Ok(Switch(minimum)); }
+    // Exact and single-edit pairs have already returned. Bound the
+    // remaining search before initializing the rolling rows.
+    let floor = minimum.max(Scoring::FIXED.witness(query, target));
+    shape.limit = shape.limit.min(total - floor as i32);
     let mut rows: [Row<T>; 4] = std::array::from_fn(|_| Row::new());
     let mut best = Hit::default();
     let mut s = 0;
@@ -115,26 +149,35 @@ pub(super) fn probe<T: Copy + Default>(
         let (lo, hi) = shape.band::<false>(s);
         let width = (hi - lo + 1) as usize;
         if s == checkpoint {
-            // Clipping can hide a long match. Give a slow start one more
-            // sample, then extrapolate the better of overall and recent
-            // progress. Since checkpoints double, the last interval covers
-            // half the penalty. A tight cutoff may already cap the work.
+            // Extrapolate the better of overall and recent progress.
+            // Regular checkpoints double, so the last interval covers
+            // half the penalty. A prediction never sets a bound.
             let mut progress = i64::from(best.score);
-            if s > sample { progress = progress.max(2 * i64::from(best.score - previous)); }
-            if (s > sample || best.score >= 2 * s) && shape.limit > budget && hi - lo > short / 32
+            if s >= 2 * sample { progress = progress.max(2 * i64::from(best.score - previous)); }
+            if shape.limit > budget && hi - lo > short / 32
                 && i64::from(s) * i64::from(total - budget) > i64::from(budget) * progress
             {
-                return Ok(Switch(minimum.max(best.score as usize)));
+                // A short first sample can miss a match behind three
+                // edits. If progress is promising, try layer 9 before
+                // switching, without paying for a full second interval.
+                if s > 9 || best.score < 3 * s { return Ok(Switch(floor.max(best.score as usize))); }
+                previous = best.score;
+                checkpoint = 10;
+            } else if s > sample && s < 2 * sample {
+                // An extra look at layer 9 doesn't shift the next
+                // regular checkpoint or its progress interval.
+                checkpoint = 2 * sample;
+            } else {
+                previous = best.score;
+                checkpoint = checkpoint.saturating_mul(2);
             }
-            previous = best.score;
-            checkpoint = checkpoint.saturating_mul(2);
         }
         // The next slot modulo four holds s-3 (initially all zeroes).
         let slot = s as usize % 4;
         let [dest, prev] = rows.get_disjoint_mut([slot, (slot + 1) % 4]).unwrap();
         let source = prev.predecessors(lo, width);
         let row = dest.begin(lo, width)?;
-        for ((z, cell), p) in (lo..=hi).zip(row).zip(source.windows(3)) {
+        for ((z, cell), p) in (lo..).zip(row).zip(source.windows(3)) {
             let gap = if p[0].score > p[2].score { p[0] } else { p[2] };
             let mut next = if gap.score - 2 > p[1].score - 1 {
                 Cell { score: gap.score - 2, ..gap }
@@ -149,10 +192,10 @@ pub(super) fn probe<T: Copy + Default>(
                 continue;
             }
             let sum = s + next.score.max(0);
-            let h = ((i64::from(sum) + i64::from(z)) / 2) as i32;
+            let h = ((i64::from(sum) + i64::from(z)) >> 1) as i32;
             let v = sum - h;
             if next.score <= 0 { next = Cell { score: 0, start: origin(v, h) }; }
-            let matched = matching_words::<false>(&query[v as usize..], &target[h as usize..]) as i32;
+            let matched = extend(query, target, v as usize, h as usize) as i32;
             next.score += 2 * matched;
             *cell = next;
             if next.score > best.score {

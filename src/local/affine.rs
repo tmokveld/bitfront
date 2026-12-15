@@ -1,8 +1,8 @@
 //! Configurable local similarities. The same transformed penalties price
 //! the short wavefront probe and the global traceback on the chosen spans.
 
-use super::{Hit, Probe, Scoring, simd};
-use crate::{Cigar, CigarFormat, Op, Run, affine as global, wavefront::coordinates_fit};
+use super::{Gap, Hit, Probe, Scoring, simd};
+use crate::{Cigar, CigarFormat, Op, Run, affine as global};
 use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod front;
@@ -72,15 +72,17 @@ impl AffineAlignment {
     }
 }
 
-// For spans consuming i+j bytes with similarity S, their global cost is
-// clip*(i+j) - scale*S. Divide all doubled weights by 2 for even rewards.
+// Counting consumed bytes gives 2S = reward*(M+N) - C. A clip costs
+// reward, a mismatch 2*(reward+mismatch), and each gap byte adds reward
+// to its doubled extension. The added term is independent of the piece,
+// so the crossover is unchanged. After normalizing the original scores,
+// the only possible common factor left is 2 (when reward is even).
 #[derive(Clone, Copy)]
 struct Weights {
     clip: usize,
     scale: usize,
     mismatch: usize,
-    open: usize,
-    extend: usize,
+    gaps: [Gap; 2],
 }
 
 impl Scoring {
@@ -88,11 +90,14 @@ impl Scoring {
         let divisor = global::gcd(2, self.reward);
         let clip = self.reward / divisor;
         let scale = 2 / divisor;
+        let transform = |g: Gap| Some(Gap {
+            open: g.open.checked_mul(scale)?,
+            extend: g.extend.checked_mul(scale)?.checked_add(clip)?,
+        });
         Some(Weights {
             clip, scale,
             mismatch: self.reward.checked_add(self.mismatch)?.checked_mul(scale)?,
-            open: self.open.checked_mul(scale)?,
-            extend: self.extend.checked_mul(scale)?.checked_add(clip)?,
+            gaps: [transform(self.gaps[0])?, transform(self.gaps[1])?],
         })
     }
 }
@@ -101,7 +106,8 @@ impl Scoring {
 ///
 /// A match contributes `reward`, a mismatch subtracts `mismatch`, and a
 /// gap of length `n` subtracts `open + n * extend`, **including** extension
-/// on the first byte. Clipping any of the four ends is free. Scores are
+/// on the first byte. With [`Self::two_piece`], each gap independently
+/// uses the cheaper whole-gap cost. Clipping any of the four ends is free. Scores are
 /// maximized. An empty optimum has two `0..0` ranges; ties are not canonical.
 /// Scores and locations need linear scratch space. For paths, a small
 /// forward band or a banded reverse search can retain scores for traceback.
@@ -126,6 +132,7 @@ impl Scoring {
 pub struct Aligner {
     unit: usize,
     costs: Scoring,
+    through: usize,
     weights: Option<Weights>,
     scores: front::Ring<()>,
     locations: front::Ring<(i32, i32)>,
@@ -143,11 +150,38 @@ impl Aligner {
     /// Set a positive match reward and positive mismatch and extension
     /// penalties. The opening penalty may be zero for linear gaps.
     pub fn new(reward: usize, mismatch: usize, open: usize, extend: usize) -> Result<Self, AffineError> {
-        if reward == 0 || mismatch == 0 || extend == 0 { return Err(AffineError::InvalidScoring); }
-        let unit = global::gcd(global::gcd(reward, mismatch), global::gcd(open, extend));
-        let costs = Scoring { reward: reward / unit, mismatch: mismatch / unit, open: open / unit, extend: extend / unit };
+        let gap = Gap { open, extend };
+        Self::two_piece(reward, mismatch, gap, gap)
+    }
+
+    /// Charge the cheaper of `first` and `second` for each complete gap.
+    /// Both extensions, the reward and the mismatch penalty must be positive.
+    /// Either opening may be zero. Piece order does not affect the score.
+    ///
+    /// ```
+    /// use bitfront::{affine::Gap, local::Aligner};
+    /// let mut a = Aligner::two_piece(2, 6,
+    ///     Gap { open: 4, extend: 2 }, Gap { open: 24, extend: 1 })?;
+    /// let query = [b'A', b'C', b'G'].map(|c| [c; 64]).concat();
+    /// let target = [&query[..64], b"T", &query[64..128], &[b'T'; 32], &query[128..]].concat();
+    /// assert_eq!(a.score(&query, &target)?, 322); // 384 - 6 - 56
+    /// # Ok::<(), bitfront::local::AffineError>(())
+    /// ```
+    pub fn two_piece(reward: usize, mismatch: usize, first: Gap, second: Gap) -> Result<Self, AffineError> {
+        if reward == 0 || mismatch == 0 || first.extend == 0 || second.extend == 0 {
+            return Err(AffineError::InvalidScoring);
+        }
+        let (first, second, through) = first.ordered(second);
+        // No legal gap reaches i32::MAX. Drop a permanently unreachable
+        // piece before it can shrink the common unit or overflow the transform.
+        let gaps = if through >= i32::MAX as usize { [first; 2] } else { [first, second] };
+        let unit = gaps.iter().fold(global::gcd(reward, mismatch), |u, g| global::gcd(u, global::gcd(g.open, g.extend)));
+        let costs = Scoring {
+            reward: reward / unit, mismatch: mismatch / unit,
+            gaps: gaps.map(|g| Gap { open: g.open / unit, extend: g.extend / unit }),
+        };
         Ok(Self {
-            unit, costs, weights: costs.weights(), scores: Default::default(), locations: Default::default(),
+            unit, costs, through, weights: costs.weights(), scores: Default::default(), locations: Default::default(),
             simd: Default::default(), global: None,
         })
     }
@@ -187,8 +221,19 @@ impl Aligner {
     fn solve<const LOCATE: bool, const TRACE: bool>(
         &mut self, q: &[u8], t: &[u8], minimum: usize,
     ) -> Result<Option<AffineAlignment>, AffineError> {
-        if !coordinates_fit(q.len(), t.len()) { return Err(AffineError::InputTooLong); }
         let minimum = minimum.div_ceil(self.unit);
+        let (x, y) = super::cores(q, t, minimum, self.costs.reward)?;
+        let mut result = self.core::<LOCATE, TRACE>(&q[x.clone()], &t[y.clone()], minimum)?;
+        if LOCATE && let Some(h) = &mut result && h.score != 0 {
+            h.query = x.start + h.query.start..x.start + h.query.end;
+            h.target = y.start + h.target.start..y.start + h.target.end;
+        }
+        Ok(result)
+    }
+
+    fn core<const LOCATE: bool, const TRACE: bool>(
+        &mut self, q: &[u8], t: &[u8], minimum: usize,
+    ) -> Result<Option<AffineAlignment>, AffineError> {
         let (short, long) = if q.len() <= t.len() { (q, t) } else { (t, q) };
         let ceiling = self.costs.reward as u128 * short.len() as u128;
         if minimum as u128 > ceiling { return Ok(None); }
@@ -204,16 +249,38 @@ impl Aligner {
             }
             if minimum as u128 == ceiling { return Ok(None); }
         }
-        // Neither an overflowing upper bound nor a prohibitive losing
-        // transition implies that the optimal similarity overflows.
-        if ceiling > i32::MAX as u128 || self.weights.is_none() {
-            return wide::solve::<TRACE>(q, t, self.costs, self.unit, minimum);
+        let minimum = if ceiling <= i32::MAX as u128 {
+            minimum.max(self.costs.witness(q, t))
+        } else { minimum };
+        // A strict improvement needs at least through+1 unpaired bytes.
+        // Even if every remaining pair matches, the gap must pay for itself.
+        if self.through < long.len() {
+            let len = self.through + 1;
+            let g = self.costs.gaps[1];
+            let charge = g.open as u128 + g.extend as u128 * len as u128;
+            let possible = self.costs.reward as u128 * short.len().min(long.len() - len) as u128;
+            if possible >= minimum.max(1) as u128 + charge {
+                return self.search::<LOCATE, TRACE, 2>(q, t, minimum, ceiling);
+            }
         }
-        let w = self.weights.unwrap();
+        self.search::<LOCATE, TRACE, 1>(q, t, minimum, ceiling)
+    }
+
+    fn search<const LOCATE: bool, const TRACE: bool, const N: usize>(
+        &mut self, q: &[u8], t: &[u8], minimum: usize, ceiling: u128,
+    ) -> Result<Option<AffineAlignment>, AffineError> {
+        // The crossover may fit the input but the long opening may still
+        // exceed the available reward. Its transform is irrelevant then.
+        let weights = if N == 1 && self.weights.is_none() {
+            Scoring { gaps: [self.costs.gaps[0]; 2], ..self.costs }.weights()
+        } else { self.weights };
+        let Some(w) = weights.filter(|_| ceiling <= i32::MAX as u128) else {
+            return wide::solve::<TRACE, N>(q, t, self.costs, self.unit, minimum);
+        };
         let probe = if LOCATE {
-            self.locations.probe(q, t, minimum, self.costs, w, |i, j| (i, j))?
+            self.locations.probe::<N>(q, t, minimum, self.costs, w, |i, j| (i, j))?
         } else {
-            match self.scores.probe(q, t, minimum, self.costs, w, |_, _| ())? {
+            match self.scores.probe::<N>(q, t, minimum, self.costs, w, |_, _| ())? {
                 Probe::Done(hit) => Probe::Done(hit.map(|h| Hit { score: h.score, ..Hit::default() })),
                 Probe::Switch(floor) => Probe::Switch(floor),
             }
@@ -227,9 +294,12 @@ impl Aligner {
                 let cap = ceiling as usize;
                 let costs = Scoring {
                     reward: self.costs.reward, mismatch: self.costs.mismatch.min(cap),
-                    open: self.costs.open.min(cap), extend: self.costs.extend.min(cap),
+                    gaps: self.costs.gaps.map(|g| {
+                        let extend = g.extend.min(cap);
+                        Gap { open: g.open.min(cap - extend), extend }
+                    }),
                 };
-                self.simd.search::<LOCATE, true>(q, t, floor, costs, TRACE.then_some(&mut runs))?
+                self.simd.search::<LOCATE, N>(q, t, floor, costs, TRACE.then_some(&mut runs))?
             }
         };
         let Some(h) = hit else { return Ok(None) };
@@ -241,17 +311,93 @@ impl Aligner {
             // improve the local similarity. Only the internal cost is paid.
             let cost = w.clip as u128 * (query.len() + target.len()) as u128 - w.scale as u128 * h.score as u128;
             let Ok(cost) = usize::try_from(cost) else {
-                return wide::solve::<true>(q, t, self.costs, self.unit, minimum);
+                return wide::solve::<true, N>(q, t, self.costs, self.unit, minimum);
             };
             if cost == 0 {
                 crate::alignment::push_run(&mut runs, Op::Match, query.len())?;
             } else {
-                let global = self.global.get_or_insert_with(|| global::Aligner::new(w.mismatch, w.open, w.extend)
-                    .expect("transformed mismatch and extension are positive"));
+                // Cache the full scheme whenever representable. Otherwise
+                // only a reduced search can reach global traceback.
+                let global = self.global.get_or_insert_with(|| {
+                    let [first, second] = w.gaps;
+                    if first == second {
+                        global::Aligner::new(w.mismatch, first.open, first.extend)
+                    } else {
+                        global::Aligner::two_piece(w.mismatch, first, second)
+                    }.expect("transformed mismatch and extensions are positive")
+                });
                 runs = global.align_at_most(&q[query.clone()], &t[target.clone()], global::Mode::Global, cost)
                     .map_err(|_| AffineError::InputTooLong)?.expect("optimal local spans supply an exact bound").runs;
             }
         }
         Ok(Some(AffineAlignment { score, query, target, runs }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::local::oracle::{replay_two_piece, two_piece_score};
+
+    #[test]
+    fn unreachable_opening_does_not_force_quadratic_traceback() {
+        let gap = Gap { open: 0, extend: 2 };
+        let huge = Gap { open: usize::MAX / 2 + 1, extend: 1 };
+        let mut single = Aligner::new(1, 1, gap.open, gap.extend).unwrap();
+        let q = [b'A'; 512];
+        let mut t = q;
+        t[256] = b'B';
+        let expected = single.align(&q, &t).unwrap();
+        assert_eq!(expected.score, 510);
+        for (first, second) in [(gap, huge), (huge, gap)] {
+            let mut dual = Aligner::two_piece(1, 1, first, second).unwrap();
+            assert!(dual.weights.is_some(), "the active transformed penalties fit");
+            assert_eq!(dual.align(&q, &t).unwrap(), expected);
+            assert_eq!(dual.score_at_least(&t, &q, 511), Ok(None));
+        }
+    }
+
+    #[test]
+    fn force_both_gap_planes_through_each_backend() {
+        let params = [2, 4, 1, 2, 4, 1];
+        let mut a = Aligner::two_piece(2, 4, Gap { open: 1, extend: 2 }, Gap { open: 4, extend: 1 }).unwrap();
+        let costs = a.costs;
+        let weights = a.weights.unwrap();
+        let mut check = |q: &[u8], t: &[u8]| {
+            let score = two_piece_score::<false>(q, t, params) as usize;
+            let spans = |h: Hit<(i32, i32)>| {
+                assert_eq!(h.score as usize, score);
+                let x = &q[h.start.0 as usize..h.query_end as usize];
+                let y = &t[h.start.1 as usize..h.target_end as usize];
+                assert_eq!(two_piece_score::<true>(x, y, params), score as i128);
+            };
+            // The true cutoff fits inside the continuation budget here.
+            // Reject a restart: it would test SIMD twice instead of the front.
+            let Probe::Done(Some(h)) = a.locations.probe::<2>(q, t, score, costs, weights, |i, j| (i, j)).unwrap()
+                else { panic!("expected a wavefront certificate") };
+            spans(h);
+            let mut runs = Vec::new();
+            let h = a.simd.search::<true, 2>(q, t, 0, costs, Some(&mut runs)).unwrap().unwrap();
+            if !runs.is_empty() {
+                replay_two_piece(&q[h.start.0 as usize..h.query_end as usize],
+                    &t[h.start.1 as usize..h.target_end as usize], params, score, runs.iter().map(|r| (r.op, r.len)));
+            }
+            spans(h);
+            let h = wide::solve::<true, 2>(q, t, costs, 1, 0).unwrap().unwrap();
+            assert_eq!(h.score, score);
+            replay_two_piece(&q[h.query], &t[h.target], params, score, h.runs.iter().map(|r| (r.op, r.len)));
+        };
+        let core: Vec<_> = (0..192).collect();
+        for n in [2, 3, 4, 7] {
+            let t = [&core[..42], &[251], &core[42..123], &vec![252; n], &core[123..]].concat();
+            check(&core, &t);
+            check(&t, &core);
+        }
+        for i in 1u8..32 {
+            for j in 1u8..32 {
+                let bytes = |x: u8| (0..x.ilog2()).map(|b| (x >> b) & 1).collect::<Vec<_>>();
+                check(&bytes(i), &bytes(j));
+            }
+        }
     }
 }

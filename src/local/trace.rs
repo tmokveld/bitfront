@@ -25,15 +25,21 @@ pub(super) fn from_scores<const REVERSE: bool>(
         }
         // Both axes intersect each strip band in contiguous intervals.
         // A positive opening cell therefore certifies the whole gap.
-        score += costs.open;
+        // Recover a *whole* gap from H alone. The cheaper affine
+        // function can change with len, never within the run. Lane
+        // penalties and lengths are bounded by i32::MAX.
         for len in 1..i.max(j) {
-            score += costs.extend;
-            if len < i && at(i - len, j) == score {
+            let price = costs.gaps.map(|g| g.open as u64 + len as u64 * g.extend as u64);
+            let want = score as u64 + price[0].min(price[1]);
+            if want > i32::MAX as u64 { break; }
+            if len < i && at(i - len, j) == want as usize {
+                score = want as usize;
                 push_run(runs, if swapped { Op::Delete } else { Op::Insert }, len)?;
                 i -= len;
                 continue 'path;
             }
-            if len < j && at(i, j - len) == score {
+            if len < j && at(i, j - len) == want as usize {
+                score = want as usize;
                 push_run(runs, if swapped { Op::Insert } else { Op::Delete }, len)?;
                 j -= len;
                 continue 'path;
@@ -46,11 +52,9 @@ pub(super) fn from_scores<const REVERSE: bool>(
 }
 
 // A local gap can continue through a cell whose best path is diagonal.
-// Record both continuation bits independently of the winning direction.
-pub(super) const UP: u8 = 1;
-pub(super) const LEFT: u8 = 2;
-pub(super) const EXTEND_UP: u8 = 4;
-pub(super) const EXTEND_LEFT: u8 = 8;
+// Low bits select diagonal (0), up/left (1/2) or long up/left (3/4).
+// Bits 3..6 retain each state's independent continuation decision.
+pub(super) fn continuation(direction: u8) -> u8 { 1 << (direction + 2) }
 
 // The scalar solver already knows the start and end of both spans.
 pub(super) fn from_decisions(
@@ -61,23 +65,16 @@ pub(super) fn from_decisions(
     let mut direction = 0;
     while i != 0 || j != 0 {
         let cell = code(i - 1, j - 1);
-        if direction == 0 { direction = cell & (UP | LEFT); }
-        let op = match direction {
-            UP => {
-                i -= 1;
-                if cell & EXTEND_UP == 0 { direction = 0; }
-                if swapped { Op::Delete } else { Op::Insert }
-            }
-            LEFT => {
-                j -= 1;
-                if cell & EXTEND_LEFT == 0 { direction = 0; }
-                if swapped { Op::Insert } else { Op::Delete }
-            }
-            _ => {
-                i -= 1;
-                j -= 1;
-                if rows[i] == cols[j] { Op::Match } else { Op::Mismatch }
-            }
+        if direction == 0 { direction = cell & 7; }
+        let op = if direction == 0 {
+            i -= 1;
+            j -= 1;
+            if rows[i] == cols[j] { Op::Match } else { Op::Mismatch }
+        } else {
+            let up = direction & 1 != 0;
+            if up { i -= 1; } else { j -= 1; }
+            if cell & continuation(direction) == 0 { direction = 0; }
+            if up != swapped { Op::Insert } else { Op::Delete }
         };
         push_run(&mut runs, op, 1)?;
     }

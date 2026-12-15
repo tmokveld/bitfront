@@ -3,6 +3,7 @@ use crate::{AlignmentSteps, CigarFormat, MappedPosition, Op, local};
 
 mod affine;
 pub(crate) mod oracle;
+mod two_piece;
 use oracle::smith_waterman;
 
 pub(crate) fn check_spans(q: &[u8], t: &[u8], a: &std::ops::Range<usize>, b: &std::ops::Range<usize>, edits: usize, score: usize) {
@@ -117,6 +118,24 @@ fn free_ends_ties_and_word_boundaries() {
 }
 
 #[test]
+fn clipping_can_beat_a_single_internal_edit() {
+    // Two runs with a displaced boundary differ in one byte, but
+    // clipping opposite ends beats the full-length substitution.
+    let q = [[b'A'; 64], [b'B'; 64]].concat();
+    let mut t = q.clone();
+    t[64] = b'A';
+    for (a, b) in [(&q, &t), (&t, &q)] {
+        check(a, b, true);
+        assert_eq!(local::locate(a, b).unwrap().edits, 0);
+    }
+    // An apparent insertion inside a repeated prefix is a free flank.
+    t.push(b'B');
+    check(&q, &t, true);
+    check(&t, &q, true);
+    assert_eq!(local::score(&q, &t), Ok(256));
+}
+
+#[test]
 fn original_coordinates_exclude_both_pairs_of_clips() {
     let (q, t) = (b"xxABCDEFy", b"zABC!DEFww");
     let path = local::align_at_least(q, t, 10).unwrap().unwrap();
@@ -153,6 +172,19 @@ fn unequal_lengths_and_late_inexact_hit_in_either_order() {
 }
 
 #[test]
+fn exact_and_almost_exact_offset_trials() {
+    // Cover a cropped seed window and a trial spanning the full input.
+    // All flank symbols occur in the core, so trimming cannot expose it.
+    for (n, pad) in [(160, 48), (288, 30)] {
+        let q: Vec<_> = (0..n).map(|i| (i % 241) as u8).collect();
+        let mut t = [&q[7..7 + pad], &q, &q[23..23 + pad]].concat();
+        for (a, b) in [(&q, &t), (&t, &q)] { check(a, b, true); }
+        t[pad + n / 3] = 255;
+        for (a, b) in [(&q, &t), (&t, &q)] { check(a, b, true); }
+    }
+}
+
+#[test]
 fn a_better_alignment_can_lie_outside_the_first_band() {
     // A strong diagonal decoy and a longer, off-diagonal match. Both
     // ends of the optimum are internal and one edit crosses a strip.
@@ -165,6 +197,22 @@ fn a_better_alignment_can_lie_outside_the_first_band() {
         check(a, b, true);
         let hit = local::locate(a, b).unwrap();
         assert_eq!((hit.score, hit.edits), (357, 1));
+    }
+}
+
+#[test]
+fn a_later_hit_can_reopen_pruned_columns() {
+    // After the first hit, unrelated rows make the rightmost columns
+    // uncompetitive. The next hit must reach them with its own scores.
+    let q: Vec<u8> = (0..232).collect();
+    for omitted in [15, 68] {
+        let mut t = q[..178].to_vec();
+        t.extend([240; 301]);
+        t.extend(&q[..110]);
+        t.extend(&q[110 + omitted..]);
+        t.extend([241; 375]);
+        t.push(0);
+        for (a, b) in [(&q, &t), (&t, &q)] { check(a, b, true); }
     }
 }
 

@@ -50,6 +50,19 @@ impl Gap {
     fn cost(self, len: usize) -> Option<usize> {
         self.open.checked_add(self.extend.checked_mul(len)?)
     }
+
+    // The first piece wins or ties through the returned length. Compare
+    // at length one without forming either (possibly overflowing) price.
+    pub(crate) fn ordered(self, other: Self) -> (Self, Self, usize) {
+        let (steep, flat) = if self.extend >= other.extend { (self, other) } else { (other, self) };
+        let slope = steep.extend - flat.extend;
+        let intercept = flat.open.saturating_sub(steep.open);
+        if intercept <= slope {
+            (flat, steep, usize::MAX)
+        } else {
+            (steep, flat, intercept.checked_div(slope).unwrap_or(usize::MAX))
+        }
+    }
 }
 
 pub(crate) fn gcd(mut a: usize, mut b: usize) -> usize {
@@ -76,19 +89,8 @@ struct Reduction {
 
 impl Reduction {
     fn new(mismatch: usize, a: Gap, b: Gap) -> Self {
-        let (steep, flat) = if a.extend >= b.extend { (a, b) } else { (b, a) };
-        let slope = steep.extend - flat.extend;
-        let intercept = flat.open.saturating_sub(steep.open);
-        // Compare at length one, not zero. Avoid forming either first-byte
-        // cost: even both overflowing doesn't imply equal penalties.
-        let (gap, length, cost) = if intercept <= slope {
-            (flat, usize::MAX, None)
-        } else if slope == 0 {
-            (steep, usize::MAX, None)
-        } else {
-            let length = intercept / slope;
-            (steep, length, length.checked_add(1).and_then(|n| flat.cost(n)))
-        };
+        let (gap, other, length) = a.ordered(b);
+        let cost = length.checked_add(1).and_then(|n| other.cost(n));
         let unit = gcd(mismatch, gcd(gap.open, gap.extend));
         Self { gap: Gap { open: gap.open / unit, extend: gap.extend / unit }, unit, length, cost }
     }
