@@ -51,8 +51,9 @@ const char *bitfront_status_message(bitfront_status status);
  * or deallocators from different copies of the library.
  *
  * Keep the shared library loaded until process exit once parallel work has
- * started. Worker threads can outlive all calls and handles. Freeing the
- * last handle does not make dlclose or FreeLibrary safe. */
+ * started. Batch calls and even single-record bitfront_search and
+ * bitfront_contains can start persistent workers. Freeing the last handle
+ * does not make dlclose or FreeLibrary safe. */
 typedef struct bitfront_bytes {
     const uint8_t *data;
     size_t len;

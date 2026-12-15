@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "bitfront"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memchr",
  "rayon",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "bitfront-c"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bitfront",
  "rayon",

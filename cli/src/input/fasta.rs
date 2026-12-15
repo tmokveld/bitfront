@@ -238,6 +238,8 @@ impl Body<'_> {
 #[derive(Default)]
 pub(super) struct Windows {
     pub overlap: usize,
+    #[cfg(test)]
+    pub limit: Option<usize>,
     carry: Vec<u8>,
     at_start: bool,
 }
@@ -314,8 +316,11 @@ pub(super) fn read(
         }
         // Aim for two raw blocks, allowing a stripe for line endings and
         // the initial header. Publish now, without waiting for another read.
-        if windows.overlap != 0 && body.written >= 2 * BUFFER - STRIPE {
-            debug_assert!(!preserve && windows.overlap <= STRIPE);
+        let limit = 2 * BUFFER - STRIPE;
+        #[cfg(test)]
+        let limit = windows.limit.unwrap_or(limit);
+        if windows.overlap != 0 && body.written >= limit {
+            debug_assert!(!preserve && windows.overlap <= STRIPE && windows.overlap < limit);
             windows
                 .carry
                 .extend_from_slice(&body.record.data[body.written - windows.overlap..body.written]);

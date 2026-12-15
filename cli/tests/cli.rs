@@ -1,3 +1,5 @@
+mod conformance;
+
 use flate2::{Compression, write::GzEncoder};
 use owo_colors::Style;
 use std::fs;
@@ -561,14 +563,30 @@ fn grep_preserves_a_gapped_hit_across_a_wrapped_chunk_boundary() {
     }
     let file = std::env::temp_dir().join(format!("bitfront-gap-{}.fa", std::process::id()));
     fs::write(&file, input).unwrap();
-    let expected = format!(
-        "chr:{start}-{} + pattern cost=6 16=1X5=2X6=1X2I3=  [{hit}]\n",
-        start + hit.len()
-    );
+    let prefix = format!("chr:{start}-{} + pattern cost=6 ", start + hit.len());
+    let suffix = format!("  [{hit}]\n");
     for j in ["1", "3"] {
         let args = ["grep", "-j", j, "-p", q, "-k", "6", "-C", "0", "--color", "never"];
         let got = cli(&[&args[..], &[file.to_str().unwrap()]].concat(), b"", 0);
-        assert_eq!(got, expected.as_bytes());
+        let cigar = std::str::from_utf8(&got).unwrap().strip_prefix(&prefix).unwrap().strip_suffix(&suffix).unwrap();
+        // Several placements of the two insertions are optimal.
+        let (mut query, mut target) = (q.bytes(), hit.bytes());
+        let (mut len, mut edits) = (0usize, 0);
+        for op in cigar.bytes() {
+            if op.is_ascii_digit() {
+                len = 10 * len + usize::from(op - b'0');
+                continue;
+            }
+            assert!(len > 0 && matches!(op, b'=' | b'X' | b'I' | b'D'));
+            for _ in 0..len {
+                let a = (op != b'D').then(|| query.next().unwrap());
+                let b = (op != b'I').then(|| target.next().unwrap());
+                assert_eq!(a == b, op == b'=');
+                edits += usize::from(a != b);
+            }
+            len = 0;
+        }
+        assert_eq!((len, query.len(), target.len(), edits), (0, 0, 0, 6));
     }
     fs::remove_file(file).unwrap();
 }

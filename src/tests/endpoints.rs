@@ -150,28 +150,26 @@ fn multiword_one_edit_pairs_keep_both_seed_sides_and_last_phase() {
 }
 
 #[test]
-fn multiword_tied_windows_recover_the_first_end_and_longest_suffix() {
-    use super::oracle::{Anchor, replay};
+fn multiword_tied_windows_recover_optimal_spans() {
+    use super::oracle::{Anchor, replay, scalar};
 
     // No exact 16-byte stretch survives. A mismatch or insertion at
-    // the left edge costs the same; the original location uses the
-    // longer span. End with many unsupported exact short anchors.
+    // the left edge costs the same. Both copies admit either start.
+    // End with many unsupported exact short anchors.
     let q: Vec<u8> = (0..136).collect();
     let mut core = q.clone();
     for x in core.iter_mut().step_by(7) { *x = 255; }
     let mut t = vec![254; 600];
-    let start = t.len();
     t.extend_from_slice(&core);
-    let end = t.len();
     t.extend_from_slice(&[254; 512]);
     t.extend_from_slice(&core);
     for _ in 0..40 { t.extend_from_slice(&q[..7]); }
     for k in [20, 21] {
         check(&q, &t, k);
         let hit = infix_locate_at_most(&q, &t, k).unwrap().unwrap();
-        assert_eq!((hit.score, hit.target), (20, start..end));
+        assert_eq!(hit.score, 20);
+        assert_eq!(scalar(&q, &t[hit.target]), 20);
         let path = infix_align_at_most(&q, &t, k).unwrap().unwrap();
-        assert_eq!(path.target, start..end);
         replay(Anchor::Infix, &q, &t, &path, 20);
     }
 }

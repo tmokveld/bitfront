@@ -41,8 +41,16 @@ endfunction()
 
 consume(c_shared consumer.c bitfront::bitfront)
 consume(c_static consumer.c bitfront::bitfront_static)
+set_property(TARGET c_shared c_static APPEND PROPERTY COMPILE_DEFINITIONS
+    "BITFRONT_SDK_VERSION=\"${bitfront_VERSION}\"")
 consume(cxx_shared consumer.cpp bitfront::bitfront Threads::Threads)
 consume(cxx_static consumer.cpp bitfront::bitfront_static Threads::Threads)
+
+# Use only sources shipped in the installed SDK, including after relocation.
+get_filename_component(sdk "${bitfront_DIR}/../../.." ABSOLUTE)
+foreach(example IN ITEMS distance alignment search)
+    consume(example_${example} "${sdk}/share/bitfront/examples/${example}.c" bitfront::bitfront)
+endforeach()
 
 # Link the frozen caller once. Never embed the SDK path: the loader must use
 # the copy beside the executable, not silently fall back to the old SDK.

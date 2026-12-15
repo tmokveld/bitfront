@@ -1,12 +1,13 @@
 get_filename_component(directory "${program}" DIRECTORY)
 get_filename_component(name "${candidate}" NAME)
 set(slot "${directory}/${name}")
+cmake_path(NATIVE_PATH slot NORMALIZE loaded_path)
 
 function(run_with library)
     message(STATUS "Running ${program} with ${library}")
     file(REMOVE "${slot}")
     file(COPY_FILE "${library}" "${slot}")
-    execute_process(COMMAND "${program}" "${slot}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${program}" "${loaded_path}" COMMAND_ERROR_IS_FATAL ANY)
 endfunction()
 
 if(baseline)

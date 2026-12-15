@@ -103,6 +103,6 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bitfront-config.cmake"
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bitfront.pc" "${CMAKE_CURRENT_BINARY_DIR}/bitfront-static.pc"
     DESTINATION lib/pkgconfig)
 install(FILES include/bitfront.h DESTINATION include)
-install(FILES examples/distance.c examples/alignment.c examples/search.c
+install(FILES examples/distance.c examples/alignment.c examples/search.c examples/distance.go
     DESTINATION share/bitfront/examples)
 install(FILES ../LICENSE DESTINATION share/licenses/bitfront)

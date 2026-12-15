@@ -151,6 +151,29 @@ static void batches(void) {
     CHECK(bitfront_align_many(q, &q, SIZE_MAX, NULL, &r) == BITFRONT_OVERFLOW && !r);
 }
 
+static void batch_score_limits(void) {
+    bitfront_bytes query = STR("AB"), targets[] = { STR("A"), empty, query };
+    bitfront_options o;
+    bitfront_score_result rows[3];
+    bitfront_results *r = (void *)rows; /* Non-NULL marker, not a live handle. */
+    CHECK(bitfront_options_init(&o, sizeof o) == BITFRONT_OK);
+    o.mode = BITFRONT_LOCAL;
+    o.scoring = BITFRONT_AFFINE;
+    o.has_cutoff = 1;
+    o.cutoff = o.reward = UINT64_MAX;
+
+    /* One match reaches the inclusive minimum exactly, two overflow. */
+    pair(query, targets[0], &o, UINT64_MAX, 0, 1, 0, 1, "1=");
+    rejected(query, query, &o, BITFRONT_OVERFLOW);
+    CHECK(bitfront_score_many(query, targets, 2, &o, rows) == BITFRONT_OK);
+    CHECK(rows[0].status == BITFRONT_OK && rows[0].score == UINT64_MAX);
+    CHECK(rows[1].status == BITFRONT_MISS && rows[1].score == 0);
+
+    /* A per-target computation error invalidates the entire batch. */
+    CHECK(bitfront_score_many(query, targets, 3, &o, rows) == BITFRONT_OVERFLOW);
+    CHECK(bitfront_align_many(query, targets, 3, &o, &r) == BITFRONT_OVERFLOW && !r);
+}
+
 static void searches(void) {
     uint8_t binary[] = "A\0\xff";
     uint8_t first[] = "bcA\0\xff" "BC";
@@ -327,7 +350,8 @@ static void validation(void) {
 
 int main(void) {
     int i;
-    CHECK(bitfront_abi_version() == BITFRONT_ABI_VERSION && *bitfront_version());
+    CHECK(bitfront_abi_version() == BITFRONT_ABI_VERSION);
+    CHECK(*bitfront_version() && !strcmp(bitfront_version(), BITFRONT_SDK_VERSION));
     CHECK(*bitfront_status_message(INT32_MAX));
     for (i = BITFRONT_PANIC; i <= BITFRONT_MISS; ++i) {
         const char *message = bitfront_status_message(i);
@@ -335,6 +359,7 @@ int main(void) {
     }
     alignments();
     validation();
+    batch_score_limits();
     for (i = 0; i < 16; ++i) {
         batches();
         searches();

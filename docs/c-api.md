@@ -16,7 +16,7 @@ Download `SHA256SUMS` and **one** `bitfront-c-<version>-<target>.tar.gz` from th
 On Linux or macOS, substitute the downloaded name below. Keep the symlinks when extracting. This example uses only files from the archive:
 
 ```sh
-archive=bitfront-c-0.1.0-aarch64-apple-darwin.tar.gz
+archive=bitfront-c-0.2.0-aarch64-apple-darwin.tar.gz
 # Use sha256sum instead of shasum -a 256 on Linux if needed.
 grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - && tar -xzf "$archive"
 sdk="$PWD/${archive%.tar.gz}"
@@ -28,7 +28,7 @@ cc -std=c99 -I"$sdk/include" "$sdk/share/bitfront/examples/alignment.c" \
 On Windows, use a Visual Studio x64 Developer PowerShell. Compare the SHA-256 hash to the entry in `SHA256SUMS` before extraction:
 
 ```powershell
-$archive = 'bitfront-c-0.1.0-x86_64-pc-windows-msvc.tar.gz'
+$archive = 'bitfront-c-0.2.0-x86_64-pc-windows-msvc.tar.gz'
 Get-FileHash $archive -Algorithm SHA256
 Select-String -SimpleMatch $archive SHA256SUMS
 tar -xzf $archive
@@ -42,7 +42,7 @@ Expected output: `score=1 target=[2,9) cigar=3=1D3=`. The example aligns `ACGTAC
 
 For deployment, keep the versioned library name. On Windows put the DLL beside the executable. On Linux and macOS, instead of embedding the SDK's absolute path, you can package a `lib` directory next to `bin` and set the executable's run path to `'$ORIGIN/../lib'` or `'@loader_path/../lib'` respectively. Restart the application after replacing the library.
 
-**Keep the shared library loaded until process exit once parallel work has started.** Batch operations can initialize a persistent worker pool. Even after every call returns and every handle is freed, workers may still execute library code. Do not call `dlclose` or `FreeLibrary` on the last reference. In plugin hosts and managed runtimes, retain a process-lifetime reference rather than unloading the library with the plugin.
+**Keep the shared library loaded until process exit after calling a batch or search operation.** Even `bitfront_search` and `bitfront_contains` on a single record can initialize a persistent worker pool. Workers may still execute library code after every call returns and every handle is freed. Do not call `dlclose` or `FreeLibrary` on the last reference. In plugin hosts and managed runtimes, retain a process-lifetime reference rather than unloading the library with the plugin.
 
 ## CMake and pkg-config
 
@@ -71,10 +71,10 @@ Use `pkg-config --cflags --libs bitfront-static` to select the archive and its s
 
 ### Go example
 
-The [Go 1.20+ example](../bitfront-c/examples/distance.go) uses cgo and the same pkg-config file. From the checkout, with `PKG_CONFIG_PATH` set as above and a C compiler on `PATH`:
+The [Go 1.20+ example](../bitfront-c/examples/distance.go) uses cgo and the same pkg-config file. With `PKG_CONFIG_PATH` set as above, a prefix without spaces and a C compiler on `PATH`:
 
 ```sh
-CGO_ENABLED=1 go run -ldflags="-extldflags=-Wl,-rpath,$sdk/lib" bitfront-c/examples/distance.go
+CGO_ENABLED=1 go run -ldflags="-extldflags=-Wl,-rpath,$sdk/lib" "$sdk/share/bitfront/examples/distance.go"
 # 1
 ```
 

@@ -228,6 +228,21 @@ mod tests {
     use super::*;
     use std::io::BufWriter;
 
+    fn writer(k: usize) -> Writer {
+        Writer {
+            display: BufWriter::with_capacity(16384, io::stderr()),
+            context: None,
+            color: false,
+            tsv: Some(BufWriter::with_capacity(16384, Box::new(io::sink()))),
+            sam: false,
+            records: None,
+            pending_eol: b"",
+            invert: false,
+            counts: Some(vec![0; k + 1]),
+            selected: false,
+        }
+    }
+
     fn search(parts: &[&[u8]], mode: Mode, budget: usize) -> (Vec<u8>, u64) {
         let patterns = [Pattern {
             id: "p".into(),
@@ -242,18 +257,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut writer = Writer {
-            display: BufWriter::new(io::stderr()),
-            context: None,
-            color: false,
-            tsv: Some(BufWriter::with_capacity(4096, Box::new(io::sink()))),
-            sam: false,
-            records: None,
-            pending_eol: b"",
-            invert: false,
-            counts: Some(vec![0]),
-            selected: false,
-        };
+        let mut writer = writer(0);
         let mut windows = Windows {
             overlap: 4,
             right: 1,
@@ -277,6 +281,106 @@ mod tests {
         }
         assert!(writer.selected);
         (writer.tsv.unwrap().buffer().to_vec(), writer.counts.unwrap()[0])
+    }
+
+    // Feed the actual decoder one raw byte at a time, including between CR
+    // and LF. Use the ordinary batch visitor as the whole-record reference.
+    fn scan(
+        input: impl io::Read + Send + 'static,
+        limit: usize,
+        parallel: bool,
+        mode: Mode,
+        budget: usize,
+        writer: &mut Writer,
+    ) -> (io::Result<()>, Option<PathBuf>) {
+        let patterns = ["AACGT", "AAAAA", "TTGG"].map(|id| Pattern {
+            id: id.into(),
+            bytes: id.as_bytes().to_vec(),
+        });
+        let bytes = patterns.each_ref().map(|p| p.bytes.as_slice());
+        let options = Options {
+            mode,
+            max_n_frac: 0.0,
+            ..Options::default()
+        };
+        let searcher = Searcher::new(&bytes, 1, options).unwrap();
+        let mut buffers = Buffers::default();
+        let mut reader = Records::tiny_fasta(input, limit);
+        let mut windows = Windows::default();
+        windows.rows.budget = budget;
+        writer.context = Some(3);
+        windows.configure(&mut reader, &bytes, 1, options, 3);
+        let mut spill = None;
+        let result = reader.for_each_batch(false, true, parallel, true, |batch| {
+            if windows.active() || batch.iter().any(|r| r.more) {
+                let [part] = batch else { panic!("window mixed with another record") };
+                windows.process(part, &searcher, &patterns, &mut buffers, writer)?;
+                if spill.is_none() && let Some(dir) = &windows.rows.scratch {
+                    spill = Some(dir.0.clone());
+                }
+            } else {
+                searcher.visit_batch(batch, &mut buffers, writer.detail(), |i, event| {
+                    let r = &batch[i];
+                    writer.event(r, &searcher, &patterns, (0, &r.data), event, None)
+                })?;
+            }
+            Ok(())
+        });
+        (result, spill)
+    }
+
+    #[test]
+    fn tiny_windows_match_whole_records_in_both_outputs_and_counts() {
+        let input = b">first\nAACGT\r\n>empty\n>gap desc\r\ncccccaa\r\nctgtcccacgtt\n\
+                      >empty2\n>plateau\naaaaaaaaaaaa\r\nnaaaaaaaaaaaa\n>last\nTTGG";
+        for mode in [Mode::Minima, Mode::All] {
+            let run = |limit, parallel, budget| {
+                let mut writer = writer(1);
+                let (result, spill) = scan(input.as_slice(), limit, parallel, mode, budget, &mut writer);
+                result.unwrap();
+                assert!(writer.selected);
+                if budget < OUTPUT_BUDGET {
+                    assert!(!spill.unwrap().try_exists().unwrap());
+                }
+                let display = String::from_utf8(writer.display.into_parts().1.unwrap()).unwrap();
+                let rows = String::from_utf8(writer.tsv.unwrap().into_parts().1.unwrap()).unwrap();
+                (display, rows, writer.counts.unwrap())
+            };
+            let whole = run(usize::MAX, false, OUTPUT_BUDGET);
+            assert!(whole.0.contains("gap:5-11 + AACGT cost=1 3=1D2=  CCC[AACTGT]CCC"));
+            if mode == Mode::Minima {
+                assert!(whole.1.contains("AAAAA\tplateau\t0\t+\t7\t12\t"));
+                assert!(whole.1.contains("AAAAA\tplateau\t0\t+\t20\t25\t"));
+            }
+            // Overlap is 13. Advance by a single base through the gap and
+            // plateau, then exercise a different cut with read-ahead and spill.
+            assert_eq!(run(14, false, OUTPUT_BUDGET), whole);
+            assert_eq!(run(18, true, 37), whole);
+        }
+    }
+
+    #[test]
+    fn input_and_output_errors_remove_spills_without_selecting_the_record() {
+        use flate2::{Compression, bufread::MultiGzDecoder, write::GzEncoder};
+
+        for kind in [io::ErrorKind::UnexpectedEof, io::ErrorKind::WriteZero] {
+            let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+            gzip.write_all(b">r\nTTTTTTTTTTTTTTTTTTTTTTTT").unwrap();
+            let mut bytes = gzip.finish().unwrap();
+            if kind == io::ErrorKind::UnexpectedEof {
+                bytes.pop(); // Truncated trailer after several windows.
+            }
+            // Only delayed reverse hits. A complete input reaches drain,
+            // where the fixed-size destination runs out of space mid-row.
+            let mut writer = writer(1);
+            writer.tsv = Some(BufWriter::with_capacity(1, Box::new(io::Cursor::new([0u8; 4]))));
+            let input = MultiGzDecoder::new(io::Cursor::new(bytes));
+            let (result, spill) = scan(input, 18, true, Mode::All, 37, &mut writer);
+            let _ = writer.display.into_parts();
+            assert_eq!(result.unwrap_err().kind(), kind);
+            assert!(!writer.selected);
+            assert!(!spill.unwrap().try_exists().unwrap());
+        }
     }
 
     #[test]

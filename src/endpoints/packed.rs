@@ -25,6 +25,13 @@ pub(super) fn key(bytes: &[u8]) -> usize {
 const LANES: usize = 16;
 const BLOCK: usize = LANES + 6 - 1;
 
+// On baseline x86, wide emulates each shuffle with 16 scalar table lookups.
+// Compare the same six projected digits with SSE2 instead.
+const COMPARE: bool = cfg!(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_feature = "ssse3"),
+));
+
 // Sixteen adjacent two-byte keys, in the same digit order as `key`.
 #[inline]
 fn keys(block: &[u8; BLOCK], pos: usize) -> u8x16 {
@@ -64,15 +71,26 @@ struct Seed<'a> {
     bytes: &'a [u8],
 }
 
+#[derive(Clone, Copy)]
+struct Fingerprint {
+    head: u8x16,
+    tail: u8x16,
+    mask: u8x16,
+}
+
 struct Index<'a> {
     seeds: [Seed<'a>; 8],
     masks: [u8x16; 3],
+    fingerprints: [Fingerprint; if COMPARE { 8 } else { 0 }],
 }
 
 impl<'a> Index<'a> {
     fn new(query: &'a [u8], count: usize, width: usize) -> Self {
         let mut seeds = [Seed::default(); 8];
         let mut masks = [[0; 16]; 3];
+        // The tail is a nibble; unused slots can never match.
+        let unused = Fingerprint { head: u8x16::ZERO, tail: u8x16::MAX, mask: u8x16::ZERO };
+        let mut fingerprints = [unused; if COMPARE { 8 } else { 0 }];
         // Give spare bytes to the last seeds: an odd final seed has no
         // neighbour to filter it, so make it as selective as possible.
         let short = count - query.len() % count;
@@ -81,6 +99,17 @@ impl<'a> Index<'a> {
             let end = offset + width + usize::from(s >= short);
             let bytes = &query[offset..end];
             *seed = Seed { offset, bytes };
+            offset = end;
+            if COMPARE {
+                let tail = &bytes[4..bytes.len().min(6)];
+                let shift = 2 * (2 - tail.len());
+                fingerprints[s] = Fingerprint {
+                    head: u8x16::splat(key(&bytes[..4]) as u8),
+                    tail: u8x16::splat((key(tail) << shift) as u8),
+                    mask: u8x16::splat(15 << shift),
+                };
+                continue;
+            }
             // Intersect three dinucleotide lookups per start. A four- or
             // five-byte seed accepts every completion of the last key,
             // including padding at the end of a tile.
@@ -92,9 +121,23 @@ impl<'a> Index<'a> {
                     *bits |= 1 << s;
                 }
             }
-            offset = end;
         }
-        Self { seeds, masks: masks.map(u8x16::from_array) }
+        Self { seeds, masks: masks.map(u8x16::from_array), fingerprints }
+    }
+
+    #[inline]
+    fn candidates(&self, [a, b, c]: [u8x16; 3], count: usize) -> u8x16 {
+        if !COMPARE {
+            let [x, y, z] = self.masks;
+            return x.shuffle(a) & y.shuffle(b) & z.shuffle(c);
+        }
+        let head = (a << 4u32) | b;
+        let bit = |i: usize| {
+            let Fingerprint { head: h, tail, mask } = self.fingerprints[i];
+            head.simd_eq(h) & (c & mask).simd_eq(tail) & u8x16::splat(1 << i)
+        };
+        let lo = bit(0) | bit(1) | bit(2) | bit(3);
+        if count <= 4 { lo } else { lo | bit(4) | bit(5) | bit(6) | bit(7) }
     }
 
     // Partition k+1 seeds into pairs and at most one singleton. If every
@@ -134,10 +177,9 @@ pub(super) fn ranges<const N: usize>(
                 padded[..rest.len()].copy_from_slice(rest);
                 &padded
             });
-            let [a, b, c] = [0, 2, 4].map(|pos| keys(block, pos));
+            let pairs = [0, 2, 4].map(|pos| keys(block, pos));
             for (i, index) in indexes.iter().enumerate() {
-                let [x, y, z] = index.masks;
-                let lanes = x.shuffle(a) & y.shuffle(b) & z.shuffle(c);
+                let lanes = index.candidates(pairs, count);
                 let mut bits = u128::from_le_bytes(lanes.to_array());
                 if bits == 0 || !active[i] { continue; }
                 while bits != 0 {

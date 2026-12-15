@@ -21,17 +21,19 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Match the C SDK, library and release tag
+      - name: Match the library, Python bindings, C SDK and release tag
         id: package
         shell: bash
         run: |
-          metadata=$(cargo metadata --locked --manifest-path bitfront-c/Cargo.toml --format-version 1)
-          version=$(jq -er '.packages[] | select(.name == "bitfront") | .version' <<< "$metadata")
-          sdk=$(jq -er '.packages[] | select(.name == "bitfront-c") | .version' <<< "$metadata")
-          if [[ "$sdk" != "$version" ]]; then
-            echo "bitfront-c $sdk does not match bitfront $version" >&2
-            exit 1
-          fi
+          version=$(cargo metadata --locked --format-version 1 | jq -er '.packages[] | select(.name == "bitfront") | .version')
+          for package in bitfront-c bitfront-py; do
+            metadata=$(cargo metadata --locked --manifest-path "$package/Cargo.toml" --format-version 1)
+            actual=$(jq -er --arg name "$package" '.packages[] | select(.name == $name) | .version' <<< "$metadata")
+            if [[ "$actual" != "$version" ]]; then
+              echo "$package $actual does not match bitfront $version" >&2
+              exit 1
+            fi
+          done
           if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "Expected tag v$version, got $GITHUB_REF_NAME" >&2
             exit 1

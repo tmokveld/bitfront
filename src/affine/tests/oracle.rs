@@ -158,11 +158,12 @@ pub fn check(aligner: &mut Aligner, q: &[u8], t: &[u8], mode: Mode, costs: Costs
     assert_eq!((path.score, path.query.end, path.target.end), (k, end_q, end_t), "{q:?} {t:?} {mode:?} {costs:?}");
     let summary = replay(q, t, mode, costs, &path);
     assert_eq!(aligner.summary(q, t, mode).unwrap(), summary);
-    assert_eq!(aligner.score_at_most(q, t, mode, k), Ok(Some(k)));
-    assert_eq!(aligner.summary_at_most(q, t, mode, k), Ok(Some(summary)));
-    assert_eq!(aligner.align_at_most(q, t, mode, k), Ok(Some(path)));
-    assert_eq!(aligner.locate_at_most(q, t, mode, k).unwrap().as_ref(), Some(&hit));
-    if let Some(loose) = k.checked_add(1) {
-        assert_eq!(aligner.locate_at_most(q, t, mode, loose).unwrap().as_ref(), Some(&hit));
+    // One extra unit can admit a second opening or switch traceback
+    // strategies. Both successful bounds must preserve the chosen path.
+    for limit in k..=k.saturating_add(1) {
+        assert_eq!(aligner.score_at_most(q, t, mode, limit), Ok(Some(k)));
+        assert_eq!(aligner.summary_at_most(q, t, mode, limit).unwrap().as_ref(), Some(&summary));
+        assert_eq!(aligner.align_at_most(q, t, mode, limit).unwrap().as_ref(), Some(&path));
+        assert_eq!(aligner.locate_at_most(q, t, mode, limit).unwrap().as_ref(), Some(&hit));
     }
 }

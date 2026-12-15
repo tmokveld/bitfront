@@ -5,6 +5,7 @@ on:
     paths: &python-paths
       - .github/workflows/python.yml
       - bitfront-py/**
+      - cli/tests/conformance.tsv
       - src/**
       - Cargo.toml
       - Cargo.lock

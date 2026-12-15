@@ -143,10 +143,10 @@ With Rust 1.91.1 or newer, run `cargo add bitfront` or add the following to `Car
 
 ```toml
 [dependencies]
-bitfront = "0.1"
+bitfront = "0.2"
 ```
 
-The [library](https://docs.rs/bitfront) and CLI share one crate. For just the library without command-line dependencies, use `bitfront = { version = "0.1", default-features = false }`. All alignment and search APIs are available either way.
+The [library](https://docs.rs/bitfront) and CLI share one crate. For just the library without command-line dependencies, use `bitfront = { version = "0.2", default-features = false }`. All alignment and search APIs are available either way.
 
 ### Choose a function
 

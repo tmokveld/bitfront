@@ -72,6 +72,47 @@ fn windowed_hits_retain_plateau_direction_and_full_paths_at_every_cut() {
 }
 
 #[test]
+fn rejected_ends_split_plateaus_before_strand_and_best_selection() {
+    use Strand::{Forward, Reverse};
+
+    // Under IUPAC the forward windows ending at 10..=19 all score zero.
+    // Two Ns reject the earliest end and split the plateau at 14..=17.
+    // DNA folds the same input but charges each N as a literal mismatch.
+    let records = [b"tttttNnaaaaanNaaaaa".as_slice(), b"aa", b"", b"aaa"];
+    let queries = [b"aAAaa".as_slice(), b"CCCCC"];
+    for (alphabet, one_n, best, first_minimum, reverse_minimum) in [
+        (Alphabet::Iupac, 0, 11, 13, 6),
+        (Alphabet::Dna, 1, 12, 12, 5),
+    ] {
+        let all = [
+            (Forward, 11, one_n), (Forward, 12, 0), (Forward, 13, one_n),
+            (Forward, 18, one_n), (Forward, 19, 0),
+            (Reverse, 4, 1), (Reverse, 5, 0), (Reverse, 6, one_n),
+        ];
+        let minima = [(Forward, first_minimum, 0), (Forward, 19, 0), (Reverse, reverse_minimum, 0)];
+        for (mode, expected) in [
+            (Mode::All, all.as_slice()),
+            (Mode::Minima, &minima),
+            (Mode::Best, &[(Forward, best, 0)]),
+        ] {
+            let options = Options { alphabet, mode, max_n_frac: 0.2, ..Options::default() };
+            for k in [0, 1] {
+                let want: Vec<_> = expected.iter().copied().filter(|&(_, _, d)| d <= k).collect();
+                for patterns in [&queries[..1], &queries[..]] {
+                    let panel = Searcher::new(patterns, k, options).unwrap();
+                    let hits = panel.search_many(&records).unwrap();
+                    let actual: Vec<_> = hits.iter().map(|h| {
+                        assert_eq!((h.text_index, h.pattern_index), (0, 0));
+                        (h.strand, h.alignment.target.end, h.alignment.score)
+                    }).collect();
+                    assert_eq!(actual, want, "{options:?}, k={k}, patterns={patterns:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn exact_panel_paths_use_the_verified_end_on_both_strands() {
     let panel = Searcher::new(&[b"AAC", b"CCC"], 0, Options::default()).unwrap();
     let hits = panel.search_many(&[b"TARC".as_slice(), b"TGTT"]).unwrap();

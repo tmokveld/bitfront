@@ -93,6 +93,22 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let Some((&[r, x, o, e, p, f], bytes)) = bytes.split_first_chunk::<6>() else { return };
+    // A short input can also drive the striped score kernel. Keep the
+    // column alphabet within eight symbols and the match off the trial
+    // diagonal. Vary the lane-crossing gap across byte-score saturation.
+    if flags == 5 && split & 7 == 0 && !bytes.is_empty() {
+        let n = 255 + usize::from(split % 3);
+        let gap = 1 + usize::from(x % 32);
+        let mut q = vec![7; n];
+        let mut t = vec![8; n + 1];
+        t[0] = 7;
+        t[n] = 7;
+        for (i, &b) in bytes.iter().cycle().take(136).enumerate() {
+            q[1 + i + if i < 68 { 0 } else { gap }] = b % 7;
+            t[110 + i] = b % 7;
+        }
+        affine(&q, &t, limit, false, [2, 2, usize::from(o % 16), 1, 0, 1]);
+    }
     // Bound scalar work, but let balanced pairs cross the 256-column SIMD threshold.
     let (q, t) = if flags & 4 == 0 {
         pair(bytes, split, 255, 384)

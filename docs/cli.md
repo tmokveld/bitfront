@@ -146,6 +146,6 @@ Bitfront automatically groups short patterns of the same length (up to 64 bytes)
 
 - `0`: A pairwise result was reported or at least one record was selected (with `-v`, at least one record had no match).
 - `1`: The pairwise cutoff was missed or no records were selected.
-- `2`: Error. If input parsing fails, output may already contain results for earlier records.
+- `2`: Error. If input parsing fails, output may already contain partial results, including hits from a streamed record. A broken pipe (for example, piping into `head`) is treated as success.
 
 Run `bitfront --help` for the command list or `bitfront search --help` for search options.

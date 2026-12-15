@@ -6,6 +6,7 @@ on:
       - .github/workflows/c.yml
       - .github/workflows/release.yml
       - bitfront-c/**
+      - cli/tests/conformance.tsv
       - src/**
       - Cargo.toml
       - Cargo.lock
@@ -90,7 +91,7 @@ jobs:
         if: matrix.runner == 'ubuntu-22.04' || runner.os == 'macOS'
         run: |
           export PKG_CONFIG_PATH="$PWD/sdk/lib/pkgconfig"
-          go build -ldflags="-extldflags=-Wl,-rpath,$PWD/sdk/lib" -o go-example bitfront-c/examples/distance.go
+          go build -ldflags="-extldflags=-Wl,-rpath,$PWD/sdk/lib" -o go-example sdk/share/bitfront/examples/distance.go
           test "$(./go-example)" = 1
       - name: Instrument both sides of the C ABI with AddressSanitizer
         if: matrix.runner == 'ubuntu-22.04' || runner.os == 'macOS'

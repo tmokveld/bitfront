@@ -57,8 +57,7 @@ typedef struct bitfront_hit {
  * a second copy, which could hide a reference to a different installation. */
 static void exports(const char *path) {
 #ifdef _WIN32
-    HMODULE image = GetModuleHandleA("bitfront_1.dll");
-    (void)path;
+    HMODULE image = GetModuleHandleA(path);
 #define V1(result, name, args) CHECK(GetProcAddress(image, #name) != NULL);
 #else
     void *image = dlopen(path, RTLD_NOW | RTLD_NOLOAD);

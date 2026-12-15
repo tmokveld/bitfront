@@ -1,5 +1,7 @@
 //! Compare the exported calls with the native interface, not the adapter's
 //! internal representation. The installed-library C/C++ tests live in tests/.
+mod conformance;
+
 use super::*;
 use bitfront::affine::{self, Gap, Mode};
 use bitfront::{CigarFormat, local};
@@ -31,32 +33,141 @@ unsafe fn hit(results: *const Results, i: usize) -> (Hit, String) {
     }
 }
 
-fn check_pair(q: &[u8], t: &[u8], opt: &Options, expected: Option<(Location, String)>) {
-    let (q, t) = (bytes(q), bytes(t));
+use bitfront::Op;
+#[rustfmt::skip]
+#[path = "../../src/tests/local/oracle.rs"]
+mod oracle;
+
+// Require canonical extended runs, so a unique optimum still has exactly
+// one accepted CIGAR. Tied paths need not follow the Rust caller's choices.
+fn replay(mut q: &[u8], mut t: &[u8], path: &str, costs: [usize; 6], score: usize) {
+    let runs = path
+        .split_inclusive(|c: char| !c.is_ascii_digit())
+        .map(|run| {
+            let (digits, op) = run.split_at(run.len() - 1);
+            assert!(!digits.starts_with('0'));
+            let op = match op {
+                "=" => Op::Match,
+                "X" => Op::Mismatch,
+                "I" => Op::Insert,
+                "D" => Op::Delete,
+                _ => panic!("invalid extended CIGAR: {path}"),
+            };
+            (op, digits.parse::<usize>().unwrap())
+        });
+    let [reward, mismatch, open, extend, second_open, second_extend] = costs;
+    if reward != 0 {
+        return oracle::replay_two_piece(q, t, costs, score, runs);
+    }
+    let mut previous = None;
+    let mut total = 0;
+    for (op, n) in runs {
+        assert_ne!(previous, Some(op));
+        previous = Some(op);
+        match op {
+            Op::Match => assert_eq!(q[..n], t[..n]),
+            Op::Mismatch => {
+                assert!(q[..n].iter().zip(&t[..n]).all(|(a, b)| a != b));
+                total += n * mismatch;
+            }
+            Op::Insert | Op::Delete => {
+                total += (open + n * extend).min(second_open + n * second_extend);
+            }
+        }
+        if op != Op::Delete {
+            q = &q[n..];
+        }
+        if op != Op::Insert {
+            t = &t[n..];
+        }
+    }
+    assert_eq!((q.len(), t.len(), total), (0, 0, score));
+}
+
+fn check_pair(q: &[u8], t: &[u8], opt: &Options, expected: Option<usize>) {
+    let (query, target) = (bytes(q), bytes(t));
     let mut score = 0;
     let mut placement = MaybeUninit::uninit();
     let mut results = ptr::null_mut();
     let status = if expected.is_some() { 0 } else { 1 };
     // SAFETY: all caller storage stays live and disjoint for these calls.
-    unsafe {
-        assert_eq!(bitfront_score(q, t, opt, &mut score), status);
-        assert_eq!(bitfront_locate(q, t, opt, placement.as_mut_ptr()), status);
-        assert_eq!(bitfront_align(q, t, opt, &mut results), status);
-        if let Some((location, cigar)) = expected {
-            assert_eq!(score, location.score);
-            let loc = placement.assume_init();
-            assert_eq!(loc.score, score);
-            // Locate can choose a different tied placement from traceback.
-            assert!(loc.query_start <= loc.query_end && loc.query_end <= q.len);
-            assert!(loc.target_start <= loc.target_end && loc.target_end <= t.len);
-            assert_eq!(bitfront_results_count(results), 1);
-            let (view, path) = hit(results, 0);
-            assert_eq!((view.location, path), (location, cigar));
-            bitfront_results_free(results);
-        } else {
+    let (optimum, loc, traced, path) = unsafe {
+        assert_eq!(bitfront_score(query, target, opt, &mut score), status);
+        assert_eq!(
+            bitfront_locate(query, target, opt, placement.as_mut_ptr()),
+            status
+        );
+        assert_eq!(bitfront_align(query, target, opt, &mut results), status);
+        let Some(optimum) = expected else {
             assert!(results.is_null());
+            return;
+        };
+        assert_eq!(bitfront_results_count(results), 1);
+        let (view, path) = hit(results, 0);
+        assert_eq!((view.pattern_index, view.text_index), (0, 0));
+        assert_eq!((view.strand, view.reserved), (1, 0));
+        bitfront_results_free(results);
+        (optimum, placement.assume_init(), view.location, path)
+    };
+    assert_eq!(score, optimum as u64);
+
+    let spans = |loc: Location| {
+        assert_eq!(loc.score, score);
+        let query = &q[loc.query_start..loc.query_end];
+        let target = &t[loc.target_start..loc.target_end];
+        match opt.mode {
+            0..=3 => {
+                assert_eq!(query.len(), q.len());
+                if matches!(opt.mode, 0 | 1) {
+                    assert_eq!(loc.target_start, 0);
+                }
+                if matches!(opt.mode, 0 | 2) {
+                    assert_eq!(loc.target_end, t.len());
+                }
+            }
+            4 => {
+                if score == 0 {
+                    assert_eq!((loc.query_end, loc.target_end), (0, 0));
+                }
+            }
+            5 => {
+                assert!(loc.query_start == 0 || loc.target_start == 0);
+                assert!(loc.query_end == q.len() || loc.target_end == t.len());
+                assert!(loc.query_start <= opt.query_prefix);
+                assert!(loc.target_start <= opt.target_prefix);
+                assert!(q.len() - loc.query_end <= opt.query_suffix);
+                assert!(t.len() - loc.target_end <= opt.target_suffix);
+            }
+            _ => unreachable!(),
         }
-    }
+        (query, target)
+    };
+    let costs = match opt.scoring {
+        0 if opt.mode == 4 => oracle::single_piece([2, 1, 0, 2]),
+        0 => oracle::single_piece([0, 1, 0, 1]),
+        _ => {
+            let reward = if opt.mode == 4 { opt.reward } else { 0 };
+            let mut costs = oracle::single_piece(
+                [reward, opt.mismatch, opt.gap_open, opt.gap_extend].map(|v| v as usize),
+            );
+            if opt.scoring == 2 {
+                costs[4] = opt.second_gap_open as usize;
+                costs[5] = opt.second_gap_extend as usize;
+            }
+            costs
+        }
+    };
+    // Locate and traceback may choose different optimal spans. Globally
+    // rescore the former, then replay the latter against its own bytes.
+    let (a, b) = spans(loc);
+    let signed = if opt.mode == 4 {
+        score as i128
+    } else {
+        -(score as i128)
+    };
+    assert_eq!(oracle::two_piece_score::<true>(a, b, costs), signed);
+    let (a, b) = spans(traced);
+    replay(a, b, &path, costs, optimum);
 }
 
 #[test]
@@ -95,12 +206,7 @@ fn edit_modes_binary_ties_and_bounds() {
                     cutoff: bound.unwrap_or(0) as u64,
                     ..Options::default()
                 };
-                // Use the same bound on the oracle; ties are not promises about
-                // which path will be chosen at a different bound.
-                let expected = align(q, t, bound.unwrap_or(usize::MAX)).unwrap().map(|a| {
-                    let path = a.cigar(CigarFormat::Extended).to_string();
-                    (Location::new(a.score, 0..q.len(), a.target), path)
-                });
+                let expected = bound.is_none_or(|k| optimum <= k).then_some(optimum);
                 check_pair(q, t, &opt, expected);
             }
         }
@@ -131,10 +237,10 @@ fn affine_costs_free_ends_and_local_similarity() {
                 target_suffix: 2,
                 ..Options::default()
             };
-            let (location, cigar) = if scoring == 0 {
-                let a = local::align(q, t).unwrap();
-                let path = a.cigar(CigarFormat::Extended).to_string();
-                (Location::new(a.score, a.query, a.target), path)
+            let optimum = if scoring == 0 {
+                let score = local::score(q, t).unwrap();
+                assert_eq!(score, oracle::smith_waterman(q, t));
+                score
             } else if mode == 4 {
                 let mut local = if scoring == 1 {
                     local::Aligner::new(3, 2, 3, 2)
@@ -142,9 +248,14 @@ fn affine_costs_free_ends_and_local_similarity() {
                     local::Aligner::two_piece(3, 2, short, long)
                 }
                 .unwrap();
-                let a = local.align(q, t).unwrap();
-                let path = a.cigar(CigarFormat::Extended).to_string();
-                (Location::new(a.score, a.query, a.target), path)
+                let score = local.score(q, t).unwrap();
+                let reference = if scoring == 1 {
+                    oracle::affine_score::<false>(q, t, [3, 2, 3, 2])
+                } else {
+                    oracle::two_piece_score::<false>(q, t, [3, 2, 3, 2, 7, 1])
+                };
+                assert_eq!(score as i128, reference);
+                score
             } else {
                 let mut aligner = if scoring == 1 {
                     affine::Aligner::new(2, 3, 2)
@@ -164,18 +275,16 @@ fn affine_costs_free_ends_and_local_similarity() {
                         target_suffix: 2,
                     },
                 };
-                let a = aligner.align(q, t, mode).unwrap();
-                let path = a.cigar(CigarFormat::Extended).to_string();
-                (Location::new(a.score, a.query, a.target), path)
+                aligner.score(q, t, mode).unwrap()
             };
-            check_pair(q, t, &opt, Some((location, cigar.clone())));
+            check_pair(q, t, &opt, Some(optimum));
             opt.has_cutoff = 1;
-            opt.cutoff = location.score;
-            check_pair(q, t, &opt, Some((location, cigar)));
+            opt.cutoff = optimum as u64;
+            check_pair(q, t, &opt, Some(optimum));
             opt.cutoff = if mode == 4 {
-                location.score + 1
+                opt.cutoff + 1
             } else {
-                location.score - 1
+                opt.cutoff - 1
             };
             check_pair(q, t, &opt, None);
         }

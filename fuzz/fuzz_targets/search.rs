@@ -1,6 +1,6 @@
 #![no_main]
 
-use bitfront::{InfixBatch, infix_pair_endpoints_at_most};
+use bitfront::{InfixBatch, Op, infix_pair_endpoints_at_most};
 use bitfront::search::{Mode, Options, Overhang, Searcher, Strand};
 use bitfront_fuzz::{pair, unit::{Anchor, replay_by, scalar_by, scalar_from}};
 use libfuzzer_sys::fuzz_target;
@@ -81,6 +81,63 @@ fn scores(q: &[u8], t: &[u8], cap: usize) -> Vec<usize> {
     scores
 }
 
+// At one edit the only possible paths are a diagonal or a single gap.
+// Enumerate spans directly, without a traceback matrix. A gap is a detour
+// if an admissible exact run has the same start or the same end.
+fn alternatives(q: &[u8], t: &[u8]) {
+    let m = q.len();
+    let k = usize::from(m > 1);
+    let options = Options {
+        mode: Mode::Alignments, reverse_complement: false, max_n_frac: 0.0, ..Options::default()
+    };
+    let panel = Searcher::new(&[q], k, options).unwrap();
+    let any = t.split(|&b| b == b'n').any(|run| {
+        scalar_by(q, run, vec![0; run.len() + 1], matches).into_iter().any(|d| d <= k)
+    });
+    assert_eq!(panel.contains(t).unwrap(), any);
+
+    let equal = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(&x, &y)| matches(x, y));
+    let exact = |start| t.get(start..start + m).is_some_and(|s| !s.contains(&b'n') && equal(q, s));
+    let mut expected = Vec::new();
+    for end in 1..=t.len() {
+        for len in m - k..=m + k {
+            let Some(start) = end.checked_sub(len) else { continue };
+            let span = &t[start..end];
+            if span.contains(&b'n') { continue; }
+            if len == m {
+                let edits = q.iter().zip(span).filter(|&(&x, &y)| !matches(x, y)).count();
+                if edits <= k { expected.push((end, start, None)); }
+            } else if !exact(start) && !(end >= m && exact(end - m)) {
+                // A target-only gap must be internal; a query-only gap need not be.
+                let (long, short, positions) = if len > m { (span, q, 1..m) } else { (q, span, 0..m) };
+                for i in positions {
+                    if equal(&long[..i], &short[..i]) && equal(&long[i + 1..], &short[i..]) {
+                        expected.push((end, start, Some(i)));
+                    }
+                }
+            }
+        }
+    }
+    let mut actual = Vec::new();
+    for hit in panel.search(t).unwrap() {
+        let path = &hit.alignment;
+        assert_eq!((hit.pattern_index, hit.text_index, hit.strand), (0, 0, Strand::Forward));
+        assert_eq!(hit.pattern, 0..m);
+        assert!(path.score <= k);
+        replay_by(Anchor::Infix, q, t, path, path.score, matches);
+        let gap = (path.target.len() != m).then(|| {
+            let first = &path.runs[0];
+            if first.op == Op::Match { first.len } else { 0 }
+        });
+        actual.push((path.target.end, path.target.start, gap));
+    }
+    assert!(actual.is_sorted_by_key(|&(end, _, _)| end));
+    // Traversal order within an endpoint is not part of the contract.
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
 fn iupac(q: &[u8], t: &[u8], k: usize, flags: u8, panel: bool) {
     let mode = match flags % 4 {
         1 => Mode::All,
@@ -101,18 +158,8 @@ fn iupac(q: &[u8], t: &[u8], k: usize, flags: u8, panel: bool) {
     if panel {
         text[usize::from(flags) % t.len()] = LETTERS[4 + usize::from(flags) % 12].to_ascii_lowercase();
     }
-    if extra == 2 && q.len() <= 16 && text.len() <= 64 && text.contains(&b'n') {
-        // With zero Ns permitted, existence reduces to independent N-free
-        // runs. One edit keeps alternative traceback cheap even on repeats.
-        let k = usize::from(q.len() > 1);
-        let options = Options {
-            mode: Mode::Alignments, reverse_complement: false, max_n_frac: 0.0, ..Options::default()
-        };
-        let panel = Searcher::new(&[&forward], k, options).unwrap();
-        let any = text.split(|&b| b == b'n').any(|run| {
-            scalar_by(&forward, run, vec![0; run.len() + 1], matches).into_iter().any(|d| d <= k)
-        });
-        assert_eq!(panel.contains(&text).unwrap(), any);
+    if extra == 2 && q.len() <= 16 && text.len() <= 64 {
+        alternatives(&forward, &text);
     }
     // At most nine scalar fills per orientation on small cases. Disable the
     // span-dependent N filter here: tied optimal starts need not be canonical.

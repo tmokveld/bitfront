@@ -346,8 +346,20 @@ mod tests {
     use super::*;
 
     fn records(format: Format, input: impl AsRef<[u8]> + Send + 'static, capacity: usize) -> Records {
+        buffered(format, io::Cursor::new(input), capacity)
+    }
+
+    impl Records {
+        pub(crate) fn tiny_fasta(input: impl Read + Send + 'static, limit: usize) -> Self {
+            let mut reader = buffered(Format::Fasta, input, 1);
+            reader.windows.limit = Some(limit);
+            reader
+        }
+    }
+
+    fn buffered(format: Format, input: impl Read + Send + 'static, capacity: usize) -> Records {
         Records {
-            reader: Box::new(BufReader::with_capacity(capacity, io::Cursor::new(input))),
+            reader: Box::new(BufReader::with_capacity(capacity, input)),
             regular: true,
             prefetch: false,
             format,

@@ -40,8 +40,8 @@ fuzz_target!(|data: &[u8]| {
         }
         check_paths(anchor, q, t, d, cutoffs);
     };
-    check(q, t, d, cutoffs);
-    if let Some((locate, at_most)) = locate {
+    let locations = |q: &[u8], t: &[u8], d: usize, cutoffs: &[usize]| {
+        let Some((locate, at_most)) = locate else { return };
         // Tied spans need not agree. Score each returned span globally.
         let check = |hit: &Location| {
             if matches!(anchor, Anchor::Prefix) { assert_eq!(hit.target.start, 0); }
@@ -56,7 +56,9 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(hit.is_some(), d <= k);
             if let Some(hit) = hit && hit != first { check(&hit); }
         }
-    }
+    };
+    check(q, t, d, cutoffs);
+    locations(q, t, d, cutoffs);
     if matches!(anchor, Anchor::Infix) {
         let mut expected = row.into_iter().enumerate().filter(|&(_, score)| score <= k);
         infix_endpoints_at_most(q, t, k, |end, score| {
@@ -82,7 +84,10 @@ fuzz_target!(|data: &[u8]| {
                     text.push(x & 127);
                 }
             }
-            check(&query, &text, count - 1, &[count - 2, count - 1, count]);
+            let cutoffs = [count - 2, count - 1, count];
+            check(&query, &text, count - 1, &cutoffs);
+            // Paired retries recover the start separately for locate and align.
+            locations(&query, &text, count - 1, &cutoffs);
         }
     }
 

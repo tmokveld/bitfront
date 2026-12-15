@@ -51,7 +51,14 @@ pub(super) fn unit(mode: Mode) -> impl FnMut(&Pair, Task, bool) -> Option<usize>
                 Mode::Suffix => call!(bound, bf::suffix_locate(q, t), |k| bf::suffix_locate_at_most(q, t, k)),
                 Mode::Infix => call!(bound, bf::infix_locate(q, t), |k| bf::infix_locate_at_most(q, t, k)),
                 Mode::Global => unreachable!(),
-            }.map(|hit| hit.score),
+            }.map(|hit| {
+                if check {
+                    if mode == Mode::Prefix { assert_eq!(hit.target.start, 0); }
+                    if mode == Mode::Suffix { assert_eq!(hit.target.end, t.len()); }
+                    assert_eq!(rust_edlib::distance(q, &t[hit.target]).unwrap(), hit.score);
+                }
+                hit.score
+            }),
             Task::Path => {
                 let hit = match mode {
                     Mode::Global => call!(bound, bf::align(q, t), |k| bf::align_at_most(q, t, k)),
@@ -88,8 +95,31 @@ pub(super) fn affine(model: Model) -> impl FnMut(&Pair, Task, bool) -> Option<us
         let (q, t, bound) = pair.inputs();
         match task {
             Task::Score => call!(bound, a.score(q, t, m), |k| a.score_at_most(q, t, m, k)),
-            Task::Locate => call!(bound, a.locate(q, t, m), |k| a.locate_at_most(q, t, m, k)).map(|h| h.score),
-            Task::Summary => call!(bound, a.summary(q, t, m), |k| a.summary_at_most(q, t, m, k)).map(|h| h.score),
+            Task::Locate => {
+                let h = call!(bound, a.locate(q, t, m), |k| a.locate_at_most(q, t, m, k))?;
+                if check {
+                    assert_eq!(h.query, 0..q.len());
+                    if matches!(m, affine::Mode::Global | affine::Mode::Prefix) { assert_eq!(h.target.start, 0); }
+                    if matches!(m, affine::Mode::Global | affine::Mode::Suffix) { assert_eq!(h.target.end, t.len()); }
+                    let span = &t[h.target];
+                    if q.len() * span.len() <= 1_500_000 {
+                        assert_eq!(-super::oracle::two_piece_score::<true>(q, span, model.costs()), h.score as i128);
+                    } else {
+                        assert_eq!(a.score(q, span, affine::Mode::Global).unwrap(), h.score);
+                    }
+                }
+                Some(h.score)
+            }
+            Task::Summary => {
+                let h = call!(bound, a.summary(q, t, m), |k| a.summary_at_most(q, t, m, k))?;
+                if check {
+                    let path = call!(bound, a.align(q, t, m), |k| a.align_at_most(q, t, m, k)).unwrap();
+                    assert_eq!((&h.query, &h.target), (&path.query, &path.target));
+                    replay(model, &q[h.query], &t[h.target], h.score, &path.runs);
+                    assert_eq!(h.matches, path.runs.iter().filter(|r| r.op == Op::Match).map(|r| r.len).sum::<usize>());
+                }
+                Some(h.score)
+            }
             Task::Path => {
                 let hit = call!(bound, a.align(q, t, m), |k| a.align_at_most(q, t, m, k))?;
                 if check {
@@ -115,7 +145,13 @@ pub(super) fn local(model: Model) -> impl FnMut(&Pair, Task, bool) -> Option<usi
         let (q, t, bound) = pair.inputs();
         match task {
             Task::Score => call!(bound, a.score(q, t), |k| a.score_at_least(q, t, k)),
-            Task::Locate => call!(bound, a.locate(q, t), |k| a.locate_at_least(q, t, k)).map(|h| h.score),
+            Task::Locate => call!(bound, a.locate(q, t), |k| a.locate_at_least(q, t, k)).map(|h| {
+                if check {
+                    let score = super::oracle::two_piece_score::<true>(&q[h.query], &t[h.target], model.costs());
+                    assert_eq!(score, h.score as i128);
+                }
+                h.score
+            }),
             Task::Path => {
                 let hit = call!(bound, a.align(q, t), |k| a.align_at_least(q, t, k))?;
                 if check { replay(model, &q[hit.query], &t[hit.target], hit.score, &hit.runs); }
@@ -130,7 +166,14 @@ pub(super) fn fixed(pair: &Pair, task: Task, check: bool) -> Option<usize> {
     let (q, t, bound) = pair.inputs();
     match task {
         Task::Score => call!(bound, local::score(q, t), |k| local::score_at_least(q, t, k)),
-        Task::Locate => call!(bound, local::locate(q, t), |k| local::locate_at_least(q, t, k)).map(|h| h.score),
+        Task::Locate => call!(bound, local::locate(q, t), |k| local::locate_at_least(q, t, k)).map(|h| {
+            if check {
+                let (a, b) = (&q[h.query], &t[h.target]);
+                assert_eq!(rust_edlib::distance(a, b).unwrap(), h.edits);
+                assert_eq!(a.len() + b.len(), h.score + 3 * h.edits);
+            }
+            h.score
+        }),
         Task::Path => {
             let hit = call!(bound, local::align(q, t), |k| local::align_at_least(q, t, k))?;
             if check { replay(Model::Fixed, &q[hit.query], &t[hit.target], hit.score, &hit.runs); }
@@ -150,14 +193,26 @@ pub(super) fn endpoints<'a>(patterns: &[&'a [u8]], k: usize) -> impl FnMut(&[u8]
     let a = panel(patterns, k);
     let mut buffers = search::Buffers::default();
     move |t, mut observed| {
-        a.visit_batch(&[black_box(t)], &mut buffers, search::Detail::Endpoints, |_, event| {
-            if let search::Event::Endpoint { pattern_index, strand, end, score, .. } = black_box(event) {
-                if let Some(hits) = &mut observed {
-                    hits.push((pattern_index, strand == search::Strand::Reverse, end, score));
+        let mut finished = false;
+        a.visit_batch(&[black_box(t)], &mut buffers, search::Detail::Endpoints, |index, event| {
+            let event = black_box(event);
+            if let Some(hits) = &mut observed {
+                assert!(index == 0 && !finished);
+                match event {
+                    search::Event::Endpoint { pattern_index, strand, end, score, right_clip } => {
+                        assert_eq!(right_clip, 0);
+                        hits.push((pattern_index, strand == search::Strand::Reverse, end, score));
+                    }
+                    search::Event::End { found } => {
+                        assert_eq!(found, !hits.is_empty());
+                        finished = true;
+                    }
+                    search::Event::Match(_) => panic!("unexpected path in endpoint stream"),
                 }
             }
             Ok::<_, std::convert::Infallible>(())
         }).unwrap();
+        if observed.is_some() { assert!(finished); }
     }
 }
 

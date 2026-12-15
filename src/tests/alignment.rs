@@ -227,6 +227,20 @@ fn infix_keeps_a_single_intact_seed_through_indels_and_partial_blocks() {
 }
 
 #[test]
+fn infix_paired_retry_recovers_a_gap_only_span_at_either_edge() {
+    // No 16-byte seed survives. At cutoff 17 the last six-byte seed
+    // and its one-edit partner are the only witness for the retry.
+    // At the left edge the winning end is exactly query.len() - 17.
+    let query: Vec<u8> = (0..108).collect();
+    let core: Vec<_> = query.iter().copied().filter(|&b| b >= 102 || b % 6 != 3).collect();
+    for start in [0, 1024 - core.len()] {
+        let mut target = [255; 1024];
+        target[start..start + core.len()].copy_from_slice(&core);
+        check_infix(&query, &target);
+    }
+}
+
+#[test]
 fn short_infix_checks_each_offset_of_a_repeated_seed() {
     // The middle copy is the only intact seed. Both other diagonals miss.
     let query = b"abcdefghabcdefghabcdefgh";
@@ -483,12 +497,18 @@ fn neighboring_seed_diagonals_cover_drift_and_still_allow_a_later_winner() {
 }
 
 #[test]
-fn seeded_infix_prefers_the_first_exact_copy_over_a_long_prefix_decoy() {
+fn seeded_infix_finds_an_exact_copy_despite_a_long_prefix_decoy() {
     let query = b"ACGT".repeat(256);
     let mut target = query.repeat(16);
-    check_streamed_hit(&query, &target, query.len(), 0, 0..query.len());
-    target[query.len() - 1] = b'N';
-    check_streamed_hit(&query, &target, query.len(), 0, query.len()..2 * query.len());
+    for &byte in b"TN" {
+        target[query.len() - 1] = byte;
+        let k = query.len();
+        assert_eq!(infix_distance_at_most(&query, &target, k), Ok(Some(0)));
+        let hit = infix_locate_at_most(&query, &target, k).unwrap().unwrap();
+        assert_eq!(hit.score, 0);
+        assert_eq!(&target[hit.target], &query);
+        check_paths(Anchor::Infix, &query, &target, 0, &[0, k]);
+    }
 }
 
 #[test]
