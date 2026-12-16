@@ -526,6 +526,10 @@ fn main() -> Result<(), bitfront::local::AffineError> {
 
 Run `cargo test --locked` for the Rust library, CLI and API examples. For Python, install the checkout in a virtual environment with `python -m pip install ./bitfront-py`, then run `python -m unittest discover -s bitfront-py/tests`. The [C test instructions](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#building-and-testing-from-source) cover native consumers and binary compatibility.
 
+## Related projects
+
+[rust-edlib](https://github.com/tmokveld/rust-edlib) is Bitfront’s bit-parallel backend for Levenshtein alignment. You can use it directly if you want a dependency-free Rust library for unit-cost alignment or need to report every target position tied for the best match.
+
 ## License
 
 [MIT](https://github.com/tmokveld/bitfront/blob/main/LICENSE).
