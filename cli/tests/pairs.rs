@@ -196,6 +196,15 @@ fn invalid_combinations_are_not_silently_ignored() {
 }
 
 #[test]
+fn invalid_scoring_is_reported_before_malformed_batch_input() {
+    // Exceed the pipe buffer so rejection interrupts the parent's write.
+    let input = b"invalid\n".repeat(32 * 1024);
+    let out = invoke(&["align", "--pairs-tsv", "-", "--affine", "2,1,0"], &input, 2);
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("gap-extension"));
+}
+
+#[test]
 fn indexed_errors_keep_only_the_valid_prefix_even_within_one_chunk() {
     let file = path("errors");
     let prefix = format!("{SCORES}\n0\tquery0\ttarget0\t2\t2\tok\t0\n");

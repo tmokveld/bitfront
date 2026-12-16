@@ -4,7 +4,7 @@ mod pairs;
 use flate2::{Compression, write::GzEncoder};
 use owo_colors::Style;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::process::{Command, Stdio};
 
 fn invoke(args: &[&str], input: &[u8], status: i32) -> std::process::Output {
@@ -15,7 +15,7 @@ fn invoke(args: &[&str], input: &[u8], status: i32) -> std::process::Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
+    let write = child.stdin.take().unwrap().write_all(input);
     let out = child.wait_with_output().unwrap();
     assert_eq!(
         out.status.code(),
@@ -23,6 +23,13 @@ fn invoke(args: &[&str], input: &[u8], status: i32) -> std::process::Output {
         "{args:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    // An expected rejection can close stdin before the parent finishes writing.
+    if let Err(err) = write {
+        assert!(
+            status == 2 && err.kind() == ErrorKind::BrokenPipe,
+            "{args:?}: {err}"
+        );
+    }
     out
 }
 
