@@ -33,6 +33,12 @@ pub(crate) enum Scenario {
     MixedAt,
     SparseLoose,
     NoisyEnds,
+    Head16,
+    Head17,
+    Ends32,
+    Ends33,
+    RandomEnds,
+    RandomHead,
     InfixEarly,
     InfixLate,
     InfixRepeat,
@@ -50,6 +56,12 @@ impl Scenario {
             Self::MixedAt => Some("mixed-at"),
             Self::SparseLoose => Some("sparse-loose"),
             Self::NoisyEnds => Some("noisy-ends"),
+            Self::Head16 => Some("head-16"),
+            Self::Head17 => Some("head-17"),
+            Self::Ends32 => Some("ends-32-gap1"),
+            Self::Ends33 => Some("ends-33-gap1"),
+            Self::RandomEnds => Some("global-random-ends"),
+            Self::RandomHead => Some("prefix-random-ends"),
             Self::InfixEarly => Some("infix-early"),
             Self::InfixLate => Some("infix-late"),
             Self::InfixRepeat => Some("infix-repeat"),
@@ -68,6 +80,8 @@ impl Scenario {
             }
             Self::MixedAt | Self::InfixMixedAt => Some(distance),
             Self::SparseLoose | Self::NoisyEnds => Some(4_096),
+            Self::Head16 | Self::Head17 | Self::Ends32 | Self::Ends33
+            | Self::RandomEnds | Self::RandomHead => None,
             Self::InfixEarly | Self::InfixLate | Self::InfixUnbounded => None,
             Self::InfixVacuous => Some(RESTART_LENGTH),
         }
@@ -78,11 +92,18 @@ pub(crate) const MIXED_AT: Case = Case::control(Scenario::MixedAt, 1000);
 pub(crate) const SPARSE_LOOSE: Case =
     Case::control(Scenario::SparseLoose, (SPARSE_EDITS * 10_000 / CONTROL_LENGTH) as u32);
 const RESTART_LENGTH: usize = 2048;
-pub(crate) const REGRESSIONS: [Case; 11] = [
+const INTERIOR: usize = 16_384;
+pub(crate) const REGRESSIONS: [Case; 17] = [
     Case::control(Scenario::MixedBelow, 1000),
     MIXED_AT,
     SPARSE_LOOSE,
     Case::control(Scenario::NoisyEnds, 182),
+    Case::cluster(Scenario::Head16, Mode::Prefix, 17, 0, 16),
+    Case::cluster(Scenario::Head17, Mode::Prefix, 17, 0, 17),
+    Case::cluster(Scenario::Ends32, Mode::Global, 66, 1, 66),
+    Case::cluster(Scenario::Ends33, Mode::Global, 66, 1, 67),
+    Case::cluster(Scenario::RandomEnds, Mode::Global, 128, 0, 128),
+    Case::cluster(Scenario::RandomHead, Mode::Prefix, 48, 0, 48),
     Case::infix(Scenario::InfixEarly, 256, 0, 16_384),
     Case::infix(Scenario::InfixLate, 256, 0, 16_384),
     Case::infix(Scenario::InfixRepeat, 256, 312, 1024),
@@ -159,6 +180,12 @@ impl Case {
         Self { mode: Mode::Global, length: CONTROL_LENGTH, rate_bp, flank: 0, scenario, swap: false }
     }
 
+    const fn cluster(scenario: Scenario, mode: Mode, ends: usize, flank: usize, edits: usize) -> Self {
+        let length = INTERIOR + ends;
+        let rate_bp = ((edits * 10_000 + length / 2) / length) as u32;
+        Self { scenario, mode, length, rate_bp, flank, swap: false }
+    }
+
     const fn infix(scenario: Scenario, length: usize, rate_bp: u32, target: usize) -> Self {
         Self { mode: Mode::Infix, length, rate_bp, flank: target - length, scenario, swap: false }
     }
@@ -166,6 +193,29 @@ impl Case {
     pub(crate) fn pair(&self, index: usize) -> (Vec<u8>, Vec<u8>) {
         let (index, marked) = match self.scenario {
             Scenario::Seeded(cutoff) => (index, cutoff.is_some()),
+            Scenario::Head16 | Scenario::Head17 | Scenario::Ends32 | Scenario::Ends33 => {
+                // Identical interiors and lengths on either side of each
+                // checkpoint. Only the byte before the interior changes.
+                let middle = SplitMix64(42 + index as u64).sequence(INTERIOR, DNA);
+                let (head, tail) = if self.mode == Mode::Prefix { (17, 0) } else { (33, 33) };
+                let mut q = vec![b'A'; head];
+                let mut t = vec![b'C'; head];
+                if matches!(self.scenario, Scenario::Head16 | Scenario::Ends32) {
+                    t[head - 1] = b'A';
+                }
+                q.extend_from_slice(&middle);
+                t.extend_from_slice(&middle);
+                q.resize(q.len() + tail, b'T');
+                t.resize(t.len() + tail + self.flank, b'G');
+                return (q, t);
+            }
+            Scenario::RandomEnds | Scenario::RandomHead => {
+                let mut rng = SplitMix64::held_out(index);
+                let middle = rng.sequence(INTERIOR, DNA);
+                let (left, right) = if self.mode == Mode::Prefix { (48, 0) } else { (64, 64) };
+                let mut make = || [rng.sequence(left, DNA).as_slice(), &middle, &rng.sequence(right, DNA)].concat();
+                return (make(), make());
+            }
             Scenario::MixedBelow | Scenario::MixedAt | Scenario::InfixMixedBelow | Scenario::InfixMixedAt
             | Scenario::InfixEarly | Scenario::InfixLate => (HELD_OUT[index], false),
             Scenario::InfixRepeat => {

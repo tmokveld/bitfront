@@ -222,7 +222,7 @@ pub(super) fn resume<const ANCHORED: bool, const REVERSE: bool>(
             }).map(Probe::Hit);
         }
         if ANCHORED && score == inspect && score < shape.limit {
-            if dispatch::switch_anchor::<true>(score, front.offsets())
+            if dispatch::switch_anchor::<true, REVERSE>(q, t, shape.limit as usize, score, front.offsets())
                 || (front.offsets().len() >= EARLY
                     && likely_to_spill(shape, &front, score, 2 * PER_END - saved.len()))
             {
@@ -296,6 +296,18 @@ mod tests {
                 let result = probe(q, t, N, false, frame).unwrap();
                 assert!(matches!(result, Probe::Hit(hit) if hit.score <= 2 * (end / spacing + shift)));
             }
+        }
+    }
+
+    #[test]
+    fn dense_ends_can_meet_just_past_the_first_checkpoint() {
+        let middle: Vec<_> = (0..4096).map(|i| (i % 251) as u8).collect();
+        let q = [&[252; 33][..], &middle, &[253; 33]].concat();
+        for drift in [0, 7] {
+            let t = [&vec![254; 33 + drift][..], &middle, &[255; 34]].concat();
+            let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
+            let result = probe(&q, &t, t.len(), false, frame).unwrap();
+            assert!(matches!(result, Probe::Hit(hit) if hit.score == 67 + drift));
         }
     }
 

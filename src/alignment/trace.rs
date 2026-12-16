@@ -132,7 +132,7 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool, const SPILL: bool>(
             }).map(Probe::Hit);
         }
         if ANCHORED && score == inspect && score < shape.limit {
-            if dispatch::switch_anchor::<true>(score, row) {
+            if dispatch::switch_anchor::<true, REVERSE>(q, t, shape.limit as usize, score, row) {
                 return Ok(Probe::Switch(None));
             }
             inspect *= 2;

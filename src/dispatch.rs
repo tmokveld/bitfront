@@ -84,17 +84,49 @@ pub(crate) fn first_sample(target: usize, budget: usize) -> usize {
     if target < SMALL_FRONT * SMALL_FRONT { budget / 2 } else { budget }
 }
 
-pub(crate) fn global_hint(m: usize, upper: usize, first: usize, score: usize, reached: u64) -> Option<usize> {
+const INTERIOR_SEED: usize = 32;
+
+// A dense sample may describe only the ends. Look for two separated
+// matches, allowing independent drift. Neither is an anchor: keep the
+// original fronts and reconsider at the next doubling. Limit even a
+// false positive to linear speculative work (the next rows cost O(s²)).
+pub(crate) fn matching_interior<const REVERSE: bool>(a: &[u8], b: &[u8], s: u64) -> bool {
+    let n = a.len().min(b.len());
+    let work = 8 * n as u64;
+    if n < 8 * INTERIOR_SEED || s * s > work { return false; }
+    let (a, b) = if REVERSE {
+        (&a[a.len() - n..], &b[b.len() - n..])
+    } else {
+        (&a[..n], &b[..n])
+    };
+    // Sample just beyond the largest affordable doubling, not deep
+    // inside an island that neither front could reach on that budget.
+    let radius = (n / 4).min(2 * work.isqrt() as usize);
+    [radius, n - radius - INTERIOR_SEED].into_iter().all(|i| {
+        let seed = &a[i..i + INTERIOR_SEED];
+        seed == &b[i..i + INTERIOR_SEED]
+            || memchr::memmem::find(&b[i - radius..i + radius + INTERIOR_SEED], seed).is_some()
+    })
+}
+
+pub(crate) fn global_hint(a: &[u8], b: &[u8], first: usize, score: usize, reached: u64) -> Option<usize> {
     if !dense(score as i32, reached) { return None; }
     let s = score as u64;
-    let estimate = (s * m as u64 / reached.max(1)).max(s + 1);
+    let upper = a.len().max(b.len()) as u64;
+    let estimate = (s * b.len() as u64 / reached.max(1)).clamp(s + 1, upper);
     // Don't make a long-range prediction from the early half sample.
     if score < first && estimate > 4 * first as u64 { return None; }
-    // Projected frontier work is about d²/2. Continue while a small
-    // frontier is cheaper than a scan. Give larger estimates headroom.
-    if score < SMALL_FRONT && s * s * m as u64 <= 4 * reached * reached { return None; }
+    // A single-word sliding band is a particularly cheap restart. Keep
+    // the conservative small-front crossover for word-sized estimates.
+    // Otherwise compare the remaining (d² - s²)/2 cells to a few cells
+    // per byte for a multiword pass. Discount progress already paid for.
+    if estimate <= u64::BITS as u64 {
+        if score < SMALL_FRONT && s * s * b.len() as u64 <= 4 * reached * reached { return None; }
+    } else if estimate * estimate <= s * s + 8 * upper || matching_interior::<false>(a, b, s) {
+        return None;
+    }
     let headroom = if score < SMALL_FRONT { 0 } else { estimate / 4 };
-    Some((estimate + headroom).min(16 * s).min(upper as u64) as usize)
+    Some((estimate + headroom).min(16 * s).min(upper) as usize)
 }
 
 // Compare the remaining diagonals in a short anchored search to a Myers pass.
@@ -109,9 +141,30 @@ pub(crate) fn skip_anchor(gap: usize, limit: usize, checkpoint: usize) -> bool {
     gap > checkpoint && limit - gap >= SMALL_FRONT
 }
 
-pub(crate) fn switch_anchor<const TRACE: bool>(score: i32, row: &[i32]) -> bool {
+pub(crate) fn switch_anchor<const TRACE: bool, const REVERSE: bool>(
+    a: &[u8], b: &[u8], limit: usize, score: i32, row: &[i32],
+) -> bool {
     let threshold = if TRACE { 32 } else { SMALL_FRONT };
-    row.len() >= threshold && dense(score, row.iter().copied().max().unwrap().max(0) as u64)
+    if row.len() < threshold { return false; }
+    let reached = row.iter().copied().max().unwrap().max(0);
+    if !dense(score, reached as u64) { return false; }
+    // With no net progress beyond substitutions, a tight miss can be
+    // cheap for Myers. If finishing costs more than a scan, look for a
+    // run by the cutoff on both axes, allowing either direction of drift.
+    let n = a.len().min(b.len());
+    if reached == score && limit + INTERIOR_SEED <= n && (limit as u64).pow(2) > n as u64 {
+        let extends = |x: &[u8], y: &[u8]| {
+            let len = limit + INTERIOR_SEED;
+            let (seed, window) = if REVERSE {
+                (&x[x.len() - len..x.len() - limit], &y[y.len() - len..])
+            } else {
+                (&x[limit..len], &y[..len])
+            };
+            memchr::memmem::find(window, seed).is_some()
+        };
+        if !extends(a, b) && !extends(b, a) { return true; }
+    }
+    !matching_interior::<REVERSE>(a, b, score as u64)
 }
 
 // Reserve early handoffs for large near-balanced cores, away from a narrow
@@ -133,6 +186,7 @@ pub(crate) fn switch_bounded(a: &[u8], b: &[u8], limit: usize, s: u64, row: &[i3
     if reached >= s * MIN_BYTES_PER_EDIT { return false; }
     if expensive { return true; }
     if reached * (limit - limit / 4) as u64 > s * m as u64 { return false; }
+    if matching_interior::<false>(a, b, s) { return false; }
     *wide = false; // Don't rescan after disproving the projection.
     !uneven_progress(a, b, s, reached)
 }
@@ -197,7 +251,16 @@ impl TracePolicy {
         let projected = s * t.len() as u64; // Predicted distance is projected / reached.
         let far_outside = self.wide && score <= self.limit / 2 && reached < s * MIN_BYTES_PER_EDIT
             && reached * (self.limit as u64) < projected / 2;
-        if reached < 4 * s || (far_outside && !uneven_progress(q, t, s, reached)) {
+        if reached < 4 * s {
+            // A short trace can be almost complete despite a high edit
+            // rate. Restarting loses both the front and its history.
+            let d = (projected / reached.max(1)).min(self.limit as u64);
+            if d * d <= s * s + 16 * t.len() as u64 || matching_interior::<false>(q, t, s) {
+                return Continue(());
+            }
+            return Break(None);
+        }
+        if far_outside && !uneven_progress(q, t, s, reached) {
             return Break(None);
         }
         if far_outside { self.wide = false; }

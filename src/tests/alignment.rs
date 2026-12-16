@@ -563,12 +563,51 @@ fn global_trace_crosses_a_long_gap_at_the_inline_history_boundary() {
 }
 
 #[test]
+fn clustered_edits_around_a_shifted_or_repetitive_interior() {
+    // The first extra mismatch can hide the entire matching run at a
+    // density sample. A free tail must not move the pinned end of the hit.
+    for (left, right, shift) in [(16, 0, 0), (17, 0, 1), (32, 33, 0), (33, 33, 0), (65, 64, 9)] {
+        let middle: Vec<_> = (0..1152).map(|i| (i % if shift == 0 { 7 } else { 241 }) as u8).collect();
+        let mut q = [&vec![250; left][..], &middle, &vec![251; right]].concat();
+        let mut t = [&vec![252; left + shift][..], &middle, &vec![253; right + 1]].concat();
+        let row = scalar_row(&q, &t);
+        let d = row[t.len()];
+        super::check(&q, &t, d);
+        check_paths(Anchor::Global, &q, &t, d, &[d - 1, d, 512]);
+        t.extend_from_slice(&[254; 173]);
+        let d = *row.iter().min().unwrap();
+        super::check_anchor::<false>(&q, &t, d);
+        check_paths(Anchor::Prefix, &q, &t, d, &[d - 1, d]);
+        q.reverse();
+        t.reverse();
+        super::check_anchor::<true>(&q, &t, d);
+        check_paths(Anchor::Suffix, &q, &t, d, &[d - 1, d]);
+    }
+}
+
+#[test]
+fn matching_interior_does_not_certify_a_score_or_limit_a_restart() {
+    // A real exact island in otherwise unrelated inputs can look like an
+    // easy middle. Neither the diagonal nor the apparent shift is binding.
+    let q: Vec<_> = (0..1100).map(|i| (i % 29) as u8).collect();
+    let mut t: Vec<_> = (0..1101).map(|i| (i % 31) as u8).collect();
+    t[157..957].copy_from_slice(&q[150..950]);
+    let row = scalar_row(&q, &t);
+    let d = row[t.len()];
+    super::check(&q, &t, d);
+    check_paths(Anchor::Global, &q, &t, d, &[d - 1, d]);
+    let d = *row.iter().min().unwrap();
+    super::check_anchor_row::<false>(&q, &t, &row);
+    check_paths(Anchor::Prefix, &q, &t, d, &[d - 1, d]);
+}
+
+#[test]
 fn long_gap_strips_preserve_the_full_bound_after_a_speculative_miss() {
     let q: Vec<_> = (0..4096).map(|i| (i % 251) as u8).collect();
     for gap in [129, 320, 1500] {
-        for extra in [1, 4, 5] {
+        for extra in [1, 4, 5, 17, 36] {
             let mut t = q.clone();
-            for i in 0..extra { t[11 + i * 198] = 255; }
+            for i in 0..extra { t[11 + i * 198 % 4000] = 255; }
             t.splice(2048..2048, std::iter::repeat_n(254, gap));
             // Keep both ends of the gap in the core after trimming.
             t[q.len() + gap - 13] = 255;

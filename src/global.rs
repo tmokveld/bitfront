@@ -53,10 +53,8 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
         }
         return rust_edlib::distance(short, long).map_err(Error::from_edlib);
     }
-    // A long insertion with a few other edits needs only a thin strip.
-    // Exhaustion here excludes that strip, not a more expensive alignment.
     if gap > 2 * k && gap < short.len() && coordinates_fit(a.len(), b.len()) {
-        if let Probe::Hit(d) = bounded(a, b, gap + dispatch::GAP_SLACK, &mut None) {
+        if let Some(d) = gap_probe(short, long, gap) {
             return Ok(d);
         }
     }
@@ -135,6 +133,27 @@ fn near_subsequence(short: &[u8], long: &[u8]) -> Option<usize> {
     ends.iter().position(|&p| p != miss)
 }
 
+// At exhaustion only the endpoint diagonal survives. Its query progress
+// estimates how much slack (edits beyond the mandatory gap) might suffice.
+// A wider cone must start over: the narrow one discarded predecessors.
+// Double at least, and cap width so all retries together cost O(short).
+fn gap_probe(short: &[u8], long: &[u8], gap: usize) -> Option<usize> {
+    let mut slack = dispatch::GAP_SLACK;
+    let ceiling = gap.min(short.len() / gap);
+    loop {
+        let mut front = Front::new();
+        match bounded(short, long, gap + slack, &mut None, &mut front) {
+            Probe::Hit(d) => return Some(d),
+            Probe::Switch(_) => return None,
+            Probe::Exhausted { .. } => {}
+        }
+        let covered = (front.offsets()[0] as usize).saturating_sub(gap);
+        if slack >= ceiling || covered < 16 * slack { return None; }
+        let estimate = (2 * slack as u64 * short.len() as u64 / covered as u64) as usize;
+        slack = estimate.min(ceiling);
+    }
+}
+
 fn bidirectional(a: &[u8], b: &[u8], first: usize) -> Probe<usize> {
     let (mut f, mut r) = (Front::new(), Front::new());
     let (mut left, mut right) = (0, 0);
@@ -162,7 +181,7 @@ fn bidirectional(a: &[u8], b: &[u8], first: usize) -> Probe<usize> {
                     return Probe::Hit(d);
                 }
             }
-            if let Some(hint) = dispatch::global_hint(b.len(), upper, first, score, reached) {
+            if let Some(hint) = dispatch::global_hint(a, b, first, score, reached) {
                 return Probe::Switch(Some(hint));
             }
         }
@@ -200,7 +219,8 @@ pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, E
         return rust_edlib::distance_at_most(a, b, k).map_err(Error::from_edlib);
     }
     let mut diagonal = None;
-    bounded(a, b, k, &mut diagonal).finish(k, |d| Ok(Some(d)), |_| {
+    let probe = bounded(a, b, k, &mut diagonal, &mut Front::new());
+    probe.finish(k, |d| Ok(Some(d)), |_| {
         match diagonal {
             Some(probe) => probe.distance_at_most(k),
             None => rust_edlib::distance_at_most(a, b, k),
@@ -208,12 +228,13 @@ pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, E
     })
 }
 
-fn bounded<'a>(a: &'a [u8], b: &'a [u8], k: usize, diagonal: &mut Option<GlobalProbe<'a>>) -> Probe<usize> {
+fn bounded<'a>(
+    a: &'a [u8], b: &'a [u8], k: usize, diagonal: &mut Option<GlobalProbe<'a>>, front: &mut Front,
+) -> Probe<usize> {
     let (n, m, limit) = (a.len() as i32, b.len() as i32, k as i32);
     let shape = Shape { n, m, limit };
     let end = m - n;
     let mut wide = dispatch::wide_cutoff(a.len(), b.len(), k);
-    let mut front = Front::new();
     // Before this score, |z| <= score implies |z - end| <= limit - score.
     let full_through = (limit - end.abs()) / 2;
     let mut checkpoint = if wide { dispatch::EARLY_CHECK } else { dispatch::DENSITY_CHECK };

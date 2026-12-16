@@ -54,6 +54,9 @@ The standard panel (including CI, not `--smoke`) adds named controls. For each p
 |---|---|
 | `mixed-below`, `mixed-at` | Same four 10,000 bp global pairs with shared-alphabet substitutions and indels, at `d−1` and `d`. |
 | `sparse-loose`, `noisy-ends` | 10,000 bp global pairs at `4096`. Eight dispersed substitutions, or 80 substitutions at each end around a seven-base shift with eight interior substitutions. |
+| `head-16`, `head-17` | Unbounded prefix. Change one byte before the same 16,384 bp interior, from 16 to 17 leading mismatches. |
+| `ends-32-gap1`, `ends-33-gap1` | Unbounded global. Change the last of 33 leading bytes before that interior. The far end has 33 mismatches and one extra target byte. |
+| `global-random-ends`, `prefix-random-ends` | Same interior length, with independent random 64 bp ends (global) or a random 48 bp head (prefix). The nominal rate counts replaced positions, not necessarily mismatches. |
 | `infix-early`, `infix-late` | Same 256 bp exact match seven bases from either end of a 16,384 bp target. |
 | `infix-repeat` | Repeating 32 bp motif, eight marked substitutions, cutoff `d−1`. |
 | `infix-unbounded`, `infix-vacuous` | Same 2,048 bp periodic query and one-edit hit after a long unrelated prefix, unbounded or at the query length. |

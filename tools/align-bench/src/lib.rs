@@ -399,7 +399,9 @@ mod tests {
     #[test]
     fn dispatch_controls_score_and_replay_in_all_three_engines() {
         for case in workload::cases(false).into_iter().filter(|case| {
-            case.scenario == Scenario::NoisyEnds || (case.mode == Mode::Infix && case.length <= 2048)
+            matches!(case.scenario, Scenario::NoisyEnds | Scenario::Head16 | Scenario::Head17
+                | Scenario::Ends32 | Scenario::Ends33 | Scenario::RandomEnds | Scenario::RandomHead)
+                || (case.mode == Mode::Infix && case.length <= 2048)
         }) {
             let pairs = case_pairs(&case, workload::HELD_OUT.len());
             for task in [super::Task::Score, super::Task::Path] {

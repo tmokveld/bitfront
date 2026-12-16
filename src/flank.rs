@@ -121,7 +121,8 @@ fn anchored<const REVERSE: bool>(
     if limit <= TIGHT_WIDTH / 2 && dispatch::finish_anchor(a.len(), b.len(), limit, checkpoint) {
         return anchored_inline::<REVERSE, TIGHT_WIDTH>(a, b, limit);
     }
-    if dispatch::skip_anchor(a.len().saturating_sub(b.len()), limit, checkpoint) {
+    let gap = a.len().saturating_sub(b.len());
+    if dispatch::skip_anchor(gap, limit, checkpoint) && !dispatch::matching_interior::<REVERSE>(a, b, gap as u64) {
         return Probe::Switch(None);
     }
     let shape = Shape { n: a.len() as i32, m: b.len() as i32, limit: limit as i32 };
@@ -140,7 +141,7 @@ fn anchored<const REVERSE: bool>(
         if through == shape.limit {
             return Probe::Exhausted { through: limit };
         }
-        if dispatch::switch_anchor::<false>(through, front.offsets()) {
+        if dispatch::switch_anchor::<false, REVERSE>(a, b, limit, through, front.offsets()) {
             return Probe::Switch(None);
         }
         first = through + 1;
