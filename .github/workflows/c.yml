@@ -87,6 +87,12 @@ jobs:
           ./search | grep -Fx 'record=0 pattern=0 score=1 target=[2,9) cigar=3=1D3='
           cc -std=c99 sdk/share/bitfront/examples/alignment.c @static.rsp -o static-example
           test "$(./static-example)" = 'score=1 target=[2,9) cigar=3=1D3='
+      - name: Set up Go
+        if: matrix.runner == 'ubuntu-22.04' || runner.os == 'macOS'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
       - name: Exercise Go with the shared library
         if: matrix.runner == 'ubuntu-22.04' || runner.os == 'macOS'
         run: |
