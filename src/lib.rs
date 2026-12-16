@@ -23,18 +23,21 @@
 pub mod affine;
 mod alignment;
 pub mod batch;
+mod corridor;
 mod dispatch;
 mod endpoints;
 mod flank;
 mod global;
 mod infix;
 pub mod local;
+mod partition;
 mod path;
 pub mod search;
 mod seed;
 mod stats;
 mod steps;
 mod wavefront;
+mod witness;
 
 pub use alignment::{
     align, align_at_most, infix_align, infix_align_at_most, prefix_align, prefix_align_at_most,

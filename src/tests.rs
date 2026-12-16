@@ -9,7 +9,7 @@ mod batch;
 mod endpoints;
 pub(crate) mod local;
 mod mapping;
-mod oracle;
+pub(crate) mod oracle;
 
 use oracle::{scalar, scalar_from, scalar_infix, scalar_row};
 

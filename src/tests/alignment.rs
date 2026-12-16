@@ -787,6 +787,59 @@ fn underestimated_myers_band_retries_a_dense_middle() {
     }
 }
 
+fn bytes_without_ff(len: usize) -> Vec<u8> {
+    let mut state = 17u32;
+    (0..len).map(|_| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state % 255) as u8
+    }).collect()
+}
+
+#[test]
+fn certified_global_pieces_restore_flanks_and_cross_strip_boundaries() {
+    let mut q = bytes_without_ff(82_301);
+    let mut t = q.clone();
+    // Each new 255 costs at least one edit. The construction attains it.
+    for i in (0..t.len() - 2).step_by(31) { t[i..i + 3].fill(255); }
+    for i in [256, 8192, 20_573, 65_536] { t.insert(i, 255); }
+    let d = t.iter().filter(|&&x| x == 255).count();
+    for (a, b) in [(&q, &t), (&t, &q)] {
+        assert_eq!(crate::partition::score(a, b, d), Some(d));
+        let crate::dispatch::Probe::Hit(path) = crate::partition::align(a, b, d) else {
+            panic!("expected a certified path");
+        };
+        replay(Anchor::Global, a, b, &path, d);
+        assert!(matches!(crate::partition::align(a, b, d - 1),
+            crate::dispatch::Probe::Exhausted { through } if through == d - 1));
+    }
+    for bytes in [&mut q, &mut t] {
+        bytes.splice(..0, [0, 255, 0]);
+        bytes.extend_from_slice(&[0, 255]);
+    }
+    for (a, b) in [(&q, &t), (&t, &q)] {
+        check_paths(Anchor::Global, a, b, d, &[0, d - 1, d, d + 1, usize::MAX]);
+        assert_eq!(crate::distance(a, b), Ok(d));
+        assert_eq!(crate::distance_at_most(a, b, d - 1), Ok(None));
+        assert_eq!(crate::distance_at_most(a, b, d), Ok(Some(d)));
+    }
+}
+
+#[test]
+fn repetitive_global_strip_refusal_is_not_a_cutoff_miss() {
+    // The early pieces have valid cuts. An index over the repetitive
+    // suffix runs out of work; no partial score or runs may escape.
+    let mut q = bytes_without_ff(68_928);
+    q.resize(72_000, 0);
+    let mut t = q.clone();
+    for i in (0..t.len()).step_by(20) { t[i..i + 2].fill(255); }
+    assert_eq!(crate::partition::score(&q, &t, 7200), None);
+    assert!(matches!(crate::partition::align(&q, &t, 7200), crate::dispatch::Probe::Switch(_)));
+    check_paths(Anchor::Global, &q, &t, 7200, &[7199, 7200]);
+    assert_eq!(crate::distance_at_most(&q, &t, 7200), Ok(Some(7200)));
+}
+
 #[test]
 fn bounded_global_substitutions_and_a_cheaper_indel_path() {
     // No globally novel byte. At changed sites {0, 65} and {130, 255} are

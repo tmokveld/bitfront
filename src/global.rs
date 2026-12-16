@@ -57,18 +57,27 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
         if let Some(d) = gap_probe(short, long, gap) {
             return Ok(d);
         }
+        if let Some(d) = crate::partition::score(a, b, usize::MAX) {
+            return Ok(d);
+        }
     }
     // If one doubling could cover the gap, the first checkpoint is still a
     // useful density sample even when it cannot yet reach the endpoint.
+    let mut hint = None;
     if gap <= 2 * k && coordinates_fit(a.len(), b.len()) {
         match bidirectional(a, b, k) {
             Probe::Hit(d) => return Ok(d),
-            Probe::Switch(Some(hint)) => return rust_edlib::distance_with_hint(a, b, hint).map_err(Error::from_edlib),
-            Probe::Switch(None) => {}
+            Probe::Switch(h) => hint = h,
             Probe::Exhausted { .. } => unreachable!("an unbounded search cannot miss"),
         }
     }
-    rust_edlib::distance(a, b).map_err(Error::from_edlib)
+    if let Probe::Hit(d) = crate::corridor::score(a, b, usize::MAX) {
+        return Ok(d);
+    }
+    match hint {
+        Some(h) => rust_edlib::distance_with_hint(a, b, h),
+        None => rust_edlib::distance(a, b),
+    }.map_err(Error::from_edlib)
 }
 
 /// Both ends mismatch after trimming. A script of two or three edits must
@@ -181,9 +190,11 @@ fn bidirectional(a: &[u8], b: &[u8], first: usize) -> Probe<usize> {
                     return Probe::Hit(d);
                 }
             }
-            if let Some(hint) = dispatch::global_hint(a, b, first, score, reached) {
-                return Probe::Switch(Some(hint));
+            let hint = dispatch::global_hint(a, b, first, score, reached);
+            if let Some(d) = crate::partition::sampled_score(a, b, usize::MAX, score, hint.is_some(), || reached) {
+                return Probe::Hit(d);
             }
+            if hint.is_some() { return Probe::Switch(hint); }
         }
     }
     // Every smaller score failed; substitutions plus the length gap attain this bound.
@@ -219,7 +230,11 @@ pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, E
         return rust_edlib::distance_at_most(a, b, k).map_err(Error::from_edlib);
     }
     let mut diagonal = None;
-    let probe = bounded(a, b, k, &mut diagonal, &mut Front::new());
+    // Only the final handoff, never a speculative gap_probe trial.
+    let probe = match bounded(a, b, k, &mut diagonal, &mut Front::new()) {
+        Probe::Switch(_) => crate::corridor::score(a, b, k),
+        result => result,
+    };
     probe.finish(k, |d| Ok(Some(d)), |_| {
         match diagonal {
             Some(probe) => probe.distance_at_most(k),
@@ -259,9 +274,11 @@ fn bounded<'a>(
                 *diagonal = Some(probe);
             }
             checkpoint = checkpoint.saturating_mul(2);
-            if checkpoint <= limit && dispatch::switch_bounded(a, b, k, score as u64, front.offsets(), &mut wide) {
-                return Probe::Switch(None);
+            let switch = checkpoint <= limit && dispatch::switch_bounded(a, b, k, score as u64, front.offsets(), &mut wide);
+            if let Some(d) = crate::partition::sampled_score(a, b, k, score as usize, switch, || front.furthest() as u64) {
+                return if d <= k { Probe::Hit(d) } else { Probe::Exhausted { through: k } };
             }
+            if switch { return Probe::Switch(None); }
         }
     }
     Probe::Exhausted { through: k }

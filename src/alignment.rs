@@ -341,6 +341,17 @@ fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
     };
     native.finish(limit, |hit| Ok(Some(hit)), |hint| {
         scratch.release_temporary_history();
+        if !ANCHORED {
+            let core = match crate::partition::align(query, target, limit) {
+                Probe::Switch(_) => crate::corridor::align(query, target, limit),
+                result => result,
+            };
+            match core {
+                Probe::Hit(hit) => return frame.restore::<REVERSE>(Some(hit)),
+                Probe::Exhausted { through } if through >= limit => return Ok(None),
+                _ => {}
+            }
+        }
         let restart = |bound| {
             let result = if let Some(probe) = &global {
                 probe.align_runs(bound)
