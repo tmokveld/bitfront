@@ -286,7 +286,9 @@ impl Front {
         Ok(advance::<ANCHORED, REVERSE>(a, b, lo, source, &mut slots[2..2 + width], upper))
     }
 
-    #[inline]
+    // Keep row expansion out of the bidirectional scheduling loops. Inlining
+    // it there slows even rows that finish before the first density check.
+    #[inline(never)]
     pub(crate) fn expand<const REVERSE: bool>(
         &mut self, a: &[u8], b: &[u8], score: i32, upper: Option<&mut i32>,
     ) -> Result<(), TryReserveError> {

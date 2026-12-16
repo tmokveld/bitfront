@@ -40,6 +40,7 @@ pub(crate) const ANCHOR_CHECK: usize = 16;
 pub(crate) const EARLY_CHECK: i32 = 16;
 pub(crate) const DENSITY_CHECK: i32 = 64;
 const MIN_BYTES_PER_EDIT: u64 = 12;
+pub(crate) const TRACE_BYTES_PER_EDIT: u64 = 4;
 const SMALL_FRONT: usize = 33;
 
 pub(crate) fn initial_budget(shorter: usize) -> usize {
@@ -91,22 +92,55 @@ const INTERIOR_SEED: usize = 32;
 // original fronts and reconsider at the next doubling. Limit even a
 // false positive to linear speculative work (the next rows cost O(s²)).
 pub(crate) fn matching_interior<const REVERSE: bool>(a: &[u8], b: &[u8], s: u64) -> bool {
+    if REVERSE {
+        let n = a.len().min(b.len());
+        matching_blocks(&a[a.len() - n..], &b[b.len() - n..], s, None)
+    } else {
+        matching_blocks(a, b, s, None)
+    }
+}
+
+fn matching_blocks(a: &[u8], b: &[u8], s: u64, combined: Option<u64>) -> bool {
     let n = a.len().min(b.len());
     let work = 8 * n as u64;
     if n < 8 * INTERIOR_SEED || s * s > work { return false; }
-    let (a, b) = if REVERSE {
-        (&a[a.len() - n..], &b[b.len() - n..])
+    let inner = (n / 4).min(2 * work.isqrt() as usize);
+    // Two fronts split the speculative depth. Don't count blocks they
+    // have already crossed, or ones hidden behind two expensive flanks.
+    let radius = if let Some(reached) = combined {
+        let near = (4 * n as u64).isqrt();
+        if reached >= 2 * near { return false; }
+        near as usize
     } else {
-        (&a[..n], &b[..n])
+        inner
     };
-    // Sample just beyond the largest affordable doubling, not deep
-    // inside an island that neither front could reach on that budget.
-    let radius = (n / 4).min(2 * work.isqrt() as usize);
-    [radius, n - radius - INTERIOR_SEED].into_iter().all(|i| {
+
+    let last = n - INTERIOR_SEED;
+    [(radius, inner), (last - radius, last - inner)].into_iter().all(|(i, j)| {
         let seed = &a[i..i + INTERIOR_SEED];
-        seed == &b[i..i + INTERIOR_SEED]
-            || memchr::memmem::find(&b[i - radius..i + radius + INTERIOR_SEED], seed).is_some()
+        let offset = if seed == &b[i..i + INTERIOR_SEED] {
+            radius
+        } else {
+            let window = &b[i - radius..i + radius + INTERIOR_SEED];
+            let Some(found) = memchr::memmem::find(window, seed) else { return false };
+            found
+        };
+        // A nearby match can be just a pause between bursts. Check the
+        // same displacement farther in, without another substring search.
+        if i == j { return true; }
+        let k = j - radius + offset;
+        a[j..j + INTERIOR_SEED] == b[k..k + INTERIOR_SEED]
     })
+}
+
+// Both fronts may already have crossed long islands. Don't extrapolate
+// their average speed through the middle: price each remaining byte as
+// an edit. The two furthest reaches needn't meet on compatible diagonals,
+// so this is a cost estimate, never a cutoff or a score.
+fn keep_fronts(a: &[u8], b: &[u8], s: u64, reached: u64, limit: u64, work: u64) -> bool {
+    let remaining = (a.len().max(b.len()) as u64).saturating_sub(reached);
+    let d = limit.min(s + remaining);
+    d * d <= s * s + work || matching_blocks(a, b, s, Some(reached))
 }
 
 pub(crate) fn global_hint(a: &[u8], b: &[u8], first: usize, score: usize, reached: u64) -> Option<usize> {
@@ -118,11 +152,11 @@ pub(crate) fn global_hint(a: &[u8], b: &[u8], first: usize, score: usize, reache
     if score < first && estimate > 4 * first as u64 { return None; }
     // A single-word sliding band is a particularly cheap restart. Keep
     // the conservative small-front crossover for word-sized estimates.
-    // Otherwise compare the remaining (d² - s²)/2 cells to a few cells
-    // per byte for a multiword pass. Discount progress already paid for.
+    // For a multiword restart, price the remaining fronts separately
+    // from the average speed used to choose the first Myers band.
     if estimate <= u64::BITS as u64 {
         if score < SMALL_FRONT && s * s * b.len() as u64 <= 4 * reached * reached { return None; }
-    } else if estimate * estimate <= s * s + 8 * upper || matching_interior::<false>(a, b, s) {
+    } else if keep_fronts(a, b, s, reached, upper, 8 * upper) {
         return None;
     }
     let headroom = if score < SMALL_FRONT { 0 } else { estimate / 4 };
@@ -251,11 +285,10 @@ impl TracePolicy {
         let projected = s * t.len() as u64; // Predicted distance is projected / reached.
         let far_outside = self.wide && score <= self.limit / 2 && reached < s * MIN_BYTES_PER_EDIT
             && reached * (self.limit as u64) < projected / 2;
-        if reached < 4 * s {
+        if reached < TRACE_BYTES_PER_EDIT * s {
             // A short trace can be almost complete despite a high edit
             // rate. Restarting loses both the front and its history.
-            let d = (projected / reached.max(1)).min(self.limit as u64);
-            if d * d <= s * s + 16 * t.len() as u64 || matching_interior::<false>(q, t, s) {
+            if keep_fronts(q, t, s, reached, self.limit as u64, 16 * t.len() as u64) {
                 return Continue(());
             }
             return Break(None);

@@ -234,6 +234,26 @@ pub(super) fn resume<const ANCHORED: bool, const REVERSE: bool>(
     Ok(Probe::Exhausted { through: shape.limit as usize })
 }
 
+// A late, dense handoff can leave a substitution-only middle. If the
+// diagonal accounts for the observed matches, test for a strictly cheaper
+// script without allocating Myers traceback history. Only a proven miss
+// at h - 1 makes the h substitutions optimal.
+fn diagonal_trace(q: &[u8], t: &[u8], limit: usize, matched: usize, frame: Frame) -> Result<Probe<Alignment>, Error> {
+    let h = q.iter().zip(t).filter(|(x, y)| x != y).count();
+    if h > limit || q.len() - h < matched { return Ok(Probe::Switch(None)); }
+    // Matching ends were trimmed, so h is positive.
+    match rust_edlib::distance_at_most(q, t, h - 1) {
+        Ok(Some(d)) => Ok(Probe::Switch(Some(d))),
+        Err(_) => Ok(Probe::Switch(None)), // Only speculative storage failed.
+        Ok(None) => frame.finish::<false>(h, t.len(), false, Vec::new(), |runs| {
+            for (x, y) in q.iter().zip(t) {
+                push_run(runs, if x == y { Op::Match } else { Op::Mismatch }, 1)?;
+            }
+            Ok(())
+        }).map(Probe::Hit),
+    }
+}
+
 pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame) -> Result<Probe<Alignment>, Error> {
     let (n, m) = (q.len() as i32, t.len() as i32);
     let (mut f, mut r) = (Trail::new(), Trail::new());
@@ -267,6 +287,13 @@ pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame) 
                 }
             }
             if let Break(hint) = policy.inspect(q, t, score, reached) {
+                // At least half the input appears matched, but under four
+                // bytes per edit: the verification band is at most 3*score.
+                let matched = reached.saturating_sub(score as u64);
+                if n == m && reached < dispatch::TRACE_BYTES_PER_EDIT * score as u64 && 2 * matched >= m as u64 {
+                    drop((f, r));
+                    return diagonal_trace(q, t, limit, matched as usize, frame);
+                }
                 return Ok(Probe::Switch(hint));
             }
             inspect = inspect.saturating_mul(2);

@@ -266,3 +266,26 @@ fn bounded<'a>(
     }
     Probe::Exhausted { through: k }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Probe, bidirectional, dispatch};
+
+    #[test]
+    fn global_fronts_distinguish_spent_islands_from_a_matching_interior() {
+        let island: Vec<_> = (0..400).map(|i| (i % 29) as u8).collect();
+        let q = [&b"AC"[..], &island, &[b'G'; 220], &island, b"AC"].concat();
+        let t = [&b"CA"[..], &island, &[b'T'; 220], &island, b"CA"].concat();
+        let first = dispatch::initial_budget(q.len());
+        // Extrapolating through the incompatible center keeps expanding
+        // needlessly. The useful exact runs are already behind the fronts.
+        assert!(matches!(bidirectional(&q, &t, first), Probe::Switch(_)));
+
+        let mut t = q.clone();
+        let end = t.len() - 33;
+        t[..33].fill(250);
+        t[end..].fill(251);
+        t[33..end].rotate_left(7);
+        assert!(matches!(bidirectional(&q, &t, first), Probe::Hit(d) if d <= 80));
+    }
+}

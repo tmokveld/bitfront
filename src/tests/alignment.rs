@@ -586,6 +586,23 @@ fn clustered_edits_around_a_shifted_or_repetitive_interior() {
 }
 
 #[test]
+fn global_trace_after_matching_islands_checks_the_diagonal() {
+    // Both fronts cross the same islands before hitting a dense middle.
+    // One middle needs every substitution; the other hides a cheap shift.
+    let island: Vec<_> = (0..95).map(|i| (i % 29) as u8).collect();
+    let strand = |end: &[u8], guard: u8, center: &[u8]| {
+        [&b"pre"[..], end, &island, &[guard; 30], center, &[guard; 30], &island, end, b"post"].concat()
+    };
+    let q = strand(b"AC", b'G', &b"AC".repeat(33));
+    for center in [b"GT".repeat(33), b"CA".repeat(33)] {
+        let t = strand(b"CA", b'T', &center);
+        let d = scalar(&q, &t);
+        super::check(&q, &t, d);
+        check_paths(Anchor::Global, &q, &t, d, &[d - 1, d, 130]);
+    }
+}
+
+#[test]
 fn matching_interior_does_not_certify_a_score_or_limit_a_restart() {
     // A real exact island in otherwise unrelated inputs can look like an
     // easy middle. Neither the diagonal nor the apparent shift is binding.
