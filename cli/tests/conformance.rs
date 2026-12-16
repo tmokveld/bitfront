@@ -13,7 +13,7 @@ fn shared_contract() {
             line.split('\t').collect::<Vec<_>>().try_into().unwrap();
         let k = bound.parse().unwrap();
         if model == "batch" {
-            // Rust exposes individual distances, not a pairwise batch operation.
+            // Raw TSV can carry NULs and non-UTF-8 sequences that argv cannot.
             let bytes = |s: &str| {
                 (0..s.len())
                     .step_by(2)
@@ -21,15 +21,36 @@ fn shared_contract() {
                     .collect::<Vec<_>>()
             };
             let query = bytes(q);
+            let mut input = Vec::new();
             let scores: Vec<_> = t
                 .split(',')
                 .map(|s| {
-                    bitfront::distance_at_most(&query, &bytes(s), k)
+                    let target = bytes(s);
+                    input.extend_from_slice(&query);
+                    input.push(b'\t');
+                    input.extend_from_slice(&target);
+                    input.push(b'\n');
+                    bitfront::distance_at_most(&query, &target, k)
                         .unwrap()
                         .map_or("miss".into(), |n| n.to_string())
                 })
                 .collect();
             assert_eq!(scores.join(","), expected, "{line}");
+            let output = cli(&["distance", "--pairs-tsv", "-", "-k", bound, "-j", "2"], &input, 0);
+            let batch: Vec<_> = std::str::from_utf8(&output)
+                .unwrap()
+                .lines()
+                .skip(1)
+                .map(|row| {
+                    let fields: Vec<_> = row.split('\t').collect();
+                    match &fields[5..] {
+                        ["ok", score] => *score,
+                        ["miss", "."] => "miss",
+                        _ => panic!("{row}"),
+                    }
+                })
+                .collect();
+            assert_eq!(batch.join(","), expected, "{line}");
         } else if model == "search" {
             let (selection, flags): (_, &[&str]) = match mode {
                 "minima" => (search::Mode::Minima, &[]),
@@ -89,19 +110,28 @@ fn shared_contract() {
             } else {
                 ["--mode", mode]
             });
-            args.extend([
-                if mode == "local" { "--min-score" } else { "-k" },
-                bound,
-                q,
-                t,
-            ]);
+            args.extend([if mode == "local" { "--min-score" } else { "-k" }, bound]);
+            let batch = [&args[..], &["--pairs-tsv", "-", "-j", "1"]].concat();
+            let data = format!("{q}\t{t}\n");
+            args.extend([q, t]);
             if expected == "error" {
                 assert!(matches!(
                     Aligner::new(4, 1, 0),
                     Err(bitfront::affine::Error::InvalidPenalties)
                 ));
                 invoke(&args, b"", 2);
+                invoke(&batch, data.as_bytes(), 2);
                 continue;
+            }
+            let output = cli(&batch, data.as_bytes(), 0);
+            let rows = std::str::from_utf8(&output).unwrap();
+            let row = rows.lines().nth(1).unwrap();
+            let fields: Vec<_> = row.split('\t').skip(5).collect();
+            if expected == "miss" {
+                assert_eq!(fields, ["miss", ".", ".", ".", ".", ".", "."], "{line}");
+            } else {
+                assert_eq!(fields[0], "ok", "{line}");
+                assert_eq!(fields[1..].join(":"), expected, "{line}");
             }
             assert_eq!(
                 pair(model, mode, q.as_bytes(), t.as_bytes(), k),

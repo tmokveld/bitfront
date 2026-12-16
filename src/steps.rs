@@ -53,6 +53,22 @@ pub trait AlignmentSteps {
     /// Yield one step per run without allocating or expanding runs into columns.
     fn steps(&self) -> Steps<'_>;
 
+    /// Count operations on this path in one pass. Pass the **original** input
+    /// lengths, including free overhangs, for coverage. A ratio with a zero
+    /// denominator is `None`. Tied optimal paths can have different counts.
+    ///
+    /// ```
+    /// use bitfront::AlignmentSteps;
+    /// let hit = bitfront::infix_align(b"ACGT", b"__ACGT__")?;
+    /// let stats = hit.stats(4, 8);
+    /// assert_eq!((stats.matches, stats.edits), (4, 0));
+    /// assert_eq!((stats.identity, stats.target_coverage), (Some(1.0), Some(0.5)));
+    /// # Ok::<(), bitfront::Error>(())
+    /// ```
+    fn stats(&self, query_len: usize, target_len: usize) -> crate::AlignmentStats {
+        crate::AlignmentStats::from_runs(self.steps().runs.as_slice(), query_len, target_len)
+    }
+
     /// Map a query byte to a target byte or gap. Returns `None` for a free
     /// overhang or an out-of-bounds index, including the exclusive end.
     fn query_to_target(&self, position: usize) -> Option<MappedPosition> {

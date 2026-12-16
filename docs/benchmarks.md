@@ -4,8 +4,9 @@ Open [Alignment benchmark in GitHub Actions](https://github.com/tmokveld/bitfron
 
 | Artifact | Contents |
 |---|---|
-| `revisions-ubuntu-24.04` | Bitfront v0.1.0 vs the checked-out revision: `revisions.csv` and eight length/rate plots on Linux x86-64 |
-| `revisions-ubuntu-24.04-arm` | The same paired comparison on Linux ARM64 |
+| `revisions-v0.2.0-ubuntu-24.04` | Bitfront v0.2.0 vs the checked-out revision: `revisions.csv` and eight length/rate plots on Linux x86-64 |
+| `revisions-v0.2.0-ubuntu-24.04-arm` | The same paired comparison on Linux ARM64 |
+| `revisions-ubuntu-24.04` and `revisions-ubuntu-24.04-arm` | The original v0.1.0 comparison on those runners |
 | `alignment-tables` | Levenshtein and affine reports in Markdown, plus Criterion samples and estimates for Levenshtein |
 | `alignment-plots-ubuntu-24.04` | Score and traceback plots, raw CSVs and runner details for Linux x86-64 |
 | `alignment-plots-ubuntu-24.04-arm` | The same plots and measurements on Linux ARM64 |
@@ -14,20 +15,20 @@ Open [Alignment benchmark in GitHub Actions](https://github.com/tmokveld/bitfron
 
 The [workflow](../.github/workflows/benchmark.yml) runs on pull requests, pushes to `main` or `master`, and manual dispatch. Compare libraries **within the same job**. GitHub can assign different CPUs to different runs. For a different baseline, [compare Levenshtein scores with another commit](../tools/align-bench/README.md#compare-with-a-previous-bitfront-commit).
 
-## Compare with Bitfront v0.1.0
+## Compare with Bitfront v0.2.0
 
-Run the [revision panel](../tools/align-bench/revisions.py) from the repository root on macOS or glibc Linux. It needs Git with the `v0.1.0` tag, `tar`, Python 3, Rust 1.91.1 via rustup and a C compiler for the heap probe. Only plotting needs Pillow 9.1 or newer and, on Linux, DejaVu fonts. The competitor libraries are not required.
+Run the [revision panel](../tools/align-bench/revisions.py) from the repository root on macOS or glibc Linux. It needs Git with the selected release tag, `tar`, Python 3, Rust 1.91.1 via rustup and a C compiler for the heap probe. Only plotting needs Pillow 9.1 or newer and, on Linux, DejaVu fonts. The competitor libraries are not required.
 
 ```sh
 rustup toolchain install 1.91.1 --profile minimal
-git fetch origin tag v0.1.0  # only if the tag is missing
-out=tools/align-bench/target/revision-plots
+git fetch origin tag v0.2.0  # only if the tag is missing
+out=tools/align-bench/target/revision-plots/v0.2.0
 mkdir -p "$out"
-python3 tools/align-bench/revisions.py --smoke > "$out/revisions.csv"
+python3 tools/align-bench/revisions.py --baseline v0.2.0 --smoke > "$out/revisions.csv"
 python3 tools/align-bench/plot_revisions.py "$out/revisions.csv" "$out"
 ```
 
-Remove `--smoke` for the CI panel. The driver verifies the tag against `7941ef9a33e9f6eb80f834cae55cee0d73a6f3be`, exports it to a temporary directory and renames only the exported Cargo package. Both libraries are linked into one release binary with the same flags, dependencies and inputs, without the CLI feature. CI uses portable code generation and one Rayon thread. CPU and compiler details are in the job log. The separate competitor jobs may use native code generation; don't divide measurements across jobs.
+Remove `--smoke` for the CI panel. The driver verifies `refs/tags/v0.2.0` against `b87b1e8162f512f025857a9b1430757475386e9b`, exports that commit to a temporary directory and renames only the exported Cargo package. Both libraries are linked into one release binary with the same flags, dependencies and inputs, without the CLI feature. CI uses portable code generation and one Rayon thread. CPU and compiler details are in the job log. The separate competitor jobs may use native code generation; don't divide measurements across jobs.
 
 The panel checks exact scores and inclusive hit/miss behavior against the release before reporting, replays returned paths and compares search results by pattern, strand, end and score. It also checks edit distances against direct rust-edlib calls and small global and local affine cases against scalar DP. Optimal tied paths need not be identical.
 
@@ -35,14 +36,58 @@ The panel checks exact scores and inclusive hit/miss behavior against the releas
 - **Additional CSV rows:** A sparse 1 Mb pair, longer noisy global, prefix and suffix alignments, heavily flanked infix matches, repeats, a homopolymer, a structural deletion with substitutions on both sides, and the checked-in GRCh38 globin records. The panel also measures two-piece gaps, fixed and configurable local scoring, and selected `locate` and `summary` calls. `hit` sets each bound to the optimum; `miss` tightens it by one, increasing the minimum for local alignment.
 - **Search:** A scan covers one target with all patterns on both strands under default IUPAC minima semantics. Cases include the globin patterns, 1–128 canonical 23-mers, a periodic record and 64 patterns against 65,536 bases with one `N` every 4,096 bases. `path` collects owned matches with `Searcher::search`; `endpoints` streams from normalized records with `visit_batch` and reusable `Buffers`. These are different amounts of work.
 
+- **Ordered batches (v0.2.0 panel only):** `case=ordered`, `phase=batch` compares global affine batches of 8, 64 and 256 pairs (8 in smoke mode), 256 bp with 5% planted edits. The release collects an ordered vector of single-pair results using one reusable aligner. The working tree calls `score_batch` or `align_batch`. At the same widths `case=ordered-prefix` compares collecting `prefix_align` results with warmed Levenshtein `align_batch` on 10,000-byte pairs: an all-`A` query and a target with a `C` every 100 bytes starting at offset zero. The 100-edit paths exercise traceback history beyond the inline buffer. Both versions keep all results until batch completion. Timings are per pair; `calls` is the batch width and heap totals cover a whole batch. The probe measures allocations on the calling thread with a single worker.
+
+### Compare with Bitfront v0.1.0
+
+The historical panel remains the default. Use `--baseline v0.1.0` explicitly or omit `--baseline`; the driver checks `refs/tags/v0.1.0` against `7941ef9a33e9f6eb80f834cae55cee0d73a6f3be`. Use a separate output directory for each tag. The plotter reads the release label from the CSV and rejects mixed baselines.
+
+```sh
+git fetch origin tag v0.1.0  # only if the tag is missing
+out=tools/align-bench/target/revision-plots/v0.1.0
+mkdir -p "$out"
+python3 tools/align-bench/revisions.py --baseline v0.1.0 --smoke > "$out/revisions.csv"
+python3 tools/align-bench/plot_revisions.py "$out/revisions.csv" "$out"
+```
+
 ### Reading `revisions.csv`
 
 `direct` measures a free function. `steady` reuses a warmed aligner or compiled search panel. At representative settings, `compile` measures construction and drop alone, and `cold` builds, calls and drops a fresh engine for every input. Input generation, validation and heap instrumentation are outside the timers.
 
-- `round_1_ns` through `round_9_ns` report nanoseconds per call in separately calibrated rounds, alternating which revision runs first. `median_ns` and `mad_ns` are the median and median absolute deviation. Compare the same case, model, mode, task, bound and phase. A time ratio of `v0.1.0 / working` above one favors the working tree. Inspect variation before attributing small differences to a code change.
+- `round_1_ns` through `round_9_ns` report nanoseconds per call in separately calibrated rounds, alternating which revision runs first. `median_ns` and `mad_ns` are the median and median absolute deviation. Compare the same case, model, mode, task, bound, input count and phase. A time ratio of `release / working` above one favors the working tree. Inspect variation before attributing small differences to a code change.
 - `calls_per_s` counts alignments, scans or constructions according to the row. `alignments_per_s` is blank for compilation and multi-pattern search. `bases_per_s` counts target bases once per call, not once per pattern. `amortize_calls` estimates `ceil(compile_ns / (cold_ns − steady_ns))` where reuse saves time. This estimate excludes first-call scratch growth; it is blank without a positive measured saving.
 - The separate heap process reports allocator-usable bytes including size-class rounding. `peak_bytes` is the maximum simultaneously live across a sweep, including retained state and owned results. `retained_bytes` is the live heap before that sweep. For `steady`, the probe resets after warm-up without freeing the retained buffers. `allocations` and `allocated_bytes` are totals for **one sweep**; divide by `calls` for per-call averages. A successful reallocation counts once at its full replacement size. Inputs, stack, allocator metadata and RSS are excluded.
 - `scores` and `cutoffs` use semicolon-separated values. The alignment scores are unbounded optima, even on misses. Search scores are in record and hit order. Compilation rows identify the workload for which the engine was built; they perform no alignment.
+
+## CLI and Python streams
+
+Run [streams.py](../tools/align-bench/streams.py) with CPython 3.11+ on macOS or Linux. Use a release CLI and a clean environment with the Python extension installed from the same checkout. Linux needs `/proc` and `cc` for the [CLI memory probe](../tools/align-bench/stream_rss.c), built once outside the timers. Neither panel needs the native competitor libraries.
+
+```sh
+cargo +1.91.1 build --locked --release --bin bitfront
+python3 -m venv .venv
+.venv/bin/python -m pip install ./bitfront-py
+out=tools/align-bench/target
+mkdir -p "$out"
+.venv/bin/python tools/align-bench/streams.py --cli target/release/bitfront --smoke > "$out/smoke.csv"
+.venv/bin/python tools/align-bench/streams.py --cli target/release/bitfront > "$out/streams.csv"
+```
+
+Smoke mode uses one round, small record counts and eight records per batch. The full run uses three rounds, one and four workers, 256 records and a 1 MiB input target per batch. Override these with `--rounds`, `--workers`, `--batch-size` and `--batch-bytes`. To focus on memory scaling, keep worker and batch limits fixed while increasing the path count:
+
+```sh
+.venv/bin/python tools/align-bench/streams.py --cli target/release/bitfront \
+  --case short-low fixed-query --workers 1 4 --batch-size 256 --batch-bytes 1048576 \
+  --counts 4096 32768 262144 > "$out/scaling.csv"
+```
+
+- **Inputs:** Each workload cycles through 32 seeded DNA pairs. The generator plants substitutions and short indels, rounding edit counts to the nearest base. `short-low` and `short-high` use 128 bp templates at 1% and 20%. `long-low` uses 8,192 bp at 1%, `long-high` 4,096 bp at 20%. `mixed` interleaves three short 20% pairs with one 4,096 bp 1% pair. `affine` and `local` use 256 bp at 5%, with global mismatch 2, gap `5+k` or local reward 2, mismatch 6, gap `5+3k`. Rates are planted, not optimal distances.
+- **Shared reference:** `shared` uses 128 bp templates cut from one 1,024 bp target at 5% edits. Compare `source=pairs` to `source=reference` for the same infix alignments. The CLI reads explicit TSV pairs from stdin or FASTA queries and one FASTA reference. The latter changes both the encoding and the amount of input. `short-high` also compares TSV and JSONL with and without `--stats`, plus PAF with its required counts.
+- **Lists vs iterators:** `fixed-query` uses one 128 bp query and many 5%-edited targets. Compare Python `api=many` (`distance_many` or `align_many`) to `api=iter` on pairs in the same orientation. The list API doesn't accept a fixed target. Optionally pass `--baseline-python /path/to/v020/bin/python` to include `api=v0.2.0-many` from a separate installation of that release. The driver checks its version. Python `stats=True` reads each alignment's `stats` once.
+- **Validation:** Before timing, the driver checks the complete template cycle against scalar API calls, replays extended CIGARs over the reported spans, and checks requested statistics and PAF fields. Tied paths can differ. During the timed run it drains all results and counts records. Python uses a lazy source over immutable templates, not a list sized to the run. CLI input files are written incrementally before timing and removed on exit; allow temporary disk space proportional to the largest input.
+- **Time:** `median_ns` and `mad_ns` cover a complete run. `pairs_per_s` and `bases_per_s` use that median; `query_bp` and `target_bp` are totals. As in the revision panel, bases count logical target bases once per pair, even for a shared target. `first_ns` is the median time to the first usable result. CLI time starts before process launch, includes parsing, formatting and draining a pipe, skips any header for first-result latency and ends after exit. Python time starts just before the call in a warmed interpreter and ends after iteration; a list call must return the whole list before its first item is available. Don't compare CLI and Python as kernel timings. `speedup_1` divides the one-worker median by the row's median for the same work. Worker order rotates each round.
+- **Memory:** `peak_rss_bytes` is the largest process high-water mark across rounds, normalized to bytes. Each round uses a fresh process. This includes runtime, stacks, allocator retention and, for Python, imports and bounded validation. On Linux, `wait4` can count memory from before `exec`. A small native launcher forks the CLI and reports its child's `wait4` peak, so the launcher's small pre-exec footprint sets the floor instead of the Python driver. Timing starts immediately before that fork. Python workers read their own `VmHWM` from `/proc/self/status`. macOS uses direct `wait4` for the CLI and `getrusage` for Python.
+- **Scaling:** `round_ns`, `round_first_ns` and `round_rss_bytes` preserve all rounds separated by semicolons. Compare path rows within each case, API and worker count across `--counts`. Look for a plateau in the streams versus growth when materializing lists. A finite sweep is evidence for that input distribution, not a hard RSS bound: a large record, traceback, shared reference or per-worker scratch can exceed the batch byte target. For live heap and retained workspace use the instrumented Rust panel above.
 
 ## Reading the competitor plots
 

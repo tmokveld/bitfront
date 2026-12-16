@@ -379,12 +379,6 @@ impl<T: Lane> Scratch<'_, T> {
     }
 }
 
-pub(super) fn search<const LOCATE: bool>(
-    q: &[u8], t: &[u8], minimum: usize,
-) -> Result<Option<Hit<(i32, i32)>>, Error> {
-    Workspace::default().search::<LOCATE, 0>(q, t, minimum, Scoring::FIXED, None)
-}
-
 // Byte lanes use -1 to pad columns and -2 to pad partial row vectors.
 // Neither may occur as a literal on the opposite side, even in reverse.
 fn byte_symbols(q: &[u8], t: &[u8]) -> bool {
@@ -657,15 +651,16 @@ mod tests {
     #[test]
     fn score_width_changes_without_wrapping() {
         // Tight thresholds keep these searches linear in the test length.
+        let mut ws = Workspace::default();
         for n in [16_384, 32_737, 32_738] {
             let a = vec![0; n];
             let mut b = a.clone();
             b[n / 2] = 255;
             let optimum = 2 * n - 3;
-            let h = search::<true>(&a, &b, optimum).unwrap().unwrap();
+            let h = ws.search::<true, 0>(&a, &b, optimum, Scoring::FIXED, None).unwrap().unwrap();
             assert_eq!((h.score as usize, h.start), (optimum, (0, 0)));
             assert_eq!((h.query_end as usize, h.target_end as usize), (n, n));
-            assert!(search::<false>(&a, &b, optimum + 1).unwrap().is_none());
+            assert!(ws.search::<false, 0>(&a, &b, optimum + 1, Scoring::FIXED, None).unwrap().is_none());
         }
     }
 }

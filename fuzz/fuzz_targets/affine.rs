@@ -1,7 +1,7 @@
 #![no_main]
 
-use bitfront::affine::Mode;
-use bitfront_fuzz::{affine_oracle::{Costs, check}, pair};
+use bitfront::{affine::{Gap, Mode}, batch::Scoring};
+use bitfront_fuzz::{affine_oracle::{Costs, check}, check_batch, pair};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -51,4 +51,11 @@ fuzz_target!(|data: &[u8]| {
         gaps: if flags & 1 == 0 { &gaps[..1] } else { &gaps },
     };
     check(&mut costs.aligner(), q, t, mode, costs);
+    let gap = |(open, extend)| Gap { open, extend };
+    let max_score = match qp % 4 {
+        0 => None, 1 => Some(costs.mismatch), 2 => Some(0), _ => Some(usize::MAX),
+    };
+    check_batch(q, t, flags, Scoring::Affine {
+        mode, mismatch: costs.mismatch, gap: gap(gaps[0]), second_gap: costs.gaps.get(1).copied().map(gap), max_score,
+    });
 });

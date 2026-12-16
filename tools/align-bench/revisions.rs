@@ -19,6 +19,8 @@ use samples::{median, sample};
 use std::{env, hint::black_box, io, process::Stdio, str::Lines, time::Duration};
 use workload::Mode;
 
+const BASELINE: &str = env!("BITFRONT_BASELINE");
+
 mod release {
     use previous as bf;
     include!("src/revision_engine.rs");
@@ -69,7 +71,7 @@ impl Pair {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase { Direct, Compile, Cold, Steady }
+enum Phase { Direct, Compile, Cold, Steady, Batch }
 
 struct Row<'a> {
     id: &'a str,
@@ -81,12 +83,14 @@ struct Row<'a> {
 // Warm each reusable engine with exactly one complete sweep before measuring.
 // Constructing fresh engines for cold calls includes destruction in the time.
 fn job<A>(phase: Phase, count: usize, make: impl Fn() -> A, run: impl Fn(&mut A, usize)) -> impl FnMut() {
-    let reuse = matches!(phase, Phase::Direct | Phase::Steady);
+    let reuse = matches!(phase, Phase::Direct | Phase::Steady | Phase::Batch);
     let mut engine = reuse.then(&make);
     let mut sweep = move || match phase {
         Phase::Compile => drop(black_box(make())),
         Phase::Cold => { for i in 0..count { run(&mut black_box(make()), i); } }
         Phase::Direct | Phase::Steady => { for i in 0..count { run(engine.as_mut().unwrap(), i); } }
+        // One batch call returns all `count` results. Normalize time per pair as usual.
+        Phase::Batch => run(engine.as_mut().unwrap(), 0),
     };
     if reuse { sweep(); }
     sweep
@@ -121,7 +125,7 @@ impl Pass<'_> {
             let count = if phase == Phase::Compile { 1 } else { row.calls };
             let label = format!("{phase:?}").to_lowercase();
             let id = |version| format!("{},{},{version},{label}", env::consts::ARCH, row.id);
-            let versions = ["v0.1.0", "working"];
+            let versions = [BASELINE, "working"];
             match self {
                 Self::Heap(probe) => {
                     print!("{},", id(versions[0]));

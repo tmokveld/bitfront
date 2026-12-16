@@ -57,12 +57,26 @@ jobs:
           }
           install_sdk bitfront-c sdk
           args=()
-          # The initial v1 PR has no predecessor. The frozen v1 client still
-          # runs in that case and on push. Never link it again after the swap.
+          # Compare with the base on PRs. On main and manual rehearsals link
+          # against the actual ABI 1 release, then swap only the library.
           if [[ -f previous/bitfront-c/CMakeLists.txt ]]; then
             install_sdk previous/bitfront-c previous-sdk
-            args+=(-DBITFRONT_BASELINE_PREFIX:PATH="$GITHUB_WORKSPACE/previous-sdk")
+            baseline=previous-sdk
+          else
+            target=$(rustc --print host-tuple)
+            case "$target" in
+              aarch64-apple-darwin) sha=a692d44c21eb3655e37c5d957586dc59a6abccbc0c9a77310dbad1adf3196a99 ;;
+              aarch64-unknown-linux-gnu) sha=80bbfacf7486ae3877776a9e7278bc75b397091273bc3463183004e2de9ad047 ;;
+              x86_64-unknown-linux-gnu) sha=938791e9ca7e6c39872681528282b020169d48c6da0ccd3dc16fcaa422d83ff2 ;;
+              x86_64-pc-windows-msvc) sha=309ffbde5515bb2231b86e7e84d3f74d0ef9251ac52194c4a95c315c25e0b230 ;;
+              *) exit 1 ;;
+            esac
+            baseline=bitfront-c-0.2.0-$target
+            curl -fsSL "https://github.com/tmokveld/bitfront/releases/download/v0.2.0/$baseline.tar.gz" -o baseline.tar.gz
+            test "$(cmake -E sha256sum baseline.tar.gz | cut -d' ' -f1)" = "$sha"
+            tar -xzf baseline.tar.gz
           fi
+          args+=(-DBITFRONT_BASELINE_PREFIX:PATH="$GITHUB_WORKSPACE/$baseline")
           if [[ "$RUNNER_OS" != Windows ]]; then
             export CC=clang CXX=clang++
             args+=(-DBITFRONT_SANITIZE=ON)

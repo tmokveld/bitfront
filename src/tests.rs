@@ -5,6 +5,7 @@ use super::{
 };
 
 mod alignment;
+mod batch;
 mod endpoints;
 pub(crate) mod local;
 mod mapping;

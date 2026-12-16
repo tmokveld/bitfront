@@ -1,15 +1,25 @@
-use crate::{args::Color, render};
+use crate::{args::Color, input::Format, render};
+use bitfront::CigarFormat;
 use bitfront::affine::{self, Gap};
-use bitfront::{Cigar, CigarFormat, Run, local};
+use bitfront::batch::{Aligner, Scoring};
 use clap::{Args, ValueEnum};
+use output::{Answer, Encoding, Output};
+use std::ffi::OsString;
 use std::io::{self, BufWriter, Write};
-use std::ops::Range;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+
+mod batch;
+mod output;
+mod tsv;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum PairFormat {
+enum PairFormat {
     Pretty,
     Tsv,
     Json,
+    Jsonl,
+    Paf,
     Cigar,
     Score,
 }
@@ -25,10 +35,30 @@ enum Mode {
 
 #[derive(Args)]
 pub struct Pair {
-    /// Literal query string (case-sensitive bytes).
-    query: String,
-    /// Literal target string (case-sensitive bytes).
-    target: String,
+    /// Literal QUERY TARGET, or input files with a batch option. Use - for stdin once.
+    #[arg(required = true, value_name = "INPUT")]
+    inputs: Vec<OsString>,
+    /// Pair corresponding records in two files: QUERIES TARGETS.
+    #[arg(long, group = "batch")]
+    pairs: bool,
+    /// Align each query in FILE... to one shared target record.
+    #[arg(long, group = "batch", value_name = "REF")]
+    reference: Option<PathBuf>,
+    /// Read FILE... as raw query TAB target or query_id TAB query TAB target_id TAB target.
+    #[arg(long, group = "batch")]
+    pairs_tsv: bool,
+    /// Record format for all inputs (default: auto, separately per file).
+    #[arg(long, value_enum, requires = "batch", conflicts_with = "pairs_tsv")]
+    input_format: Option<Format>,
+    /// Maximum pairs per batch (default: 1024).
+    #[arg(long, value_name = "N", requires = "batch")]
+    batch_size: Option<NonZeroUsize>,
+    /// Input storage target per batch, excluding a shared reference (default: 1048576).
+    #[arg(long, value_name = "N", requires = "batch")]
+    batch_bytes: Option<NonZeroUsize>,
+    /// Batches: tsv (default), jsonl or paf (paths only). Literal align: pretty (default), tsv, json, cigar or score.
+    #[arg(long, value_enum)]
+    format: Option<PairFormat>,
     /// Minimize cost for the full query, or maximize similarity between substrings in local mode.
     #[arg(long, value_enum, default_value_t = Mode::Global)]
     mode: Mode,
@@ -44,10 +74,10 @@ pub struct Pair {
     /// Match reward for local alignment (default 2). Local penalties default to 1,0,2.
     #[arg(long = "match", value_name = "REWARD")]
     reward: Option<usize>,
-    /// Inclusive maximum edit cost, except in local mode. Exit 1 on a miss.
+    /// Inclusive maximum edit cost, except in local mode.
     #[arg(short = 'k', long, value_name = "N", conflicts_with = "min_score")]
     max_cost: Option<usize>,
-    /// Inclusive minimum similarity for local alignment. Exit 1 on a miss.
+    /// Inclusive minimum similarity for local alignment.
     #[arg(long, value_name = "N")]
     min_score: Option<usize>,
 }
@@ -65,109 +95,135 @@ fn numbers<const N: usize>(s: &str) -> Result<[usize; N], String> {
     Ok(values)
 }
 
-enum Answer {
-    Score(usize),
-    Path {
-        score: usize,
-        query: Range<usize>,
-        target: Range<usize>,
-        runs: Vec<Run>,
-    },
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
 impl Pair {
-    pub fn run(&self, format: PairFormat, color: Color) -> io::Result<bool> {
-        let Some(answer) = self.solve(format == PairFormat::Score)? else {
-            return Ok(false);
-        };
-        let mut out = BufWriter::new(io::stdout().lock());
-        match answer {
-            Answer::Score(score) => writeln!(out, "{score}")?,
-            Answer::Path {
-                score,
-                query,
-                target,
-                runs,
-            } => {
-                let (qs, qe) = (query.start, query.end);
-                let (ts, te) = (target.start, target.end);
-                let cigar = Cigar::from_runs(&runs, CigarFormat::Extended);
+    pub fn run(
+        &self,
+        score_only: bool,
+        stats: bool,
+        color: Color,
+        threads: Option<NonZeroUsize>,
+    ) -> io::Result<bool> {
+        let batch = self.pairs || self.reference.is_some() || self.pairs_tsv;
+        let format = self.format.unwrap_or(if batch {
+            PairFormat::Tsv
+        } else if score_only {
+            PairFormat::Score
+        } else {
+            PairFormat::Pretty
+        });
+        if stats && !matches!(format, PairFormat::Tsv | PairFormat::Json | PairFormat::Jsonl) {
+            return Err(invalid("--stats requires TSV, JSON or JSONL path output"));
+        }
+        let mut aligner = Aligner::new(self.scoring()?).map_err(io::Error::other)?;
+        if batch {
+            let format = match format {
+                PairFormat::Tsv => Encoding::Tsv,
+                PairFormat::Jsonl => Encoding::Json,
+                PairFormat::Paf if !score_only => Encoding::Paf,
+                _ => return Err(invalid("use --format tsv or jsonl for batches, or paf for paths")),
+            };
+            let output = Output { format, score_only, stats };
+            // Stdout silently discards Unix EBADF writes. A File reports a
+            // misdirected read-only descriptor, including on the final flush.
+            #[cfg(unix)]
+            let stdout = {
+                use std::os::fd::AsFd;
+                std::fs::File::from(io::stdout().as_fd().try_clone_to_owned()?)
+            };
+            #[cfg(not(unix))]
+            let stdout = io::stdout().lock();
+            let mut out = BufWriter::new(stdout);
+            self.stream(&mut aligner, &output, &mut out, threads)?;
+            out.flush()?;
+        } else {
+            let [query, target] = self.inputs.as_slice() else {
+                return Err(invalid("expected two literal strings: QUERY TARGET"));
+            };
+            let (Some(query), Some(target)) = (query.to_str(), target.to_str()) else {
+                return Err(invalid("literal strings must be valid UTF-8"));
+            };
+            if score_only && self.format.is_some() {
+                return Err(invalid("literal score-only commands do not accept --format"));
+            }
+            if matches!(format, PairFormat::Jsonl | PairFormat::Paf) {
+                return Err(invalid("JSONL and PAF require a batch input"));
+            }
+            let (q, t) = (query.as_bytes(), target.as_bytes());
+            let mut out = BufWriter::new(io::stdout().lock());
+            if format == PairFormat::Score {
+                let Some(score) = aligner.score(q, t).map_err(io::Error::other)? else {
+                    return Ok(false);
+                };
+                writeln!(out, "{score}")?;
+            } else {
+                let Some(hit) = aligner.align(q, t).map_err(io::Error::other)? else {
+                    return Ok(false);
+                };
                 match format {
                     PairFormat::Pretty => {
-                        writeln!(out, "score={score}  query={qs}..{qe}  target={ts}..{te}  cigar={cigar}")?;
+                        writeln!(
+                            out,
+                            "score={}  query={}..{}  target={}..{}  cigar={}",
+                            hit.score,
+                            hit.query.start,
+                            hit.query.end,
+                            hit.target.start,
+                            hit.target.end,
+                            hit.cigar(CigarFormat::Extended)
+                        )?;
                         render::pair_rows(
                             &mut out,
-                            &self.query.as_bytes()[query],
-                            &self.target.as_bytes()[target],
-                            &runs,
+                            &q[hit.query],
+                            &t[hit.target],
+                            &hit.runs,
                             color.enabled(&io::stdout()),
                         )?;
                     }
-                    PairFormat::Tsv => {
-                        writeln!(out, "score\tquery_start\tquery_end\ttarget_start\ttarget_end\tcigar")?;
-                        writeln!(out, "{score}\t{qs}\t{qe}\t{ts}\t{te}\t{cigar}")?;
+                    PairFormat::Cigar => writeln!(out, "{}", hit.cigar(CigarFormat::Extended))?,
+                    PairFormat::Tsv | PairFormat::Json => {
+                        let output = Output {
+                            format: if format == PairFormat::Json { Encoding::Json } else { Encoding::Tsv },
+                            score_only,
+                            stats,
+                        };
+                        output.header(&mut out, false)?;
+                        output.row(&mut out, None, (q.len(), t.len()), &Answer::Path(Some(hit)))?;
                     }
-                    // Only integers and extended CIGAR operations; no input text to escape.
-                    PairFormat::Json => writeln!(
-                        out,
-                        r#"{{"score":{score},"query_start":{qs},"query_end":{qe},"target_start":{ts},"target_end":{te},"cigar":"{cigar}"}}"#
-                    )?,
-                    PairFormat::Cigar => writeln!(out, "{cigar}")?,
-                    PairFormat::Score => unreachable!(),
+                    _ => unreachable!(),
                 }
             }
+            out.flush()?;
         }
-        out.flush()?;
         Ok(true)
     }
 
-    fn solve(&self, score_only: bool) -> io::Result<Option<Answer>> {
-        let (q, t) = (self.query.as_bytes(), self.target.as_bytes());
-        let second = self.two_piece.map(|[_, _, _, open, extend]| Gap { open, extend });
+    fn scoring(&self) -> io::Result<Scoring> {
+        let second_gap = self.two_piece.map(|[_, _, _, open, extend]| Gap { open, extend });
         let penalties = self.affine.or_else(|| self.two_piece.map(|[m, o, e, _, _]| [m, o, e]));
         if self.mode == Mode::Local {
             if self.max_cost.is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "use --min-score instead of --max-cost in local mode",
-                ));
+                return Err(invalid("use --min-score instead of --max-cost in local mode"));
             }
-            let min = self.min_score.unwrap_or(0);
+            let min_score = self.min_score.unwrap_or(0);
             if penalties.is_none() && self.reward.is_none() {
-                return fixed_local(q, t, min, score_only).map_err(io::Error::other);
+                return Ok(Scoring::Local { min_score });
             }
             let [mismatch, open, extend] = penalties.unwrap_or([1, 0, 2]);
-            let reward = self.reward.unwrap_or(2);
-            let mut a = match second {
-                Some(gap) => local::Aligner::two_piece(reward, mismatch, Gap { open, extend }, gap),
-                None => local::Aligner::new(reward, mismatch, open, extend),
-            }
-            .map_err(io::Error::other)?;
-            if score_only {
-                return Ok(a
-                    .score_at_least(q, t, min)
-                    .map_err(io::Error::other)?
-                    .map(Answer::Score));
-            }
-            return Ok(a
-                .align_at_least(q, t, min)
-                .map_err(io::Error::other)?
-                .map(|h| Answer::Path {
-                    score: h.score,
-                    query: h.query,
-                    target: h.target,
-                    runs: h.runs,
-                }));
+            return Ok(Scoring::LocalAffine {
+                reward: self.reward.unwrap_or(2),
+                mismatch,
+                gap: Gap { open, extend },
+                second_gap,
+                min_score,
+            });
         }
         if self.min_score.is_some() || self.reward.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "--min-score and --match require --mode local",
-            ));
+            return Err(invalid("--min-score and --match require --mode local"));
         }
-        let Some([mismatch, open, extend]) = penalties else {
-            return levenshtein(q, t, self.mode, self.max_cost, score_only).map_err(io::Error::other);
-        };
         let mode = match (self.free_ends, self.mode) {
             (Some([query_prefix, query_suffix, target_prefix, target_suffix]), _) => affine::Mode::EndsFree {
                 query_prefix,
@@ -181,86 +237,18 @@ impl Pair {
             (_, Mode::Infix) => affine::Mode::Infix,
             (_, Mode::Local) => unreachable!(),
         };
-        let mut a = match second {
-            Some(gap) => affine::Aligner::two_piece(mismatch, Gap { open, extend }, gap),
-            None => affine::Aligner::new(mismatch, open, extend),
-        }
-        .map_err(io::Error::other)?;
-        let answer = affine_pair(&mut a, q, t, mode, self.max_cost, score_only);
-        answer.map_err(io::Error::other)
+        Ok(match penalties {
+            None => Scoring::Levenshtein {
+                mode,
+                max_distance: self.max_cost,
+            },
+            Some([mismatch, open, extend]) => Scoring::Affine {
+                mode,
+                mismatch,
+                gap: Gap { open, extend },
+                second_gap,
+                max_score: self.max_cost,
+            },
+        })
     }
-}
-
-fn fixed_local(q: &[u8], t: &[u8], min: usize, score_only: bool) -> Result<Option<Answer>, bitfront::Error> {
-    if score_only {
-        return Ok(local::score_at_least(q, t, min)?.map(Answer::Score));
-    }
-    Ok(local::align_at_least(q, t, min)?.map(|h| Answer::Path {
-        score: h.score,
-        query: h.query,
-        target: h.target,
-        runs: h.runs,
-    }))
-}
-
-fn affine_pair(
-    a: &mut affine::Aligner,
-    q: &[u8],
-    t: &[u8],
-    mode: affine::Mode,
-    limit: Option<usize>,
-    score_only: bool,
-) -> Result<Option<Answer>, affine::Error> {
-    // Without a cutoff an unrepresentable cost is an error, not a miss.
-    if score_only {
-        let score = match limit {
-            Some(k) => a.score_at_most(q, t, mode, k)?,
-            None => Some(a.score(q, t, mode)?),
-        };
-        return Ok(score.map(Answer::Score));
-    }
-    let path = match limit {
-        Some(k) => a.align_at_most(q, t, mode, k)?,
-        None => Some(a.align(q, t, mode)?),
-    };
-    Ok(path.map(|h| Answer::Path {
-        score: h.score,
-        query: h.query,
-        target: h.target,
-        runs: h.runs,
-    }))
-}
-
-fn levenshtein(
-    q: &[u8],
-    t: &[u8],
-    mode: Mode,
-    limit: Option<usize>,
-    score_only: bool,
-) -> Result<Option<Answer>, bitfront::Error> {
-    // A substitution for each shared position plus the length gap always fits.
-    let k = limit.unwrap_or(q.len().max(t.len()));
-    if score_only {
-        let score = match mode {
-            Mode::Global => bitfront::distance_at_most(q, t, k),
-            Mode::Prefix => bitfront::prefix_distance_at_most(q, t, k),
-            Mode::Suffix => bitfront::suffix_distance_at_most(q, t, k),
-            Mode::Infix => bitfront::infix_distance_at_most(q, t, k),
-            Mode::Local => unreachable!(),
-        }?;
-        return Ok(score.map(Answer::Score));
-    }
-    let path = match mode {
-        Mode::Global => bitfront::align_at_most(q, t, k),
-        Mode::Prefix => bitfront::prefix_align_at_most(q, t, k),
-        Mode::Suffix => bitfront::suffix_align_at_most(q, t, k),
-        Mode::Infix => bitfront::infix_align_at_most(q, t, k),
-        Mode::Local => unreachable!(),
-    }?;
-    Ok(path.map(|h| Answer::Path {
-        score: h.score,
-        query: 0..q.len(),
-        target: h.target,
-        runs: h.runs,
-    }))
 }

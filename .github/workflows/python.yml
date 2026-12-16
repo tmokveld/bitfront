@@ -6,6 +6,9 @@ on:
       - .github/workflows/python.yml
       - bitfront-py/**
       - cli/tests/conformance.tsv
+      - cli/src/**
+      - tools/align-bench/streams.py
+      - tools/align-bench/stream_rss.c
       - src/**
       - Cargo.toml
       - Cargo.lock
@@ -63,10 +66,15 @@ jobs:
           VERSION: ${{ steps.package.outputs.version }}
         run: |
           python -m pip install "maturin==$MATURIN_VERSION" "mypy==2.4.1"
+          cargo test --locked --manifest-path bitfront-py/Cargo.toml --lib
           maturin sdist --manifest-path bitfront-py/Cargo.toml --out dist
           python -m pip install "dist/bitfront-$VERSION.tar.gz"
           python -m unittest discover -s bitfront-py/tests
           python -m mypy.stubtest bitfront
+      - name: Replay the same streaming cases through the installed package and CLI
+        run: |
+          cargo build --release --locked --bin bitfront
+          (cd target/release && python ../../tools/align-bench/streams.py --cli ./bitfront --smoke) > streams.csv
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'release'
         with:

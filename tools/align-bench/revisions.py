@@ -1,27 +1,30 @@
-"""Run v0.1.0 and the working tree in one single-threaded benchmark binary."""
+"""Compare a pinned Bitfront release and the working tree in one single-threaded binary."""
 
 import argparse
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-
+from pathlib import Path
 
 BENCH = Path(__file__).resolve().parent
 ROOT = BENCH.parents[1]
-TAG = "refs/tags/v0.1.0"
-RELEASE = "7941ef9a33e9f6eb80f834cae55cee0d73a6f3be"
+RELEASES = {
+    "v0.1.0": "7941ef9a33e9f6eb80f834cae55cee0d73a6f3be",
+    "v0.2.0": "b87b1e8162f512f025857a9b1430757475386e9b",
+}
 
 
-def project(directory):
+def project(directory, baseline):
     git = ["git", "-C", ROOT]
-    revision = subprocess.check_output(git + ["rev-parse", "--verify", TAG + "^{commit}"], text=True)
-    if revision.strip() != RELEASE:
-        raise SystemExit(f"{TAG} does not point to the released commit {RELEASE}")
+    tag = "refs/tags/" + baseline
+    release = RELEASES[baseline]
+    revision = subprocess.check_output(git + ["rev-parse", "--verify", tag + "^{commit}"], text=True)
+    if revision.strip() != release:
+        raise SystemExit(f"{tag} does not point to the released commit {release}")
     archive = directory / "baseline.tar"
-    subprocess.run(git + ["archive", "-o", archive, "--prefix=baseline/", RELEASE,
+    subprocess.run(git + ["archive", "-o", archive, "--prefix=baseline/", release,
                           "Cargo.toml", "Cargo.lock", "src", "cli"], check=True)
     subprocess.run(["tar", "-xf", archive, "-C", directory], check=True)
     # Cargo cannot lock two path packages with the same name and version. Only
@@ -68,12 +71,14 @@ codegen-units = 1
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", choices=RELEASES, default="v0.1.0",
+                        help="verified release tag (default: %(default)s)")
     parser.add_argument("--smoke", action="store_true", help="fewer pairs and lengths, shorter rounds")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="bitfront-revisions-") as tmp:
         directory = Path(tmp)
-        project(directory)
-        env = dict(os.environ, RAYON_NUM_THREADS="1", OMP_NUM_THREADS="1")
+        project(directory, args.baseline)
+        env = dict(os.environ, BITFRONT_BASELINE=args.baseline, RAYON_NUM_THREADS="1", OMP_NUM_THREADS="1")
         env.setdefault("CARGO_TARGET_DIR", str(BENCH / "target/revisions"))
         command = ["cargo", "+1.91.1", "run", "--release", "--manifest-path", directory / "Cargo.toml"]
         if args.smoke:

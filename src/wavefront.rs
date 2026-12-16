@@ -248,12 +248,28 @@ impl Front {
         Self { rows, odd: false, lo: 0, width: 1 }
     }
 
-    pub(crate) fn from_row(lo: i32, row: &[i32]) -> Result<Self, TryReserveError> {
-        let mut front = Self::new();
-        front.lo = lo;
-        front.width = row.len();
-        front.rows[0].slots(row.len())?[2..2 + row.len()].copy_from_slice(row);
-        Ok(front)
+    pub(crate) fn reset(&mut self) {
+        // A growing row relies on pristine guards in both backing stores.
+        for row in &mut self.rows {
+            row.inline.fill(UNREACHABLE);
+            row.spill.clear();
+        }
+        self.rows[0].inline[2] = 0;
+        self.odd = false;
+        self.lo = 0;
+        self.width = 1;
+    }
+
+    // A scalar probe no longer needs its active rows once replay starts.
+    pub(crate) fn release_spill(&mut self) {
+        for row in &mut self.rows { row.spill = Vec::new(); }
+    }
+
+    pub(crate) fn seed(&mut self, lo: i32, row: &[i32]) -> Result<(), TryReserveError> {
+        self.lo = lo;
+        self.width = row.len();
+        self.rows[0].slots(row.len())?[2..2 + row.len()].copy_from_slice(row);
+        Ok(())
     }
 
     pub(crate) fn offsets(&self) -> &[i32] {

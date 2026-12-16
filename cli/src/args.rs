@@ -1,5 +1,5 @@
 use crate::input::{Format, Record, Records};
-use crate::pair::{Pair, PairFormat};
+use crate::pair::Pair;
 use bitfront::search::{Alphabet, Mode};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 #[command(
     name = "bitfront",
     version,
-    about = "Align two strings or search FASTA, FASTQ and text for approximate matches"
+    about = "Align strings or sequence pairs, or search FASTA, FASTQ and text for approximate matches"
 )]
 pub struct Cli {
-    /// Search workers (default: available CPUs). Use 1 for a serial reader and search.
+    /// Batch alignment or search workers (default: available CPUs). Use 1 for serial execution.
     #[arg(short = 'j', long, global = true, value_name = "N")]
     pub threads: Option<std::num::NonZeroUsize>,
     /// Suppress the edit-distance histogram on stderr.
@@ -25,16 +25,16 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Align two literal strings and print their score, ranges and edit path.
+    /// Align literal strings or record pairs and print scores, ranges and edit paths.
     Align {
         #[command(flatten)]
         pair: Pair,
-        /// Output format. CIGAR uses =, X, I and D.
-        #[arg(long, value_enum, default_value_t = PairFormat::Pretty)]
-        format: PairFormat,
-        /// Print just the score without computing an edit path.
-        #[arg(long, conflicts_with = "format")]
+        /// Report scores without computing edit paths.
+        #[arg(long, conflicts_with = "stats")]
         score_only: bool,
+        /// Append path statistics to TSV, JSON or JSONL.
+        #[arg(long)]
+        stats: bool,
         /// Highlight edits in pretty output. Auto respects NO_COLOR.
         #[arg(long, value_enum, default_value_t = Color::Auto)]
         color: Color,

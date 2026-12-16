@@ -155,12 +155,7 @@ pub fn score(query: &[u8], target: &[u8]) -> Result<usize, Error> {
 
 /// Return the exact [`score`] if it is at least `minimum`, otherwise `None`.
 pub fn score_at_least(query: &[u8], target: &[u8], minimum: usize) -> Result<Option<usize>, Error> {
-    let (q, t) = cores(query, target, minimum, 2)?;
-    let (query, target) = (&query[q], &target[t]);
-    Ok(match wavefront::probe(query, target, minimum, |_, _| ())? {
-        Probe::Done(hit) => hit.map(|h| h.score as usize),
-        Probe::Switch(floor) => simd::search::<false>(query, target, floor)?.map(|h| h.score as usize),
-    })
+    FixedAligner::default().score_at_least(query, target, minimum)
 }
 
 /// Maximum local similarity and one optimal pair of ranges, without traceback.
@@ -170,24 +165,7 @@ pub fn locate(query: &[u8], target: &[u8]) -> Result<Location, Error> {
 
 /// Like [`locate`], returning `None` only if the maximum similarity is below `minimum`.
 pub fn locate_at_least(query: &[u8], target: &[u8], minimum: usize) -> Result<Option<Location>, Error> {
-    location(query, target, minimum, None)
-}
-
-fn location(query: &[u8], target: &[u8], minimum: usize, runs: Option<&mut Vec<Run>>) -> Result<Option<Location>, Error> {
-    let (q, t) = cores(query, target, minimum, 2)?;
-    let (query, target) = (&query[q.clone()], &target[t.clone()]);
-    let hit = match wavefront::probe(query, target, minimum, |i, j| (i, j))? {
-        Probe::Done(hit) => hit,
-        Probe::Switch(floor) => simd::Workspace::default().search::<true, 0>(query, target, floor, Scoring::FIXED, runs)?,
-    };
-    Ok(hit.map(|h| {
-        let score = h.score as usize;
-        let (i, j) = if score == 0 { (0, 0) } else { (q.start, t.start) };
-        let query = i + h.start.0 as usize..i + h.query_end as usize;
-        let target = j + h.start.1 as usize..j + h.target_end as usize;
-        let edits = (query.len() + target.len() - score) / 3;
-        Location { score, query, target, edits }
-    }))
+    FixedAligner::default().locate_at_least(query, target, minimum)
 }
 
 /// Return one optimal path between substrings of `query` and `target`.
@@ -197,17 +175,90 @@ pub fn align(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
 
 /// Like [`align`], returning `None` only if the maximum similarity is below `minimum`.
 pub fn align_at_least(query: &[u8], target: &[u8], minimum: usize) -> Result<Option<Alignment>, Error> {
-    let mut runs = Vec::new();
-    let Some(Location { score, query: q, target: t, edits }) = location(query, target, minimum, Some(&mut runs))? else {
-        return Ok(None);
-    };
-    // With the ranges fixed, any cheaper global path would strictly improve
-    // the local score. Only the runs are slice-relative; keep both origins.
-    if edits == 0 {
-        crate::alignment::push_run(&mut runs, Op::Match, q.len())?;
-    } else if runs.is_empty() {
-        runs = crate::align_at_most(&query[q.clone()], &target[t.clone()], edits)?
-            .expect("the local optimum supplies the exact global distance").runs;
+    FixedAligner::default().align_at_least(query, target, minimum)
+}
+
+// Free functions use temporary storage per stage. Workers also retain the
+// wavefront spills and the unit-cost traceback used to recover fixed spans.
+#[derive(Default)]
+pub(crate) struct FixedAligner {
+    simd: simd::Workspace,
+    cache: Option<FixedCache>,
+}
+
+struct FixedCache {
+    scores: wavefront::Spills<()>,
+    locations: wavefront::Spills<(i32, i32)>,
+    global: crate::alignment::Scratch,
+}
+
+impl FixedAligner {
+    pub(crate) fn reusable() -> Self {
+        Self {
+            simd: Default::default(),
+            cache: Some(FixedCache {
+                scores: Default::default(),
+                locations: Default::default(),
+                global: crate::alignment::Scratch::reusable(),
+            }),
+        }
     }
-    Ok(Some(Alignment { score, query: q, target: t, edits, runs }))
+
+    pub(crate) fn score_at_least(&mut self, query: &[u8], target: &[u8], minimum: usize) -> Result<Option<usize>, Error> {
+        let (q, t) = cores(query, target, minimum, 2)?;
+        let (query, target) = (&query[q], &target[t]);
+        let spills = self.cache.as_mut().map(|c| &mut c.scores);
+        Ok(match wavefront::probe(query, target, minimum, spills, |_, _| ())? {
+            Probe::Done(hit) => hit.map(|h| h.score as usize),
+            Probe::Switch(floor) => self.simd.search::<false, 0>(query, target, floor, Scoring::FIXED, None)?
+                .map(|h| h.score as usize),
+        })
+    }
+
+    pub(crate) fn locate_at_least(&mut self, query: &[u8], target: &[u8], minimum: usize) -> Result<Option<Location>, Error> {
+        self.location(query, target, minimum, None)
+    }
+
+    fn location(
+        &mut self, query: &[u8], target: &[u8], minimum: usize, runs: Option<&mut Vec<Run>>,
+    ) -> Result<Option<Location>, Error> {
+        let (q, t) = cores(query, target, minimum, 2)?;
+        let (query, target) = (&query[q.clone()], &target[t.clone()]);
+        let spills = self.cache.as_mut().map(|c| &mut c.locations);
+        let hit = match wavefront::probe(query, target, minimum, spills, |i, j| (i, j))? {
+            Probe::Done(hit) => hit,
+            Probe::Switch(floor) => self.simd.search::<true, 0>(query, target, floor, Scoring::FIXED, runs)?,
+        };
+        Ok(hit.map(|h| {
+            let score = h.score as usize;
+            let (i, j) = if score == 0 { (0, 0) } else { (q.start, t.start) };
+            let query = i + h.start.0 as usize..i + h.query_end as usize;
+            let target = j + h.start.1 as usize..j + h.target_end as usize;
+            let edits = (query.len() + target.len() - score) / 3;
+            Location { score, query, target, edits }
+        }))
+    }
+
+    pub(crate) fn align_at_least(&mut self, query: &[u8], target: &[u8], minimum: usize) -> Result<Option<Alignment>, Error> {
+        let mut runs = Vec::new();
+        let Some(Location { score, query: q, target: t, edits }) = self.location(query, target, minimum, Some(&mut runs))? else {
+            return Ok(None);
+        };
+        // With the ranges fixed, any cheaper global path would strictly improve
+        // the local score. Only the runs are slice-relative; keep both origins.
+        if edits == 0 {
+            crate::alignment::push_run(&mut runs, Op::Match, q.len())?;
+        } else if runs.is_empty() {
+            let (x, y) = (&query[q.clone()], &target[t.clone()]);
+            let path = if let Some(cache) = &mut self.cache {
+                crate::alignment::search::<false, false>(x, y, Some(edits), &mut cache.global)?
+            } else {
+                // Don't overlap a one-shot SIMD search with global traceback.
+                self.simd = simd::Workspace::default();
+                crate::align_at_most(x, y, edits)?
+            };
+            runs = path.expect("the local optimum supplies the exact global distance").runs;
+        }
+        Ok(Some(Alignment { score, query: q, target: t, edits, runs }))
+    }
 }

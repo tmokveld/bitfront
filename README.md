@@ -4,7 +4,7 @@
   <img src="https://raw.githubusercontent.com/tmokveld/bitfront/main/assets/bitfront.png" width="128" alt="Bitfront logo">
 </p>
 
-Bitfront provides exact pairwise alignment and [approximate search](https://github.com/tmokveld/bitfront/blob/main/docs/search.md) in [Rust](#rust-api), [C and C++](#c-and-c), [Python](#python) and on the [command line](#command-line-alignment-and-search). Use it to count edits between two sequences, locate a read in a reference or search FASTA, FASTQ and plain text.
+Bitfront provides exact pairwise alignment and [approximate search](https://github.com/tmokveld/bitfront/blob/main/docs/search.md) on the [command line](#command-line-alignment-and-search) and in [Python](#python), [Rust](#rust-api), [C and C++](#c-and-c). Use it to count edits between two sequences, locate a read in a reference or search FASTA, FASTQ and plain text.
 
 You choose the [alignment mode](#choosing-an-alignment-mode) and scoring model. Bitfront’s adaptive aligner chooses the algorithm for each pair and can switch algorithms mid-search without changing the optimal score.
 
@@ -40,6 +40,23 @@ bitfront distance GATTACA GATACA
 
 `align` shows the score, byte ranges, extended CIGAR and aligned rows. Use `--format json`, `--format tsv` or `--format cigar` for scripts. `distance` and `align --score-only` skip traceback. See [pairwise scoring and cutoffs](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#aligning-two-strings).
 
+### Align records in order
+
+```sh
+# Compare record 0 with record 0, record 1 with record 1, and so on.
+bitfront align --pairs queries.fa targets.fa --format tsv
+
+# Load exactly one reference and reuse it for every read.
+bitfront align --reference ref.fa reads.fq.gz --mode infix -j 4 --format paf
+
+# Read literal query/target fields from stdin. The second pair misses.
+printf 'ACGT\tACCT\nAAAA\tTTTT\n' | bitfront align --pairs-tsv - -k 1 --format jsonl --stats
+```
+
+Use `distance` instead of `align` for scores without traceback. Batch TSV (default) and JSON Lines include a zero-based pair index, names, lengths and `status` (`ok` or `miss`). PAF skips misses and empty spans. Pairing uses position, never names or a Cartesian product. Different record counts are an error. All comparisons use literal bytes, even in FASTA and FASTQ.
+
+Limit workers with `-j` and read-ahead with `--batch-size` and `--batch-bytes`. Each chunk is processed before the next is read. One large input, paths and worker scratch can exceed the byte target. See the [CLI guide](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md) for schemas, error handling and memory limits, or [try the included reads](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md).
+
 ### Search records
 
 This command reads FASTA from stdin and reports the best match within one edit:
@@ -58,30 +75,6 @@ printf '>ref\nTTACCTACGG\n' | bitfront search -p ACGTAC -k 1 --best
 For `search`, `grep` and `filter`, use `-p` for an inline pattern, `-f` for FASTA patterns or `-l` for one pattern per line. `-k` sets the maximum number of edits (default `0`).
 
 Try the [worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) to compare a sickle-cell hemoglobin sequence with GRCh38, filter FASTQ reads or count overlapping repeats. See the [command-line guide](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md) for matching rules, output formats and exit codes.
-
-## C and C++
-
-Download the `bitfront-c-<version>-<target>.tar.gz` SDK for your platform from [GitHub Releases](https://github.com/tmokveld/bitfront/releases/latest). It includes `bitfront.h`, shared and static libraries, CMake and pkg-config metadata, and runnable C99 examples. Consumers need neither Rust nor Python. A program dynamically linked against ABI 1 can use later compatible libraries on the same platform without recompiling.
-
-```c
-#include <bitfront.h>
-#include <stdio.h>
-
-int main(void) {
-    bitfront_bytes query = {(const uint8_t *)"ACGTAC", 6};
-    bitfront_bytes target = {(const uint8_t *)"ACGATAC", 7};
-    bitfront_results *results = NULL;
-    bitfront_hit hit;
-    bitfront_status s = bitfront_align(query, target, NULL, &results);
-    if (s == BITFRONT_OK) s = bitfront_results_get(results, 0, &hit);
-    if (s == BITFRONT_OK) puts(hit.cigar); /* 3=1D3= */
-    else fprintf(stderr, "%s\n", bitfront_status_message(s));
-    bitfront_results_free(results);
-    return s != BITFRONT_OK;
-}
-```
-
-For just the distance, use `bitfront_score`. See the [C guide](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md) for compilation, linking, ownership, cutoffs, parallel batches, reusable search panels and a Go example.
 
 ## Python
 
@@ -120,6 +113,27 @@ assert local_hit.score == 14
 
 `AffineAligner` minimizes cost. For an [overlap](#aligning-an-overlap), pass `free_ends=(query_prefix, query_suffix, target_prefix, target_suffix)` instead of `mode`. For [local alignment](#aligning-two-substrings), `local_score`, `local_locate` and `local_align` maximize similarity. Use `LocalAligner(reward=2, mismatch=6, gap_open=5, gap_extend=3)` to choose your own scores. Both aligners reuse scratch space, offer `score`, `locate` and `align`, and accept `second_gap=(open, extend)` for two-piece gaps. Cutoffs are inclusive: use `max_score` for affine costs and `min_score` for local similarity.
 
+### Stream pairs and inspect statistics
+
+```python
+import bitfront
+
+pairs = ((q, "ACGT") for q in ["ACCT", "TTTT", "ACGT"])
+for index, hit in enumerate(bitfront.align_iter(pairs, max_distance=1)):
+    if hit is None:
+        print(index, "miss")
+    else:
+        print(index, hit.score, hit.cigar, hit.stats.identity)
+
+reads = iter(["ACGT", "ACCT"])
+scores = bitfront.distance_iter(reads, reference="TTACGTAA", mode="infix", batch_size=64)
+assert list(scores) == [0, 1]
+```
+
+`AffineAligner` and `LocalAligner` have `score_iter` and `align_iter` methods. For fixed local scoring use `local_score_iter` and `local_align_iter`. [Python streaming](https://github.com/tmokveld/bitfront/blob/main/docs/python.md) covers lazy inputs, batch limits and error propagation.
+
+Statistics describe the returned path, which can differ between tied optima. Each `I` consumes a query byte and each `D` a target byte. `edits` counts mismatches plus both kinds of gap bytes, not the weighted cost or similarity. `identity` is matches divided by aligned columns including gaps. Query and target coverage divide consumed bytes by the respective original lengths. Free overhangs and clips contribute no columns. A zero denominator gives `None`.
+
 ### Search multiple records
 
 `Searcher` compiles patterns once. By default it matches IUPAC DNA on both strands, ignoring case. Use `alphabet="literal"` for case-sensitive forward searches. `max_distance` must be smaller than the shortest pattern.
@@ -135,6 +149,17 @@ assert [(h.text_index, h.strand, h.start, h.end) for h in hits] == [
 
 Use `panel.search(text)` for one record or `panel.contains(text)` for a yes/no answer. `search_many` processes independent records in parallel. Each hit includes its `pattern_index`, `score` and extended `cigar`. The [search modes](https://github.com/tmokveld/bitfront/blob/main/docs/search.md#choosing-which-hits-to-report) are `minima` (default), `best`, `all` and `alignments`.
 
+`search_iter` accepts an iterable of records. It preserves the global record index across batches, including records without hits. It buffers the hits for a batch, so a single dense record can still produce a large result.
+
+```python
+import bitfront
+
+panel = bitfront.Searcher(["AAC"], max_distance=0)
+records = (s for s in ["ttgttcc", "", "AAC"])
+for hit in panel.search_iter(records, batch_size=2):
+    print(hit.text_index, hit.start, hit.end)
+```
+
 ## Rust API
 
 ### Add to your project
@@ -143,10 +168,10 @@ With Rust 1.91.1 or newer, run `cargo add bitfront` or add the following to `Car
 
 ```toml
 [dependencies]
-bitfront = "0.2"
+bitfront = "0.3"
 ```
 
-The [library](https://docs.rs/bitfront) and CLI share one crate. For just the library without command-line dependencies, use `bitfront = { version = "0.2", default-features = false }`. All alignment and search APIs are available either way.
+The [library](https://docs.rs/bitfront) and CLI share one crate. For just the library without command-line dependencies, use `bitfront = { version = "0.3", default-features = false }`. All alignment and search APIs are available either way.
 
 ### Choose a function
 
@@ -167,6 +192,60 @@ Import `Alignment`, `Location`, `Run`, `Op`, `Cigar`, `CigarFormat` and `Error` 
 For [affine gap penalties](#affine-gap-penalties), create a reusable `bitfront::affine::Aligner` with `new` or `two_piece`. Pass the alignment mode to `score`, `locate`, `summary` or `align`.
 
 For [searching records in Rust](https://github.com/tmokveld/bitfront/blob/main/docs/search.md), compile patterns with `bitfront::search::Searcher::new(patterns, k, options)`. Use `search` for one record, `search_many` for a batch or `contains` for a yes/no answer. The default searches both strands with IUPAC matching. Use `Options::literal()` for case-sensitive bytes.
+
+### Processing pairs in Rust
+
+`batch::Aligner` accepts iterators of owned or borrowed byte sequences. Use `scores` or `alignments` for `(query, target)` pairs, and `scores_against` or `alignments_against` for many queries against a borrowed target.
+
+```rust
+use bitfront::{AlignmentSteps, affine::Mode, batch::{Aligner, Scoring}};
+
+fn main() -> Result<(), bitfront::batch::Error> {
+    let mut aligner = Aligner::new(Scoring::Levenshtein {
+        mode: Mode::Infix, max_distance: Some(1),
+    })?;
+    let reference = b"TTACGATACGG";
+    let reads = ["ACGTAC", "CCCCCC"];
+    for (index, result) in aligner.alignments_against(reads, reference).enumerate() {
+        match result? {
+            Some(hit) => {
+                let stats = hit.stats(reads[index].len(), reference.len());
+                println!("{index}: {} edits, {} gaps", stats.edits, stats.gap_opens);
+            }
+            None => println!("{index}: miss"),
+        }
+    }
+    Ok(())
+}
+```
+
+The iterator processes at most 1,024 pairs per chunk and stops filling after 1 MiB of sequence data by default, excluding a shared reference. Use `set_batch_limits` to change both limits. The current Rayon pool supplies workers. Set `RAYON_NUM_THREADS=1` for serial execution. Already have a bounded slice of pairs? `score_batch` and `align_batch` return one result per slot. Neither collects more input. Drop the aligner to release retained scratch.
+
+`AlignmentSteps::stats` works with single-pair and batch paths. Pass the **original** lengths, including clipped ends. `AlignmentStats::from_runs` accepts a borrowed run slice. Both count contiguous insertion and deletion runs separately, even when they touch.
+
+## C and C++
+
+Download the `bitfront-c-<version>-<target>.tar.gz` SDK for your platform from [GitHub Releases](https://github.com/tmokveld/bitfront/releases/latest). It includes `bitfront.h`, shared and static libraries, CMake and pkg-config metadata, and runnable C99 examples. Consumers need neither Rust nor Python. A program dynamically linked against ABI 1 can use later compatible libraries on the same platform without recompiling.
+
+```c
+#include <bitfront.h>
+#include <stdio.h>
+
+int main(void) {
+    bitfront_bytes query = {(const uint8_t *)"ACGTAC", 6};
+    bitfront_bytes target = {(const uint8_t *)"ACGATAC", 7};
+    bitfront_results *results = NULL;
+    bitfront_hit hit;
+    bitfront_status s = bitfront_align(query, target, NULL, &results);
+    if (s == BITFRONT_OK) s = bitfront_results_get(results, 0, &hit);
+    if (s == BITFRONT_OK) puts(hit.cigar); /* 3=1D3= */
+    else fprintf(stderr, "%s\n", bitfront_status_message(s));
+    bitfront_results_free(results);
+    return s != BITFRONT_OK;
+}
+```
+
+For just the distance, use `bitfront_score`. See the [C guide](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md) for compilation, linking, ownership, cutoffs, parallel batches, reusable search panels and a Go example.
 
 ## Choosing an alignment mode
 

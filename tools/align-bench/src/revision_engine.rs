@@ -3,7 +3,7 @@ use super::{Mode, Model, Pair, Task};
 use bf::{Op, Run, affine, local, search};
 use std::hint::black_box;
 
-fn replay(model: Model, q: &[u8], t: &[u8], score: usize, runs: &[Run]) {
+pub(super) fn replay(model: Model, q: &[u8], t: &[u8], score: usize, runs: &[Run]) {
     replay_with(model, q, t, score, runs, |a, b| a == b)
 }
 

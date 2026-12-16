@@ -29,19 +29,24 @@ import bitfront
 
 hit = bitfront.align("ACGTAC", "TTACGATACGG", mode="infix")
 assert (hit.score, hit.target, hit.cigar) == (1, (2, 9), "3=1D3=")
+assert hit.stats.matches == 6
+
+reads = iter(["ACGT", b"ACT", "TTTT"])
+assert list(bitfront.distance_iter(reads, reference="ACGT", max_distance=1)) == [0, 1, None]
 ```
 
 The Rust implementation selects the algorithm automatically. See the
-[Python examples](https://github.com/tmokveld/bitfront#python) for batch search,
-affine gap penalties and local alignment.
+[Python guide](https://github.com/tmokveld/bitfront/blob/main/docs/python.md)
+for streaming, path statistics, affine gap penalties, local alignment and record search.
 """
 
 [project.urls]
 Repository = "https://github.com/tmokveld/bitfront"
-Documentation = "https://github.com/tmokveld/bitfront#python"
+Documentation = "https://github.com/tmokveld/bitfront/blob/main/docs/python.md"
 
 [tool.maturin]
 python-source = "python"
 module-name = "bitfront._native"
+exclude = ["**/.DS_Store", "**/._*"]
 locked = true
 strip = true

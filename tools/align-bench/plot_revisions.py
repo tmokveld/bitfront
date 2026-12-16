@@ -1,4 +1,4 @@
-"""Plot same-run v0.1.0 and working-tree measurements from revisions.py."""
+"""Plot paired release and working-tree measurements from revisions.py."""
 
 import argparse
 import csv
@@ -6,23 +6,25 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import median
 
-from plot_local import Axis, BLUE, Curve, GOLD, INK, MUTED, PLATFORMS, RATE, render
-
+from plot_local import BLUE, GOLD, INK, MUTED, PLATFORMS, RATE, Axis, Curve, render
+from revisions import RELEASES
 
 LENGTH = Axis("1% planted edits", "Template length (bp)")
-VERSIONS = ("v0.1.0", "working")
 
 
 def load(source):
     data = defaultdict(dict)
     pairs = defaultdict(set)
     arches = set()
+    baselines = set()
     with source.open(newline="") as file:
         for row in csv.DictReader(file):
             arches.add(row["arch"])
             key = tuple(row[k] for k in ("case", "model", "mode", "length", "rate_bp", "patterns", "target_bp",
                                         "inputs", "bound", "cutoffs", "scores", "task", "phase", "calls"))
             version = row["revision"]
+            if version != "working":
+                baselines.add(version)
             samples = [int(row[f"round_{i}_ns"]) for i in range(1, 10)]
             ns, peak = int(row["median_ns"]), int(row["peak_bytes"])
             if (version in pairs[key] or min(samples) <= 0 or median(samples) != ns or
@@ -41,15 +43,18 @@ def load(source):
                     if x in points:
                         raise ValueError(f"Duplicate {axis} sample: {key}")
                     points[x] = ns, peak
-    if len(arches) != 1 or any(versions != set(VERSIONS) for versions in pairs.values()):
+    if len(baselines) != 1 or not baselines.issubset(RELEASES):
+        raise ValueError("Expected one known baseline")
+    baseline = baselines.pop()
+    if len(arches) != 1 or any(versions != {baseline, "working"} for versions in pairs.values()):
         raise ValueError("Expected paired measurements on one architecture")
-    return data, arches.pop()
+    return data, arches.pop(), baseline
 
 
 def main(source, directory, platform):
-    data, arch = load(source)
+    data, arch, baseline = load(source)
     directory.mkdir(parents=True, exist_ok=True)
-    details = [("Dashed: v0.1.0   ·   Solid: working tree", MUTED), (PLATFORMS.get(platform, arch), INK),
+    details = [(f"Dashed: {baseline}   ·   Solid: working tree", MUTED), (PLATFORMS.get(platform, arch), INK),
                ("Unit edits   ·   Affine mismatch 2, gap 5 + k", MUTED)]
     for panel, axis in (("length", LENGTH), ("rate", RATE)):
         for task, label in (("score", "Score only"), ("path", "Traceback")):
@@ -57,10 +62,10 @@ def main(source, directory, platform):
                 lines = []
                 for model, name, colors in (("levenshtein", "Edit", ("#AEDFF8", BLUE)),
                                             ("affine", "Affine", ("#FFE0AA", GOLD))):
-                    for version, color in zip(VERSIONS, colors):
+                    for version, color in zip((baseline, "working"), colors):
                         points = data[panel, task, model, version]
                         values = {x: pair[index] for x, pair in points.items()}
-                        lines.append(Curve(f"{name} {version}", color, values, version == "v0.1.0"))
+                        lines.append(Curve(f"{name} {version}", color, values, version == baseline))
                 path = directory / f"revisions-{panel}-{task}-{metric}.png"
                 render(path, lines, axis, metric, f"Global alignment · {label}", details, overlay=True)
 

@@ -1,7 +1,8 @@
 #![no_main]
 
-use bitfront::{affine::Gap, local::{self, AffineError, Aligner}};
+use bitfront::{affine::Gap, batch::Scoring, local::{self, AffineError, Aligner}};
 use bitfront_fuzz::{
+    check_batch,
     local_oracle::{affine_score, replay_two_piece, single_piece, smith_waterman, two_piece_score},
     pair, unit::scalar,
 };
@@ -87,9 +88,11 @@ fn affine(q: &[u8], t: &[u8], limit: u8, dual: bool, [r, x, o, e, p, f]: [usize;
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[flags, split, limit], bytes)) = data.split_first_chunk::<3>() else { return };
+    let min_score = if limit == u8::MAX { usize::MAX } else { usize::from(limit) };
     if flags & 3 == 0 {
         let (q, t) = pair(bytes, split, 255, 384);
         fixed(q, t, limit);
+        check_batch(q, t, flags, Scoring::Local { min_score });
         return;
     }
     let Some((&[r, x, o, e, p, f], bytes)) = bytes.split_first_chunk::<6>() else { return };
@@ -131,7 +134,12 @@ fuzz_target!(|data: &[u8]| {
     };
     let positive = |b: u8| cost(b, 1 + usize::from(b % 8));
     let open = |b: u8| cost(b, usize::from(b % 32));
-    affine(q, t, limit, flags & 2 != 0, [
-        positive(r), cost(x, 1 + usize::from(x % 32)), open(o), positive(e), open(p), positive(f),
-    ]);
+    let costs = [positive(r), cost(x, 1 + usize::from(x % 32)), open(o), positive(e), open(p), positive(f)];
+    let dual = flags & 2 != 0;
+    affine(q, t, limit, dual, costs);
+    let [reward, mismatch, o, e, p, f] = costs;
+    check_batch(q, t, flags, Scoring::LocalAffine {
+        reward, mismatch, gap: Gap { open: o, extend: e },
+        second_gap: dual.then_some(Gap { open: p, extend: f }), min_score,
+    });
 });

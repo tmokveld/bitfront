@@ -118,6 +118,40 @@ fn free_ends_ties_and_word_boundaries() {
 }
 
 #[test]
+fn fixed_worker_reuses_wide_rows_across_clips_misses_and_global_recovery() {
+    // Every internal C costs an edit. Clipping through one costs more
+    // than the three penalty units saved, even at the two outermost Cs.
+    let q = vec![b'A'; 10_000];
+    let mut t = q.clone();
+    for c in t[50..].iter_mut().step_by(100) { *c = b'C'; }
+    let mut worker = local::FixedAligner::reusable();
+    for (x, y) in [(&q, &t), (&t, &q), (&q, &t)] {
+        let best = 2 * x.len() - 300;
+        assert_eq!(worker.score_at_least(x, y, best), Ok(Some(best)));
+        let hit = worker.locate_at_least(x, y, best).unwrap().unwrap();
+        assert_eq!((hit.score, hit.edits), (best, 100));
+        assert_eq!((hit.query, hit.target), (0..x.len(), 0..y.len()));
+        let path = worker.align_at_least(x, y, best).unwrap().unwrap();
+        assert_eq!((path.score, path.edits), (best, 100));
+        assert_eq!(worker.align_at_least(x, y, best + 1), Ok(None));
+        assert_eq!(worker.score_at_least(b"AC", b"GT", 1), Ok(None));
+        let small = worker.align_at_least(b"xACGTy", b"zATGTw", 5).unwrap().unwrap();
+        replay(b"xACGTy", b"zATGTw", &small, 5);
+        // Results must outlive the reused rows and traceback history.
+        let mut offset = 0;
+        for step in path.steps() {
+            assert_eq!(step.query.start, offset);
+            assert_eq!(step.query, step.target);
+            for i in step.query {
+                assert_eq!(step.op, if x[i] == y[i] { Op::Match } else { Op::Mismatch });
+                offset += 1;
+            }
+        }
+        assert_eq!(offset, x.len());
+    }
+}
+
+#[test]
 fn clipping_can_beat_a_single_internal_edit() {
     // Two runs with a displaced boundary differ in one byte, but
     // clipping opposite ends beats the full-length substitution.

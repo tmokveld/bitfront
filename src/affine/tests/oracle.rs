@@ -47,7 +47,7 @@ fn allowances(mode: Mode, m: usize) -> [usize; 4] {
 // Scalar DP over complete gaps of every possible length, independent of
 // wavefronts, gap states, and traceback. Carry the preferred starting pair
 // forward in each cell. Rank ends before starts when selecting the winner.
-fn optimum(q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>) -> Option<Location> {
+pub(crate) fn optimum(q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>) -> Option<Location> {
     let (n, m) = (q.len(), t.len());
     let [qp, qs, tp, ts] = allowances(mode, m);
     let idx = |i: usize, j: usize| i * (m + 1) + j;

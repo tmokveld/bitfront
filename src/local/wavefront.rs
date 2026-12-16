@@ -33,20 +33,26 @@ const INLINE: usize = 49;
 // on each side. An indel can read one more. Tightening only shrinks it.
 const PAD: usize = 4;
 
-struct Row<T> {
+// Only the spill allocations belong to a worker. Each probe starts with
+// zeroed inline predecessors, even if the previous probe stopped mid-row.
+#[derive(Default)]
+pub(super) struct Spills<T>([Vec<Cell<T>>; 4]);
+
+struct Row<'a, T> {
     lo: i32,
     inline: [Cell<T>; INLINE + 2 * PAD],
-    spill: Vec<Cell<T>>,
+    spill: &'a mut Vec<Cell<T>>,
 }
 
-impl<T: Copy + Default> Row<T> {
-    fn new() -> Self {
-        Self { lo: 0, inline: [Cell::default(); INLINE + 2 * PAD], spill: Vec::new() }
+impl<'a, T: Copy + Default> Row<'a, T> {
+    fn new(spill: &'a mut Vec<Cell<T>>) -> Self {
+        spill.clear();
+        Self { lo: 0, inline: [Cell::default(); INLINE + 2 * PAD], spill }
     }
 
     fn predecessors(&self, lo: i32, width: usize) -> &[Cell<T>] {
         let first = (i64::from(lo) - i64::from(self.lo) + PAD as i64 - 1) as usize;
-        let cells = if self.spill.is_empty() { &self.inline[..] } else { &self.spill };
+        let cells = if self.spill.is_empty() { &self.inline[..] } else { &self.spill[..] };
         &cells[first..first + width + 2]
     }
 
@@ -77,7 +83,7 @@ pub(super) enum Probe<T> {
 }
 
 pub(super) fn probe<T: Copy + Default>(
-    query: &[u8], target: &[u8], minimum: usize, origin: impl Fn(i32, i32) -> T,
+    query: &[u8], target: &[u8], minimum: usize, spills: Option<&mut Spills<T>>, origin: impl Fn(i32, i32) -> T,
 ) -> Result<Probe<T>, Error> {
     use Probe::{Done, Switch};
     let (n, m) = (query.len(), target.len());
@@ -142,7 +148,12 @@ pub(super) fn probe<T: Copy + Default>(
     // remaining search before initializing the rolling rows.
     let floor = minimum.max(Scoring::FIXED.witness(query, target));
     shape.limit = shape.limit.min(total - floor as i32);
-    let mut rows: [Row<T>; 4] = std::array::from_fn(|_| Row::new());
+    let mut local;
+    let spills = match spills {
+        Some(spills) => spills,
+        None => { local = Spills::default(); &mut local }
+    };
+    let mut rows = spills.0.each_mut().map(Row::new);
     let mut best = Hit::default();
     let mut s = 0;
     while s <= shape.limit {

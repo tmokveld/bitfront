@@ -16,7 +16,7 @@ Download `SHA256SUMS` and **one** `bitfront-c-<version>-<target>.tar.gz` from th
 On Linux or macOS, substitute the downloaded name below. Keep the symlinks when extracting. This example uses only files from the archive:
 
 ```sh
-archive=bitfront-c-0.2.0-aarch64-apple-darwin.tar.gz
+archive=bitfront-c-0.3.0-aarch64-apple-darwin.tar.gz
 # Use sha256sum instead of shasum -a 256 on Linux if needed.
 grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - && tar -xzf "$archive"
 sdk="$PWD/${archive%.tar.gz}"
@@ -28,7 +28,7 @@ cc -std=c99 -I"$sdk/include" "$sdk/share/bitfront/examples/alignment.c" \
 On Windows, use a Visual Studio x64 Developer PowerShell. Compare the SHA-256 hash to the entry in `SHA256SUMS` before extraction:
 
 ```powershell
-$archive = 'bitfront-c-0.2.0-x86_64-pc-windows-msvc.tar.gz'
+$archive = 'bitfront-c-0.3.0-x86_64-pc-windows-msvc.tar.gz'
 Get-FileHash $archive -Algorithm SHA256
 Select-String -SimpleMatch $archive SHA256SUMS
 tar -xzf $archive
@@ -158,7 +158,9 @@ cmake --build bitfront-c/target/consumers --config Release
 ctest --test-dir bitfront-c/target/consumers -C Release --output-on-failure
 ```
 
-For the consumer configure step add `-DBITFRONT_BASELINE_PREFIX=/path/to/previous/sdk` to test binary replacement and `-DBITFRONT_SANITIZE=ON` for ASan and UBSan with a supported Clang or GCC toolchain. A standalone `cargo build --locked --release --manifest-path bitfront-c/Cargo.toml` produces raw library files; use the CMake install for the matching loader names, import library and metadata.
+For the consumer configure step add `-DBITFRONT_BASELINE_PREFIX=/path/to/previous/sdk` to test binary replacement and `-DBITFRONT_SANITIZE=ON` for ASan and UBSan with a supported Clang or GCC toolchain. To reproduce the ABI 1 release test, point the baseline at the extracted [v0.2.0 SDK](https://github.com/tmokveld/bitfront/releases/tag/v0.2.0) for the same target, not a second copy of the new build. `ctest --test-dir bitfront-c/target/consumers -C Release -V -R abi_v1` shows both library paths.
+
+A standalone `cargo build --locked --release --manifest-path bitfront-c/Cargo.toml` produces raw library files; use the CMake install for the matching loader names, import library and metadata.
 
 To measure the installed shared call against direct Rust on Linux or macOS, build both with the same toolchain and use an SDK path without spaces:
 

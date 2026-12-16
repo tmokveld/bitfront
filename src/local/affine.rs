@@ -137,6 +137,7 @@ pub struct Aligner {
     scores: front::Ring<()>,
     locations: front::Ring<(i32, i32)>,
     simd: simd::Workspace,
+    wide: wide::Workspace,
     global: Option<global::Aligner>,
 }
 
@@ -182,7 +183,7 @@ impl Aligner {
         };
         Ok(Self {
             unit, costs, through, weights: costs.weights(), scores: Default::default(), locations: Default::default(),
-            simd: Default::default(), global: None,
+            simd: Default::default(), wide: Default::default(), global: None,
         })
     }
 
@@ -275,7 +276,7 @@ impl Aligner {
             Scoring { gaps: [self.costs.gaps[0]; 2], ..self.costs }.weights()
         } else { self.weights };
         let Some(w) = weights.filter(|_| ceiling <= i32::MAX as u128) else {
-            return wide::solve::<TRACE, N>(q, t, self.costs, self.unit, minimum);
+            return wide::solve::<TRACE, N>(q, t, self.costs, self.unit, minimum, &mut self.wide);
         };
         let probe = if LOCATE {
             self.locations.probe::<N>(q, t, minimum, self.costs, w, |i, j| (i, j))?
@@ -311,7 +312,7 @@ impl Aligner {
             // improve the local similarity. Only the internal cost is paid.
             let cost = w.clip as u128 * (query.len() + target.len()) as u128 - w.scale as u128 * h.score as u128;
             let Ok(cost) = usize::try_from(cost) else {
-                return wide::solve::<true, N>(q, t, self.costs, self.unit, minimum);
+                return wide::solve::<true, N>(q, t, self.costs, self.unit, minimum, &mut self.wide);
             };
             if cost == 0 {
                 crate::alignment::push_run(&mut runs, Op::Match, query.len())?;
@@ -383,7 +384,7 @@ mod tests {
                     &t[h.start.1 as usize..h.target_end as usize], params, score, runs.iter().map(|r| (r.op, r.len)));
             }
             spans(h);
-            let h = wide::solve::<true, 2>(q, t, costs, 1, 0).unwrap().unwrap();
+            let h = wide::solve::<true, 2>(q, t, costs, 1, 0, &mut a.wide).unwrap().unwrap();
             assert_eq!(h.score, score);
             replay_two_piece(&q[h.query], &t[h.target], params, score, h.runs.iter().map(|r| (r.op, r.len)));
         };

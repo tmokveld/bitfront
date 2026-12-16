@@ -1,7 +1,14 @@
-use crate::{Alignment, Location, pair, sequence, sequences, views};
-use bitfront::{Error, local};
+use crate::{
+    Alignment, Location,
+    aligner::mode_or_ends,
+    pair, sequence, sequences,
+    stream::{Output, PairIter, Source},
+    views,
+};
+use bitfront::{Error, batch::Scoring, local};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyList;
 use rayon::prelude::*;
 
 fn overflow(error: Error) -> PyErr {
@@ -36,8 +43,8 @@ fn traceback(mode: &str) -> PyResult<Bounded<bitfront::Alignment>> {
     })
 }
 
-fn path(query_len: usize, hit: bitfront::Alignment) -> Alignment {
-    Alignment::new(hit.score, 0..query_len, hit.target, hit.runs)
+fn path(lengths: (usize, usize), hit: bitfront::Alignment) -> Alignment {
+    Alignment::new(hit.score, 0..lengths.0, hit.target, hit.runs, lengths)
 }
 
 /// Minimum edit count, or None if it exceeds max_distance.
@@ -92,30 +99,8 @@ pub(super) fn align(
     let trace = traceback(mode)?;
     pair(query, target, |q, t| {
         let hit = trace(q, t, max_distance.unwrap_or(usize::MAX)).map_err(overflow)?;
-        Ok(hit.map(|h| path(q.len(), h)))
+        Ok(hit.map(|h| path((q.len(), t.len()), h)))
     })
-}
-
-fn batch<T, U: Send>(
-    query: &Bound<'_, PyAny>,
-    targets: &Bound<'_, PyAny>,
-    limit: Option<usize>,
-    compute: Bounded<T>,
-    convert: impl Fn(usize, T) -> U + Send + Sync,
-) -> PyResult<Vec<Option<U>>> {
-    let q = sequence(query)?;
-    let records = sequences(targets)?;
-    let texts = views(&records)?;
-    let k = limit.unwrap_or(usize::MAX);
-    query
-        .py()
-        .detach(|| {
-            texts
-                .par_iter()
-                .map(|t| compute(q, t, k).map(|hit| hit.map(|h| convert(q.len(), h))))
-                .collect::<Result<_, _>>()
-        })
-        .map_err(overflow)
 }
 
 /// Score one query against independent targets in parallel, retaining order and misses.
@@ -126,18 +111,53 @@ pub(super) fn distance_many(
     mode: &str,
     max_distance: Option<usize>,
 ) -> PyResult<Vec<Option<usize>>> {
-    batch(query, targets, max_distance, scoring(mode)?, |_, d| d)
+    let score = scoring(mode)?;
+    let q = sequence(query)?;
+    let records = sequences(targets)?;
+    let texts = views(&records)?;
+    let k = max_distance.unwrap_or(usize::MAX);
+    query
+        .py()
+        .detach(|| {
+            texts
+                .par_iter()
+                .map(|t| score(q, t, k))
+                .collect::<Result<_, _>>()
+        })
+        .map_err(overflow)
 }
 
 /// Align one query against independent targets in parallel, retaining order and misses.
 #[pyfunction(signature = (query, targets, *, mode="global", max_distance=None))]
-pub(super) fn align_many(
-    query: &Bound<'_, PyAny>,
+pub(super) fn align_many<'py>(
+    query: &Bound<'py, PyAny>,
     targets: &Bound<'_, PyAny>,
     mode: &str,
     max_distance: Option<usize>,
-) -> PyResult<Vec<Option<Alignment>>> {
-    batch(query, targets, max_distance, traceback(mode)?, path)
+) -> PyResult<Bound<'py, PyList>> {
+    let trace = traceback(mode)?;
+    let q = sequence(query)?;
+    let records = sequences(targets)?;
+    let texts = views(&records)?;
+    let k = max_distance.unwrap_or(usize::MAX);
+    let py = query.py();
+    let list = PyList::empty(py);
+    // Amortize Rayon joins and GIL transitions over up to 1 MiB of result slots.
+    // Runs move directly into the Python list; only the slots are recycled.
+    const BLOCK: usize = (1 << 20) / size_of::<Result<Option<bitfront::Alignment>, Error>>();
+    let mut hits = Vec::new();
+    for block in texts.chunks(BLOCK) {
+        py.detach(|| {
+            block
+                .par_iter()
+                .map(|t| trace(q, t, k))
+                .collect_into_vec(&mut hits)
+        });
+        for (hit, t) in hits.drain(..).zip(block) {
+            list.append(hit.map_err(overflow)?.map(|h| path((q.len(), t.len()), h)))?;
+        }
+    }
+    Ok(list)
 }
 
 /// Maximum local similarity (+2 match, -1 mismatch, -2 per gap byte).
@@ -174,6 +194,104 @@ pub(super) fn local_align(
 ) -> PyResult<Option<Alignment>> {
     pair(query, target, |q, t| {
         let hit = local::align_at_least(q, t, min_score).map_err(overflow)?;
-        Ok(hit.map(|h| Alignment::new(h.score, h.query, h.target, h.runs)))
+        Ok(hit.map(|h| Alignment::new(h.score, h.query, h.target, h.runs, (q.len(), t.len()))))
     })
+}
+
+/// Stream minimum edit counts for pairs, or for queries against one reference.
+#[pyfunction(
+    signature = (pairs, *, mode="global", max_distance=None, reference=None, batch_size=Source::DEFAULT_BATCH_SIZE, batch_bytes=Source::DEFAULT_BATCH_BYTES),
+    text_signature = r#"(pairs, *, mode="global", max_distance=None, reference=None, batch_size=1024, batch_bytes=1048576)"#
+)]
+pub(super) fn distance_iter(
+    pairs: &Bound<'_, PyAny>,
+    mode: &str,
+    max_distance: Option<usize>,
+    reference: Option<Bound<'_, PyAny>>,
+    batch_size: isize,
+    batch_bytes: isize,
+) -> PyResult<PairIter> {
+    let scoring = Scoring::Levenshtein {
+        mode: mode_or_ends(Some(mode), None)?,
+        max_distance,
+    };
+    PairIter::new(
+        pairs,
+        scoring,
+        Output::Scores,
+        reference,
+        batch_size,
+        batch_bytes,
+    )
+}
+
+/// Stream optimal edit paths in input order, yielding None above max_distance.
+#[pyfunction(
+    signature = (pairs, *, mode="global", max_distance=None, reference=None, batch_size=Source::DEFAULT_BATCH_SIZE, batch_bytes=Source::DEFAULT_BATCH_BYTES),
+    text_signature = r#"(pairs, *, mode="global", max_distance=None, reference=None, batch_size=1024, batch_bytes=1048576)"#
+)]
+pub(super) fn align_iter(
+    pairs: &Bound<'_, PyAny>,
+    mode: &str,
+    max_distance: Option<usize>,
+    reference: Option<Bound<'_, PyAny>>,
+    batch_size: isize,
+    batch_bytes: isize,
+) -> PyResult<PairIter> {
+    let scoring = Scoring::Levenshtein {
+        mode: mode_or_ends(Some(mode), None)?,
+        max_distance,
+    };
+    PairIter::new(
+        pairs,
+        scoring,
+        Output::Paths,
+        reference,
+        batch_size,
+        batch_bytes,
+    )
+}
+
+/// Stream maximum local similarities without traceback, yielding None below min_score.
+#[pyfunction(
+    signature = (pairs, *, min_score=0, reference=None, batch_size=Source::DEFAULT_BATCH_SIZE, batch_bytes=Source::DEFAULT_BATCH_BYTES),
+    text_signature = "(pairs, *, min_score=0, reference=None, batch_size=1024, batch_bytes=1048576)"
+)]
+pub(super) fn local_score_iter(
+    pairs: &Bound<'_, PyAny>,
+    min_score: usize,
+    reference: Option<Bound<'_, PyAny>>,
+    batch_size: isize,
+    batch_bytes: isize,
+) -> PyResult<PairIter> {
+    PairIter::new(
+        pairs,
+        Scoring::Local { min_score },
+        Output::Scores,
+        reference,
+        batch_size,
+        batch_bytes,
+    )
+}
+
+/// Stream local alignments for pairs, or for queries against one reference.
+#[pyfunction(
+    signature = (pairs, *, min_score=0, reference=None, batch_size=Source::DEFAULT_BATCH_SIZE, batch_bytes=Source::DEFAULT_BATCH_BYTES),
+    text_signature = "(pairs, *, min_score=0, reference=None, batch_size=1024, batch_bytes=1048576)"
+)]
+pub(super) fn local_align_iter(
+    pairs: &Bound<'_, PyAny>,
+    min_score: usize,
+    reference: Option<Bound<'_, PyAny>>,
+    batch_size: isize,
+    batch_bytes: isize,
+) -> PyResult<PairIter> {
+    PairIter::new(
+        pairs,
+        Scoring::Local { min_score },
+        Output::Paths,
+        reference,
+        batch_size,
+        batch_bytes,
+    )
 }

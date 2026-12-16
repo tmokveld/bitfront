@@ -20,7 +20,7 @@ pub fn align(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
 /// # Errors
 /// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
 pub fn align_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<Alignment>, Error> {
-    search::<false, false>(query, target, Some(k))
+    search::<false, false>(query, target, Some(k), &mut Scratch::default())
 }
 
 /// Aligns the entire query to an optimal target prefix, possibly empty. Trailing
@@ -47,7 +47,7 @@ pub fn prefix_align(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
 /// # Errors
 /// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
 pub fn prefix_align_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<Alignment>, Error> {
-    search::<true, false>(query, target, Some(k))
+    search::<true, false>(query, target, Some(k), &mut Scratch::default())
 }
 
 /// Aligns the entire query to an optimal target suffix, possibly empty. Both
@@ -65,7 +65,7 @@ pub fn suffix_align(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
 /// # Errors
 /// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
 pub fn suffix_align_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<Alignment>, Error> {
-    search::<true, true>(query, target, Some(k))
+    search::<true, true>(query, target, Some(k), &mut Scratch::default())
 }
 
 /// Aligns the entire query to an optimal target substring, possibly empty.
@@ -76,7 +76,7 @@ pub fn suffix_align_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Opt
 /// # Errors
 /// Returns [`Error::InputTooLong`] if required dimensions or buffers cannot be accommodated.
 pub fn infix_align(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
-    Ok(infix_path(query, target, None)?.expect("an unbounded alignment has a path"))
+    Ok(infix_path(query, target, None, &mut Scratch::default())?.expect("an unbounded alignment has a path"))
 }
 
 /// Returns an optimal [`infix_align`] path if its score is at most `k`
@@ -91,10 +91,12 @@ pub fn infix_align(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
 /// # Ok::<(), bitfront::Error>(())
 /// ```
 pub fn infix_align_at_most(query: &[u8], target: &[u8], k: usize) -> Result<Option<Alignment>, Error> {
-    infix_path(query, target, Some(k))
+    infix_path(query, target, Some(k), &mut Scratch::default())
 }
 
-fn infix_path(query: &[u8], target: &[u8], cutoff: Option<usize>) -> Result<Option<Alignment>, Error> {
+pub(crate) fn infix_path(
+    query: &[u8], target: &[u8], cutoff: Option<usize>, scratch: &mut Scratch,
+) -> Result<Option<Alignment>, Error> {
     // The empty substring always fits at the query length. Let Myers grow
     // a narrow band rather than asking it to start at the full width.
     let cutoff = cutoff.filter(|&k| k < query.len());
@@ -102,7 +104,7 @@ fn infix_path(query: &[u8], target: &[u8], cutoff: Option<usize>) -> Result<Opti
     // None can cost less than the infix optimum, and at least one attains
     // it. Any such suffix already has the original target coordinates.
     infix::search(query, target, cutoff.unwrap_or(query.len()), |score, end| {
-        suffix_align_at_most(query, &target[..end], score)
+        search::<true, true>(query, &target[..end], Some(score), scratch)
     }, |known| {
         // Keep the backend's longest-suffix and run tie breaks. An extra
         // edit avoids its gap-only global shortcut when the optimal end
@@ -116,18 +118,58 @@ fn infix_path(query: &[u8], target: &[u8], cutoff: Option<usize>) -> Result<Opti
 }
 
 fn unbounded<const ANCHORED: bool, const REVERSE: bool>(query: &[u8], target: &[u8]) -> Result<Alignment, Error> {
-    Ok(search::<ANCHORED, REVERSE>(query, target, None)?.expect("an unbounded alignment has a path"))
+    Ok(search::<ANCHORED, REVERSE>(query, target, None, &mut Scratch::default())?
+        .expect("an unbounded alignment has a path"))
 }
 
 const HISTORY_BYTES: usize = 256 * 1024;
 
+// Dense rows and checkpoints use the same allocation, even on a restart.
+// Scalar calls leave fronts on the stack; a worker also retains their row
+// buffers, but only after the first checkpoint search.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    history: Vec<i32>,
+    fronts: Option<Vec<wavefront::Front>>,
+}
+
+impl Scratch {
+    pub(crate) fn reusable() -> Self {
+        Self { history: Vec::new(), fronts: Some(Vec::new()) }
+    }
+
+    // Do not keep one-shot checkpoint capacity live across a backend restart.
+    fn release_temporary_history(&mut self) {
+        if self.fronts.is_none() { self.history = Vec::new(); }
+    }
+}
+
+fn cached_fronts<const N: usize>(cache: &mut Option<Vec<wavefront::Front>>) -> Option<&mut [wavefront::Front; N]> {
+    let fronts = cache.as_mut()?;
+    for front in fronts.iter_mut().take(N) {
+        front.reset();
+    }
+    if fronts.len() < N {
+        fronts.try_reserve_exact(N - fronts.len()).ok()?;
+        fronts.resize_with(N, wavefront::Front::new);
+    }
+    fronts.first_chunk_mut()
+}
+
 // The budget counts allocated offsets, not just live ones. Both traces
 // restart on allocation failure or exhaustion; neither proves a cutoff miss.
-fn reserve_history(slots: &mut Vec<i32>, need: usize, limit: usize) -> bool {
+fn reserve_history(slots: &mut Vec<i32>, need: usize) -> bool {
+    let limit = checkpoint::HISTORY_REACHES;
     if need > limit { return false; }
     if need <= slots.capacity() { return true; }
     let capacity = need.max(2 * slots.capacity()).min(limit);
-    slots.try_reserve_exact(capacity - slots.len()).is_ok() && slots.capacity() <= limit
+    if slots.try_reserve_exact(capacity - slots.len()).is_err() { return false; }
+    if slots.capacity() > limit {
+        // An oversized reservation must not survive into the next probe.
+        *slots = Vec::new();
+        return false;
+    }
+    true
 }
 
 pub(crate) fn push_run(runs: &mut Vec<Run>, op: Op, len: usize) -> Result<(), Error> {
@@ -233,8 +275,8 @@ impl Frame {
     }
 }
 
-fn search<const ANCHORED: bool, const REVERSE: bool>(
-    query: &[u8], target: &[u8], cutoff: Option<usize>,
+pub(crate) fn search<const ANCHORED: bool, const REVERSE: bool>(
+    query: &[u8], target: &[u8], cutoff: Option<usize>, scratch: &mut Scratch,
 ) -> Result<Option<Alignment>, Error> {
     let k = cutoff.unwrap_or(usize::MAX);
     let gap = if ANCHORED { query.len().saturating_sub(target.len()) } else { query.len().abs_diff(target.len()) };
@@ -273,16 +315,17 @@ fn search<const ANCHORED: bool, const REVERSE: bool>(
     }
     let upper = if ANCHORED { query.len() } else { query.len().max(target.len()) };
     let limit = k.min(upper);
-    let leaf = trace::probe::<ANCHORED, REVERSE>(query, target, limit, frame)?;
+    let leaf = trace::probe::<ANCHORED, REVERSE>(query, target, limit, frame, scratch)?;
     leaf.finish(limit, |hit| Ok(Some(hit)), |_| {
+        scratch.release_temporary_history();
         // Trimmed matches cost nothing. A bound covering every possible
         // core score is vacuous, even if it was restrictive before trimming.
-        longer_path::<ANCHORED, REVERSE>(query, target, frame, limit, cutoff.filter(|&k| k < upper))
+        longer_path::<ANCHORED, REVERSE>(query, target, frame, limit, cutoff.filter(|&k| k < upper), scratch)
     })
 }
 
 fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
-    query: &[u8], target: &[u8], frame: Frame, limit: usize, cutoff: Option<usize>,
+    query: &[u8], target: &[u8], frame: Frame, limit: usize, cutoff: Option<usize>, scratch: &mut Scratch,
 ) -> Result<Option<Alignment>, Error> {
     let (n, m) = (query.len(), target.len());
     let mut global = None;
@@ -292,11 +335,12 @@ fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
         if let Some(probe) = global.as_ref().filter(|probe| probe.diagonal_score().is_some()) {
             return frame.restore::<REVERSE>(Alignment::from_edlib(probe.align_runs(Some(limit)))?);
         }
-        checkpoint::probe(query, target, limit, wide, frame)?
+        checkpoint::probe(query, target, limit, wide, frame, scratch)?
     } else {
         Probe::Switch(None)
     };
     native.finish(limit, |hit| Ok(Some(hit)), |hint| {
+        scratch.release_temporary_history();
         let restart = |bound| {
             let result = if let Some(probe) = &global {
                 probe.align_runs(bound)

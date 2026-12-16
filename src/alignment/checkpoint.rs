@@ -3,7 +3,7 @@
 //! of diagonals leading to it needs replay. A one-sided search can spend
 //! the full history budget on its single front.
 
-use super::{Alignment, Error, Frame, HISTORY_BYTES, Op, Run, push_run, trace_edit};
+use super::{Alignment, Error, Frame, HISTORY_BYTES, Op, Run, Scratch, push_run, trace_edit};
 use crate::dispatch::{self, Probe, TracePolicy};
 use crate::wavefront::{Front, Shape, UNREACHABLE, advance, meeting};
 use std::ops::ControlFlow::Break;
@@ -18,6 +18,7 @@ const fn tile_size(stride: usize) -> usize {
 }
 const PER_END: usize = (HISTORY_BYTES - 2 * size_of::<Small>() - tile_size(LONG) * size_of::<i32>())
     / (2 * size_of::<i32>());
+pub(super) const HISTORY_REACHES: usize = 2 * PER_END;
 
 // Keep replay cheap for short traces. As the front widens, trade some
 // extra recomputation along the winning path for fewer saved diagonals.
@@ -47,11 +48,11 @@ fn small_start(d: usize) -> usize {
 
 struct History {
     small: Small,
-    saved: Vec<i32>, // Concatenated checkpoints; replay consumes these from the tail.
+    saved: usize, // Offsets saved for this end, not both ends together.
 }
 
-struct Trail {
-    front: Front,
+struct Trail<'a> {
+    front: &'a mut Front,
     history: History,
     depth: i32,
     upper: i32,
@@ -59,29 +60,29 @@ struct Trail {
 
 // Save on departure: even when stopping on a checkpoint, the last
 // saved depth is strictly below the endpoint.
-fn save(saved: &mut Vec<i32>, front: &Front, depth: usize, budget: usize) -> bool {
-    if depth % stride(depth) != 0 { return true; }
+fn save(saved: &mut Vec<i32>, front: &Front) -> bool {
     let row = front.offsets();
     let need = saved.len() + row.len();
-    if !super::reserve_history(saved, need, budget) { return false; }
+    if !super::reserve_history(saved, need) { return false; }
     saved.extend_from_slice(row);
     true
 }
 
-impl Trail {
-    fn new() -> Self {
-        let history = History { small: [UNREACHABLE; EARLY * (EARLY + 4)], saved: Vec::new() };
-        Self { front: Front::new(), history, depth: 0, upper: 0 }
+impl<'a> Trail<'a> {
+    fn new(front: &'a mut Front) -> Self {
+        let history = History { small: [UNREACHABLE; EARLY * (EARLY + 4)], saved: 0 };
+        Self { front, history, depth: 0, upper: 0 }
     }
 
-    fn step<const REVERSE: bool>(&mut self, q: &[u8], t: &[u8]) -> bool {
+    fn step<const REVERSE: bool>(&mut self, q: &[u8], t: &[u8], saved: &mut Vec<i32>) -> bool {
         let depth = self.depth as usize;
         if depth < EARLY {
             let row = self.front.offsets();
             let start = small_start(depth);
             self.history.small[start..start + row.len()].copy_from_slice(row);
-        } else if !save(&mut self.history.saved, &self.front, depth, PER_END) {
-            return false;
+        } else if depth.is_multiple_of(stride(depth)) {
+            self.history.saved += self.front.offsets().len();
+            if self.history.saved > PER_END || !save(saved, self.front) { return false; }
         }
         self.depth += 1;
         self.front.expand::<REVERSE>(q, t, self.depth, Some(&mut self.upper)).is_ok()
@@ -92,8 +93,9 @@ impl Trail {
 // its diagonal (in particular on the reverse side of the meeting point).
 // Keep the replay tile off the stack of paths held entirely in dense rows.
 #[inline(never)]
-fn rewind<const REVERSE: bool>(
-    q: &[u8], t: &[u8], mut saved: &[i32], levels: std::ops::Range<i32>, (mut i, mut j): (i32, i32),
+fn rewind<'a, const REVERSE: bool>(
+    q: &[u8], t: &[u8], mut checkpoint: impl FnMut(usize) -> &'a [i32],
+    levels: std::ops::Range<i32>, (mut i, mut j): (i32, i32),
     band: impl Fn(i32) -> (i32, i32), runs: &mut Vec<Run>,
 ) -> Result<(i32, i32), Error> {
     let mut depth = levels.end;
@@ -118,8 +120,7 @@ fn rewind<const REVERSE: bool>(
         let pitch = 2 * step as usize + 3;
         let (left, right) = band(base);
         let width = (right - left + 1) as usize;
-        let (rest, row) = saved.split_at(saved.len() - width);
-        saved = rest;
+        let row = checkpoint(width);
         let (lo, hi) = (left.max(center - radius), right.min(center + radius));
         let start = (lo - origin) as usize;
         let width = (hi - lo + 1) as usize;
@@ -150,12 +151,21 @@ fn rewind<const REVERSE: bool>(
 }
 
 fn replay<const REVERSE: bool>(
-    q: &[u8], t: &[u8], history: &History, mut depth: i32, point: (i32, i32), runs: &mut Vec<Run>,
+    q: &[u8], t: &[u8], history: &History, saved: &[i32], mut depth: i32, point: (i32, i32), runs: &mut Vec<Run>,
 ) -> Result<(), Error> {
     let (n, m) = (q.len() as i32, t.len() as i32);
     let (mut i, mut j) = point;
     if depth > EARLY as i32 {
-        (i, j) = rewind::<REVERSE>(q, t, &history.saved, EARLY as i32..depth, point,
+        // At each depth both ends have the same clipped width. They append
+        // forward then reverse, but a meeting can leave the last forward
+        // checkpoint unpaired. Index each end by its own saved count.
+        let mut remaining = history.saved;
+        let checkpoint = |width: usize| {
+            remaining -= width;
+            let start = 2 * remaining + if REVERSE { width } else { 0 };
+            &saved[start..start + width]
+        };
+        (i, j) = rewind::<REVERSE>(q, t, checkpoint, EARLY as i32..depth, point,
             |s| (-s.min(n), s.min(m)), runs)?;
         depth = EARLY as i32;
     }
@@ -193,13 +203,14 @@ fn likely_to_spill(shape: Shape, front: &Front, score: i32, mut room: usize) -> 
 }
 
 pub(super) fn resume<const ANCHORED: bool, const REVERSE: bool>(
-    q: &[u8], t: &[u8], shape: Shape, frame: Frame, mut front: Front, mut saved: Vec<i32>,
+    q: &[u8], t: &[u8], shape: Shape, frame: Frame, front: &mut Front, saved: &mut Vec<i32>, reuse: bool,
 ) -> Result<Probe<Alignment>, Error> {
     let prefix = saved.len();
     let mut inspect = 2 * DENSE;
     let end = shape.m - shape.n;
     for score in DENSE + 1..=shape.limit {
-        if !save(&mut saved, &front, (score - 1) as usize, 2 * PER_END) {
+        let depth = (score - 1) as usize;
+        if depth.is_multiple_of(stride(depth)) && !save(saved, front) {
             return Ok(Probe::Switch(None));
         }
         let (lo, hi) = shape.band::<ANCHORED>(score);
@@ -212,11 +223,16 @@ pub(super) fn resume<const ANCHORED: bool, const REVERSE: bool>(
             ((lo..=hi).contains(&end) && front.offsets()[(end - lo) as usize] == shape.m).then_some(shape.m)
         };
         if let Some(h) = h {
-            drop(front);
+            if !reuse { front.release_spill(); }
             let runs = frame.trace_runs(score as usize, shape.n.min(h) as usize)?;
             return frame.finish::<REVERSE>(score as usize, h as usize, !REVERSE, runs, |runs| {
                 let (dense, sparse) = saved.split_at(prefix);
-                let (i, j) = rewind::<REVERSE>(q, t, sparse, DENSE..score, (shape.n, h),
+                let mut remaining = sparse.len();
+                let checkpoint = |width: usize| {
+                    remaining -= width;
+                    &sparse[remaining..remaining + width]
+                };
+                let (i, j) = rewind::<REVERSE>(q, t, checkpoint, DENSE..score, (shape.n, h),
                     |s| shape.band::<ANCHORED>(s), runs)?;
                 super::trace::traceback::<ANCHORED>(dense, shape, DENSE, j, i, runs)
             }).map(Probe::Hit);
@@ -224,7 +240,7 @@ pub(super) fn resume<const ANCHORED: bool, const REVERSE: bool>(
         if ANCHORED && score == inspect && score < shape.limit {
             if dispatch::switch_anchor::<true, REVERSE>(q, t, shape.limit as usize, score, front.offsets())
                 || (front.offsets().len() >= EARLY
-                    && likely_to_spill(shape, &front, score, 2 * PER_END - saved.len()))
+                    && likely_to_spill(shape, front, score, HISTORY_REACHES - saved.len()))
             {
                 return Ok(Probe::Switch(None));
             }
@@ -254,25 +270,43 @@ fn diagonal_trace(q: &[u8], t: &[u8], limit: usize, matched: usize, frame: Frame
     }
 }
 
-pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame) -> Result<Probe<Alignment>, Error> {
+pub(super) fn probe(
+    q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame, scratch: &mut Scratch,
+) -> Result<Probe<Alignment>, Error> {
     let (n, m) = (q.len() as i32, t.len() as i32);
-    let (mut f, mut r) = (Trail::new(), Trail::new());
+    let reuse = scratch.fronts.is_some();
+    let release = |forward: &mut Front, reverse: &mut Front| {
+        if !reuse {
+            forward.release_spill();
+            reverse.release_spill();
+        }
+    };
+    let mut local;
+    let [forward, reverse] = match super::cached_fronts::<2>(&mut scratch.fronts) {
+        Some(fronts) => fronts,
+        None => { local = [Front::new(), Front::new()]; &mut local }
+    };
+    let (mut f, mut r) = (Trail::new(forward), Trail::new(reverse));
+    let saved = &mut scratch.history;
+    saved.clear();
     let mut inspect = dispatch::DENSITY_CHECK as usize;
     let mut policy = TracePolicy::new(q.len(), t.len(), limit, HISTORY_SCORE, wide);
     for score in 1..=limit {
-        let room = if score % 2 == 1 { f.step::<false>(q, t) } else { r.step::<true>(q, t) };
+        let room = if score % 2 == 1 { f.step::<false>(q, t, saved) } else { r.step::<true>(q, t, saved) };
         if !room {
             return Ok(Probe::Switch(None));
         }
         if f.upper >= m - r.upper {
-            if let Some((z, j)) = meeting(&f.front, &r.front, m - n, m) {
+            if let Some((z, j)) = meeting(f.front, r.front, m - n, m) {
                 let i = j - z;
-                drop((f.front, r.front));
+                // Only saved rows feed replay. Workers keep their fronts,
+                // but temporary ones need not overlap the result allocation.
+                release(f.front, r.front);
                 let mut runs = frame.trace_runs(score, q.len().min(t.len()))?;
-                replay::<false>(q, t, &f.history, f.depth, (i, j), &mut runs)?;
+                replay::<false>(q, t, &f.history, saved, f.depth, (i, j), &mut runs)?;
                 push_run(&mut runs, Op::Match, frame.prefix)?;
                 runs.reverse();
-                replay::<true>(q, t, &r.history, r.depth, (n - i, m - j), &mut runs)?;
+                replay::<true>(q, t, &r.history, saved, r.depth, (n - i, m - j), &mut runs)?;
                 push_run(&mut runs, Op::Match, frame.suffix)?;
                 return Ok(Probe::Hit(Alignment { score, target: 0..frame.target_len, runs }));
             }
@@ -282,6 +316,8 @@ pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame) 
             if !wide && n == m && dispatch::try_diagonal(t.len(), score, reached) {
                 let proof = rust_edlib::GlobalProbe::new(q, t);
                 if proof.diagonal_score().is_some() {
+                    release(f.front, r.front);
+                    scratch.release_temporary_history();
                     let hit = frame.restore::<false>(Alignment::from_edlib(proof.align_runs(Some(limit)))?)?;
                     return Ok(hit.map_or(Probe::Exhausted { through: limit }, Probe::Hit));
                 }
@@ -291,7 +327,8 @@ pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame) 
                 // bytes per edit: the verification band is at most 3*score.
                 let matched = reached.saturating_sub(score as u64);
                 if n == m && reached < dispatch::TRACE_BYTES_PER_EDIT * score as u64 && 2 * matched >= m as u64 {
-                    drop((f, r));
+                    release(f.front, r.front);
+                    scratch.release_temporary_history();
                     return diagonal_trace(q, t, limit, matched as usize, frame);
                 }
                 return Ok(Probe::Switch(hint));
@@ -304,12 +341,13 @@ pub(super) fn probe(q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame) 
 
 #[cfg(test)]
 mod tests {
-    use super::{Frame, Probe, probe};
+    use super::{Frame, Probe, Scratch, probe};
 
     #[test]
     fn noisy_ends_do_not_evict_a_traceable_middle() {
         const N: usize = 10_001;
         let q: Vec<_> = (0..N).map(|i| (i % 251) as u8).collect();
+        let mut scratch = Scratch::reusable();
         // One spacing overpredicts the history limit, the other the runtime cost.
         for (end, spacing, shift) in [(400, 5, 0), (400, 5, 7), (400, 8, 0), (400, 8, 7), (640, 4, 7)] {
             let mut t = q.clone();
@@ -320,7 +358,7 @@ mod tests {
             }
             for (q, t) in [(&q, &t), (&t, &q)] {
                 let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
-                let result = probe(q, t, N, false, frame).unwrap();
+                let result = probe(q, t, N, false, frame, &mut scratch).unwrap();
                 assert!(matches!(result, Probe::Hit(hit) if hit.score <= 2 * (end / spacing + shift)));
             }
         }
@@ -330,10 +368,11 @@ mod tests {
     fn dense_ends_can_meet_just_past_the_first_checkpoint() {
         let middle: Vec<_> = (0..4096).map(|i| (i % 251) as u8).collect();
         let q = [&[252; 33][..], &middle, &[253; 33]].concat();
+        let mut scratch = Scratch::reusable();
         for drift in [0, 7] {
             let t = [&vec![254; 33 + drift][..], &middle, &[255; 34]].concat();
             let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
-            let result = probe(&q, &t, t.len(), false, frame).unwrap();
+            let result = probe(&q, &t, t.len(), false, frame, &mut scratch).unwrap();
             assert!(matches!(result, Probe::Hit(hit) if hit.score == 67 + drift));
         }
     }
@@ -342,6 +381,7 @@ mod tests {
     fn exhausted_bound_is_a_miss_even_at_a_density_checkpoint() {
         let (q, t) = ([b'A'; 1024], [b'C'; 1024]);
         let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
-        assert!(matches!(probe(&q, &t, 64, false, frame), Ok(Probe::Exhausted { through: 64 })));
+        let result = probe(&q, &t, 64, false, frame, &mut Scratch::default());
+        assert!(matches!(result, Ok(Probe::Exhausted { through: 64 })));
     }
 }

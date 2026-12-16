@@ -5,21 +5,16 @@
 mod aligner;
 mod pairwise;
 mod search;
+mod stream;
 
 use bitfront::{Cigar, CigarFormat, Op, Run};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyString};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyBytes, PyIterator, PyString};
 use std::ops::Range;
 
-fn sequence<'a>(obj: &'a Bound<'_, PyAny>) -> PyResult<&'a [u8]> {
-    if let Ok(bytes) = obj.cast::<PyBytes>() {
-        return Ok(bytes.as_bytes());
-    }
-    let text = obj
-        .cast::<PyString>()
-        .map_err(|_| PyTypeError::new_err("expected bytes or an ASCII str"))?
-        .to_str()?;
+fn ascii(text: &str) -> PyResult<&[u8]> {
     if !text.is_ascii() {
         return Err(PyValueError::new_err(
             "expected ASCII str; use bytes for non-ASCII input",
@@ -28,15 +23,33 @@ fn sequence<'a>(obj: &'a Bound<'_, PyAny>) -> PyResult<&'a [u8]> {
     Ok(text.as_bytes())
 }
 
-// Collect strong references before borrowing the data, including for generators
-// that drop each record as soon as the iterator advances.
-fn sequences<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    if obj.is_instance_of::<PyString>() || obj.is_instance_of::<PyBytes>() {
+fn sequence<'a>(obj: &'a Bound<'_, PyAny>) -> PyResult<&'a [u8]> {
+    if let Ok(bytes) = obj.cast::<PyBytes>() {
+        return Ok(bytes.as_bytes());
+    }
+    let text = obj
+        .cast::<PyString>()
+        .map_err(|_| PyTypeError::new_err("expected bytes or an ASCII str"))?;
+    ascii(text.to_str()?)
+}
+
+fn is_sequence(obj: &Bound<'_, PyAny>) -> bool {
+    obj.is_instance_of::<PyString>() || obj.is_instance_of::<PyBytes>()
+}
+
+fn iterable<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyIterator>> {
+    if is_sequence(obj) {
         return Err(PyTypeError::new_err(
             "expected an iterable of sequences, not one sequence",
         ));
     }
-    obj.try_iter()?.collect()
+    obj.try_iter()
+}
+
+// Collect strong references before borrowing the data, including for generators
+// that drop each record as soon as the iterator advances.
+fn sequences<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    iterable(obj)?.collect()
 }
 
 fn views<'a>(items: &'a [Bound<'_, PyAny>]) -> PyResult<Vec<&'a [u8]>> {
@@ -73,6 +86,42 @@ impl Location {
     }
 }
 
+/// Counts on one path, with identity and full-input coverage as fractions.
+#[pyclass(module = "bitfront", frozen, get_all)]
+struct AlignmentStats {
+    matches: usize,
+    mismatches: usize,
+    insertions: usize,
+    deletions: usize,
+    edits: usize,
+    aligned_columns: usize,
+    gap_opens: usize,
+    insertion_runs: usize,
+    deletion_runs: usize,
+    identity: Option<f64>,
+    query_coverage: Option<f64>,
+    target_coverage: Option<f64>,
+}
+
+impl From<bitfront::AlignmentStats> for AlignmentStats {
+    fn from(s: bitfront::AlignmentStats) -> Self {
+        Self {
+            matches: s.matches,
+            mismatches: s.mismatches,
+            insertions: s.insertions,
+            deletions: s.deletions,
+            edits: s.edits,
+            aligned_columns: s.aligned_columns,
+            gap_opens: s.gap_opens,
+            insertion_runs: s.insertion_runs,
+            deletion_runs: s.deletion_runs,
+            identity: s.identity,
+            query_coverage: s.query_coverage,
+            target_coverage: s.target_coverage,
+        }
+    }
+}
+
 /// One optimal alignment. Query and target are half-open ranges in the original inputs.
 #[pyclass(module = "bitfront", frozen)]
 struct Alignment {
@@ -83,15 +132,25 @@ struct Alignment {
     #[pyo3(get)]
     target: Span,
     runs: Vec<Run>,
+    lengths: (usize, usize),
+    stats: PyOnceLock<Py<AlignmentStats>>,
 }
 
 impl Alignment {
-    fn new(score: usize, q: Range<usize>, t: Range<usize>, runs: Vec<Run>) -> Self {
+    fn new(
+        score: usize,
+        q: Range<usize>,
+        t: Range<usize>,
+        runs: Vec<Run>,
+        lengths: (usize, usize),
+    ) -> Self {
         Self {
             score,
             query: (q.start, q.end),
             target: (t.start, t.end),
             runs,
+            lengths,
+            stats: PyOnceLock::new(),
         }
     }
 }
@@ -106,12 +165,26 @@ impl Alignment {
 
     /// Number of mismatches and gap bytes on this path, independent of scoring.
     #[getter]
-    fn edits(&self) -> usize {
+    fn edits(&self, py: Python<'_>) -> usize {
+        if let Some(stats) = self.stats.get(py) {
+            return stats.get().edits;
+        }
         self.runs
             .iter()
             .filter(|run| run.op != Op::Match)
             .map(|run| run.len)
             .sum()
+    }
+
+    /// Path counts, identity and coverage. A zero denominator gives None.
+    #[getter]
+    fn stats(&self, py: Python<'_>) -> PyResult<Py<AlignmentStats>> {
+        let stats = self.stats.get_or_try_init(py, || {
+            let (q, t) = self.lengths;
+            let counts = py.detach(|| bitfront::AlignmentStats::from_runs(&self.runs, q, t));
+            Py::new(py, AlignmentStats::from(counts))
+        })?;
+        Ok(stats.clone_ref(py))
     }
 }
 
@@ -120,6 +193,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<Location>()?;
     m.add_class::<Alignment>()?;
+    m.add_class::<AlignmentStats>()?;
     m.add_class::<aligner::AffineAligner>()?;
     m.add_class::<aligner::LocalAligner>()?;
     m.add_class::<search::Searcher>()?;
@@ -129,8 +203,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pairwise::align, m)?)?;
     m.add_function(wrap_pyfunction!(pairwise::distance_many, m)?)?;
     m.add_function(wrap_pyfunction!(pairwise::align_many, m)?)?;
+    m.add_function(wrap_pyfunction!(pairwise::distance_iter, m)?)?;
+    m.add_function(wrap_pyfunction!(pairwise::align_iter, m)?)?;
     m.add_function(wrap_pyfunction!(pairwise::local_score, m)?)?;
     m.add_function(wrap_pyfunction!(pairwise::local_locate, m)?)?;
     m.add_function(wrap_pyfunction!(pairwise::local_align, m)?)?;
+    m.add_function(wrap_pyfunction!(pairwise::local_score_iter, m)?)?;
+    m.add_function(wrap_pyfunction!(pairwise::local_align_iter, m)?)?;
     Ok(())
 }

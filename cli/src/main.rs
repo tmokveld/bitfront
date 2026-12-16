@@ -2,6 +2,7 @@
 
 mod args;
 mod input;
+mod line;
 mod pair;
 mod render;
 mod windows;
@@ -144,17 +145,29 @@ impl Writer {
     }
 }
 
+fn configure_threads(threads: Option<std::num::NonZeroUsize>) -> io::Result<usize> {
+    let threads = threads.map_or_else(
+        || std::thread::available_parallelism().map_or(1, usize::from),
+        usize::from,
+    );
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global()
+        .map_err(io::Error::other)?;
+    Ok(threads)
+}
+
 fn run(cli: Cli) -> io::Result<bool> {
     let mut context = None;
     let mut color = false;
     let mut search = match cli.command {
         Command::Align {
             pair,
-            format,
             score_only,
+            stats,
             color,
-        } => return pair.run(if score_only { pair::PairFormat::Score } else { format }, color),
-        Command::Distance(pair) => return pair.run(pair::PairFormat::Score, Color::Never),
+        } => return pair.run(score_only, stats, color, cli.threads),
+        Command::Distance(pair) => return pair.run(true, false, Color::Never, cli.threads),
         Command::Search(mut search) => {
             search.matches.get_or_insert_with(|| "-".into());
             search
@@ -215,14 +228,7 @@ fn run(cli: Cli) -> io::Result<bool> {
             }
         }
     }
-    let threads = cli.threads.map_or_else(
-        || std::thread::available_parallelism().map_or(1, usize::from),
-        usize::from,
-    );
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-        .map_err(io::Error::other)?;
+    let threads = configure_threads(cli.threads)?;
     let mut writer = Writer {
         display: BufWriter::new(io::stderr()),
         context,

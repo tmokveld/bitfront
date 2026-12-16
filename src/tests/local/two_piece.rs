@@ -283,6 +283,20 @@ fn score_width_changes_in_both_directions() {
 }
 
 #[test]
+fn wide_reuse_across_piece_counts_pitches_and_misses() {
+    // Even eight columns exceed i32. A tight minimum on the shorter
+    // hit rules out the long piece, but the longer hit needs both.
+    let costs = [300_000_000, 7, 0, 3, 8, 1];
+    let mut a = aligner(costs).unwrap();
+    let q = b"ABCDEFGHIJKL";
+    let t = b"ABC!DEFG?????HIJKL";
+    both(&mut a, q, t, costs);
+    both(&mut a, b"XXXXXXXXX", b"YYYYYYYYYY", costs);
+    both(&mut a, b"ABCDEFGH", b"ABCDEF!GH", costs);
+    both(&mut a, t, q, costs);
+}
+
+#[test]
 fn very_large_penalties_and_representable_optima() {
     let max = usize::MAX;
     for costs in [

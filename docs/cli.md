@@ -51,7 +51,107 @@ bitfront align --affine 2,3,1 --free-ends 2,0,0,2 TTACGT ACGTAA
 bitfront align --two-piece 4,1,3,4,1 --format json ABC AXYZBC
 ```
 
-A cutoff miss writes nothing and exits with status 1. Neither pairwise command prints search statistics.
+For two literal strings, a cutoff miss writes nothing and exits with status 1. The 0.2.0 literal commands and their default output are unchanged. To add [path statistics](#path-statistics) to a result, use `align --format tsv --stats` or `align --format json --stats`. Neither pairwise command prints a search histogram.
+
+## Aligning batches
+
+Choose one input option with `align` (paths) or `distance` (scores). Use the same [modes and scoring](#modes-and-scoring) as for two strings. The default is global Levenshtein distance. For example, to align two FASTA files record by record:
+
+```sh
+printf '>q1\nACGT\n>q2\nTTA\n' > queries.fa
+printf '>t1\nACCT\n>t2\nGGA\n' > targets.fa
+bitfront align --pairs queries.fa targets.fa -k 1
+```
+
+```text
+pair_index	query_id	target_id	query_length	target_length	status	score	query_start	query_end	target_start	target_end	cigar
+0	q1	t1	4	4	ok	1	0	4	0	4	2=1X1=
+1	q2	t2	3	3	miss	.	.	.	.	.	.
+```
+
+To compare every read with one reference, run this from the repository root using the [example reads](../examples/globin-reads.fq):
+
+```sh
+printf '>HbA\nCCATGGTGCATCTGACTCCTGAGGAGAAGTCTGG\n' > reference.fa
+bitfront align --reference reference.fa examples/globin-reads.fq \
+    --mode infix --format jsonl --stats -j 4
+bitfront align --reference reference.fa examples/globin-reads.fq \
+    --mode infix --format paf > reads.paf
+```
+
+Or pipe raw pairs to `distance`:
+
+```sh
+printf 'ACGT\tACGT\nq\tA\tt\tT\n' | bitfront distance --pairs-tsv - -k 0 --format jsonl
+```
+
+```jsonl
+{"pair_index":0,"query_id":"query0","target_id":"target0","query_length":4,"target_length":4,"status":"ok","score":0}
+{"pair_index":1,"query_id":"q","target_id":"t","query_length":1,"target_length":1,"status":"miss","score":null}
+```
+
+### Pairing rules
+
+- `--pairs QUERIES TARGETS` pairs records in file order, regardless of name. Both files must have the same record count; two empty files are valid. When feeding two pipes, open the query pipe first, then the target pipe. Write each complete query record before its target. For FASTA, a record ends at the next header or EOF.
+- `--reference REF QUERIES...` requires **exactly one** target record in `REF`. Bitfront loads it once, then reads one or more query files in argument order. It does not index the reference.
+- `--pairs-tsv FILE...` reads one pair per line from one or more files. Use either two fields (`query`, `target`) or four (`query_id`, `query`, `target_id`, `target`), separated by literal tabs. Both layouts can appear in one file. There is no header, comment syntax, quoting, trimming or escape decoding. Sequences can be empty: a single tab represents two empty sequences. A blank line or any other field count is an error. Each absent or empty ID becomes `queryN` or `targetN`, where `N` is the zero-based pair index across all files.
+
+Use `-` once for stdin, including in place of a reference. Bitfront detects gzip by its signature, including on stdin, and accepts concatenated gzip members. LF and CRLF terminate lines. A final line need not end in LF.
+
+For `--pairs` and `--reference`, `--input-format auto` (default) examines each decompressed file separately: a first byte of `>` selects FASTA, `@` selects FASTQ, otherwise each text line is one record. Override detection for **all** files with `--input-format fasta`, `fastq` or `text`. For instance, use `text` if the first sequence starts with `@`. Text IDs are one-based line numbers, restarting in each file. FASTA and FASTQ require a nonempty ID: the first token after the marker, delimited by ASCII whitespace. Wrapped sequences are joined. FASTQ qualities must span at least one line and match the sequence length in bytes; they do not affect alignment.
+
+All three inputs compare **literal bytes**. Non-UTF-8 bytes and NUL are valid sequence data. The file format still reserves its delimiters, such as tab and line endings for TSV. There is no case folding, reverse complement, IUPAC matching or special treatment of `N`. IDs must be UTF-8; invalid IDs are errors, not lossy replacements. Duplicate names are allowed, including generated names that coincide with supplied ones. No file name prefix is added. Use `pair_index` to identify each input pair.
+
+### TSV and JSON Lines
+
+The default batch format (`--format tsv`) has one header, even for empty input. `--format jsonl` produces one JSON object per line, without a header. Both emit one row for every pair in input order, including every cutoff miss. The fields, in order, are:
+
+| Fields | Meaning |
+| --- | --- |
+| `pair_index`, `query_id`, `target_id` | Zero-based index across files, then the two record names. |
+| `query_length`, `target_length` | Original sequence lengths in bytes. |
+| `status`, `score` | `ok` with a numeric score, or `miss` with a missing score. |
+| `query_start`, `query_end`, `target_start`, `target_end`, `cigar` | Paths only: zero-based, half-open byte ranges and extended CIGAR. |
+| [Statistics](#path-statistics) | Only when requested with `--stats`. |
+
+`distance` and `align --score-only` stop at `score` and never compute a path. On a miss, the score and every field after it are missing: `.` in TSV and `null` in JSON. A literal `.` in an ID field is always a name. A successful empty path has numeric endpoints and an empty CIGAR (an empty TSV field or `""` in JSON), not a missing value. Keep trailing tabs when parsing TSV.
+
+TSV escapes ASCII control bytes (including tab, CR, LF and DEL) and backslashes in IDs as `\xHH`, with two lowercase hexadecimal digits. JSON uses JSON string escaping, including `\"`, `\\` and `\uHHHH` for controls. Both preserve other UTF-8 text. Diagnostics go to stderr.
+
+### Path statistics
+
+`align --stats` appends these fields in order to structured path output: TSV or JSON for two strings, TSV or JSONL for batches.
+
+| Fields | Meaning |
+| --- | --- |
+| `matches`, `mismatches`, `insertions`, `deletions` | Byte counts for `=`, `X`, `I` (query only) and `D` (target only). |
+| `edits`, `aligned_columns` | `mismatches + insertions + deletions`, then `matches + edits`. |
+| `gap_opens`, `insertion_runs`, `deletion_runs` | Total contiguous gaps, then the counts by direction. An insertion immediately followed by a deletion opens two gaps. |
+| `identity`, `query_coverage`, `target_coverage` | Matches divided by aligned columns, then each aligned span divided by its original sequence length. |
+
+Fractions range from 0 to 1. A zero denominator gives `.` or `null`, so an empty path has undefined identity but zero coverage of a nonempty input. Clipped flanks count toward original lengths only. `edits` describes the reported path, not the affine cost or local similarity. If several optima tie, the chosen spans, path and statistics can differ.
+
+### PAF
+
+`align --format paf` accepts batch input and writes headerless [Pairwise mApping Format](https://github.com/lh3/miniasm/blob/master/PAF.md). PAF exchanges the exact alignments of the supplied pairs; Bitfront does not find candidate mappings or estimate confidence.
+
+The 12 tab-separated fields are query name, length, start, end, strand (`+`), target name, length, start, end, matching bytes, aligned columns including gaps, and mapping quality (`255`, unavailable). Coordinates are zero-based and end-exclusive on the original sequences. To keep names single printable ASCII tokens, Bitfront percent-encodes UTF-8 bytes outside `!` through `~`, and also `%` and `*`, as `%HH`. Missing and invalid IDs follow the same input rules as TSV and JSONL.
+
+[Optional tags](https://github.com/lh3/minimap2/blob/master/minimap2.1#L794-L817) include `cg:Z:` with the extended CIGAR (query insertions are `I`, deletions relative to the target are `D`) and `NM:i:` with the edit count, not the score. `NM` is omitted above 4,294,967,295 edits, the largest nonnegative value portable to [BAM integer tags](https://samtools.github.io/hts-specs/SAMv1.pdf). `pi:Z:` carries the decimal pair index as a string so it can exceed that range.
+
+PAF omits cutoff misses and paths with no aligned byte pair, including empty paths, pure gaps and opposing gaps without matches or mismatches. Use TSV or JSONL when every input needs a row.
+
+### Batching, ordering and errors
+
+`-j N` or `--threads N` selects the worker count (default: available CPUs). With `-j 1`, alignment is serial. Bitfront reads one chunk, computes independent pairs, then writes and flushes the results in input order before processing more. A slow output consumer therefore slows input. To see a result as soon as each pair is ready, use `--batch-size 1`.
+
+```sh
+bitfront distance --pairs queries.fa targets.fa -j 2 --batch-size 256 --batch-bytes 524288
+```
+
+Both limits must be positive. A chunk ends at `--batch-size` pairs (default 1,024), when decoded record and ID buffers reach `--batch-bytes` (default 1,048,576), or at a file boundary. The byte target includes retained buffer capacities and raw TSV lines. It is checked **after** reading a whole pair, so one unusually large pair can exceed it. This is not a process memory cap. Allow separately for the shared reference, parser and output buffers, per-pair metadata, retained worker scratch space and, for paths, the chunk's edit runs.
+
+Invalid scoring options fail even on an empty stream. A bad record, unequal counts, input failure or computation error stops the batch with status 2. Diagnostics for individual failures identify the zero-based pair index. For example, a free-end limit larger than a particular input length fails at that pair. Completed earlier rows are flushed, including the valid prefix of the current chunk; no later results are emitted. Output failures can leave a partial row. A completed stream exits 0 even if it was empty or every pair missed.
 
 ## Choosing a search command
 
@@ -144,8 +244,8 @@ Bitfront automatically groups short patterns of the same length (up to 64 bytes)
 
 ## Exit status
 
-- `0`: A pairwise result was reported or at least one record was selected (with `-v`, at least one record had no match).
-- `1`: The pairwise cutoff was missed or no records were selected.
+- `0`: A literal pairwise result was reported, a pair batch completed (even empty or all misses), or at least one record was selected by a search command (with `-v`, at least one record had no match).
+- `1`: A literal pairwise cutoff was missed or a search command selected no records.
 - `2`: Error. If input parsing fails, output may already contain partial results, including hits from a streamed record. A broken pipe (for example, piping into `head`) is treated as success.
 
-Run `bitfront --help` for the command list or `bitfront search --help` for search options.
+Run `bitfront --help` for the command list, `bitfront align --help` for pair options or `bitfront search --help` for search options.

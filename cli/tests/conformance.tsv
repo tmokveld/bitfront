@@ -4,17 +4,26 @@ unit	global	ABC	AXC	1	1:0:3:0:3:1=1X1=
 unit	global	ABC	AXC	0	miss
 unit	global		AA	2	2:0:0:0:2:2D
 unit	global	AA		2	2:0:2:0:0:2I
+unit	global			0	0:0:0:0:0:
+unit	global	aN	AN	1	1:0:2:0:2:1X1=
+unit	global	ACCCGT	AGT	3	3:0:6:0:3:1=3I2=
 unit	prefix	ACGTAC	ACGATACzz	1	1:0:6:0:7:3=1D3=
 unit	suffix	ACGTAC	zzACGATAC	1	1:0:6:2:9:3=1D3=
 unit	infix	ACGT	zzACGTzz	0	0:0:4:2:6:4=
 unit	local	xABCDEFy	zABC!DEFw	10	10:1:7:1:8:3=1D3=
 unit	local	xABCDEFy	zABC!DEFw	11	miss
+unit	local	AAAA	CCCC	0	0:0:0:0:0:
+unit	local	AAAA	CCCC	1	miss
 # Affine 4,1,3; two-piece adds 4,1. Free ends 2,0,0,2. Invalid: zero extension.
 affine	global	ACGTAC	ACGATAC	4	4:0:6:0:7:3=1D3=
 affine	global	ACGTAC	ACGATAC	3	miss
 affine	free	TTACGT	ACGTAA	0	0:2:6:0:4:4=
+affine	global	ACE	AXE	4	4:0:3:0:3:1=1X1=
+affine	global	ABC		10	10:0:3:0:0:3I
+two	free	TTACGT	ACGTAA	0	0:2:6:0:4:4=
 two	global	ACGTAC	ACG!!!TAC	7	7:0:6:0:9:3=3D3=
 two	local	ABCDWXYZ	ABCD!!!WXYZ	9	9:0:8:0:11:4=3D4=
+two	local	ABCDWXYZ	ABCD!!!WXYZ	10	miss
 invalid	global	A	A	0	error
 # Search: ordered strand, exclusive end and cost. Two distinct paths per strand at end 4.
 search	minima	AAA	ttttaaaa	0	+8:0,-4:0
@@ -24,3 +33,5 @@ search	alignments	GATTC	GATC	1	+4:1,+4:1,-4:1,-4:1
 search	minima	A	A	1	error
 # Batch: hex bytes (not CLI arguments), ordered global distances and misses.
 batch	global	ff0041	ff0042,ff,ff0041,0041	1	1,miss,0,1
+batch	global		,41,4141,00ff,00,	1	0,1,miss,miss,1,0
+batch	global	0041	0041,0061,0041,ff,0041	0	0,miss,0,miss,0

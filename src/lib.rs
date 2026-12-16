@@ -2,7 +2,9 @@
 //! searches with strand selection, clipping and alternative paths.
 //! Use [`affine`] for affine or two-piece gap penalties and configurable free
 //! ends, or [`local`] to maximize similarity between two substrings. Import
-//! [`AlignmentSteps`] to walk paths or map positions in the original inputs.
+//! [`AlignmentSteps`] to walk paths, compute statistics or map positions in the
+//! original inputs. Use [`batch`] for ordered streams of independent pairs or
+//! many queries against one reference.
 //!
 //! The unit-cost Levenshtein functions below consume the entire query.
 //! Global alignment consumes the entire target, prefix and
@@ -20,6 +22,7 @@
 
 pub mod affine;
 mod alignment;
+pub mod batch;
 mod dispatch;
 mod endpoints;
 mod flank;
@@ -29,6 +32,7 @@ pub mod local;
 mod path;
 pub mod search;
 mod seed;
+mod stats;
 mod steps;
 mod wavefront;
 
@@ -39,6 +43,7 @@ pub use alignment::{
 pub use endpoints::{InfixBatch, infix_endpoints_at_most, infix_pair_endpoints_at_most};
 pub use global::{distance, distance_at_most};
 pub use path::{Alignment, Cigar, CigarFormat, Error, Location, Op, Run};
+pub use stats::AlignmentStats;
 pub use steps::{AlignmentSteps, MappedPosition, Step, Steps};
 
 /// Minimum global edit distance from the entire `query` to any prefix of

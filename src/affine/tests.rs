@@ -3,7 +3,7 @@ use crate::{CigarFormat, Op};
 use oracle::{Costs, check, replay};
 use std::ops::Range;
 
-mod oracle;
+pub(crate) mod oracle;
 mod regions;
 mod specialization;
 

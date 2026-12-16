@@ -3,23 +3,29 @@
 from ._native import (
     AffineAligner,
     Alignment,
+    AlignmentStats,
     Hit,
     LocalAligner,
     Location,
     Searcher,
     __version__,
     align,
+    align_iter,
     align_many,
     distance,
+    distance_iter,
     distance_many,
     local_align,
+    local_align_iter,
     local_locate,
     local_score,
+    local_score_iter,
     locate,
 )
 
 __all__ = [
-    "AffineAligner", "Alignment", "Hit", "LocalAligner", "Location", "Searcher",
-    "__version__", "align", "align_many", "distance", "distance_many",
-    "local_align", "local_locate", "local_score", "locate",
+    "AffineAligner", "Alignment", "AlignmentStats", "Hit", "LocalAligner",
+    "Location", "Searcher", "__version__", "align", "align_iter", "align_many",
+    "distance", "distance_iter", "distance_many", "local_align", "local_align_iter",
+    "local_locate", "local_score", "local_score_iter", "locate",
 ]

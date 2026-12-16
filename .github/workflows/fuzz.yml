@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [levenshtein, affine, local, search]
+        target: [levenshtein, affine, local, search, pairs]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
-      - name: Check against the scalar oracles
+      - name: Check against independent oracles
         env:
           LIMIT: ${{ github.event_name == 'pull_request' && '-runs=5000' || github.event_name == 'workflow_dispatch' && '-runs=1000000' || '-max_total_time=300' }}
         run: cargo +nightly fuzz run "${{ matrix.target }}" -- "$LIMIT" -timeout=10

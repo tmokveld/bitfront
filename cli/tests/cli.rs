@@ -1,4 +1,5 @@
 mod conformance;
+mod pairs;
 
 use flate2::{Compression, write::GzEncoder};
 use owo_colors::Style;

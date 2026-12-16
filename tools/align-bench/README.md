@@ -6,6 +6,8 @@ Score rows request no traceback. Path rows time production and drop of the owned
 
 [Download the CI reports and plots](../../docs/benchmarks.md) to inspect a commit without running the benchmarks yourself. The [workflow](../../.github/workflows/benchmark.yml) builds WFA2-lib with a C/C++ toolchain, Make, CMake 3.16 or newer, and `libclang`. Bitfront itself does not need these tools.
 
+For a same-process comparison with [v0.2.0 or v0.1.0](../../docs/benchmarks.md#compare-with-bitfront-v020) or measurements of [CLI and Python streams](../../docs/benchmarks.md#cli-and-python-streams), use the standalone drivers. Neither builds WFA2-lib.
+
 From the repository root, run the locked release benchmark:
 
 ```sh

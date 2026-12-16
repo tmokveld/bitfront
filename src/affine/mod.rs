@@ -35,7 +35,7 @@ mod trace;
 mod wavefront;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Penalties for a contiguous insertion or deletion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

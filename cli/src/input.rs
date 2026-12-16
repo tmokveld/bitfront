@@ -1,3 +1,4 @@
+use crate::line::{self, content};
 use clap::ValueEnum;
 use fasta::Decode;
 use flate2::bufread::MultiGzDecoder;
@@ -46,7 +47,7 @@ impl Record {
 
     // Charge allocated space, not length: otherwise different slots can
     // each retain the largest read from a different batch.
-    fn storage(&self) -> usize {
+    pub fn storage(&self) -> usize {
         self.id.capacity()
             + self.data.capacity()
             + self.raw.capacity()
@@ -84,26 +85,48 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-fn content(line: &[u8]) -> &[u8] {
-    match line.strip_suffix(b"\n") {
-        Some(s) => s.strip_suffix(b"\r").unwrap_or(s),
-        None => line,
-    }
+/// An open handle, before any potentially blocking signature or format reads.
+pub struct Source {
+    reader: Box<dyn Read + Send>,
+    size: Option<u64>,
 }
 
-impl Records {
-    pub fn open(path: &Path, format: Format) -> io::Result<Self> {
-        let (mut source, size): (Box<dyn Read + Send>, Option<u64>) = if path == Path::new("-") {
-            (Box::new(io::stdin()), None)
+impl Source {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        if path == Path::new("-") {
+            // Unix stdio treats EBADF as EOF, which would turn a write-only
+            // stdin into a successful empty stream. Propagate the read error.
+            #[cfg(unix)]
+            let stdin = {
+                use std::os::fd::AsFd;
+                File::from(io::stdin().as_fd().try_clone_to_owned()?)
+            };
+            #[cfg(not(unix))]
+            let stdin = io::stdin();
+            Ok(Self {
+                reader: Box::new(stdin),
+                size: None,
+            })
         } else {
             let file = File::open(path)?;
             let size = file.metadata().ok().filter(|m| m.is_file()).map(|m| m.len());
-            (Box::new(file), size)
-        };
-        // A pipe can split the gzip signature across reads. Replay the prefix
-        // without seeking so concatenated gzip members and stdin work alike.
+            Ok(Self {
+                reader: Box::new(file),
+                size,
+            })
+        }
+    }
+
+    pub fn records(self, format: Format) -> io::Result<Records> {
+        let mut source = self.reader;
+        let size = self.size;
+        // A single LF can be a complete record on a pipe. Wait for a second
+        // byte only for a possible gzip signature, then replay without seeking.
         let mut prefix = Vec::with_capacity(2);
-        source.by_ref().take(2).read_to_end(&mut prefix)?;
+        source.by_ref().take(1).read_to_end(&mut prefix)?;
+        if prefix == [0x1f] {
+            source.by_ref().take(1).read_to_end(&mut prefix)?;
+        }
         let compressed = prefix == [0x1f, 0x8b];
         let fasta = format == Format::Fasta || (format == Format::Auto && prefix.first() == Some(&b'>'));
         let prefetch = fasta && !compressed && size.is_some_and(|n| n > (2 * fasta::BUFFER) as u64);
@@ -127,7 +150,7 @@ impl Records {
         } else {
             format
         };
-        Ok(Self {
+        Ok(Records {
             reader,
             regular: size.is_some(),
             prefetch,
@@ -136,6 +159,12 @@ impl Records {
             line: Vec::new(),
             number: 0,
         })
+    }
+}
+
+impl Records {
+    pub fn open(path: &Path, format: Format) -> io::Result<Self> {
+        Source::open(path)?.records(format)
     }
 
     pub fn split_fasta(&mut self, overlap: usize) {
@@ -146,8 +175,7 @@ impl Records {
     }
 
     fn line(&mut self, record: &mut Record, preserve: bool) -> io::Result<bool> {
-        self.line.clear();
-        if self.reader.read_until(b'\n', &mut self.line)? == 0 {
+        if !line::read(self.reader.as_mut(), &mut self.line)? {
             return Ok(false);
         }
         self.number += 1;

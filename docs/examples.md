@@ -2,6 +2,34 @@
 
 Run these commands from the repository root with [the CLI installed](cli.md). The [example files](../examples/) include two short human reference sequences and five synthetic reads. No genome download is needed.
 
+## Align paired records or reuse a reference
+
+These files have the same number of records. Names are labels, not keys. The second pair differs at one position, so `-k 0` yields a `miss` row.
+
+```sh
+printf '>q1\nACT\n>q2\nCCC\n' > queries.fa
+printf '>t1\nACT\n>t2\nCAC\n' > targets.fa
+bitfront align --pairs queries.fa targets.fa -k 0 --format tsv
+bitfront align --pairs queries.fa targets.fa --stats --format jsonl
+```
+
+The first record in `globin-reads.fq` is a 34-byte synthetic read. Use its sequence as the one target for all five reads. PAF uses the query as the read, the target as the reference and `+` for the strand. Pairwise alignment does **not** try the reverse complement.
+
+```sh
+printf '>read1\nCCATGGTGCATCTGACTCCTGAGGAGAAGTCTGG\n' > ref.fa
+bitfront align --reference ref.fa examples/globin-reads.fq --mode infix --format paf
+gzip -c examples/globin-reads.fq | bitfront distance --reference ref.fa - -j 2 --batch-size 2
+```
+
+For explicit pairs, skip the file conversion and use tab separators. Here each row supplies both identifiers as well as the sequences. The first path has one target-only byte (`D`); the second has none.
+
+```sh
+printf 'q1\tACGTAC\tt1\tACGATAC\nq2\tACGT\tt2\tACGT\n' |
+    bitfront align --pairs-tsv - --format jsonl --stats
+```
+
+Use [Python iterators](python.md) to work with the same sequence pairs in memory. The [CLI guide](cli.md) describes byte escaping, empty paths, errors and the difference between a cutoff miss and an omitted PAF row.
+
 ## Compare the sickle-cell sequence with GRCh38
 
 How close is the sickle-cell hemoglobin sequence (HbS) to the reference? Search for the first 30 coding bases, allowing two edits and showing six bases of context on either side.

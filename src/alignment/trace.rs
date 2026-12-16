@@ -3,13 +3,19 @@ use std::mem::size_of;
 use crate::dispatch::{self, Probe};
 use crate::wavefront::{Front, Shape, UNREACHABLE, advance, coordinates_fit};
 
-use super::{Alignment, Error, Frame, HISTORY_BYTES, Op, Run, checkpoint, push_run, trace_edit};
+use super::{Alignment, Error, Frame, HISTORY_BYTES, Op, Run, Scratch, checkpoint, push_run, trace_edit};
 
 const GUARDS: usize = 4;
 const INLINE_SCORE: i32 = 32;
 // Rows 0..=s have at most (s+1)^2 live cells, plus four guards per row.
 const INLINE_REACHES: usize = (INLINE_SCORE as usize + 1) * (INLINE_SCORE as usize + 1 + GUARDS);
-const SPILL_REACHES: usize = HISTORY_BYTES / size_of::<i32>() - INLINE_REACHES;
+// Even the widest dense trace fits the checkpoint allocation. Keeping its
+// high-water capacity during the inline probe is within the same byte cap.
+const _: () = {
+    let rows = checkpoint::DENSE as usize + 1;
+    assert!(rows * (rows + GUARDS) <= checkpoint::HISTORY_REACHES);
+    assert!(INLINE_REACHES + checkpoint::HISTORY_REACHES <= HISTORY_BYTES / size_of::<i32>());
+};
 
 fn global_history_fits(limit: i32, gap: i32) -> bool {
     if limit <= INLINE_SCORE {
@@ -57,6 +63,7 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
     t: &[u8],
     limit: usize,
     frame: Frame,
+    scratch: &mut Scratch,
 ) -> Result<Probe<Alignment>, Error> {
     if !coordinates_fit(q.len(), t.len()) {
         return Ok(Probe::Switch(None));
@@ -73,7 +80,7 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
                 if shape.limit - gap > INLINE_SCORE {
                     shape.limit = gap + dispatch::GAP_SLACK as i32;
                 }
-                return wavefront::<false, false, true>(q, t, shape, frame);
+                return wavefront::<false, false, true>(q, t, shape, frame, scratch);
             }
             // A reduced cone can certify a hit, never a miss at the original
             // cutoff. Skip the leaf entirely if its endpoint is out of reach.
@@ -83,16 +90,17 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
             }
         }
     }
-    wavefront::<ANCHORED, REVERSE, ANCHORED>(q, t, shape, frame)
+    wavefront::<ANCHORED, REVERSE, ANCHORED>(q, t, shape, frame, scratch)
 }
 
 #[inline(never)]
 fn wavefront<const ANCHORED: bool, const REVERSE: bool, const SPILL: bool>(
-    q: &[u8], t: &[u8], shape: Shape, frame: Frame,
+    q: &[u8], t: &[u8], shape: Shape, frame: Frame, scratch: &mut Scratch,
 ) -> Result<Probe<Alignment>, Error> {
     let end = shape.m - shape.n;
     let mut inline = [UNREACHABLE; INLINE_REACHES];
-    let mut spill = Vec::new();
+    let spill = &mut scratch.history;
+    if SPILL { spill.clear(); }
     inline[2] = 0; // The first core bytes differ in traversal order.
     let (mut prev_start, mut prev_lo, mut start) = (0, 0, 1 + GUARDS);
     let mut inspect = dispatch::DENSITY_CHECK;
@@ -104,7 +112,7 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool, const SPILL: bool>(
         let history = if !SPILL || stop <= INLINE_REACHES {
             &mut inline[..stop]
         } else {
-            if !super::reserve_history(&mut spill, stop.max(2 * INLINE_REACHES), SPILL_REACHES) {
+            if !super::reserve_history(spill, stop.max(2 * INLINE_REACHES)) {
                 return Ok(Probe::Switch(None));
             }
             if spill.is_empty() {
@@ -138,16 +146,22 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool, const SPILL: bool>(
             inspect *= 2;
         }
         if SPILL && score == checkpoint::DENSE && score < shape.limit {
-            let Ok(front) = Front::from_row(lo, row) else { return Ok(Probe::Switch(None)) };
+            let reuse = scratch.fronts.is_some();
+            let mut local;
+            let front = match super::cached_fronts::<1>(&mut scratch.fronts) {
+                Some([front]) => front,
+                None => { local = Front::new(); &mut local }
+            };
+            if front.seed(lo, row).is_err() { return Ok(Probe::Switch(None)); }
             if spill.is_empty() {
-                if !super::reserve_history(&mut spill, start, SPILL_REACHES) {
+                if !super::reserve_history(spill, start) {
                     return Ok(Probe::Switch(None));
                 }
                 spill.extend_from_slice(&inline[..start]);
             } else {
                 spill.truncate(start);
             }
-            return checkpoint::resume::<ANCHORED, REVERSE>(q, t, shape, frame, front, spill);
+            return checkpoint::resume::<ANCHORED, REVERSE>(q, t, shape, frame, front, spill, reuse);
         }
         (prev_start, prev_lo, start) = (start, lo, stop);
     }

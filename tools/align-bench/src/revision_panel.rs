@@ -1,4 +1,4 @@
-use super::{Mode, Model, Pair, Pass, Phase, Row, Task, oracle, release, tree};
+use super::{BASELINE, Mode, Model, Pair, Pass, Phase, Row, Task, oracle, release, tree};
 use crate::workload::{Case, Scenario, SplitMix64};
 use std::hint::black_box;
 
@@ -88,7 +88,7 @@ impl Dataset {
                 // Verify the actual calls (including misses), not just the two unbounded scorers.
                 for (p, &s) in self.pairs.iter().zip(&scores) {
                     let expected = (*bound != "miss").then_some(s);
-                    assert_eq!(baseline(p, task, true), expected, "v0.1.0 {id}");
+                    assert_eq!(baseline(p, task, true), expected, "{BASELINE} {id}");
                     assert_eq!(candidate(p, task, true), expected, "working {id}");
                 }
                 pass.compare(Row { id: &id, calls: count, target_bp, search: false }, phases, &old, &new,
@@ -120,6 +120,92 @@ fn reference(model: Model, pair: &Pair, score: usize) {
             else { -oracle::two_piece_score::<true>(q, t, model.costs()) };
         assert_eq!(score as i128, expected);
     }
+}
+
+// v0.2.0 has no batch API. Collect the same ordered result slots with one
+// reusable aligner and keep *all* owned paths live until the end of the call.
+fn ordered_batch(pass: &mut Pass<'_>, count: usize) {
+    use bitfront::{affine, batch};
+    use previous::affine::{Aligner, Mode::Global};
+
+    let model = Model::Affine(Mode::Global);
+    let [_, mismatch, open, extend, _, _] = model.costs();
+    let inputs = Dataset::mixed(Mode::Global, 256, 500, count);
+    let pairs: Vec<_> = inputs.pairs.iter().map(|p| (p.query.as_slice(), p.target.as_slice())).collect();
+    let old = || Aligner::new(mismatch, open, extend).unwrap();
+    let new = || batch::Aligner::new(batch::Scoring::Affine {
+        mode: affine::Mode::Global, mismatch, gap: affine::Gap { open, extend }, second_gap: None, max_score: None,
+    }).unwrap();
+    let old_scores = |a: &mut Aligner| black_box(&pairs).iter()
+        .map(|&(q, t)| a.score(q, t, Global).map(Some)).collect::<Vec<_>>();
+    let old_paths = |a: &mut Aligner| black_box(&pairs).iter()
+        .map(|&(q, t)| a.align(q, t, Global).map(Some)).collect::<Vec<_>>();
+    let new_scores = |a: &mut batch::Aligner| a.score_batch(black_box(&pairs));
+    let new_paths = |a: &mut batch::Aligner| a.align_batch(black_box(&pairs));
+
+    let scores = {
+        let (mut a, mut b) = (old(), new());
+        let expected: Vec<_> = old_scores(&mut a).into_iter().map(|s| s.unwrap().unwrap()).collect();
+        assert!(new_scores(&mut b).into_iter().map(|s| s.unwrap().unwrap()).eq(expected.iter().copied()));
+        let (left, right) = (old_paths(&mut a), new_paths(&mut b));
+        assert_eq!((left.len(), right.len()), (count, count));
+        for (i, &(q, t)) in pairs.iter().enumerate() {
+            let l = left[i].as_ref().unwrap().as_ref().unwrap();
+            let r = right[i].as_ref().unwrap().as_ref().unwrap();
+            assert_eq!((l.score, r.score), (expected[i], expected[i]));
+            assert_eq!((&l.query, &l.target), (&(0..q.len()), &(0..t.len())));
+            assert_eq!((&r.query, &r.target), (&l.query, &l.target));
+            release::replay(model, q, t, l.score, &l.runs);
+            tree::replay(model, q, t, r.score, &r.runs);
+            if matches!(pass, Pass::Time { .. }) { reference(model, &inputs.pairs[i], l.score); }
+        }
+        list(expected.iter())
+    };
+    let id = format!("ordered,affine,global,256,500,1,256,{count},unbounded,,{scores}");
+    let (score_id, path_id) = (format!("{id},score"), format!("{id},path"));
+    let row = |id| Row { id, calls: count, target_bp: 256, search: false };
+    pass.compare(row(&score_id), &[Phase::Batch], old, new,
+        |a, _| { black_box(old_scores(a)); }, |a, _| { black_box(new_scores(a)); });
+    pass.compare(row(&path_id), &[Phase::Batch], old, new,
+        |a, _| { black_box(old_paths(a)); }, |a, _| { black_box(new_paths(a)); });
+}
+
+// Repeat one sparse pair so every traceback outgrows the inline history
+// and the warmed worker can reuse the same spill capacity.
+fn prefix_batch(pass: &mut Pass<'_>, count: usize) {
+    use bitfront::{affine, batch};
+
+    const LENGTH: usize = 10_000;
+    let query = [b'A'; LENGTH];
+    let mut target = [b'A'; LENGTH];
+    for b in target.iter_mut().step_by(100) { *b = b'C'; }
+    let pairs = vec![(query.as_slice(), target.as_slice()); count];
+    let old_paths = || black_box(&pairs).iter()
+        .map(|&(q, t)| previous::prefix_align(q, t).map(Some)).collect::<Vec<_>>();
+    let new = || batch::Aligner::new(batch::Scoring::Levenshtein {
+        mode: affine::Mode::Prefix, max_distance: None,
+    }).unwrap();
+    let new_paths = |a: &mut batch::Aligner| a.align_batch(black_box(&pairs));
+
+    let score = rust_edlib::prefix_distance(&query, &target).unwrap();
+    assert_eq!(score, 100);
+    let model = Model::Edit(Mode::Prefix);
+    let (left, right) = (old_paths(), new_paths(&mut new()));
+    assert_eq!((left.len(), right.len()), (count, count));
+    for (l, r) in left.into_iter().zip(right) {
+        let l = l.unwrap().unwrap();
+        let r = r.unwrap().unwrap();
+        assert_eq!((l.score, r.score), (score, score));
+        assert_eq!(r.query, 0..LENGTH);
+        assert_eq!((l.target.start, r.target.start), (0, 0));
+        release::replay(model, &query, &target[l.target], score, &l.runs);
+        tree::replay(model, &query, &target[r.target], score, &r.runs);
+    }
+    let scores = list(std::iter::repeat_n(score, count));
+    let id = format!("ordered-prefix,levenshtein,prefix,{LENGTH},100,1,{LENGTH},{count},unbounded,,{scores},path");
+    let row = Row { id: &id, calls: count, target_bp: LENGTH, search: false };
+    pass.compare(row, &[Phase::Batch], || (), new,
+        |_, _| { black_box(old_paths()); }, |a, _| { black_box(new_paths(a)); });
 }
 
 fn search(pass: &mut Pass<'_>, case: &str, patterns: &[&[u8]], records: &[&[u8]], k: usize) {
@@ -240,4 +326,12 @@ pub(super) fn run(pass: &mut Pass<'_>, smoke: bool) {
     let periodic = motif.repeat(16);
     let queries: Vec<_> = (0..8).map(|i| &motif[i..i + 23]).collect();
     search(pass, "periodic", &queries, &[&periodic], 3);
+    if BASELINE == "v0.2.0" {
+        for count in [8, 64, 256] {
+            if !smoke || count == 8 {
+                ordered_batch(pass, count);
+                prefix_batch(pass, count);
+            }
+        }
+    }
 }
