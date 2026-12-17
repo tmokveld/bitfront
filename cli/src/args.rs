@@ -7,11 +7,33 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::io;
 use std::path::{Path, PathBuf};
 
+const SEARCH_TASKS: &str = "\
+Common tasks:
+  Count lines containing any listed literal, ignoring ASCII case:
+    bitfront search --input-format text -i -l patterns.txt --count records input.txt
+  Count all occurrences, including overlaps:
+    bitfront search -p PATTERN --all --count hits input.txt
+  Count occurrences per record, including records with no hits:
+    bitfront search -p PATTERN --all --count hits-per-record --output-format jsonl input.txt
+  Preview the first five hits without collecting the rest:
+    bitfront search -p PATTERN --all --limit 5 --output-format jsonl input.txt
+  Summarize the best hit per pattern per record within two edits:
+    bitfront search -p PATTERN -k 2 --best --summary --output-format json input.txt";
+
 #[derive(Parser)]
 #[command(
     name = "bitfront",
     version,
-    about = "Align strings or sequence pairs, or search FASTA, FASTQ and text for approximate matches"
+    about = "Align strings or sequence pairs, or search FASTA, FASTQ and text for approximate matches",
+    after_help = "\
+Common tasks:
+  Measure edit distance:        bitfront distance color colour
+  Locate a query in a target:   bitfront align --mode infix ACGT TTACGTAA
+  Score lines against a word:   bitfront distance --reference-string color --input-format text words.txt
+  Count matching records:       bitfront search -p ACGT --count records reads.fq
+  Count hits per record:        bitfront search -p ACGT --all --count hits-per-record reads.fq
+
+Use bitfront COMMAND --help for examples or bitfront schema COMMAND for JSON options."
 )]
 pub struct Cli {
     /// Batch alignment or search workers (default: available CPUs). Use 1 for serial execution.
@@ -30,6 +52,14 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Align literal strings or record pairs and print scores, ranges and edit paths.
+    #[command(after_help = "\
+Common tasks:
+  Locate a query and report its edit path:
+    bitfront align --mode infix --output-format json ACGTAC TTACGATACGG
+  Align each read to a literal target:
+    bitfront align --mode infix --reference-string TTACGATACGG reads.fq
+  Align files in record order:
+    bitfront align --pairs queries.fa targets.fa --output-format jsonl")]
     Align {
         #[command(flatten)]
         pair: Pair,
@@ -44,18 +74,27 @@ pub enum Command {
         color: Color,
     },
     /// Print the minimum edit cost, or maximum similarity in local mode, without traceback.
+    #[command(after_help = "\
+Common tasks:
+  Measure the distance between two strings:
+    bitfront distance color colour
+  Score each text line against one word, keeping the input strings:
+    bitfront distance --input-format text --reference-string color --include-sequences --output-format jsonl words.txt
+  Score tab-separated pairs, reporting misses above two edits:
+    bitfront distance --pairs-tsv pairs.tsv -k 2 --output-format jsonl")]
     Distance(Pair),
-    /// Write ordered hits, a count or a summary across all input records.
+    /// Write ordered hits, per-record counts or totals across all input records.
+    #[command(after_help = SEARCH_TASKS)]
     Search {
         #[command(flatten)]
         search: Search,
-        /// Count reported hits or matching records, without writing individual matches.
+        /// Count selected hits, matching records, or hits per input record (including zeros).
         #[arg(long, value_enum, conflicts_with_all = ["summary", "matches", "output", "invert", "limit", "sam"])]
         count: Option<Count>,
         /// Report total records, matched records, hits and hits by edit cost.
         #[arg(long, conflicts_with_all = ["matches", "output", "invert", "limit", "sam"])]
         summary: bool,
-        /// Hits: tsv (default) or jsonl. Counts and summaries: text (default) or json.
+        /// Hits and hits-per-record: tsv (default) or jsonl. Totals and summaries: text (default) or json.
         #[arg(long, value_enum)]
         output_format: Option<SearchFormat>,
     },
@@ -105,6 +144,7 @@ pub enum Command {
 pub enum Count {
     Hits,
     Records,
+    HitsPerRecord,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

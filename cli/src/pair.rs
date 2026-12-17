@@ -41,9 +41,12 @@ pub struct Pair {
     /// Pair corresponding records in two files: QUERIES TARGETS.
     #[arg(long, group = "batch")]
     pairs: bool,
-    /// Align each query in FILE... to one shared target record.
+    /// Compare each query in FILE... to one target record from REF.
     #[arg(long, group = "batch", value_name = "REF")]
     reference: Option<PathBuf>,
+    /// Compare each query in FILE... to this literal UTF-8 target. Use - for queries on stdin.
+    #[arg(long, group = "batch", value_name = "TARGET")]
+    reference_string: Option<String>,
     /// Read FILE... as raw query TAB target or query_id TAB query TAB target_id TAB target.
     #[arg(long, group = "batch")]
     pairs_tsv: bool,
@@ -104,13 +107,13 @@ fn invalid(message: &'static str) -> io::Error {
 
 impl Pair {
     pub fn run(
-        &self,
+        mut self,
         score_only: bool,
         stats: bool,
         color: Color,
         threads: Option<NonZeroUsize>,
     ) -> io::Result<bool> {
-        let batch = self.pairs || self.reference.is_some() || self.pairs_tsv;
+        let batch = self.pairs || self.reference.is_some() || self.reference_string.is_some() || self.pairs_tsv;
         let format = self.format.unwrap_or(if batch {
             PairFormat::Tsv
         } else if score_only {

@@ -127,7 +127,7 @@ impl Slot {
 
 impl Pair {
     pub(super) fn stream(
-        &self,
+        &mut self,
         aligner: &mut Aligner,
         output: &Output,
         out: &mut impl Write,
@@ -155,6 +155,12 @@ impl Pair {
         let mut paired_query = None;
         let mut targets = if let Some(path) = &self.reference {
             Targets::Reference(Reader::open(path, format)?.reference()?)
+        } else if let Some(target) = self.reference_string.take() {
+            Targets::Reference(Record {
+                id: "1".into(),
+                data: target.into_bytes(),
+                ..Record::default()
+            })
         } else if self.pairs {
             // Rendezvous with both writers in argument order before reading.
             let mut open = || inputs.next().unwrap().map_err(|e| indexed(0, e));

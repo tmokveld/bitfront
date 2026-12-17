@@ -137,6 +137,9 @@ bitfront align --pairs queries.fa targets.fa --output-format tsv
 # Load exactly one reference and reuse it for every read.
 bitfront align --reference ref.fa reads.fq.gz --mode infix -j 4 --output-format paf
 
+# Score each input line against one literal target.
+printf 'colour\ncolor\n' | bitfront distance --reference-string color --input-format text -
+
 # Read literal query/target fields from stdin. The second pair misses.
 printf 'ACGT\tACCT\nAAAA\tTTTT\n' | bitfront align --pairs-tsv - -k 1 --output-format jsonl --stats
 ```
@@ -152,6 +155,7 @@ Pass `-p` for an inline pattern, `-f` for FASTA patterns or `-l` for one pattern
 | `bitfront search` | One TSV row per hit on stdout |
 | `bitfront search --count hits` | Number of hits across all records |
 | `bitfront search --count records` | Number of records with at least one hit |
+| `bitfront search --count hits-per-record` | One TSV row per record, including those with zero hits |
 | `bitfront grep` | Alignments with surrounding context on stderr |
 | `bitfront filter` | Selected records on stdout, preserving wrapping and qualities |
 | `bitfront agrep PATTERN K` | Matching text lines on stdout |

@@ -20,6 +20,10 @@ fn reports_count_selected_hits_but_each_matching_record_only_once() {
         let report = |options: &[&str]| aggregate(&[&args[..], options].concat(), input, 0);
         assert_eq!(report(&["--count", "hits"]), format!("{}\n", hits * 2).as_bytes());
         assert_eq!(report(&["--count", "records"]), b"2\n");
+        assert_eq!(
+            report(&["--count", "hits-per-record"]),
+            format!("text_id\thits\n1\t{}\n2\t2\n3\t0\n4\t0\n", hits * 2 - 2).as_bytes()
+        );
         let summary = report(&["--summary", "--output-format", "json", "--no-stats"]);
         assert_eq!(
             serde_json::from_slice::<Value>(&summary).unwrap(),
@@ -53,16 +57,23 @@ fn summary_agrees_with_reported_costs_for_alternatives_clipping_and_strands() {
             .stdout
         };
         let mut costs = [0; 2];
-        let mut ids = std::collections::HashSet::new();
+        let mut per_record = std::collections::HashMap::new();
         for line in str::from_utf8(&run(&["--output-format", "jsonl"]))
             .unwrap()
             .lines()
         {
             let row: Value = serde_json::from_str(line).unwrap();
             costs[row["cost"].as_u64().unwrap() as usize] += 1;
-            ids.insert(row["text_id"].as_str().unwrap().to_owned());
+            *per_record.entry(row["text_id"].as_str().unwrap().to_owned()).or_insert(0) += 1;
         }
-        assert_eq!(ids.len(), 3);
+        assert_eq!(per_record.len(), 3);
+        let counts = run(&["--count", "hits-per-record", "--output-format", "jsonl"]);
+        let counts: Vec<Value> = str::from_utf8(&counts).unwrap().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        let expected = ["first", "second", "third", "masked"].map(|id| {
+            json!({"text_id": id, "hits": per_record.get(id).copied().unwrap_or(0)})
+        });
+        assert_eq!(counts, expected, "{mode:?}");
         let summary: Value = serde_json::from_slice(&run(&["--summary", "--output-format", "json"])).unwrap();
         assert_eq!(
             summary,
@@ -76,6 +87,28 @@ fn summary_agrees_with_reported_costs_for_alternatives_clipping_and_strands() {
             b"{\"matched_records\":3}\n"
         );
     }
+}
+
+#[test]
+fn per_record_preserves_duplicate_fastq_ids_and_escapes_them() {
+    let input = b"@q\"\\ desc\nAAA\n+\n!!!\n@q\"\\\nCCC\n+\n!!!\n";
+    let args = ["-p", "AA", "--all", "--count", "hits-per-record"];
+    assert_eq!(aggregate(&args, input, 0), b"text_id\thits\nq\"\\x5c\t2\nq\"\\x5c\t0\n");
+    let rows = aggregate(&[&args[..], &["--output-format", "jsonl"]].concat(), input, 0);
+    assert_eq!(
+        str::from_utf8(&rows).unwrap(),
+        r#"{"text_id":"q\"\\","hits":2}
+{"text_id":"q\"\\","hits":0}
+"#
+    );
+}
+
+#[test]
+fn per_record_reports_zeros_even_on_exit_one() {
+    let args = ["-p", "AA", "--count", "hits-per-record"];
+    assert_eq!(aggregate(&args, b"CC\n\nC", 1), b"text_id\thits\n1\t0\n2\t0\n3\t0\n");
+    assert_eq!(aggregate(&args, b"", 1), b"text_id\thits\n");
+    assert!(aggregate(&[&args[..], &["--output-format", "jsonl"]].concat(), b"", 1).is_empty());
 }
 
 #[test]
@@ -125,9 +158,17 @@ fn aggregate_and_preview_span_files_in_decoded_order() {
     let preview = run(&["--output-format", "jsonl", "--limit", "2"]);
     let records = run(&["--count", "records"]);
     let hits = run(&["--count", "hits"]);
-    fs::remove_file(path).unwrap();
+    let rows = run(&["--count", "hits-per-record", "--output-format", "jsonl"]);
+    fs::remove_file(&path).unwrap();
     assert_eq!(records.stdout, b"2\n");
     assert_eq!(hits.stdout, b"4\n");
+    let counts: Vec<Value> = str::from_utf8(&rows.stdout).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(counts, [
+        json!({"text_id": format!("{}:r", path.display()), "hits": 1}),
+        json!({"text_id": format!("{}:skip", path.display()), "hits": 0}),
+        json!({"text_id": "-:next", "hits": 3}),
+    ]);
     let prefix = str::from_utf8(&full.stdout)
         .unwrap()
         .split_inclusive('\n')
@@ -190,6 +231,10 @@ fn conflicting_report_requests_fail_before_writing() {
         &["--count", "hits", "--limit", "2"][..],
         &["--count", "hits", "--summary"],
         &["--count", "records", "--matches", "-"],
+        &["--count", "hits-per-record", "--limit", "1"],
+        &["--count", "hits-per-record", "--summary"],
+        &["--count", "hits-per-record", "--output-format", "json"],
+        &["--count", "hits-per-record", "--output-format", "text"],
         &["--summary", "--output-format", "jsonl"],
         &["--summary", "-o", "-"],
         &["--summary", "--sam"],

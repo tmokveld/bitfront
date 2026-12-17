@@ -214,6 +214,53 @@ fn wrapped_paired_records_and_shared_reference_preserve_literal_bytes() {
 }
 
 #[test]
+fn literal_reference_keeps_stdin_for_queries_and_preserves_target_bytes() {
+    let args = [
+        "--reference-string", ">é!", "--include-sequences", "--output-format", "jsonl",
+        "--mode", "infix", "--batch-size", "1", "-k", "0", "-",
+    ];
+    for command in ["distance", "align"] {
+        let output = cli(&[&[command][..], &args].concat(), ">q\né\n>q\nE\n".as_bytes(), 0);
+        let rows: Vec<serde_json::Value> = str::from_utf8(&output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["pair_index"], i);
+            assert_eq!(row["query_id"], "q");
+            assert_eq!(row["target_id"], "1");
+            assert_eq!(row["target"], ">é!");
+            assert_eq!(row["target_length"], 4);
+        }
+        assert_eq!(rows[0]["query"], "é");
+        assert_eq!(rows[0]["score"], 0);
+        assert_eq!(rows[1]["query"], "E");
+        assert_eq!(rows[1]["status"], "miss");
+        assert!(rows[1]["score"].is_null());
+        if command == "align" {
+            assert_eq!(rows[0]["target_start"], 1);
+            assert_eq!(rows[0]["target_end"], 3);
+            assert_eq!(rows[0]["cigar"], "2=");
+        } else {
+            assert!(rows[0].get("cigar").is_none());
+        }
+    }
+}
+
+#[test]
+fn empty_and_dash_references_are_literals_not_files() {
+    for (target, len, scores) in [("", 0, [0, 1]), ("-", 1, [1, 0])] {
+        let args = ["distance", "--reference-string", target, "-"];
+        assert_eq!(
+            cli(&args, b"\n-\n", 0),
+            format!("{SCORES}\n0\t1\t1\t0\t{len}\tok\t{}\n1\t2\t1\t1\t{len}\tok\t{}\n", scores[0], scores[1]).as_bytes()
+        );
+    }
+}
+
+#[test]
 fn invalid_combinations_are_not_silently_ignored() {
     for args in [
         &["align", "--pairs", "-"][..],
@@ -221,6 +268,11 @@ fn invalid_combinations_are_not_silently_ignored() {
         &["distance", "--pairs-tsv", "-", "-"],
         &["distance", "--reference", "-", "-"],
         &["distance", "--reference", "-"],
+        &["distance", "--reference-string", "color"],
+        &["distance", "--reference-string", "color", "-", "-"],
+        &["align", "--reference-string", "color", "--pairs", "a", "b"],
+        &["align", "--reference-string", "color", "--reference", "file", "-"],
+        &["distance", "--reference-string", "color", "--pairs-tsv", "-"],
         &["align", "--pairs-tsv", "-", "--input-format", "text"],
         &["align", "--pairs-tsv", "-", "--reference", "file"],
         &["align", "--pairs-tsv", "-", "--batch-size", "0"],

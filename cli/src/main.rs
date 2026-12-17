@@ -103,8 +103,7 @@ impl Writer {
         mut pending: Option<&mut windows::Rows>,
     ) -> io::Result<()> {
         if let Some(aggregate) = &mut self.aggregate {
-            aggregate.event(event);
-            return Ok(());
+            return aggregate.event(&record.id, event);
         }
         let score = match event {
             Event::End { found } => {
@@ -375,8 +374,10 @@ fn run(cli: Cli) -> io::Result<bool> {
         let classify = searcher.uses_canonical_spans();
         let original_case = !sequence && fold && detail == Detail::Alignments;
         let preserve = writer.records.is_some() || original_case;
-        let prefix = (input.paths.len() > 1 && (writer.context.is_some() || writer.matches.is_some()))
-            .then(|| format!("{}:", path.display()));
+        let needs_id = writer.context.is_some()
+            || writer.matches.is_some()
+            || writer.aggregate.as_ref().is_some_and(Aggregate::needs_id);
+        let prefix = (input.paths.len() > 1 && needs_id).then(|| format!("{}:", path.display()));
         let parallel = threads > 1 && path != Path::new("-");
         let mut windows = windows::Windows::default();
         // Windows can see later lanes before earlier ones. For a preview

@@ -555,6 +555,8 @@ fn grep_reports_both_sides_of_a_fasta_window_in_strand_order() {
     for j in ["1", "4"] {
         let args = ["grep", "-p", "AAGCTA", "-j", j, "-C", "5", "--color", "never", path.to_str().unwrap()];
         assert_eq!(cli(&args, b"", 0), expected.as_bytes());
+        let counts = ["search", "-p", "AAGCTA", "-j", j, "--count", "hits-per-record", path.to_str().unwrap()];
+        assert_eq!(cli(&counts, b"", 0), b"text_id\thits\nx\t4\nempty\t0\nlast\t1\n");
     }
     fs::remove_file(path).unwrap();
 }

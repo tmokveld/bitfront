@@ -31,6 +31,7 @@ fn discovery_includes_commands_and_ordered_positional_inputs() {
     assert_eq!(inputs[2]["variadic"], true);
     for name in ["align", "distance"] {
         assert_eq!(commands[name]["options"]["--include-sequences"]["kind"], "flag");
+        assert_eq!(commands[name]["options"]["--reference-string"]["kind"], "string");
     }
     let align = &commands["align"];
     assert_eq!(align["positionals"][0]["arity"], json!([1, null]));
@@ -64,7 +65,7 @@ fn selected_search_includes_global_options_and_pattern_constraints() {
     })));
     assert_eq!(options["--output"]["arity"], json!([0, 1]));
     assert_eq!(options["--k"]["default"], "0");
-    assert_eq!(options["--count"]["choices"], json!(["hits", "records"]));
+    assert_eq!(options["--count"]["choices"], json!(["hits", "records", "hits-per-record"]));
     assert_eq!(options["--summary"]["kind"], "flag");
     assert_eq!(options["--summary"]["arity"], json!([0, 0]));
     assert_eq!(options["--limit"]["kind"], "integer");
