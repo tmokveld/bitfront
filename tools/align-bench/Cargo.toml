@@ -35,7 +35,14 @@ path = "figures.rs"
 harness = false
 required-features = ["figures"]
 
+[[bench]]
+name = "ksw2"
+path = "ksw2.rs"
+harness = false
+required-features = ["ksw2"]
+
 [features]
+ksw2 = ["rust-wfa2/native"]
 figures = ["dep:sassy", "dep:pa-types", "rust-wfa2/native"]
 parasail = []
 lwfa = []

@@ -9,6 +9,8 @@ use std::time::Duration;
 #[path = "samples.rs"]
 mod rounds;
 pub(super) use rounds::{Samples, median};
+#[cfg(feature = "ksw2")]
+pub(super) use rounds::sample_into;
 
 pub(super) enum Measurement<const N: usize> {
     Time([Samples; N]),

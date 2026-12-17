@@ -1,6 +1,34 @@
 use std::{env, path::PathBuf};
 
+#[cfg(feature = "ksw2")]
+fn ksw2() {
+    const REV: &str = "3c28777e7e2dcc90f825de1b9f17a89cca7d4452";
+    let dir = PathBuf::from("target/minimap2-2.31");
+    let git = |args: &[&str]| std::process::Command::new("git").current_dir(&dir).args(args).output()
+        .expect("fetch minimap2 first: python3 tools/align-bench/ksw2/run.py build");
+    let head = git(&["rev-parse", "HEAD"]);
+    assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), REV, "expected minimap2 v2.31");
+    assert!(git(&["diff", "--quiet", "HEAD", "--"]).status.success(), "modified minimap2 sources");
+    let mut c = cc::Build::new();
+    c.include(&dir).define("HAVE_KALLOC", None).file("src/ksw2/native.c").opt_level(3);
+    println!("cargo:rerun-if-changed=src/ksw2/native.c");
+    for file in [".git/HEAD", "ksw2.h", "kalloc.h", "sse2neon/emmintrin.h", "kalloc.c",
+                 "ksw2_extz2_sse.c", "ksw2_extd2_sse.c", "ksw2_ll_sse.c"] {
+        println!("cargo:rerun-if-changed={}", dir.join(file).display());
+        if file.ends_with(".c") { c.file(dir.join(file)); }
+    }
+    match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => c.include(dir.join("sse2neon")).define("__SSE2__", None)
+            .define("KSW_SSE2_ONLY", None).flag("-fsigned-char").flag("-mcpu=native"),
+        "x86_64" => c.flag("-march=native").flag("-msse4.1"),
+        _ => panic!("the KSW2 panel requires native AArch64 or x86-64 with SSE4.1"),
+    };
+    c.compile("minimap_ksw2");
+}
+
 fn main() {
+    #[cfg(feature = "ksw2")]
+    ksw2();
     #[cfg(any(feature = "seqan3", feature = "ssw"))]
     {
         let mut cpp = cc::Build::new();

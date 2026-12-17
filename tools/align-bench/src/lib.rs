@@ -7,6 +7,10 @@ mod figures;
 #[cfg(feature = "figures")]
 pub use figures::run_figures;
 mod heap;
+#[cfg(feature = "ksw2")]
+mod ksw2;
+#[cfg(feature = "ksw2")]
+pub use ksw2::run_ksw2;
 mod memory;
 mod native;
 mod options;

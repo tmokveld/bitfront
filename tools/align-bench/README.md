@@ -8,6 +8,21 @@ Score rows request no traceback. Path rows time production and drop of the owned
 
 For a same-process comparison with [v0.2.0 or v0.1.0](../../docs/benchmarks.md#compare-with-bitfront-v020) or measurements of [CLI and Python streams](../../docs/benchmarks.md#cli-and-python-streams), use the standalone drivers. Neither builds WFA2-lib.
 
+### KSW2 and minimap2
+
+The optional `ksw2` bench uses the SIMD kernels from minimap2 v2.31, a reused kalloc arena, and the same WFA2 dependency, timing rounds and heap sampler as the affine panel. From the repository root:
+
+```sh
+out=tools/align-bench/target/ksw-results
+python3 tools/align-bench/ksw2/run.py build
+python3 tools/align-bench/ksw2/run.py synth "$out" 128 256
+python3 tools/align-bench/ksw2/analyze.py "$out"
+```
+
+Omit the lengths for the full grid. For actual mapper calls, put a matched `ref.fa`, `reads.fa` and optional `mates.fa` in `tools/align-bench/target/ksw-data/LABEL/`, with `LABEL` one of `sr`, `hifi`, `hq`, `ont`. Run `python3 tools/align-bench/ksw2/run.py replay "$out" LABEL`, then rerun the analysis. This builds a separate instrumented mapper, checks its output against stock and replays the actual kernel inputs. The driver needs Git, Python 3, GNU Make, zlib headers and the WFA2 build prerequisites. Use an AArch64 or SSE4.1+ x86-64 host with macOS or glibc Linux. Build on the measurement host; these binaries target its CPU.
+
+### Default panel
+
 From the repository root, run the locked release benchmark:
 
 ```sh

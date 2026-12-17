@@ -1,0 +1,133 @@
+--- a/Makefile
++++ b/Makefile
+@@ -51,2 +51,2 @@
+-minimap2:main.o libminimap2.a
+-		$(CC) $(CFLAGS) main.o -o $@ -L. -lminimap2 $(LIBS)
++minimap2:main.o capture.o libminimap2.a
++		$(CC) $(CFLAGS) main.o capture.o -o $@ -L. -lminimap2 $(LIBS)
+--- a/main.c
++++ b/main.c
+@@ -6,4 +6,5 @@
+ #include "minimap.h"
+ #include "mmpriv.h"
+ #include "ketopt.h"
++#include "capture.h"
+ 
+@@ -438,2 +439,5 @@
++	uint64_t map_ns = 0;
++	assert(n_threads == 1);
++	bench_open();
+ 	while ((mi = mm_idx_reader_read(idx_rdr, n_threads)) != 0) {
+ 		int ret;
+@@ -492,3 +496,4 @@
++		uint64_t start = bench_now();
+ 		ret = 0;
+ 		if (!(opt.flag & MM_F_FRAG_MODE)) {
+ 			for (i = o.ind + 1; i < argc; ++i) {
+@@ -499,4 +504,5 @@
+ 			ret = mm_map_file_frag(mi, argc - (o.ind + 1), (const char**)&argv[o.ind + 1], &opt, n_threads);
+ 		}
++		map_ns += bench_now() - start;
+ 		mm_idx_destroy(mi);
+ 		if (ret < 0) {
+@@ -507,2 +513,3 @@
++	bench_close(map_ns);
+ 	n_parts = idx_rdr->n_parts;
+ 	mm_idx_reader_close(idx_rdr);
+--- a/align.c
++++ b/align.c
+@@ -5,4 +5,5 @@
+ #include "minimap.h"
+ #include "mmpriv.h"
+ #include "ksw2.h"
++#include "capture.h"
+ 
+@@ -95,3 +96,5 @@
++		uint64_t start = bench_now();
+ 		qp = ksw_ll_qinit(km, 2, q_len, qseq2, 5, mat);
+ 		score = ksw_ll_i16(qp, t_len, tseq + pos[0][0], opt->q, opt->e, &q_off, &t_off);
++		bench_local(BENCH_LL_ZDROP, bench_now() - start, opt, q_len, qseq2, t_len, tseq + pos[0][0], mat, score, q_off, t_off);
+ 		kfree(km, qseq2);
+@@ -336,2 +339,2 @@
+-static void mm_align_pair(void *km, const mm_mapopt_t *opt, int qlen, const uint8_t *qseq, int tlen, const uint8_t *tseq, const uint8_t *junc,
++static void mm_align_pair(enum bench_kind kind, void *km, const mm_mapopt_t *opt, int qlen, const uint8_t *qseq, int tlen, const uint8_t *tseq, const uint8_t *junc,
+ 						  const int8_t *mat, int w, int end_bonus, int zdrop, int ksw_flag, ksw_extz_t *ez)
+@@ -349,2 +352,3 @@
+ 	if (opt->max_sw_mat > 0 && (int64_t)tlen * qlen > opt->max_sw_mat) { // too much memory; skip alignment
++		++bench_skipped;
+ 		ksw_reset_extz(ez);
+@@ -354,8 +358,17 @@
+ 		if (!(opt->flag & MM_F_SPLICE_OLD)) ksw_flag |= KSW_EZ_SPLICE_CMPLX;
++		uint64_t start = bench_now();
+ 		ksw_exts2_sse(km, qlen, qseq, tlen, tseq, 5, mat, opt->q, opt->e, opt->q2, opt->noncan, zdrop, end_bonus, opt->junc_bonus, opt->junc_pen, ksw_flag, junc, ez);
+-	} else if (opt->q == opt->q2 && opt->e == opt->e2) { // affine gap
+-		ksw_extz2_sse(km, qlen, qseq, tlen, tseq, 5, mat, opt->q, opt->e, w, zdrop, end_bonus, ksw_flag, ez);
+-	} else { // dual affine gap
+-		ksw_extd2_sse(km, qlen, qseq, tlen, tseq, 5, mat, opt->q, opt->e, opt->q2, opt->e2, w, zdrop, end_bonus, ksw_flag, ez);
++		bench_count(BENCH_SPLICE, bench_now() - start);
++	} else {
++		uint64_t start;
++		if (opt->q == opt->q2 && opt->e == opt->e2) { // affine gap
++			start = bench_now();
++			ksw_extz2_sse(km, qlen, qseq, tlen, tseq, 5, mat, opt->q, opt->e, w, zdrop, end_bonus, ksw_flag, ez);
++		} else { // dual affine gap
++			start = bench_now();
++			ksw_extd2_sse(km, qlen, qseq, tlen, tseq, 5, mat, opt->q, opt->e, opt->q2, opt->e2, w, zdrop, end_bonus, ksw_flag, ez);
++		}
++		uint64_t ns = bench_now() - start;
++		bench_pair(kind, ns, opt, qlen, qseq, tlen, tseq, mat, w, zdrop, end_bonus, ksw_flag, ez);
+ 	}
+ 	if (mm_dbg_flag & MM_DBG_PRINT_ALN_SEQ) {
+@@ -392,3 +405,5 @@
+ 	if (!(opt->flag & MM_F_SPLICE_OLD)) ksw_flag |= KSW_EZ_SPLICE_CMPLX;
++	uint64_t start = bench_now();
+ 	ksw_exts2_sse(km, qlen, qseq, tlen2, tseq2, 5, mat, opt->q, opt->e, opt->q2, opt->noncan, zdrop, end_bonus, opt->junc_bonus, opt->junc_pen, ksw_flag, junc2, ez);
++	bench_count(BENCH_SPLICE_SR, bench_now() - start);
+ 	if (ez->zdropped) return 0;
+@@ -611,3 +626,5 @@
++	uint64_t start = bench_now();
+ 	qp = ksw_ll_qinit(km, 2, qe - qs, qseq, 5, mat);
+ 	score = ksw_ll_i16(qp, re - rs, tseq, opt->q, opt->e, &q_off, &t_off);
++	bench_local(BENCH_LL_SEED, bench_now() - start, opt, qe - qs, qseq, re - rs, tseq, mat, score, q_off, t_off);
+ 	kfree(km, tseq);
+@@ -790,3 +807,3 @@
+ 		mm_seq_rev(rs - rs0, junc);
+-		mm_align_pair(km, opt, qs - qs0, qseq, rs - rs0, tseq, junc, mat, bw, opt->end_bonus, r->split_inv? opt->zdrop_inv : opt->zdrop, ksw_flag|KSW_EZ_EXTZ_ONLY|KSW_EZ_RIGHT|KSW_EZ_REV_CIGAR, ez);
++		mm_align_pair(BENCH_LEFT, km, opt, qs - qs0, qseq, rs - rs0, tseq, junc, mat, bw, opt->end_bonus, r->split_inv? opt->zdrop_inv : opt->zdrop, ksw_flag|KSW_EZ_EXTZ_ONLY|KSW_EZ_RIGHT|KSW_EZ_REV_CIGAR, ez);
+ 		if (ez->n_cigar > 0) {
+@@ -831,5 +848,6 @@
+-				if (ez->score > max_gapped_score)
++				if (ez->score > max_gapped_score) {
++					++bench_ungapped;
+ 					ez->cigar = ksw_push_cigar(km, &ez->n_cigar, &ez->m_cigar, ez->cigar, MM_CIGAR_MATCH, qe - qs);
+-				else
+-					mm_align_pair(km, opt, qe - qs, qseq, re - rs, tseq, junc, mat, bw1, -1, opt->zdrop, ksw_flag|KSW_EZ_APPROX_MAX, ez);
++				} else
++					mm_align_pair(BENCH_FILL, km, opt, qe - qs, qseq, re - rs, tseq, junc, mat, bw1, -1, opt->zdrop, ksw_flag|KSW_EZ_APPROX_MAX, ez);
+ 			} else { // perform normal gapped alignment
+@@ -839,7 +857,7 @@
+ 				if (!skip_full)
+-					mm_align_pair(km, opt, qe - qs, qseq, re - rs, tseq, junc, mat, bw1, -1, opt->zdrop, ksw_flag|KSW_EZ_APPROX_MAX, ez); // first pass: with approximate Z-drop
++					mm_align_pair(BENCH_FILL, km, opt, qe - qs, qseq, re - rs, tseq, junc, mat, bw1, -1, opt->zdrop, ksw_flag|KSW_EZ_APPROX_MAX, ez); // first pass: with approximate Z-drop
+ 			}
+ 			// test Z-drop and inversion Z-drop
+ 			if ((zdrop_code = mm_test_zdrop(km, opt, qseq, tseq, ez->n_cigar, ez->cigar, mat)) != 0)
+-				mm_align_pair(km, opt, qe - qs, qseq, re - rs, tseq, junc, mat, bw1, -1, zdrop_code == 2? opt->zdrop_inv : opt->zdrop, ksw_flag, ez); // second pass: lift approximate
++				mm_align_pair(BENCH_RETRY, km, opt, qe - qs, qseq, re - rs, tseq, junc, mat, bw1, -1, zdrop_code == 2? opt->zdrop_inv : opt->zdrop, ksw_flag, ez); // second pass: lift approximate
+ 			// update CIGAR
+@@ -882,3 +900,3 @@
+ 		mm_get_junc(mi, rid, re, re0, !!(ksw_flag&KSW_EZ_SPLICE_REV), junc);
+-		mm_align_pair(km, opt, qe0 - qe, qseq, re0 - re, tseq, junc, mat, bw, opt->end_bonus, opt->zdrop, ksw_flag|KSW_EZ_EXTZ_ONLY, ez);
++		mm_align_pair(BENCH_RIGHT, km, opt, qe0 - qe, qseq, re0 - re, tseq, junc, mat, bw, opt->end_bonus, opt->zdrop, ksw_flag|KSW_EZ_EXTZ_ONLY, ez);
+ 		if (ez->n_cigar > 0) {
+@@ -940,3 +958,5 @@
++	uint64_t start = bench_now();
+ 	qp = ksw_ll_qinit(km, 2, ql, qseq, 5, mat);
+ 	score = ksw_ll_i16(qp, tl, tseq, opt->q, opt->e, &q_off, &t_off);
++	bench_local(BENCH_LL_INVERSION, bench_now() - start, opt, ql, qseq, tl, tseq, mat, score, q_off, t_off);
+ 	kfree(km, qp);
+@@ -946,3 +966,3 @@
+ 	q_off = ql - (q_off + 1), t_off = tl - (t_off + 1);
+-	mm_align_pair(km, opt, ql - q_off, qseq + q_off, tl - t_off, tseq + t_off, 0, mat, (int)(opt->bw * 1.5), -1, opt->zdrop, KSW_EZ_EXTZ_ONLY, ez);
++	mm_align_pair(BENCH_INVERSION, km, opt, ql - q_off, qseq + q_off, tl - t_off, tseq + t_off, 0, mat, (int)(opt->bw * 1.5), -1, opt->zdrop, KSW_EZ_EXTZ_ONLY, ez);
+ 	if (ez->n_cigar == 0) goto end_align1_inv; // should never be here
