@@ -307,7 +307,7 @@ The cutoff is inclusive, so a limit of 1 gives the exact distance, `Ok(Some(1))`
 
 Each wavefront tracks how far the alignment can advance at a given cost, skipping runs of matching bytes. When the inputs differ in many places, Bitfront can switch to the bit-parallel Myers algorithm.
 
-On x86-64, rust-edlib checks for AVX-512F at runtime and can use it for multiword global scoring and traceback. Other CPUs use the portable implementation. Neither requires special build flags.
+On x86-64, rust-edlib checks for AVX2 and AVX-512 at runtime. On ARM64, it can use NEON when the Rust target guarantees it. Portable implementations remain available without special build flags.
 
 </details>
 
