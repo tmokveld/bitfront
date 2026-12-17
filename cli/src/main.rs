@@ -1,15 +1,20 @@
 #![forbid(unsafe_code)]
 
+mod aggregate;
 mod args;
+mod diagnostic;
 mod input;
 mod line;
 mod pair;
 mod render;
+mod schema;
 mod windows;
 
-use args::{Cli, Color, Command, Input, Pattern, Search, at};
-use bitfront::search::{Alphabet, Buffers, Detail, Event, Options, Overhang, PreparedText, Searcher, Strand};
-use clap::Parser;
+use aggregate::Aggregate;
+use args::{Cli, Color, Command, HitFormat, Input, Pattern, Search, SearchFormat, at};
+use bitfront::search::{
+    Alphabet, Buffers, Detail, Event, Options, Overhang, PreparedText, Searcher, Strand, VisitError,
+};
 use input::{Format, Record, Records};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -37,11 +42,36 @@ fn sink(path: &Path) -> io::Result<Sink> {
     Ok(BufWriter::new(out))
 }
 
+// Visitor cancellation crosses both the search and reader layers. Keep a
+// completed prefix distinct from parse, computation and output failures.
+enum Stop {
+    Limit,
+    Failure(io::Error),
+}
+
+impl From<io::Error> for Stop {
+    fn from(error: io::Error) -> Self {
+        Self::Failure(error)
+    }
+}
+
+impl From<VisitError<Stop>> for Stop {
+    fn from(error: VisitError<Stop>) -> Self {
+        match error {
+            VisitError::Search(e) => Self::Failure(e.into()),
+            VisitError::Visitor(stop) => stop,
+        }
+    }
+}
+
 struct Writer {
     display: BufWriter<io::Stderr>,
     context: Option<usize>,
     color: bool,
-    tsv: Option<Sink>,
+    matches: Option<Sink>,
+    format: HitFormat,
+    aggregate: Option<Aggregate>,
+    remaining: Option<usize>,
     sam: bool,
     records: Option<Sink>,
     pending_eol: &'static [u8],
@@ -52,7 +82,9 @@ struct Writer {
 
 impl Writer {
     fn detail(&self) -> Detail {
-        if self.context.is_some() || self.tsv.is_some() {
+        if let Some(aggregate) = &self.aggregate {
+            aggregate.detail()
+        } else if self.context.is_some() || self.matches.is_some() {
             Detail::Alignments
         } else if self.counts.is_some() {
             Detail::Endpoints
@@ -70,6 +102,10 @@ impl Writer {
         event: Event,
         mut pending: Option<&mut windows::Rows>,
     ) -> io::Result<()> {
+        if let Some(aggregate) = &mut self.aggregate {
+            aggregate.event(event);
+            return Ok(());
+        }
         let score = match event {
             Event::End { found } => {
                 if found != self.invert {
@@ -80,6 +116,9 @@ impl Writer {
                             records.write_all(self.pending_eol)?;
                         }
                         records.write_all(&record.raw)?;
+                        if let Some(left) = &mut self.remaining {
+                            *left -= 1;
+                        }
                         self.pending_eol = match record.raw.last() {
                             Some(b'\n') => b"",
                             // A bare CR was data; appending just LF would lose it.
@@ -117,12 +156,22 @@ impl Writer {
                 };
                 let lane = 2 * m.pattern_index + usize::from(m.strand == Strand::Reverse);
                 if let Some(context) = self.context {
-                    windows::write_row(&mut self.display, pending.as_deref_mut(), lane, false, |mut out| {
-                        hit.grep(&mut out, context, self.color)
+                    windows::write_row(
+                        &mut self.display,
+                        pending.as_deref_mut(),
+                        lane,
+                        false,
+                        |mut out| hit.grep(&mut out, context, self.color),
+                    )?;
+                }
+                if let Some(out) = &mut self.matches {
+                    windows::write_row(out, pending, lane, true, |mut out| match self.format {
+                        HitFormat::Tsv => hit.tsv(&mut out, self.sam),
+                        HitFormat::Jsonl => hit.jsonl(&mut out, self.sam),
                     })?;
                 }
-                if let Some(tsv) = &mut self.tsv {
-                    windows::write_row(tsv, pending, lane, true, |mut out| hit.tsv(&mut out, self.sam))?;
+                if let Some(left) = &mut self.remaining {
+                    *left -= 1;
                 }
                 m.alignment.score
             }
@@ -134,7 +183,10 @@ impl Writer {
     }
 
     fn finish(mut self) -> io::Result<bool> {
-        for mut out in [self.tsv, self.records].into_iter().flatten() {
+        if let Some(aggregate) = self.aggregate {
+            return aggregate.finish(&mut io::stdout().lock());
+        }
+        for mut out in [self.matches, self.records].into_iter().flatten() {
             out.flush()?;
         }
         if let Some(histogram) = self.counts {
@@ -160,7 +212,15 @@ fn configure_threads(threads: Option<std::num::NonZeroUsize>) -> io::Result<usiz
 fn run(cli: Cli) -> io::Result<bool> {
     let mut context = None;
     let mut color = false;
+    let mut format = HitFormat::Tsv;
+    let mut aggregate = None;
     let mut search = match cli.command {
+        Command::Schema { command } => {
+            let mut out = BufWriter::new(io::stdout().lock());
+            schema::write(&mut out, command.as_deref())?;
+            out.flush()?;
+            return Ok(true);
+        }
         Command::Align {
             pair,
             score_only,
@@ -168,20 +228,45 @@ fn run(cli: Cli) -> io::Result<bool> {
             color,
         } => return pair.run(score_only, stats, color, cli.threads),
         Command::Distance(pair) => return pair.run(true, false, Color::Never, cli.threads),
-        Command::Search(mut search) => {
-            search.matches.get_or_insert_with(|| "-".into());
+        Command::Search {
+            mut search,
+            count,
+            summary,
+            output_format,
+        } => {
+            if count.is_some() || summary {
+                aggregate = Some((count, output_format));
+            } else {
+                format = match output_format {
+                    None | Some(SearchFormat::Tsv) => HitFormat::Tsv,
+                    Some(SearchFormat::Jsonl) => HitFormat::Jsonl,
+                    _ => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "use --output-format tsv or jsonl for search hits",
+                        ));
+                    }
+                };
+                search.matches.get_or_insert_with(|| "-".into());
+            }
             search
         }
         Command::Grep {
             search,
+            output_format,
             context: flank,
             color: choice,
         } => {
+            format = output_format.unwrap_or_default();
             context = Some(flank);
             color = choice.enabled(&io::stderr());
             search
         }
-        Command::Filter(mut search) => {
+        Command::Filter {
+            mut search,
+            output_format,
+        } => {
+            format = output_format.unwrap_or_default();
             search.selection.output.get_or_insert_with(|| "-".into());
             search
         }
@@ -204,6 +289,13 @@ fn run(cli: Cli) -> io::Result<bool> {
     };
     let records = search.selection.output.as_deref();
     let matches = search.matches.as_deref();
+    let remaining = search.selection.limit.map(|n| n.get());
+    if remaining.is_some() && records.is_some() && (matches.is_some() || context.is_some()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--limit requires either hit output or record output, not both",
+        ));
+    }
     if search.selection.invert && records.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -218,10 +310,17 @@ fn run(cli: Cli) -> io::Result<bool> {
     }
     let input = &mut search.input;
     let patterns = input.patterns()?;
+    let aggregate = aggregate
+        .map(|(count, format)| Aggregate::new(count, format, input.k))
+        .transpose()?;
     // create_new protects existing inputs, but creating a missing input as
     // an output would let a later iteration read back our own writes. Check
     // existence before creating either file, including through path aliases.
-    if [matches, records].into_iter().flatten().any(|p| p != Path::new("-")) {
+    if [matches, records]
+        .into_iter()
+        .flatten()
+        .any(|p| p != Path::new("-"))
+    {
         for path in &input.paths {
             if path != Path::new("-") {
                 path.metadata().map_err(|e| at(path, e))?;
@@ -233,16 +332,21 @@ fn run(cli: Cli) -> io::Result<bool> {
         display: BufWriter::new(io::stderr()),
         context,
         color,
-        tsv: matches.map(sink).transpose()?,
+        matches: matches.map(sink).transpose()?,
+        format,
+        remaining,
         sam: search.sam,
         records: records.map(sink).transpose()?,
         pending_eol: b"",
         invert: search.selection.invert,
-        counts: (!cli.no_stats).then(|| vec![0; input.k + 1]),
+        counts: (!cli.no_stats && aggregate.is_none()).then(|| vec![0; input.k + 1]),
+        aggregate,
         selected: false,
     };
-    if let Some(tsv) = &mut writer.tsv {
-        render::header(tsv)?;
+    if format == HitFormat::Tsv
+        && let Some(out) = &mut writer.matches
+    {
+        render::header(out)?;
     }
     let bytes: Vec<_> = patterns.iter().map(|q| q.bytes.as_slice()).collect();
     let detail = writer.detail();
@@ -269,50 +373,69 @@ fn run(cli: Cli) -> io::Result<bool> {
         };
         let searcher = Searcher::new(&bytes, input.k, options)?;
         let classify = searcher.uses_canonical_spans();
-        let preserve = writer.records.is_some() || (!sequence && fold);
-        let prefix = (input.paths.len() > 1 && (writer.context.is_some() || writer.tsv.is_some()))
+        let original_case = !sequence && fold && detail == Detail::Alignments;
+        let preserve = writer.records.is_some() || original_case;
+        let prefix = (input.paths.len() > 1 && (writer.context.is_some() || writer.matches.is_some()))
             .then(|| format!("{}:", path.display()));
         let parallel = threads > 1 && path != Path::new("-");
         let mut windows = windows::Windows::default();
-        if !preserve && reader.format == Format::Fasta {
+        // Windows can see later lanes before earlier ones. For a preview
+        // use ordered whole-record delivery, never spill an unbounded tail.
+        if !preserve && reader.format == Format::Fasta && remaining.is_none() {
             windows.configure(&mut reader, &bytes, input.k, options, context.unwrap_or(0));
         }
-        reader
-            .for_each_batch(preserve, fold, parallel, classify, |records| {
-                if let Some(prefix) = &prefix {
-                    for record in records.iter_mut() {
-                        record.id.insert_str(0, prefix);
-                    }
+        let result = reader.for_each_batch(preserve, fold, parallel, classify, |records| {
+            if let Some(prefix) = &prefix {
+                for record in records.iter_mut() {
+                    record.id.insert_str(0, prefix);
                 }
-                if let [part] = records
-                    && (part.more || windows.active())
-                {
-                    return windows.process(part, &searcher, &patterns, &mut buffers, &mut writer);
+            }
+            if let [part] = records
+                && (part.more || windows.active())
+            {
+                windows.process(part, &searcher, &patterns, &mut buffers, &mut writer)?;
+                return Ok(());
+            }
+            searcher.visit_batch(records, &mut buffers, detail, |index, event| {
+                let record = &records[index];
+                let original = if original_case {
+                    &record.raw[..record.data.len()]
+                } else {
+                    &record.data
+                };
+                writer.event(record, &searcher, &patterns, (0, original), event, None)?;
+                if writer.remaining == Some(0) {
+                    return Err(Stop::Limit);
                 }
-                searcher.visit_batch(records, &mut buffers, detail, |index, event| {
-                    let record = &records[index];
-                    let original = if !sequence && fold {
-                        &record.raw[..record.data.len()]
-                    } else {
-                        &record.data
-                    };
-                    writer.event(record, &searcher, &patterns, (0, original), event, None)
-                })?;
                 Ok(())
-            })
-            .map_err(|e| at(path, e))?;
+            })?;
+            Ok(())
+        });
+        match result {
+            Ok(()) => {}
+            Err(Stop::Limit) => {
+                // A hit limit can interrupt a record before its End event.
+                writer.selected = true;
+                break;
+            }
+            Err(Stop::Failure(e)) => return Err(at(path, e)),
+        }
     }
     writer.finish()
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = match diagnostic::parse() {
+        Ok(cli) => cli,
+        Err(status) => return status,
+    };
+    let format = cli.error_format;
+    match run(cli) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
-            // The original failure may itself be a write error on stderr.
-            let _ = render::diagnostic(&e);
+            diagnostic::report(format, &e);
             ExitCode::from(2)
         }
     }

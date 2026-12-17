@@ -228,8 +228,7 @@ impl Output {
                 slot.query.id.as_str(),
                 slot.target(targets).id.as_str(),
             );
-            let lengths = (pairs[i].0.len(), pairs[i].1.len());
-            self.row(out, Some(ids), lengths, &answer)
+            self.row(out, Some(ids), pairs[i], &answer)
         };
         if self.score_only {
             for (i, result) in aligner.score_batch(&pairs).into_iter().enumerate() {

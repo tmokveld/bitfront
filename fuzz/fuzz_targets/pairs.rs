@@ -34,9 +34,9 @@ fn fields(row: &[u8]) -> Option<(&str, &[u8], &str, &[u8])> {
     Some((from_utf8(a).ok()?, b, from_utf8(c).ok()?, d))
 }
 
-fn check_id(field: &str, id: &str, paf: bool) {
-    let mut bytes = field.bytes();
-    for wanted in id.bytes() {
+fn check_field(field: &[u8], original: &[u8], paf: bool) {
+    let mut bytes = field.iter().copied();
+    for &wanted in original {
         let b = bytes.next().unwrap();
         let escaped = if paf { b == b'%' } else { b == b'\\' };
         let decoded = if escaped {
@@ -80,6 +80,7 @@ struct Pair<'a> {
     tid: &'a str,
     q: &'a [u8],
     t: &'a [u8],
+    include_sequences: bool,
 }
 
 impl Pair<'_> {
@@ -88,13 +89,12 @@ impl Pair<'_> {
             format,
             score_only: matches!(answer, Answer::Score(_)),
             stats,
+            include_sequences: self.include_sequences && format != Encoding::Paf,
         };
         let mut out = Vec::new();
         output.header(&mut out, true).unwrap();
         let ids = (self.index, self.qid, self.tid);
-        output
-            .row(&mut out, Some(ids), (self.q.len(), self.t.len()), answer)
-            .unwrap();
+        output.row(&mut out, Some(ids), (self.q, self.t), answer).unwrap();
         out
     }
 
@@ -117,6 +117,7 @@ impl Pair<'_> {
             Some(wire::SCORES),
             matches!(answer, Answer::Path(_)).then_some(wire::PATH),
             stats.then_some(wire::STATS),
+            self.include_sequences.then_some("query\ttarget"),
         ]
         .into_iter()
         .flatten()
@@ -126,14 +127,32 @@ impl Pair<'_> {
             }
         }
         assert_eq!(names.next(), None);
-        assert_eq!(object.len(), header.split('\t').count());
-        let mut fields = record(row).split('\t');
+        let mut hex_fields = 0;
+        let mut fields = row.strip_suffix(b"\n").unwrap().split(|&b| b == b'\t');
         for name in header.split('\t') {
             let field = fields.next().unwrap();
+            if matches!(name, "query" | "target") {
+                let seq = if name == "query" { self.q } else { self.t };
+                check_field(field, seq, false);
+                if let Ok(text) = from_utf8(seq) {
+                    assert_eq!(object[name], text);
+                } else {
+                    assert!(object[name].is_null());
+                    let hex = json[format!("{name}_hex")].as_str().unwrap();
+                    assert_eq!(hex.len(), seq.len() * 2);
+                    assert!(!hex.bytes().any(|b| b.is_ascii_uppercase()));
+                    for (pair, &byte) in hex.as_bytes().chunks_exact(2).zip(seq) {
+                        assert_eq!(u8::from_str_radix(from_utf8(pair).unwrap(), 16).unwrap(), byte);
+                    }
+                    hex_fields += 1;
+                }
+                continue;
+            }
+            let field = from_utf8(field).unwrap();
             match &object[name] {
                 Value::Null => assert_eq!(field, "."),
                 Value::String(s) if matches!(name, "query_id" | "target_id") => {
-                    check_id(field, s, false)
+                    check_field(field.as_bytes(), s.as_bytes(), false)
                 }
                 Value::String(s) => assert_eq!(field, s),
                 Value::Number(n) if n.is_u64() => {
@@ -144,6 +163,7 @@ impl Pair<'_> {
             }
         }
         assert_eq!(fields.next(), None);
+        assert_eq!(object.len(), header.split('\t').count() + hex_fields);
         assert_eq!(json["pair_index"], self.index);
         assert_eq!(json["query_id"], self.qid);
         assert_eq!(json["target_id"], self.tid);
@@ -201,8 +221,8 @@ impl Pair<'_> {
         }
         let f: Vec<_> = record(&paf).split('\t').collect();
         assert_eq!(f.len(), 15);
-        check_id(f[0], self.qid, true);
-        check_id(f[5], self.tid, true);
+        check_field(f[0].as_bytes(), self.qid.as_bytes(), true);
+        check_field(f[5].as_bytes(), self.tid.as_bytes(), true);
         assert_eq!((f[4], f[11]), ("+", "255"));
         let n = |i: usize| f[i].parse::<usize>().unwrap();
         assert_eq!(
@@ -252,6 +272,7 @@ fn stream(data: &[u8], flags: u8, width: usize, aligner: &mut Aligner) {
             tid: &tid,
             q,
             t,
+            include_sequences: flags & 32 != 0,
         };
         if flags & 128 != 0 {
             pair.check(Answer::Score(aligner.score(q, t).unwrap()), false);

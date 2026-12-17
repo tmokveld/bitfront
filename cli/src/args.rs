@@ -1,3 +1,4 @@
+use crate::diagnostic::ErrorFormat;
 use crate::input::{Format, Record, Records};
 use crate::pair::Pair;
 use bitfront::search::{Alphabet, Mode};
@@ -19,6 +20,9 @@ pub struct Cli {
     /// Suppress the edit-distance histogram on stderr.
     #[arg(long, global = true)]
     pub no_stats: bool,
+    /// Report usage and runtime errors on stderr as text or one JSON object.
+    #[arg(long, global = true, value_enum, default_value_t = ErrorFormat::Text)]
+    pub error_format: ErrorFormat,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -41,12 +45,27 @@ pub enum Command {
     },
     /// Print the minimum edit cost, or maximum similarity in local mode, without traceback.
     Distance(Pair),
-    /// Write a TSV of matches to stdout or --matches FILE.
-    Search(Search),
-    /// Show matches in context on stderr, optionally saving TSV and records.
+    /// Write ordered hits, a count or a summary across all input records.
+    Search {
+        #[command(flatten)]
+        search: Search,
+        /// Count reported hits or matching records, without writing individual matches.
+        #[arg(long, value_enum, conflicts_with_all = ["summary", "matches", "output", "invert", "limit", "sam"])]
+        count: Option<Count>,
+        /// Report total records, matched records, hits and hits by edit cost.
+        #[arg(long, conflicts_with_all = ["matches", "output", "invert", "limit", "sam"])]
+        summary: bool,
+        /// Hits: tsv (default) or jsonl. Counts and summaries: text (default) or json.
+        #[arg(long, value_enum)]
+        output_format: Option<SearchFormat>,
+    },
+    /// Show matches in context on stderr, optionally saving hits and records.
     Grep {
         #[command(flatten)]
         search: Search,
+        /// Format of --matches output (default: tsv).
+        #[arg(long, value_enum, requires = "matches")]
+        output_format: Option<HitFormat>,
         /// Number of flanking bytes on each side of a hit.
         #[arg(short = 'C', long, default_value_t = 20)]
         context: usize,
@@ -55,7 +74,13 @@ pub enum Command {
         color: Color,
     },
     /// Copy selected records to stdout or -o FILE, preserving input formatting.
-    Filter(Search),
+    Filter {
+        #[command(flatten)]
+        search: Search,
+        /// Format of --matches output (default: tsv).
+        #[arg(long, value_enum, requires = "matches")]
+        output_format: Option<HitFormat>,
+    },
     /// Filter plain text lines by edit distance, even when lines start with > or @.
     Agrep {
         pattern: String,
@@ -69,6 +94,32 @@ pub enum Command {
         /// Text files, optionally gzipped. Omit or use - for stdin.
         paths: Vec<PathBuf>,
     },
+    /// Print the CLI schema as JSON, optionally restricted to one subcommand.
+    Schema {
+        /// Subcommand name, such as search or align.
+        command: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Count {
+    Hits,
+    Records,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SearchFormat {
+    Tsv,
+    Jsonl,
+    Text,
+    Json,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum HitFormat {
+    #[default]
+    Tsv,
+    Jsonl,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -89,6 +140,7 @@ impl Color {
 }
 
 #[derive(Args)]
+#[group(skip)]
 pub struct Search {
     #[command(flatten)]
     pub input: Input,
@@ -96,10 +148,10 @@ pub struct Search {
     pub hits: Hits,
     #[command(flatten)]
     pub selection: Selection,
-    /// Write match TSV to a new file or "-" for stdout.
+    /// Write hits to a new file or "-" for stdout.
     #[arg(long, num_args = 0..=1, default_missing_value = "-", value_name = "FILE")]
     pub matches: Option<PathBuf>,
-    /// Orient TSV regions and CIGARs along the reference instead of the pattern.
+    /// Orient hit regions and CIGARs along the reference instead of the pattern.
     #[arg(long)]
     pub sam: bool,
 }
@@ -112,6 +164,9 @@ pub struct Selection {
     /// Write selected records to a new file or "-" for stdout.
     #[arg(short, long, num_args = 0..=1, default_missing_value = "-", value_name = "FILE")]
     pub output: Option<PathBuf>,
+    /// Stop after N hits (search/grep) or selected records (filter/agrep), across files.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<std::num::NonZeroUsize>,
 }
 
 #[derive(Args, Default)]
@@ -163,7 +218,7 @@ pub struct Input {
     #[arg(short = 'k', long, default_value_t = 0)]
     pub k: usize,
     /// Input format. Auto recognizes > and @ headers; otherwise reads lines.
-    #[arg(long, value_enum, default_value_t = Format::Auto)]
+    #[arg(long = "input-format", value_enum, default_value_t = Format::Auto)]
     pub format: Format,
     /// FASTA/FASTQ matching: IUPAC ambiguity codes, ACGT-only queries or literal bytes.
     #[arg(short = 'a', long, default_value = "iupac", value_parser = alphabet())]
@@ -297,4 +352,43 @@ impl Input {
 
 pub fn at(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+#[test]
+fn skill_inline_options_are_public() {
+    use clap::CommandFactory;
+
+    // Console examples run in the integration suite. Inline commands use
+    // bare arguments so Clap can also check option placement and conflicts.
+    let mut cli = Cli::command();
+    cli.build();
+    let mut names = std::collections::HashSet::new();
+    for command in std::iter::once(&cli).chain(cli.get_subcommands()) {
+        for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+            if let Some(long) = arg.get_long() {
+                names.insert(format!("--{long}"));
+            }
+            if let Some(short) = arg.get_short() {
+                names.insert(format!("-{short}"));
+            }
+        }
+    }
+    let skill = include_str!("../../skills/bitfront/SKILL.md");
+    for prose in skill.split("```").step_by(2) {
+        for code in prose.split('`').skip(1).step_by(2) {
+            for part in code.split(" | ") {
+                if part.starts_with("bitfront ") {
+                    Cli::try_parse_from(part.split_ascii_whitespace())
+                        .unwrap_or_else(|error| panic!("invalid skill command `{part}`: {error}"));
+                } else if part != code {
+                    continue; // Options of other pipeline stages belong to those tools.
+                }
+                for word in part.split_ascii_whitespace() {
+                    if word.starts_with('-') && word != "-" {
+                        assert!(names.contains(word), "unknown skill option: {word} in `{code}`");
+                    }
+                }
+            }
+        }
+    }
 }

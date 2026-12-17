@@ -36,7 +36,7 @@ fn slots_distinguish_misses_empty_paths_and_binary_sequences() {
         scores
     );
     let json = cli(
-        &[&["align", "--format", "jsonl"][..], &args].concat(),
+        &[&["align", "--output-format", "jsonl"][..], &args].concat(),
         data,
         0,
     );
@@ -51,14 +51,76 @@ fn slots_distinguish_misses_empty_paths_and_binary_sequences() {
         cli(&["distance", "--pairs-tsv", "-"], b"", 0),
         format!("{SCORES}\n").as_bytes()
     );
-    assert!(cli(&["align", "--pairs-tsv", "-", "--format", "jsonl"], b"", 0).is_empty());
+    assert!(cli(&["align", "--pairs-tsv", "-", "--output-format", "jsonl"], b"", 0).is_empty());
+}
+
+#[test]
+fn included_sequences_round_trip_binary_utf8_and_empty_fields() {
+    let args = ["--pairs-tsv", "-", "--include-sequences", "-k", "0"];
+    let input = b"q\t\xff\x00\tt\t\xff\x00\n\xc3\xa9\"\\\t\xfe\n\t\n";
+    let tsv = cli(&[&["distance"][..], &args].concat(), input, 0);
+    let mut expected = format!("{SCORES}\tquery\ttarget\n").into_bytes();
+    expected.extend_from_slice(
+        b"0\tq\tt\t2\t2\tok\t0\t\xff\\x00\t\xff\\x00\n\
+          1\tquery1\ttarget1\t4\t1\tmiss\t.\t\xc3\xa9\"\\x5c\t\xfe\n\
+          2\tquery2\ttarget2\t0\t0\tok\t0\t\t\n",
+    );
+    assert_eq!(tsv, expected);
+    let json = cli(
+        &[&["align", "--score-only", "--output-format", "jsonl"][..], &args].concat(),
+        input,
+        0,
+    );
+    let rows: Vec<serde_json::Value> = str::from_utf8(&json)
+        .unwrap()
+        .lines()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    assert_eq!(rows[0].get("query"), Some(&serde_json::Value::Null));
+    assert_eq!(rows[0]["query_hex"], "ff00");
+    assert_eq!(rows[0]["target_hex"], "ff00");
+    assert_eq!(rows[1]["query"], "é\"\\");
+    assert!(rows[1].get("query_hex").is_none());
+    assert_eq!(rows[1]["status"], "miss");
+    assert_eq!(rows[1].get("target"), Some(&serde_json::Value::Null));
+    assert_eq!(rows[1]["target_hex"], "fe");
+    assert_eq!(rows[2]["query"], "");
+    assert_eq!(rows[2]["target"], "");
+    assert!(rows.iter().all(|row| row.get("cigar").is_none()));
+}
+
+#[test]
+fn included_sequences_keep_clipped_flanks_and_misses_across_chunks() {
+    let file = path("include");
+    fs::write(&file, b"@q\nAa\n+\n!!\n@q\nT\n+\n!\n").unwrap();
+    let out = cli(
+        &[
+            "align", "--reference", "-", &file, "--include-sequences", "--mode", "infix",
+            "--stats", "--batch-size", "1", "-k", "0", "--output-format", "jsonl",
+        ],
+        b">ref\nxA\nay\n",
+        0,
+    );
+    fs::remove_file(file).unwrap();
+    let mut rows = str::from_utf8(&out).unwrap().lines();
+    let hit: serde_json::Value = serde_json::from_str(rows.next().unwrap()).unwrap();
+    let miss: serde_json::Value = serde_json::from_str(rows.next().unwrap()).unwrap();
+    assert_eq!(hit["target_start"], 1);
+    assert_eq!(hit["target_end"], 3);
+    assert_eq!(hit["matches"], 2);
+    assert_eq!(hit["query"], "Aa");
+    assert_eq!(hit["target"], "xAay");
+    assert_eq!(miss["status"], "miss");
+    assert_eq!(miss["query"], "T");
+    assert_eq!(miss["target"], "xAay");
+    assert!(rows.next().is_none());
 }
 
 #[test]
 fn optional_statistics_distinguish_undefined_from_zero() {
     let args = ["align", "--stats", "--mode", "local"];
     let tsv = cli(
-        &[&args[..], &["--format", "tsv", "A", "B"]].concat(),
+        &[&args[..], &["--output-format", "tsv", "A", "B"]].concat(),
         b"",
         0,
     );
@@ -68,7 +130,7 @@ fn optional_statistics_distinguish_undefined_from_zero() {
         format!("score\t{PATH}\t{STATS}\n{empty}\t0\t0\n").as_bytes()
     );
     let json = cli(
-        &[&args[..], &["--format", "json", "", "B"]].concat(),
+        &[&args[..], &["--output-format", "json", "", "B"]].concat(),
         b"",
         0,
     );
@@ -91,7 +153,7 @@ fn optional_statistics_distinguish_undefined_from_zero() {
             "--stats",
             "--pairs-tsv",
             "-",
-            "--format",
+            "--output-format",
             "jsonl",
             "-k",
             "0",
@@ -135,8 +197,12 @@ fn wrapped_paired_records_and_shared_reference_preserve_literal_bytes() {
         cli(&text, b"@raw\n\n", 0),
         format!("{SCORES}\n0\t1\t1\t4\t4\tok\t1\n1\t2\t2\t0\t0\tok\t0\n").as_bytes()
     );
+    assert_eq!(
+        cli(&[&text[..], &["--include-sequences"]].concat(), b"@raw\n\n", 0),
+        format!("{SCORES}\tquery\ttarget\n0\t1\t1\t4\t4\tok\t1\t>raw\t@raw\n1\t2\t2\t0\t0\tok\t0\t\t\n").as_bytes()
+    );
     fs::write(&file, gzip(b">A\t>A")).unwrap();
-    let args = ["distance", "--pairs-tsv", &file, "-", "--format", "jsonl"];
+    let args = ["distance", "--pairs-tsv", &file, "-", "--output-format", "jsonl"];
     let out = cli(&args, &gzip(b"@\t@\r\n"), 0);
     assert_eq!(
         std::str::from_utf8(&out).unwrap(),
@@ -159,18 +225,18 @@ fn invalid_combinations_are_not_silently_ignored() {
         &["align", "--pairs-tsv", "-", "--reference", "file"],
         &["align", "--pairs-tsv", "-", "--batch-size", "0"],
         &["distance", "--pairs-tsv", "-", "--batch-bytes", "0"],
-        &["distance", "--pairs-tsv", "-", "--format", "paf"],
+        &["distance", "--pairs-tsv", "-", "--output-format", "paf"],
         &[
             "align",
             "--pairs-tsv",
             "-",
             "--score-only",
-            "--format",
+            "--output-format",
             "paf",
         ],
-        &["align", "--pairs-tsv", "-", "--stats", "--format", "paf"],
+        &["align", "--pairs-tsv", "-", "--stats", "--output-format", "paf"],
         &["align", "--pairs-tsv", "-", "--stats", "--score-only"],
-        &["align", "--pairs-tsv", "-", "--format", "json"],
+        &["align", "--pairs-tsv", "-", "--output-format", "json"],
         &["align", "--pairs-tsv", "-", "--affine", "2,1,0"],
         &["align", "--pairs-tsv", "-", "--mode", "local", "-k", "1"],
         &["align", "--pairs-tsv", "-", "--min-score", "1"],
@@ -185,9 +251,12 @@ fn invalid_combinations_are_not_silently_ignored() {
         ],
         &["align", "A", "B", "C"],
         &["align", "A", "B", "--batch-size", "2"],
-        &["align", "A", "B", "--format", "jsonl"],
-        &["distance", "A", "B", "--format", "tsv"],
-        &["align", "A", "B", "--score-only", "--format", "tsv"],
+        &["align", "A", "B", "--include-sequences"],
+        &["distance", "A", "B", "--include-sequences"],
+        &["align", "--pairs-tsv", "-", "--include-sequences", "--output-format", "paf"],
+        &["align", "A", "B", "--output-format", "jsonl"],
+        &["distance", "A", "B", "--output-format", "tsv"],
+        &["align", "A", "B", "--score-only", "--output-format", "tsv"],
         &["align", "A", "B", "--stats"],
     ] {
         let out = invoke(args, b"", 2);
@@ -402,7 +471,7 @@ fn paf_interchanges_query_oriented_gaps_and_skips_unmappable_rows() {
         "align",
         "--pairs-tsv",
         "-",
-        "--format",
+        "--output-format",
         "paf",
         "--affine",
         "4,1,3",
@@ -435,7 +504,7 @@ fn paf_interchanges_query_oriented_gaps_and_skips_unmappable_rows() {
         "align",
         "--pairs-tsv",
         "-",
-        "--format",
+        "--output-format",
         "paf",
         "--mode",
         "local",
@@ -448,7 +517,7 @@ fn paf_interchanges_query_oriented_gaps_and_skips_unmappable_rows() {
         "align",
         "--pairs-tsv",
         "-",
-        "--format",
+        "--output-format",
         "paf",
         "--affine",
         "3,0,1",
@@ -493,7 +562,7 @@ fn partitions_and_workers_keep_order_after_large_pairs() {
 fn first_json_line(args: &[&str], bytes: &[u8]) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bitfront"))
         .args(args)
-        .args(["--format", "jsonl", "-"])
+        .args(["--output-format", "jsonl", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

@@ -15,6 +15,14 @@ On macOS or Linux, compare the output of `shasum -a 256 FILE` or `sha256sum FILE
 
 From a source checkout, use `cargo install --locked --path .` in the repository root or run `cargo run --release --locked --` in place of `bitfront`. For the Rust library, see [Searching records in Rust](search.md).
 
+## Formats and command discovery
+
+Use `--input-format` for record decoding and `--output-format` for result encoding. When migrating a script that uses `--format`, replace it with `--input-format` on `search`, `grep` and `filter`, or `--output-format` on `align` and `distance`. For example, `bitfront search -p log --input-format text --output-format jsonl app.log` reads plain text and emits JSON Lines. `agrep` always reads and writes text lines.
+
+`bitfront schema` prints a JSON description of the installed CLI. `bitfront schema search` restricts `commands` to the `search` entry. Both forms include `schema_version` (currently `1`), the executable's `name` and `version`, `exit_codes` and root `options`. Options marked `global` also apply to each subcommand.
+
+Each command describes its `options` by canonical spelling, ordered `positionals`, `conflicts` and argument `groups`. An argument's `arity` is `[minimum, maximum]` values per occurrence (`null` maximum means unbounded). `kind`, `choices`, `required`, `repeatable`, `aliases`, `default` and `help` describe how to build the command. Value defaults are strings, flag defaults are booleans. Check `help` for conditional rules such as which formats apply to batches. The schema describes arguments, not result rows.
+
 ## Aligning two strings
 
 Pass the query first and the target second. Both are literal, case-sensitive strings, not file names. Bitfront compares UTF-8 bytes, with no case folding, reverse complement or ambiguity matching. Use `--` before strings that start with `-`.
@@ -35,7 +43,7 @@ Ranges are zero-based and end-exclusive in the original inputs. `|` marks a matc
 
 Pretty output highlights matches in green, substitutions in yellow, query-only bytes in red and target-only bytes in cyan. `--color auto` (default) uses color only on a terminal without `NO_COLOR`. Override with `--color always` or `--color never`. Other output formats never include color codes.
 
-`bitfront distance QUERY TARGET` prints one number without computing a path. `bitfront align --score-only` and `--format score` do the same. For a path, `align --format` accepts `pretty` (default), `cigar`, `tsv` or `json`. TSV includes a header. TSV and JSON share the fields `score`, `query_start`, `query_end`, `target_start`, `target_end` and `cigar`. An empty path has an empty CIGAR.
+`bitfront distance QUERY TARGET` prints one number without computing a path. `bitfront align --score-only` and `--output-format score` do the same. For a path, `align --output-format` accepts `pretty` (default), `cigar`, `tsv` or `json`. TSV includes a header. TSV and JSON share the fields `score`, `query_start`, `query_end`, `target_start`, `target_end` and `cigar`. An empty path has an empty CIGAR.
 
 ### Modes and scoring
 
@@ -48,10 +56,10 @@ Pretty output highlights matches in green, substitutions in yellow, query-only b
 bitfront distance --affine 2,3,1 ACGTAC ACGATAC              # 4
 bitfront align --mode local --min-score 14 GATTACA TTGATTACAGG
 bitfront align --affine 2,3,1 --free-ends 2,0,0,2 TTACGT ACGTAA
-bitfront align --two-piece 4,1,3,4,1 --format json ABC AXYZBC
+bitfront align --two-piece 4,1,3,4,1 --output-format json ABC AXYZBC
 ```
 
-For two literal strings, a cutoff miss writes nothing and exits with status 1. The 0.2.0 literal commands and their default output are unchanged. To add [path statistics](#path-statistics) to a result, use `align --format tsv --stats` or `align --format json --stats`. Neither pairwise command prints a search histogram.
+For two literal strings, a cutoff miss writes nothing and exits with status 1. The default output is unchanged. To add [path statistics](#path-statistics) to a result, use `align --output-format tsv --stats` or `align --output-format json --stats`. Neither pairwise command prints a search histogram.
 
 ## Aligning batches
 
@@ -74,15 +82,15 @@ To compare every read with one reference, run this from the repository root usin
 ```sh
 printf '>HbA\nCCATGGTGCATCTGACTCCTGAGGAGAAGTCTGG\n' > reference.fa
 bitfront align --reference reference.fa examples/globin-reads.fq \
-    --mode infix --format jsonl --stats -j 4
+    --mode infix --output-format jsonl --stats -j 4
 bitfront align --reference reference.fa examples/globin-reads.fq \
-    --mode infix --format paf > reads.paf
+    --mode infix --output-format paf > reads.paf
 ```
 
 Or pipe raw pairs to `distance`:
 
 ```sh
-printf 'ACGT\tACGT\nq\tA\tt\tT\n' | bitfront distance --pairs-tsv - -k 0 --format jsonl
+printf 'ACGT\tACGT\nq\tA\tt\tT\n' | bitfront distance --pairs-tsv - -k 0 --output-format jsonl
 ```
 
 ```jsonl
@@ -104,7 +112,7 @@ All three inputs compare **literal bytes**. Non-UTF-8 bytes and NUL are valid se
 
 ### TSV and JSON Lines
 
-The default batch format (`--format tsv`) has one header, even for empty input. `--format jsonl` produces one JSON object per line, without a header. Both emit one row for every pair in input order, including every cutoff miss. The fields, in order, are:
+The default batch format (`--output-format tsv`) has one header, even for empty input. `--output-format jsonl` produces one JSON object per line, without a header. Both emit one row for every pair in input order, including every cutoff miss. The fields, in order, are:
 
 | Fields | Meaning |
 | --- | --- |
@@ -113,10 +121,22 @@ The default batch format (`--format tsv`) has one header, even for empty input. 
 | `status`, `score` | `ok` with a numeric score, or `miss` with a missing score. |
 | `query_start`, `query_end`, `target_start`, `target_end`, `cigar` | Paths only: zero-based, half-open byte ranges and extended CIGAR. |
 | [Statistics](#path-statistics) | Only when requested with `--stats`. |
+| `query`, `target` | Only with `--include-sequences`: both full input sequences, including on misses. |
 
-`distance` and `align --score-only` stop at `score` and never compute a path. On a miss, the score and every field after it are missing: `.` in TSV and `null` in JSON. A literal `.` in an ID field is always a name. A successful empty path has numeric endpoints and an empty CIGAR (an empty TSV field or `""` in JSON), not a missing value. Keep trailing tabs when parsing TSV.
+`distance` and `align --score-only` omit path fields and never compute a path. On a miss, the score, path and statistics are missing: `.` in TSV and `null` in JSON. A literal `.` in an ID or sequence field is data. A successful empty path has numeric endpoints and an empty CIGAR (an empty TSV field or `""` in JSON), not a missing value. Keep trailing tabs when parsing TSV.
 
-TSV escapes ASCII control bytes (including tab, CR, LF and DEL) and backslashes in IDs as `\xHH`, with two lowercase hexadecimal digits. JSON uses JSON string escaping, including `\"`, `\\` and `\uHHHH` for controls. Both preserve other UTF-8 text. Diagnostics go to stderr.
+TSV escapes ASCII control bytes (including tab, CR, LF and DEL) and backslashes in IDs and sequences as `\xHH`, with two lowercase hexadecimal digits. Other bytes pass through unchanged. JSON uses JSON string escaping, including `\"`, `\\` and `\uHHHH` for controls. Diagnostics go to stderr.
+
+`--include-sequences` works with `--pairs`, `--reference` and `--pairs-tsv` in TSV or JSONL, not with literal arguments or PAF. It returns the bytes compared, preserving case and clipped flanks but omitting headers, wrapping and qualities. An empty sequence is an empty string. In JSONL, a non-UTF-8 sequence becomes `null` with a lowercase hexadecimal sibling, for example `"query":null,"query_hex":"ff00"`. Each side is encoded independently. A shared reference is repeated on every row, so leave the flag off when you only need scores or coordinates.
+
+For example, to list distinct UTF-8 words one or two edits from `color` in sorted order, use `jq` to select the original query strings:
+
+```sh
+printf '%s\n' color |
+  bitfront distance --input-format text --reference - words.txt -k 2 \
+    --output-format jsonl --include-sequences |
+  jq -nc '[inputs | select(.status == "ok" and .score > 0) | .query] | unique'
+```
 
 ### Path statistics
 
@@ -133,7 +153,7 @@ Fractions range from 0 to 1. A zero denominator gives `.` or `null`, so an empty
 
 ### PAF
 
-`align --format paf` accepts batch input and writes headerless [Pairwise mApping Format](https://github.com/lh3/miniasm/blob/master/PAF.md). PAF exchanges the exact alignments of the supplied pairs; Bitfront does not find candidate mappings or estimate confidence.
+`align --output-format paf` accepts batch input and writes headerless [Pairwise mApping Format](https://github.com/lh3/miniasm/blob/master/PAF.md). PAF exchanges the exact alignments of the supplied pairs; Bitfront does not find candidate mappings or estimate confidence.
 
 The 12 tab-separated fields are query name, length, start, end, strand (`+`), target name, length, start, end, matching bytes, aligned columns including gaps, and mapping quality (`255`, unavailable). Coordinates are zero-based and end-exclusive on the original sequences. To keep names single printable ASCII tokens, Bitfront percent-encodes UTF-8 bytes outside `!` through `~`, and also `%` and `*`, as `%HH`. Missing and invalid IDs follow the same input rules as TSV and JSONL.
 
@@ -185,7 +205,7 @@ For `search`, `grep` and `filter`, choose one pattern source:
 
 `-k` sets the inclusive edit limit (default `0` for exact matches). It must be smaller than every pattern's byte length so an empty substring cannot qualify.
 
-Pass one or more input files, or omit the input or use `-` for stdin. If you use stdin for patterns, supply the records in a file. Bitfront detects gzip by its signature. A leading `>` selects FASTA, `@` selects FASTQ and other input is searched line by line. Use `--format text` to override detection. Bitfront joins wrapped FASTA and FASTQ lines. Matches never cross records or text lines.
+Pass one or more input files, or omit the input or use `-` for stdin. If you use stdin for patterns, supply the records in a file. Bitfront detects gzip by its signature. A leading `>` selects FASTA, `@` selects FASTQ and other input is searched line by line. Use `--input-format text` to override detection. Bitfront joins wrapped FASTA and FASTQ lines. Matches never cross records or text lines.
 
 ## Matching rules
 
@@ -208,9 +228,30 @@ Text searches always compare bytes literally, run forward and are case-sensitive
 
 `--overhang COST` allows the pattern to extend past either record edge. Each side adds `floor(COST × clipped bytes)` to the score, independently. For example, clipping three bytes at cost `0.5` adds one edit. `COST` must be between `0` and `1`. `--max-overhang N` limits clipping per side. At least one pattern and one target byte must remain. Right clips count as successive ends for `--all` and minimum selection, even though their reported target end is the record length.
 
+## Counts, summaries and previews
+
+```sh
+bitfront search -p PATTERN -k 1 --count hits input.txt
+bitfront search -p PATTERN -k 1 --count records input.txt
+bitfront search -p PATTERN -k 1 --summary --output-format json input.txt
+bitfront search -p PATTERN -k 1 --limit 5 --output-format jsonl input.txt
+```
+
+`--count hits` counts the rows an unlimited search would report with the same [hit selection](#selecting-hits). `--count records` counts each matching input record once, even if several patterns, strands or paths match. Repeated record IDs still count separately. Both print one decimal integer. Use `--output-format json` for a single object with the key `hits` or `matched_records`, respectively.
+
+`--summary` prints `records` (including misses), `matched_records`, `hits` and `hits_by_cost` as labeled lines. With `--output-format json` it prints one object. For example, searching the lines `PATTERN`, `PATXERN` and `other` with the third command above gives:
+
+```json
+{"records":3,"matched_records":2,"hits":2,"hits_by_cost":[1,1]}
+```
+
+Index `d` of `hits_by_cost` counts reported hits at cost `d`, from zero through `-k` inclusive. Aggregates cover all files, omit the stderr histogram and produce no result on an input error. A successful scan with no hits still prints zeros and exits 1. Counts and summaries don't write hit or record streams. They request only presence or endpoints; span filtering and alternative enumeration can still require paths.
+
+`--limit N` stops after the first N hits for `search` and `grep`, or N selected records for `filter` and `agrep`. N must be positive. The cap spans input files and excludes headers. The histogram covers only the processed prefix. Later input may not be read or validated. A preview cannot be combined with a count, a summary or simultaneous hit and record output. Use `grep --matches FILE` to save the same hits you inspect.
+
 ## Output
 
-`--matches FILE` writes TSV. `-o FILE` (or `--output FILE`) copies each selected record once, preserving wrapping and qualities. Use both on `grep`, `search` or `filter` to produce both outputs in one pass. Files must be new. Use `-` for stdout on only one output.
+`--matches FILE` writes hits in TSV (default) or JSON Lines (`--output-format jsonl`). On `search` the default destination is stdout. On `grep` and `filter` the format applies to `--matches` only. `-o FILE` (or `--output FILE`) copies each selected record once, preserving wrapping and qualities. Use both on `grep`, `search` or `filter` to produce both outputs in one pass. Files must be new. Use `-` for stdout on only one output.
 
 If an input ends without a newline, Bitfront inserts a line ending only when another selected record follows. This keeps records from different files separate without changing the last record.
 
@@ -218,11 +259,11 @@ If an input ends without a newline, Bitfront inserts a line ending only when ano
 
 `grep` shows 20 flanking bytes on each side by default. Change this with `-C N`. Terminals show the target and query with green matches, yellow substitutions, red query-only bases and cyan target-only bases. `--color auto` respects `NO_COLOR`; `always` and `never` override detection.
 
-All four search commands print a hit count by distance to stderr, including zero counts. Use `--no-stats` to suppress it.
+Except for counts and summaries, all four search commands print a hit count by distance to stderr, including zero counts. Use `--no-stats` to suppress it.
 
-### TSV columns
+### Hit fields
 
-The columns appear in this order:
+TSV includes a header and the columns below in order. JSON Lines has no header and emits one object per hit with the same keys. `cost` and the four offsets are integers. Identifiers, strand, CIGAR and regions are strings. If a region isn't valid UTF-8, its value is `null` and the object includes `match_region_hex` or `pattern_match_region_hex` with the exact bytes in lowercase hexadecimal.
 
 | Columns | Meaning |
 | --- | --- |
@@ -238,11 +279,13 @@ Bitfront escapes ASCII control bytes and backslashes as `\xHH` in TSV fields, co
 
 Use `-j N` or `--threads N` to set the number of search workers (default: available CPUs). Workers split long records into overlapping chunks and search batches of short FASTA and FASTQ records in parallel. Each match is reported once even when it spans a chunk boundary. `-j 1` disables both parallel search and read-ahead.
 
-For long FASTA records, `grep` and `search` can start searching before the entire sequence has been read. They keep enough overlap for alignments and context, even when a minimum spans several windows. To preserve hit order, they buffer output and spill large results to the system temporary directory until the record ends. Copying original records (`-o`), `--best`, `--overhang`, `--all-alignments` and unusually large patterns or flanks use whole records.
+For long FASTA records, `grep` and `search` can start searching before the entire sequence has been read. They keep enough overlap for alignments and context, even when a minimum spans several windows. To preserve hit order, they buffer output and spill large results to the system temporary directory until the record ends. Copying original records (`-o`), `--limit`, `--best`, `--overhang`, `--all-alignments` and unusually large patterns or flanks use whole records. A preview bounds the number of results, not the size of one record.
 
 Bitfront automatically groups short patterns of the same length (up to 64 bytes) for batch search. You can mix lengths in the same file. Results stay in record and pattern order, with forward hits before reverse hits.
 
 ## Exit status
+
+Use global `--error-format json` before or after the command to get a single JSON diagnostic on the last line of stderr for exit 2. The default is `text`. Argument errors have `kind: "usage"` and may include `argument`, `value`, `valid_values`, `suggestion`, `subcommand` or `conflicts_with`. Failures during execution have `kind: "runtime"`. Both include a machine-readable `code` (for example `unknown_argument`, `invalid_value`, `invalid_input`, `invalid_data` or `not_found`) and a `message` for humans. This setting does not change help, version output, context lines, histograms or misses.
 
 - `0`: A literal pairwise result was reported, a pair batch completed (even empty or all misses), or at least one record was selected by a search command (with `-v`, at least one record had no match).
 - `1`: A literal pairwise cutoff was missed or a search command selected no records.

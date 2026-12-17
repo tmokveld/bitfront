@@ -185,14 +185,16 @@ impl Records {
         Ok(true)
     }
 
-    pub fn for_each_batch(
+    // The visitor can stop the parser after a complete preview without
+    // turning a successful early exit into a synthetic I/O error.
+    pub fn for_each_batch<E: From<io::Error>>(
         mut self,
         preserve: bool,
         fold: bool,
         parallel: bool,
         classify: bool,
-        mut visit: impl FnMut(&mut [Record]) -> io::Result<()>,
-    ) -> io::Result<()> {
+        mut visit: impl FnMut(&mut [Record]) -> Result<(), E>,
+    ) -> Result<(), E> {
         let parallel = parallel && self.regular && self.format != Format::Text;
         let windowed = self.windows.overlap != 0;
         let mode = Decode {
@@ -219,7 +221,7 @@ impl Records {
             // Dropping both caller-side endpoints on error unblocks the parser.
             let (send, ready) = sync_channel(1);
             let (recycle, returned) = sync_channel(1);
-            let parser = thread::Builder::new().spawn_scoped(scope, move || {
+            let parser = thread::Builder::new().spawn_scoped(scope, move || -> io::Result<()> {
                 let buffers = [Vec::new(), Vec::new()];
                 for mut batch in buffers.into_iter().chain(returned) {
                     let more = self.fill_batch(&mut batch, preserve, mode);
@@ -255,7 +257,8 @@ impl Records {
                 // The parser may already have reached EOF or an input error.
                 let _ = recycle.send(batch);
             }
-            parser.join().unwrap()
+            parser.join().unwrap()?;
+            Ok(())
         })
     }
 
@@ -463,7 +466,7 @@ mod tests {
         let reader = records(Format::Fasta, raw, 16384);
         let mut seen = false;
         let err = reader
-            .for_each_batch(false, true, false, true, |batch| {
+            .for_each_batch::<io::Error>(false, true, false, true, |batch| {
                 assert_eq!(batch.len(), 1);
                 assert_eq!(batch[0].data, want);
                 seen = true;
@@ -529,7 +532,7 @@ mod tests {
         };
         let mut decoded = Vec::new();
         reader
-            .for_each_batch(true, true, true, true, |batch| {
+            .for_each_batch::<io::Error>(true, true, true, true, |batch| {
                 for r in batch {
                     for span in &r.clean {
                         assert!(r.data[span.clone()].iter().all(|b| b"ACGT".contains(b)));
@@ -554,7 +557,7 @@ mod tests {
         let reader = records(Format::Fasta, b">a\nac\n>b\nac\n>c\nac\n> \n", 3);
         let mut ids = String::new();
         let err = reader
-            .for_each_batch(true, true, true, true, |batch| {
+            .for_each_batch::<io::Error>(true, true, true, true, |batch| {
                 assert_eq!(batch.len(), 3);
                 for record in batch {
                     ids.push_str(&record.id);
@@ -573,7 +576,7 @@ mod tests {
         let mut reader = records(Format::Fasta, b">a\nac\n".repeat(3 * BATCH_RECORDS), 5);
         reader.prefetch = true;
         let err = reader
-            .for_each_batch(false, false, true, false, |batch| {
+            .for_each_batch::<io::Error>(false, false, true, false, |batch| {
                 assert_eq!(batch[0].id, "a");
                 assert_eq!(batch[0].data, b"ac");
                 assert!(batch[0].raw.is_empty());
@@ -589,7 +592,7 @@ mod tests {
         let reader = records(Format::Fastq, input, 2);
         let mut count = 0;
         reader
-            .for_each_batch(true, true, false, true, |batch| {
+            .for_each_batch::<io::Error>(true, true, false, true, |batch| {
                 count += 1;
                 assert_eq!(batch.len(), 1);
                 assert_eq!(batch[0].id, "ab");
@@ -607,7 +610,7 @@ mod tests {
         input.extend_from_slice(b"@b\ng\n+\nz\n@c\nag\n+\nx\n");
         let mut sizes = Vec::new();
         let err = records(Format::Fastq, input, 71)
-            .for_each_batch(true, true, true, false, |batch| {
+            .for_each_batch::<io::Error>(true, true, true, false, |batch| {
                 sizes.push(batch.len());
                 for record in batch {
                     if record.id == "a" {
@@ -638,7 +641,7 @@ mod tests {
         let mut ids = String::new();
         let mut grouped = false;
         records(Format::Fasta, input, 65536)
-            .for_each_batch(false, true, true, true, |batch| {
+            .for_each_batch::<io::Error>(false, true, true, true, |batch| {
                 grouped |= batch.len() > 1;
                 for record in batch.iter() {
                     ids.push_str(&record.id);
@@ -672,7 +675,7 @@ mod tests {
         input.extend_from_slice(b">d\nat\n>e\ncg\n");
         let mut batches = Vec::new();
         records(Format::Fasta, input, fasta::BUFFER)
-            .for_each_batch(false, false, true, false, |batch| {
+            .for_each_batch::<io::Error>(false, false, true, false, |batch| {
                 batches.push(batch.iter().map(|r| r.id.as_str()).collect::<String>());
                 Ok(())
             })
@@ -689,7 +692,7 @@ mod tests {
         input.split_fasta(6);
         let mut parts = Vec::new();
         let error = input
-            .for_each_batch(false, true, false, true, |batch| {
+            .for_each_batch::<io::Error>(false, true, false, true, |batch| {
                 let [r] = batch else { panic!("unexpected batch") };
                 parts.push((r.id.clone(), r.more, r.data.len(), *r.data.last().unwrap()));
                 Ok(())
@@ -727,7 +730,7 @@ mod tests {
                 number: 0,
             };
             let err = reader
-                .for_each_batch(false, false, parallel, false, |batch| {
+                .for_each_batch::<io::Error>(false, false, parallel, false, |batch| {
                     assert_eq!(batch.len(), 1);
                     assert_eq!(batch[0].data, b"ac");
                     Err(io::ErrorKind::BrokenPipe.into())

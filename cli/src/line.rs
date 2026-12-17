@@ -28,3 +28,10 @@ pub fn field(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     }
     out.write_all(&bytes[start..])
 }
+
+pub fn hex(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    for b in bytes {
+        write!(out, "{b:02x}")?;
+    }
+    Ok(())
+}

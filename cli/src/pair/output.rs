@@ -20,6 +20,7 @@ pub(super) struct Output {
     pub format: Encoding,
     pub score_only: bool,
     pub stats: bool,
+    pub include_sequences: bool,
 }
 
 // One wire order for the TSV header and both row encodings. Keep integer
@@ -70,6 +71,9 @@ impl Output {
         if self.stats {
             out.write_all(STATS_HEADER.as_bytes())?;
         }
+        if self.include_sequences {
+            out.write_all(b"\tquery\ttarget")?;
+        }
         writeln!(out)
     }
 
@@ -77,21 +81,21 @@ impl Output {
         &self,
         out: &mut impl Write,
         ids: Option<(u64, &str, &str)>,
-        lengths: (usize, usize),
+        sequences: (&[u8], &[u8]),
         answer: &Answer,
     ) -> io::Result<()> {
+        let (qlen, tlen) = (sequences.0.len(), sequences.1.len());
         let (score, hit) = match answer {
             Answer::Score(score) => (*score, None),
             Answer::Path(hit) => (hit.as_ref().map(|a| a.score), hit.as_ref()),
         };
         if self.format == Encoding::Paf {
             return match hit {
-                Some(hit) => paf(out, ids.unwrap(), lengths, hit),
+                Some(hit) => paf(out, ids.unwrap(), (qlen, tlen), hit),
                 None => Ok(()),
             };
         }
         let json = self.format == Encoding::Json;
-        let (qlen, tlen) = lengths;
         if json {
             out.write_all(b"{")?;
         }
@@ -99,9 +103,9 @@ impl Output {
             let status = if score.is_some() { "ok" } else { "miss" };
             if json {
                 write!(out, r#""pair_index":{index},"query_id":"#)?;
-                json_id(out, query)?;
+                json_string(out, query)?;
                 write!(out, r#","target_id":"#)?;
-                json_id(out, target)?;
+                json_string(out, target)?;
                 write!(
                     out,
                     r#","query_length":{qlen},"target_length":{tlen},"status":"{status}","#
@@ -139,10 +143,30 @@ impl Output {
             let stats = hit.map(|h| h.stats(qlen, tlen));
             write_stats(out, json, stats.as_ref())?;
         }
+        if self.include_sequences {
+            sequence(out, json, "query", sequences.0)?;
+            sequence(out, json, "target", sequences.1)?;
+        }
         if json {
             out.write_all(b"}")?;
         }
         writeln!(out)
+    }
+}
+
+fn sequence(out: &mut impl Write, json: bool, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if !json {
+        out.write_all(b"\t")?;
+        return line::field(out, bytes);
+    }
+    write!(out, r#","{name}":"#)?;
+    match str::from_utf8(bytes) {
+        Ok(text) => json_string(out, text),
+        Err(_) => {
+            write!(out, r#"null,"{name}_hex":""#)?;
+            line::hex(out, bytes)?;
+            out.write_all(b"\"")
+        }
     }
 }
 
@@ -168,12 +192,12 @@ fn number(out: &mut impl Write, json: bool, value: Option<impl Display>) -> io::
     }
 }
 
-fn json_id(out: &mut impl Write, id: &str) -> io::Result<()> {
+fn json_string(out: &mut impl Write, value: &str) -> io::Result<()> {
     out.write_all(b"\"")?;
     let mut start = 0;
-    for (i, c) in id.char_indices() {
+    for (i, c) in value.char_indices() {
         if c.is_control() || matches!(c, '"' | '\\' | '\u{2028}' | '\u{2029}') {
-            out.write_all(&id.as_bytes()[start..i])?;
+            out.write_all(&value.as_bytes()[start..i])?;
             match c {
                 '"' | '\\' => write!(out, "\\{c}")?,
                 _ => write!(out, "\\u{:04x}", c as u32)?,
@@ -181,7 +205,7 @@ fn json_id(out: &mut impl Write, id: &str) -> io::Result<()> {
             start = i + c.len_utf8();
         }
     }
-    out.write_all(&id.as_bytes()[start..])?;
+    out.write_all(&value.as_bytes()[start..])?;
     out.write_all(b"\"")
 }
 

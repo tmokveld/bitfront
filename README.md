@@ -27,6 +27,16 @@ cargo install bitfront
 bitfront distance ACGTAC ACGATAC  # 1
 ```
 
+### Install the agent skill
+
+The [Bitfront skill](https://github.com/tmokveld/bitfront/blob/main/skills/bitfront/SKILL.md) helps agents choose the right command, interpret hits and handle cutoff misses. Install it separately from the CLI:
+
+```sh
+npx skills add tmokveld/bitfront --skill bitfront
+```
+
+To use the skill from a local checkout, run `npx skills add . --skill bitfront` from the repository root.
+
 ### Align two strings
 
 Pass the query first and the target second. Use `distance` for the edit count or `align` to see where the sequences differ.
@@ -38,22 +48,22 @@ bitfront align --mode global --affine 2,3,1 GATTACA GATACA
 bitfront distance GATTACA GATACA
 ```
 
-`align` shows the score, byte ranges, extended CIGAR and aligned rows. Use `--format json`, `--format tsv` or `--format cigar` for scripts. `distance` and `align --score-only` skip traceback. See [pairwise scoring and cutoffs](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#aligning-two-strings).
+`align` shows the score, byte ranges, extended CIGAR and aligned rows. Use `--output-format json`, `--output-format tsv` or `--output-format cigar` for scripts. `distance` and `align --score-only` skip traceback. See [pairwise scoring and cutoffs](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#aligning-two-strings).
 
 ### Align records in order
 
 ```sh
 # Compare record 0 with record 0, record 1 with record 1, and so on.
-bitfront align --pairs queries.fa targets.fa --format tsv
+bitfront align --pairs queries.fa targets.fa --output-format tsv
 
 # Load exactly one reference and reuse it for every read.
-bitfront align --reference ref.fa reads.fq.gz --mode infix -j 4 --format paf
+bitfront align --reference ref.fa reads.fq.gz --mode infix -j 4 --output-format paf
 
 # Read literal query/target fields from stdin. The second pair misses.
-printf 'ACGT\tACCT\nAAAA\tTTTT\n' | bitfront align --pairs-tsv - -k 1 --format jsonl --stats
+printf 'ACGT\tACCT\nAAAA\tTTTT\n' | bitfront align --pairs-tsv - -k 1 --output-format jsonl --stats
 ```
 
-Use `distance` instead of `align` for scores without traceback. Batch TSV (default) and JSON Lines include a zero-based pair index, names, lengths and `status` (`ok` or `miss`). PAF skips misses and empty spans. Pairing uses position, never names or a Cartesian product. Different record counts are an error. All comparisons use literal bytes, even in FASTA and FASTQ.
+Use `distance` instead of `align` for scores without traceback. Batch TSV (default) and JSON Lines include a zero-based pair index, names, lengths and `status` (`ok` or `miss`). Add `--include-sequences` to return the full `query` and `target` on every row. PAF skips misses and empty spans. Pairing uses position, never names or a Cartesian product. Different record counts are an error. All comparisons use literal bytes, even in FASTA and FASTQ.
 
 Limit workers with `-j` and read-ahead with `--batch-size` and `--batch-bytes`. Each chunk is processed before the next is read. One large input, paths and worker scratch can exceed the byte target. See the [CLI guide](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md) for schemas, error handling and memory limits, or [try the included reads](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md).
 
@@ -68,11 +78,21 @@ printf '>ref\nTTACCTACGG\n' | bitfront search -p ACGTAC -k 1 --best
 | Command | Default output |
 | --- | --- |
 | `bitfront search` | One TSV row per hit on stdout |
+| `bitfront search --count hits` | Number of hits across all records |
+| `bitfront search --count records` | Number of records with at least one hit |
 | `bitfront grep` | Alignments with surrounding context on stderr |
 | `bitfront filter` | Selected records on stdout, preserving wrapping and qualities |
 | `bitfront agrep PATTERN K` | Matching text lines on stdout |
 
 For `search`, `grep` and `filter`, use `-p` for an inline pattern, `-f` for FASTA patterns or `-l` for one pattern per line. `-k` sets the maximum number of edits (default `0`).
+
+For scripts, use `--input-format` to specify the record type and `--output-format` to choose the result encoding. Use `--error-format json` for structured diagnostics on stderr. `bitfront schema` describes commands and options as JSON.
+
+```sh
+# Preview up to five hits, or summarize all records without printing individual hits.
+bitfront search -p PATTERN -k 1 --limit 5 --output-format jsonl input.txt
+bitfront search -p PATTERN -k 1 --summary --output-format json input.txt
+```
 
 Try the [worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) to compare a sickle-cell hemoglobin sequence with GRCh38, filter FASTQ reads or count overlapping repeats. See the [command-line guide](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md) for matching rules, output formats and exit codes.
 

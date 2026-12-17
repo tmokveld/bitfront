@@ -1,0 +1,91 @@
+use super::invoke;
+use serde_json::{Value, json};
+
+fn schema(args: &[&str]) -> Value {
+    let out = invoke(args, b"", 0);
+    assert!(out.stderr.is_empty());
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn discovery_includes_commands_and_ordered_positional_inputs() {
+    let doc = schema(&["schema"]);
+    assert_eq!(doc["schema_version"], 1);
+    assert_eq!(doc["name"], "bitfront");
+    assert_eq!(doc["version"], env!("CARGO_PKG_VERSION"));
+    for code in ["0", "1", "2"] {
+        assert!(!doc["exit_codes"][code].as_str().unwrap().is_empty());
+    }
+    let commands = &doc["commands"];
+    for name in ["align", "distance", "search", "grep", "filter", "agrep", "schema"] {
+        assert!(!commands[name]["help"].as_str().unwrap().is_empty());
+    }
+    let inputs = &commands["agrep"]["positionals"];
+    assert_eq!(inputs[0]["name"], "pattern");
+    assert_eq!(inputs[0]["kind"], "string");
+    assert_eq!(inputs[1]["name"], "k");
+    assert_eq!(inputs[1]["kind"], "integer");
+    assert_eq!(inputs[1]["required"], true);
+    assert_eq!(inputs[2]["kind"], "path");
+    assert_eq!(inputs[2]["arity"], json!([0, null]));
+    assert_eq!(inputs[2]["variadic"], true);
+    for name in ["align", "distance"] {
+        assert_eq!(commands[name]["options"]["--include-sequences"]["kind"], "flag");
+    }
+    let align = &commands["align"];
+    assert_eq!(align["positionals"][0]["arity"], json!([1, null]));
+    assert_eq!(align["options"]["--match"]["kind"], "integer");
+    assert_eq!(align["options"]["--affine"]["kind"], "integer_csv");
+    assert!(
+        align["conflicts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["--score-only", "--stats"]))
+    );
+}
+
+#[test]
+fn selected_search_includes_global_options_and_pattern_constraints() {
+    let doc = schema(&["schema", "search"]);
+    assert_eq!(doc["commands"].as_object().unwrap().len(), 1);
+    let globals = &doc["options"];
+    assert_eq!(globals["--threads"]["aliases"], json!(["-j"]));
+    assert_eq!(globals["--threads"]["minimum"], 1);
+    assert_eq!(globals["--error-format"]["global"], true);
+    assert_eq!(globals["--error-format"]["choices"], json!(["text", "json"]));
+    let search = &doc["commands"]["search"];
+    let options = &search["options"];
+    assert_eq!(options["--pattern"]["aliases"], json!(["-p"]));
+    assert_eq!(options["--pattern"]["repeatable"], true);
+    assert_eq!(options["--pattern"]["arity"], json!([1, 1]));
+    assert!(search["groups"].as_array().unwrap().contains(&json!({
+        "members": ["--pattern", "--pattern-file", "--pattern-fasta"],
+        "required": true, "multiple": false
+    })));
+    assert_eq!(options["--output"]["arity"], json!([0, 1]));
+    assert_eq!(options["--k"]["default"], "0");
+    assert_eq!(options["--count"]["choices"], json!(["hits", "records"]));
+    assert_eq!(options["--summary"]["kind"], "flag");
+    assert_eq!(options["--summary"]["arity"], json!([0, 0]));
+    assert_eq!(options["--limit"]["kind"], "integer");
+    assert_eq!(
+        options["--input-format"]["choices"],
+        json!(["auto", "fasta", "fastq", "text"])
+    );
+    for format in ["tsv", "json", "jsonl", "text"] {
+        assert!(
+            options["--output-format"]["choices"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format))
+        );
+    }
+}
+
+#[test]
+fn unknown_command_is_an_error_not_an_empty_schema() {
+    let out = invoke(&["schema", "not-a-command", "--error-format", "json"], b"", 2);
+    assert!(out.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(error.to_string().contains("not-a-command"));
+}

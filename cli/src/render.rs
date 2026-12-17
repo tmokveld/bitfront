@@ -135,6 +135,69 @@ fn flank(out: &mut impl Write, bytes: &[u8]) -> io::Result<usize> {
     styled_cells(out, Style::new().dimmed(), bytes, &[])
 }
 
+// Visit the bytes in output order without building a reversed copy. Keep UTF-8
+// code points together so JSON can validate each chunk independently.
+fn region_chunks<E>(
+    mut bytes: &[u8],
+    reverse: bool,
+    mut visit: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    if !reverse {
+        return visit(bytes);
+    }
+    let mut buf = [0; 256];
+    while !bytes.is_empty() {
+        let mut split = bytes.len().saturating_sub(buf.len());
+        if split > 0 {
+            // At most three continuation bytes can belong to one code point.
+            for _ in 0..3 {
+                if bytes[split - 1] & 0xc0 != 0x80 {
+                    break;
+                }
+                split += 1;
+            }
+        }
+        let chunk = &bytes[split..];
+        for (dest, &b) in buf.iter_mut().zip(chunk.iter().rev()) {
+            *dest = complement(b).unwrap_or(b);
+        }
+        visit(&buf[..chunk.len()])?;
+        bytes = &bytes[..split];
+    }
+    Ok(())
+}
+
+// Write inside a JSON string; a reverse hit can span several fragments.
+fn json_fragment(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b.is_ascii_control() || matches!(b, b'"' | b'\\') {
+            out.write_all(&bytes[start..i])?;
+            match b {
+                b'"' | b'\\' => out.write_all(&[b'\\', b])?,
+                _ => write!(out, "\\u{b:04x}")?,
+            }
+            start = i + 1;
+        }
+    }
+    out.write_all(&bytes[start..])
+}
+
+fn json_region(out: &mut impl Write, key: &str, bytes: &[u8], reverse: bool) -> io::Result<()> {
+    write!(out, r#","{key}":"#)?;
+    // Reversing can change UTF-8 validity, but complementing ASCII never does.
+    let utf8 = (reverse && bytes.is_ascii())
+        || region_chunks(bytes, reverse, |chunk| str::from_utf8(chunk).map(|_| ())).is_ok();
+    if utf8 {
+        out.write_all(b"\"")?;
+        region_chunks(bytes, reverse, |chunk| json_fragment(out, chunk))?;
+    } else {
+        write!(out, r#"null,"{key}_hex":""#)?;
+        region_chunks(bytes, reverse, |chunk| crate::line::hex(out, chunk))?;
+    }
+    out.write_all(b"\"")
+}
+
 impl Hit<'_> {
     fn row(&self, out: &mut impl Write, query: bool) -> io::Result<()> {
         out.write_all(b"[")?;
@@ -183,7 +246,6 @@ impl Hit<'_> {
     pub fn tsv(&self, out: &mut impl Write, sam: bool) -> io::Result<()> {
         let hit = self.alignment;
         let (start, end) = (hit.target.start, hit.target.end);
-        let region = &self.text[start..end];
         field(out, self.pattern_id.as_bytes())?;
         out.write_all(b"\t")?;
         field(out, self.record_id.as_bytes())?;
@@ -192,27 +254,57 @@ impl Hit<'_> {
             "\t{}\t{}\t{}\t{}\t",
             hit.score, self.strand, self.offset + start, self.offset + end
         )?;
-        if self.strand == '-' && !sam {
-            // Reverse the aligned slice and the path, never the reference coordinates.
-            let mut buf = [0; 256];
-            for chunk in region.rchunks(buf.len()) {
-                for (dest, &b) in buf.iter_mut().zip(chunk.iter().rev()) {
-                    *dest = complement(b).unwrap_or(b);
-                }
-                field(out, &buf[..chunk.len()])?;
-            }
+        self.match_fields(out, sam, false)?;
+        write!(out, "\t{}\t{}\t", self.span.start, self.span.end)?;
+        field(out, &self.pattern[self.span.clone()])?;
+        writeln!(out)
+    }
+
+    pub fn jsonl(&self, out: &mut impl Write, sam: bool) -> io::Result<()> {
+        let hit = self.alignment;
+        out.write_all(br#"{"pat_id":""#)?;
+        json_fragment(out, self.pattern_id.as_bytes())?;
+        out.write_all(br#"","text_id":""#)?;
+        json_fragment(out, self.record_id.as_bytes())?;
+        write!(
+            out,
+            r#"","cost":{},"strand":"{}","start":{},"end":{}"#,
+            hit.score, self.strand, self.offset + hit.target.start, self.offset + hit.target.end
+        )?;
+        self.match_fields(out, sam, true)?;
+        write!(
+            out,
+            r#","pattern_start":{},"pattern_end":{}"#,
+            self.span.start, self.span.end
+        )?;
+        json_region(out, "pattern_match_region", &self.pattern[self.span.clone()], false)?;
+        out.write_all(b"}\n")
+    }
+
+    fn match_fields(&self, out: &mut impl Write, sam: bool, json: bool) -> io::Result<()> {
+        let hit = self.alignment;
+        let region = &self.text[hit.target.clone()];
+        // Reverse the aligned slice and the path, never the reference coordinates.
+        let reverse = self.strand == '-' && !sam;
+        if json {
+            json_region(out, "match_region", region, reverse)?;
+            out.write_all(br#","cigar":""#)?;
+        } else {
+            region_chunks(region, reverse, |chunk| field(out, chunk))?;
             out.write_all(b"\t")?;
+        }
+        if reverse {
             for run in hit.runs.iter().rev() {
                 let cigar = Cigar::from_runs(std::slice::from_ref(run), CigarFormat::Extended);
                 write!(out, "{cigar}")?;
             }
         } else {
-            field(out, region)?;
-            write!(out, "\t{}", hit.cigar(CigarFormat::Extended))?;
+            write!(out, "{}", hit.cigar(CigarFormat::Extended))?;
         }
-        write!(out, "\t{}\t{}\t", self.span.start, self.span.end)?;
-        field(out, &self.pattern[self.span.clone()])?;
-        writeln!(out)
+        if json {
+            out.write_all(b"\"")?;
+        }
+        Ok(())
     }
 }
 

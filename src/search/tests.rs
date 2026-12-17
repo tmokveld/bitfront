@@ -57,7 +57,8 @@ fn windowed_hits_retain_plateau_direction_and_full_paths_at_every_cut() {
                 let more = stop < text.len();
                 let part = &text[base..stop];
                 let cut = part.len() - usize::from(more);
-                scan.visit(&searcher, &part, &mut buffers, cut, more.then_some(step), |mut m| {
+                scan.visit(&searcher, &part, &mut buffers, cut, more.then_some(step), Detail::Alignments, |event| {
+                    let Event::Match(mut m) = event else { panic!("expected a path") };
                     m.alignment.target.start += base;
                     m.alignment.target.end += base;
                     actual[lane(&m)].push(m.alignment);

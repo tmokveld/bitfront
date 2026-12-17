@@ -12,7 +12,7 @@ keywords = ["alignment", "levenshtein", "edit-distance", "bioinformatics", "fuzz
 categories = ["algorithms", "science::bioinformatics", "command-line-utilities"]
 include = [
     "/src/**/*.rs", "/cli/src/**/*.rs", "/cli/tests/**/*.rs", "/cli/tests/conformance.tsv", "!._*",
-    "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md",
+    "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/skills/bitfront/SKILL.md",
 ]
 
 [[bin]]
@@ -28,7 +28,7 @@ required-features = ["cli"]
 
 [features]
 default = ["cli"]
-cli = ["dep:clap", "dep:flate2", "dep:owo-colors"]
+cli = ["dep:clap", "dep:flate2", "dep:owo-colors", "dep:serde_json"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"], optional = true }
@@ -37,6 +37,7 @@ memchr = "2"
 owo-colors = { version = "4.4", optional = true }
 rayon = "1.11"
 rust-edlib = { version = "0.8.1", features = ["avx512"] }
+serde_json = { version = "1", optional = true }
 wide = "1.8.0"
 
 [package.metadata.docs.rs]

@@ -294,7 +294,7 @@ def write_input(directory, source, pairs):
 
 def command(args, job, directory, workers):
     case = CASES[job.case]
-    cmd = [args.cli, "distance" if job.task == "score" else "align", "--format", job.format,
+    cmd = [args.cli, "distance" if job.task == "score" else "align", "--output-format", job.format,
            "--mode", case.mode, "-j", str(workers), "--batch-size", str(args.batch_size),
            "--batch-bytes", str(args.batch_bytes)]
     if job.stats:

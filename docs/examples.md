@@ -9,15 +9,15 @@ These files have the same number of records. Names are labels, not keys. The sec
 ```sh
 printf '>q1\nACT\n>q2\nCCC\n' > queries.fa
 printf '>t1\nACT\n>t2\nCAC\n' > targets.fa
-bitfront align --pairs queries.fa targets.fa -k 0 --format tsv
-bitfront align --pairs queries.fa targets.fa --stats --format jsonl
+bitfront align --pairs queries.fa targets.fa -k 0 --output-format tsv
+bitfront align --pairs queries.fa targets.fa --stats --output-format jsonl
 ```
 
 The first record in `globin-reads.fq` is a 34-byte synthetic read. Use its sequence as the one target for all five reads. PAF uses the query as the read, the target as the reference and `+` for the strand. Pairwise alignment does **not** try the reverse complement.
 
 ```sh
 printf '>read1\nCCATGGTGCATCTGACTCCTGAGGAGAAGTCTGG\n' > ref.fa
-bitfront align --reference ref.fa examples/globin-reads.fq --mode infix --format paf
+bitfront align --reference ref.fa examples/globin-reads.fq --mode infix --output-format paf
 gzip -c examples/globin-reads.fq | bitfront distance --reference ref.fa - -j 2 --batch-size 2
 ```
 
@@ -25,7 +25,7 @@ For explicit pairs, skip the file conversion and use tab separators. Here each r
 
 ```sh
 printf 'q1\tACGTAC\tt1\tACGATAC\nq2\tACGT\tt2\tACGT\n' |
-    bitfront align --pairs-tsv - --format jsonl --stats
+    bitfront align --pairs-tsv - --output-format jsonl --stats
 ```
 
 Use [Python iterators](python.md) to work with the same sequence pairs in memory. The [CLI guide](cli.md) describes byte escaping, empty paths, errors and the difference between a cutoff miss and an omitted PAF row.

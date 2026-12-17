@@ -50,6 +50,9 @@ pub struct Pair {
     /// Record format for all inputs (default: auto, separately per file).
     #[arg(long, value_enum, requires = "batch", conflicts_with = "pairs_tsv")]
     input_format: Option<Format>,
+    /// Append full query and target sequences to batch TSV or JSONL, including misses.
+    #[arg(long, requires = "batch")]
+    include_sequences: bool,
     /// Maximum pairs per batch (default: 1024).
     #[arg(long, value_name = "N", requires = "batch")]
     batch_size: Option<NonZeroUsize>,
@@ -57,7 +60,7 @@ pub struct Pair {
     #[arg(long, value_name = "N", requires = "batch")]
     batch_bytes: Option<NonZeroUsize>,
     /// Batches: tsv (default), jsonl or paf (paths only). Literal align: pretty (default), tsv, json, cigar or score.
-    #[arg(long, value_enum)]
+    #[arg(long = "output-format", value_enum)]
     format: Option<PairFormat>,
     /// Minimize cost for the full query, or maximize similarity between substrings in local mode.
     #[arg(long, value_enum, default_value_t = Mode::Global)]
@@ -118,15 +121,23 @@ impl Pair {
         if stats && !matches!(format, PairFormat::Tsv | PairFormat::Json | PairFormat::Jsonl) {
             return Err(invalid("--stats requires TSV, JSON or JSONL path output"));
         }
+        if self.include_sequences && !matches!(format, PairFormat::Tsv | PairFormat::Jsonl) {
+            return Err(invalid("--include-sequences requires TSV or JSONL batch output"));
+        }
         let mut aligner = Aligner::new(self.scoring()?).map_err(io::Error::other)?;
         if batch {
             let format = match format {
                 PairFormat::Tsv => Encoding::Tsv,
                 PairFormat::Jsonl => Encoding::Json,
                 PairFormat::Paf if !score_only => Encoding::Paf,
-                _ => return Err(invalid("use --format tsv or jsonl for batches, or paf for paths")),
+                _ => return Err(invalid("use --output-format tsv or jsonl for batches, or paf for paths")),
             };
-            let output = Output { format, score_only, stats };
+            let output = Output {
+                format,
+                score_only,
+                stats,
+                include_sequences: self.include_sequences,
+            };
             // Stdout silently discards Unix EBADF writes. A File reports a
             // misdirected read-only descriptor, including on the final flush.
             #[cfg(unix)]
@@ -147,7 +158,7 @@ impl Pair {
                 return Err(invalid("literal strings must be valid UTF-8"));
             };
             if score_only && self.format.is_some() {
-                return Err(invalid("literal score-only commands do not accept --format"));
+                return Err(invalid("literal score-only commands do not accept --output-format"));
             }
             if matches!(format, PairFormat::Jsonl | PairFormat::Paf) {
                 return Err(invalid("JSONL and PAF require a batch input"));
@@ -189,9 +200,10 @@ impl Pair {
                             format: if format == PairFormat::Json { Encoding::Json } else { Encoding::Tsv },
                             score_only,
                             stats,
+                            include_sequences: false,
                         };
                         output.header(&mut out, false)?;
-                        output.row(&mut out, None, (q.len(), t.len()), &Answer::Path(Some(hit)))?;
+                        output.row(&mut out, None, (q, t), &Answer::Path(Some(hit)))?;
                     }
                     _ => unreachable!(),
                 }

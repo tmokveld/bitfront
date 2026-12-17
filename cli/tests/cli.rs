@@ -1,5 +1,10 @@
 mod conformance;
+mod diagnostic;
+mod jsonl;
 mod pairs;
+mod reports;
+mod schema;
+mod skill;
 
 use flate2::{Compression, write::GzEncoder};
 use owo_colors::Style;
@@ -56,7 +61,7 @@ fn pairwise_paths_exclude_free_flanks_and_keep_original_coordinates() {
         ("infix", "zzACGATACzz", 2),
     ] {
         let args = ["--mode", mode, "ACGTAC", target];
-        let hit = invoke(&[&["align", "--format", "tsv", "-k", "1"][..], &args].concat(), b"", 0);
+        let hit = invoke(&[&["align", "--output-format", "tsv", "-k", "1"][..], &args].concat(), b"", 0);
         assert!(hit.stderr.is_empty());
         let end = start + 7;
         assert_eq!(
@@ -74,13 +79,13 @@ fn pairwise_paths_exclude_free_flanks_and_keep_original_coordinates() {
 fn local_similarity_and_cutoffs_cover_both_clipped_ranges() {
     let args = ["--mode", "local", "xxABCDEFy", "zABC!DEFww"];
     assert_eq!(
-        cli(&[&["align", "--format", "json", "--min-score", "10"][..], &args].concat(), b"", 0),
+        cli(&[&["align", "--output-format", "json", "--min-score", "10"][..], &args].concat(), b"", 0),
         b"{\"score\":10,\"query_start\":2,\"query_end\":8,\"target_start\":1,\"target_end\":8,\"cigar\":\"3=1D3=\"}\n"
     );
     assert_eq!(cli(&[&["align", "--score-only"][..], &args].concat(), b"", 0), b"10\n");
     assert!(cli(&[&["distance", "--min-score", "11"][..], &args].concat(), b"", 1).is_empty());
     assert_eq!(
-        cli(&["align", "--mode", "local", "--format", "tsv", "A", "B"], b"", 0),
+        cli(&["align", "--mode", "local", "--output-format", "tsv", "A", "B"], b"", 0),
         b"score\tquery_start\tquery_end\ttarget_start\ttarget_end\tcigar\n0\t0\t0\t0\t0\t\n"
     );
 }
@@ -90,15 +95,15 @@ fn affine_gaps_use_the_cheaper_whole_piece_and_count_the_first_extension() {
     assert_eq!(cli(&["distance", "--affine", "2,3,1", "-k", "4", "ACGTAC", "ACGATAC"], b"", 0), b"4\n");
     assert!(cli(&["align", "--affine", "2,3,1", "-k", "3", "ACGTAC", "ACGATAC"], b"", 1).is_empty());
     assert_eq!(
-        cli(&["align", "--free-ends", "2,0,0,2", "--affine", "2,3,1", "TTACGT", "ACGTAA", "--format", "cigar"], b"", 0),
+        cli(&["align", "--free-ends", "2,0,0,2", "--affine", "2,3,1", "TTACGT", "ACGTAA", "--output-format", "cigar"], b"", 0),
         b"4=\n"
     );
     let dual = ["--two-piece", "4,1,3,4,1", "AAAAAAAAZZZZZZZZ", "AAAAAAAABBBZZZZZZZZ"];
     assert_eq!(cli(&[&["distance"][..], &dual].concat(), b"", 0), b"7\n");
     let local = [&["--mode", "local", "--match", "3"][..], &dual].concat();
-    assert_eq!(cli(&[&["align", "--format", "score"][..], &local].concat(), b"", 0), b"41\n");
+    assert_eq!(cli(&[&["align", "--output-format", "score"][..], &local].concat(), b"", 0), b"41\n");
     assert_eq!(
-        cli(&[&["align", "--min-score", "41", "--format", "cigar"][..], &local].concat(), b"", 0),
+        cli(&[&["align", "--min-score", "41", "--output-format", "cigar"][..], &local].concat(), b"", 0),
         b"8=3D8=\n"
     );
 }
@@ -111,7 +116,7 @@ fn pretty_pairs_wrap_before_escapes_and_preserve_gap_columns() {
     let s = "A".repeat(71);
     let out = cli(&["align", &format!("{s}\tX"), &format!("{s}BX")], b"", 0);
     assert!(out.ends_with(b"\n\nquery   \\x09X\n        .   |\ntarget  B   X\n"));
-    assert_eq!(cli(&["align", "--format", "cigar", "abc", ""], b"", 0), b"3I\n");
+    assert_eq!(cli(&["align", "--output-format", "cigar", "abc", ""], b"", 0), b"3I\n");
     assert_eq!(cli(&["distance", "a", "A"], b"", 0), b"1\n");
 }
 
@@ -130,8 +135,8 @@ fn pair_colors_highlight_edits_without_leaking_into_structured_output() {
         )));
     }
     for format in ["tsv", "json", "cigar", "score"] {
-        let out = cli(&[&args[..], &["--format", format]].concat(), b"", 0);
-        let plain = cli(&["align", "--color", "never", "--format", format, "ACGTAC", "ACGATAC"], b"", 0);
+        let out = cli(&[&args[..], &["--output-format", format]].concat(), b"", 0);
+        let plain = cli(&["align", "--color", "never", "--output-format", format, "ACGTAC", "ACGATAC"], b"", 0);
         assert_eq!(out, plain);
         assert!(!out.contains(&0x1b));
     }
@@ -149,7 +154,7 @@ fn invalid_pair_scoring_is_not_a_cutoff_miss() {
         &["--mode", "prefix", "--min-score", "1"],
         &["--free-ends", "0,0,1,0"],
         &["--free-ends", "5,0,0,0", "--affine", "1,0,1"],
-        &["--score-only", "--format", "json"],
+        &["--score-only", "--output-format", "json"],
     ] {
         let result = invoke(&[&["align", "A", "C"][..], options].concat(), b"", 2);
         assert!(result.stdout.is_empty() && !result.stderr.is_empty());
@@ -286,7 +291,7 @@ fn text_modes_preserve_input_and_escape_tsv_fields() {
     let data = b"@Hello\r\n>xx\nHELLO";
     assert_eq!(cli(&["agrep", "hallo", "1", "-i"], data, 0), b"@Hello\r\nHELLO");
     assert_eq!(
-        cli(&["filter", "-p", "HELLO", "--format", "text"], data, 0),
+        cli(&["filter", "-p", "HELLO", "--input-format", "text"], data, 0),
         b"HELLO"
     );
     let rows = cli(&["search", "-p", "a\tb", "-i"], b"A\tb", 0);

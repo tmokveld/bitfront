@@ -51,6 +51,8 @@ impl WindowSearch {
     /// For a continuation, the next window starts at `advance` and must
     /// retain m+k bytes before the cut: a rise can select the cut itself.
     /// Pass `None` at EOF. Ends increase per lane; strands may interleave.
+    /// Returns whether this part selected any hits. The caller emits the
+    /// single record-level `End` after the last part, even for presence.
     pub fn visit(
         &mut self,
         searcher: &Searcher<'_>,
@@ -58,18 +60,43 @@ impl WindowSearch {
         buffers: &mut Buffers,
         cut: usize,
         advance: Option<usize>,
-        mut emit: impl FnMut(Match) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
+        detail: Detail,
+        mut emit: impl FnMut(Event) -> std::io::Result<()>,
+    ) -> std::io::Result<bool> {
         debug_assert!(matches!(searcher.options.mode, Mode::All | Mode::Minima));
         debug_assert!(searcher.options.overhang.is_none());
         let plan = searcher.plan(Some(Mode::All));
         let reports = plan.search(std::slice::from_ref(record), buffers)?;
         let target = plan.target(record);
-        let mut report = |hit| emit(searcher.trace(&target, 0, hit, None)?);
+        let after = self.after;
+        self.after = advance.map_or(0, |step| cut - step);
+        if detail == Detail::Presence {
+            // A truncated overlap can have different optimal spans and pass
+            // the N filter incorrectly. Only newly owned ends prove presence.
+            return match plan.deliver(&target, reports.first(), |hit| {
+                if hit.end > after && hit.end <= cut {
+                    return Err(VisitError::Visitor(()));
+                }
+                Ok(())
+            }) {
+                Ok(_) => Ok(false),
+                Err(VisitError::Visitor(())) => Ok(true),
+                Err(VisitError::Search(e)) => Err(e.into()),
+            };
+        }
+        let mut found = false;
+        let mut report = |hit: Hit| {
+            found = true;
+            emit(if detail == Detail::Endpoints {
+                hit.endpoint(target.text.len())
+            } else {
+                Event::Match(searcher.trace(&target, 0, hit, None)?)
+            })
+        };
         let lanes = if searcher.options.mode == Mode::Minima { 2 * searcher.queries.len() } else { 0 };
         self.minima.resize(lanes, hits::Minima::default());
         plan.deliver(&target, reports.first(), |hit| {
-            if hit.end <= self.after || hit.end > cut {
+            if hit.end <= after || hit.end > cut {
                 return Ok(());
             }
             if self.minima.is_empty() {
@@ -87,8 +114,7 @@ impl WindowSearch {
                 report(Hit { lane, end, score })?;
             }
         }
-        self.after = advance.map_or(0, |step| cut - step);
-        Ok(())
+        Ok(found)
     }
 }
 
@@ -250,6 +276,18 @@ pub enum Event {
     End {
         found: bool,
     },
+}
+
+impl Hit {
+    fn endpoint(self, len: usize) -> Event {
+        Event::Endpoint {
+            pattern_index: self.lane / 2,
+            strand: Strand::from_lane(self.lane),
+            end: self.end.min(len),
+            right_clip: self.end.saturating_sub(len),
+            score: self.score,
+        }
+    }
 }
 
 /// Already normalized input for [`Searcher::search_prepared`] or
@@ -643,16 +681,7 @@ impl<'a> Searcher<'a> {
             let found = match detail {
                 Detail::Presence => plan.deliver(&target, report, |_| Ok::<_, Error>(()))?,
                 Detail::Endpoints => plan.deliver(&target, report, |hit| {
-                    emit(
-                        i,
-                        Event::Endpoint {
-                            pattern_index: hit.lane / 2,
-                            strand: Strand::from_lane(hit.lane),
-                            end: hit.end.min(target.text.len()),
-                            right_clip: hit.end.saturating_sub(target.text.len()),
-                            score: hit.score,
-                        },
-                    )
+                    emit(i, hit.endpoint(target.text.len()))
                 })?,
                 Detail::Alignments => match plan.overhang {
                     None => plan.deliver(&target, report, |hit| {

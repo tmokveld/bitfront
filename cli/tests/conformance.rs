@@ -97,7 +97,7 @@ fn shared_contract() {
                 .collect();
             assert_eq!(rows.join(","), expected, "{line}");
         } else {
-            let mut args = vec!["align", "--format", "tsv"];
+            let mut args = vec!["align", "--output-format", "tsv"];
             match model {
                 "unit" => (),
                 "affine" => args.extend(["--affine", "4,1,3"]),

@@ -1,7 +1,7 @@
 //! Search overlapping FASTA windows, retaining only the active plateaus
 //! and output that must wait for earlier patterns or strands.
 use crate::{Pattern, Record, Records, Writer};
-use bitfront::search::{Buffers, Event, Mode, Options, Searcher, Strand, WindowSearch};
+use bitfront::search::{Buffers, Detail, Event, Mode, Options, Searcher, Strand, WindowSearch};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
@@ -25,8 +25,8 @@ impl Scratch {
         Ok(Self(path))
     }
 
-    fn path(&self, (lane, tsv): (usize, bool)) -> PathBuf {
-        self.0.join(format!("{lane}-{}", u8::from(tsv)))
+    fn path(&self, (lane, matches): (usize, bool)) -> PathBuf {
+        self.0.join(format!("{lane}-{}", u8::from(matches)))
     }
 }
 
@@ -82,7 +82,7 @@ impl Rows {
         }
         for (key, bytes) in std::mem::take(&mut self.data) {
             let out: &mut dyn Write = if key.1 {
-                writer.tsv.as_mut().unwrap()
+                writer.matches.as_mut().unwrap()
             } else {
                 &mut writer.display
             };
@@ -127,11 +127,11 @@ pub fn write_row(
     out: &mut impl Write,
     pending: Option<&mut Rows>,
     lane: usize,
-    tsv: bool,
+    matches: bool,
     render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<()> {
     match pending {
-        Some(rows) => render(&mut Delayed(rows, (lane, tsv))),
+        Some(rows) => render(&mut Delayed(rows, (lane, matches))),
         None => render(out),
     }
 }
@@ -190,23 +190,29 @@ impl Windows {
             text.len()
         };
         let advance = part.more.then(|| text.len() - self.overlap);
-        self.search.visit(searcher, part, buffers, cut, advance, |hit| {
-            self.found = true;
-            // No later lane can precede this one. Stream it directly, even
-            // on dense --all searches where formatted output dwarfs input.
-            let first = hit.pattern_index == 0 && hit.strand == Strand::Forward;
-            writer.event(
-                part,
-                searcher,
-                patterns,
-                (self.base, text),
-                Event::Match(hit),
-                (!first).then_some(&mut self.rows),
-            )
-        })?;
+        let detail = writer.detail();
+        if detail != Detail::Presence || !self.found {
+            self.found |= self.search.visit(searcher, part, buffers, cut, advance, detail, |event| {
+                // Only formatted rows from later lanes have to wait for the
+                // first pattern's forward hits. Aggregates need no ordering.
+                let delay = matches!(&event, Event::Match(m) if m.pattern_index != 0 || m.strand != Strand::Forward);
+                writer.event(
+                    part,
+                    searcher,
+                    patterns,
+                    (self.base, text),
+                    event,
+                    delay.then_some(&mut self.rows),
+                )
+            })?;
+        }
         if let Some(step) = advance {
             self.base += step;
         } else {
+            if detail == Detail::Presence {
+                // A positive record can skip windows, including the final reset.
+                self.search = WindowSearch::default();
+            }
             self.rows.drain(writer)?;
             writer.event(
                 part,
@@ -233,7 +239,10 @@ mod tests {
             display: BufWriter::with_capacity(16384, io::stderr()),
             context: None,
             color: false,
-            tsv: Some(BufWriter::with_capacity(16384, Box::new(io::sink()))),
+            format: crate::HitFormat::Tsv,
+            aggregate: None,
+            remaining: None,
+            matches: Some(BufWriter::with_capacity(16384, Box::new(io::sink()))),
             sam: false,
             records: None,
             pending_eol: b"",
@@ -280,7 +289,7 @@ mod tests {
                 .unwrap();
         }
         assert!(writer.selected);
-        (writer.tsv.unwrap().buffer().to_vec(), writer.counts.unwrap()[0])
+        (writer.matches.unwrap().buffer().to_vec(), writer.counts.unwrap()[0])
     }
 
     // Feed the actual decoder one raw byte at a time, including between CR
@@ -343,7 +352,7 @@ mod tests {
                     assert!(!spill.unwrap().try_exists().unwrap());
                 }
                 let display = String::from_utf8(writer.display.into_parts().1.unwrap()).unwrap();
-                let rows = String::from_utf8(writer.tsv.unwrap().into_parts().1.unwrap()).unwrap();
+                let rows = String::from_utf8(writer.matches.unwrap().into_parts().1.unwrap()).unwrap();
                 (display, rows, writer.counts.unwrap())
             };
             let whole = run(usize::MAX, false, OUTPUT_BUDGET);
@@ -356,6 +365,35 @@ mod tests {
             // plateau, then exercise a different cut with read-ahead and spill.
             assert_eq!(run(14, false, OUTPUT_BUDGET), whole);
             assert_eq!(run(18, true, 37), whole);
+        }
+    }
+
+    #[test]
+    fn tiny_windows_count_across_overlaps_without_rendering_or_spilling() {
+        use crate::args::{Count, SearchFormat};
+
+        let data = b">r1\nAACGTAAAAAAAAAAAAAAAAAAAAAAACGTT\n>miss\nCCCCCCCCCCCCCCCCCCCCCC\n>r2\nCCAACGTCCCCCCCCTTCC\n";
+        for mode in [Mode::Minima, Mode::All] {
+            for count in [Some(Count::Records), Some(Count::Hits), None] {
+                let run = |limit, parallel| {
+                    let mut writer = writer(1);
+                    writer.matches = None;
+                    writer.counts = None;
+                    writer.aggregate = Some(crate::Aggregate::new(count, Some(SearchFormat::Json), 1).unwrap());
+                    let (result, spill) = scan(data.as_slice(), limit, parallel, mode, 1, &mut writer);
+                    result.unwrap();
+                    assert!(spill.is_none());
+                    let mut out = Vec::new();
+                    assert!(writer.aggregate.unwrap().finish(&mut out).unwrap());
+                    serde_json::from_slice::<serde_json::Value>(&out).unwrap()
+                };
+                let expected = run(usize::MAX, false);
+                if !matches!(count, Some(Count::Hits)) {
+                    assert_eq!(expected["matched_records"], 2);
+                }
+                assert_eq!(run(14, false), expected);
+                assert_eq!(run(18, true), expected);
+            }
         }
     }
 
@@ -373,7 +411,7 @@ mod tests {
             // Only delayed reverse hits. A complete input reaches drain,
             // where the fixed-size destination runs out of space mid-row.
             let mut writer = writer(1);
-            writer.tsv = Some(BufWriter::with_capacity(1, Box::new(io::Cursor::new([0u8; 4]))));
+            writer.matches = Some(BufWriter::with_capacity(1, Box::new(io::Cursor::new([0u8; 4]))));
             let input = MultiGzDecoder::new(io::Cursor::new(bytes));
             let (result, spill) = scan(input, 18, true, Mode::All, 37, &mut writer);
             let _ = writer.display.into_parts();
