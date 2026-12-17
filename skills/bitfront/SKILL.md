@@ -1,20 +1,28 @@
 ---
 name: bitfront
-description: Use Bitfront for Levenshtein edit distance, pairwise alignment, approximate or overlapping substring matches, and counting or filtering lines or FASTA/FASTQ records by a literal string or list of literals. Skip regex and semantic matching.
+description: Use Bitfront for Levenshtein edit distance, pairwise alignment, approximate search, literal occurrence positions and byte offsets (including overlaps), and counting or filtering text lines or FASTA/FASTQ records by one or more literals. Skip regex and semantic matching.
 ---
 
 # Bitfront CLI
 
-Run the matching command directly. Substitute the inputs and quote literal strings.
-For FASTA/FASTQ, omit `--input-format text` to detect the format automatically.
+Run the matching command directly on the original inputs. Quote literals. Keep the returned scores, offsets and CIGARs. For a different shape or order, transform JSON with `jq` and return its result verbatim.
+
+Choose search options before running:
+
+- **Text case:** include `-i` to ignore ASCII case, even with pattern lists. Omit `-i` for case-sensitive matches.
+- **Up to K edits:** use `-k K` (default 0). K must be less than each pattern's byte length.
+- **Count once per line:** `--count records`. **Count occurrences including overlaps:** `--all --count hits`.
+- **Every occurrence:** `--all`. **First N only:** add `--limit N` for previews, never for counts or summaries.
+- **FASTA/FASTQ:** omit `--input-format text` for automatic detection.
 
 | Requested result | Command |
 | --- | --- |
-| Count lines containing **any** listed substring, once per line | `bitfront search -l patterns.txt --input-format text --count records FILE` |
+| Count lines matching **any** listed literal, ignoring ASCII case | `bitfront search -l patterns.txt --input-format text -i --count records FILE` |
 | Count occurrences including overlaps | `bitfront search --input-format text -p PATTERN --all --count hits FILE` |
+| List every literal match with byte offsets, including overlaps | `bitfront search --input-format text -p PATTERN --all --output-format jsonl FILE` |
 | Best substring per line within one edit | `bitfront search --input-format text -p PATTERN -k 1 --best --output-format jsonl FILE` |
 | Totals and histogram of each line's best cost | `bitfront search --input-format text -p PATTERN -k 1 --best --summary --output-format json FILE` |
-| First five occurrences with line-relative offsets | `bitfront search --input-format text -p PATTERN --all --limit 5 --output-format jsonl FILE` |
+| First five occurrences | `bitfront search --input-format text -p PATTERN --all --limit 5 --output-format jsonl FILE` |
 | Copy matching lines once | `bitfront filter --input-format text -p PATTERN FILE` |
 | Edit distance between whole strings | `bitfront distance QUERY TARGET` |
 | Place the **whole query** inside a target, with offsets and CIGAR | `bitfront align --mode infix --output-format json QUERY TARGET` |
@@ -24,22 +32,27 @@ For FASTA/FASTQ, omit `--input-format text` to detect the format automatically.
 
 ## Search
 
-Search files or stdin in one pass. Repeat `-p` or use `-l` (one pattern per line) or `-f` (FASTA).
-`-k` sets the inclusive edit limit (default 0), smaller than every pattern's byte length.
+For a JSON array of all `[line,start,end]` triples from **one text file**:
+`bitfront search --input-format text -p PATTERN --all --output-format jsonl FILE | jq -sc 'map([(.text_id|tonumber),.start,.end])'`.
+
+`text_id` is the one-based line number as a string. `start` and `end` are zero-based, end-exclusive byte offsets within each forward record, restarting on every line.
+
+Search files or stdin. Repeat `-p` or use `-l` (one pattern per line) or `-f` (FASTA).
 
 - `--best` selects one hit **per pattern per record** (lowest cost, then forward, then earliest end). With one pattern, `hits_by_cost[d]` in the summary counts records whose best cost is d.
-- `--all` selects every qualifying end. Omit the limit for all rows. Default selection keeps the rightmost end of each local minimum per strand.
-- `--limit N` stops after N hits across files (N records for `filter` or `agrep`). Use only for previews, not aggregates.
+- `--all` selects every qualifying end. Default selection keeps the rightmost end of each local minimum per strand.
+- `--limit N` stops after N hits across files (N records for `filter` or `agrep`).
 
 ```console
 $ printf '@Open\nopen closed\nother\n' | bitfront search --input-format text -i -p open -p closed --count records
 2
+$ printf 'aaa\naa\n' | bitfront search --input-format text -p aa --all --count hits
+3
 $ printf '>book book\nboox\npen\n' | bitfront search --input-format text -p book -k 1 --best --summary --output-format json
 {"records":3,"matched_records":2,"hits":2,"hits_by_cost":[1,1]}
 ```
 
-`start` and `end` are zero-based, end-exclusive byte offsets **within each forward record**. In text they restart at zero on every line. For one text file, `text_id` is the one-based line number.
-Text is literal and case-sensitive (`-i` folds ASCII). `--input-format text` keeps leading `@` and `>` literal.
+`--input-format text` keeps leading `@` and `>` literal.
 
 FASTA/FASTQ search folds case, checks both strands and uses IUPAC with at most 20% `N` per hit. `-a literal` removes ambiguity and the `N` limit; `--no-rc` restricts to forward.
 
