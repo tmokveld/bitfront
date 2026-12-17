@@ -6,6 +6,7 @@ use crate::{Cigar, CigarFormat, Op, Run, affine as global};
 use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod front;
+mod hull;
 mod wide;
 
 /// A failed affine local request. Missing a minimum score is `Ok(None)`.
@@ -281,9 +282,13 @@ impl Aligner {
         let probe = if LOCATE {
             self.locations.probe::<N>(q, t, minimum, self.costs, w, |i, j| (i, j))?
         } else {
+            let hit = |score| Hit { score, ..Hit::default() };
             match self.scores.probe::<N>(q, t, minimum, self.costs, w, |_, _| ())? {
-                Probe::Done(hit) => Probe::Done(hit.map(|h| Hit { score: h.score, ..Hit::default() })),
-                Probe::Switch(floor) => Probe::Switch(floor),
+                Probe::Done(best) => Probe::Done(best.map(|h| hit(h.score))),
+                Probe::Switch(floor) => match hull::score(q, t, self.costs) {
+                    Some(score) => Probe::Done((score >= floor).then_some(hit(score as i32))),
+                    None => Probe::Switch(floor),
+                },
             }
         };
         let mut runs = Vec::new();
@@ -339,6 +344,48 @@ impl Aligner {
 mod tests {
     use super::*;
     use crate::tests::local::oracle::{replay_two_piece, two_piece_score};
+
+    #[test]
+    fn sparse_run_ends_must_pay_for_the_cheapest_bridge() {
+        let mut a = Aligner::two_piece(4, 20, Gap { open: 48, extend: 2 }, Gap { open: 8, extend: 4 }).unwrap();
+        let q: Vec<_> = (0..=u8::MAX).collect();
+        let mut t: Vec<_> = q.iter().rev().copied().collect();
+        let mut check = |t: &[u8], certificate| {
+            let expected = two_piece_score::<false>(&q, t, [4, 20, 48, 2, 8, 4]) as usize;
+            for (x, y) in [(q.as_slice(), t), (t, q.as_slice())] {
+                assert_eq!(hull::score(x, y, a.costs).map(|s| s * a.unit), certificate);
+                assert_eq!(a.score(x, y), Ok(expected));
+                for k in [expected - 1, expected, expected + 1] {
+                    assert_eq!(a.score_at_least(x, y, k), Ok((k <= expected).then_some(expected)));
+                }
+            }
+        };
+        check(&t, Some(4)); // Only singletons: the box is empty.
+        // Both copies of the longest run use the same seven query bytes.
+        // Three extra matches only tie the cost of skipping t[73].
+        t[74..81].copy_from_slice(&q[43..50]);
+        t[120..127].copy_from_slice(&q[43..50]);
+        t[70..73].copy_from_slice(&q[40..43]);
+        check(&t, Some(28));
+        // A fourth match makes the gapped path strictly better. An
+        // inconclusive certificate must not reject a minimum above 28.
+        t[69] = q[39];
+        check(&t, None);
+    }
+
+    #[test]
+    fn sparse_run_overflow_depends_on_the_certified_optimum() {
+        let unit = usize::MAX / 4 + 1;
+        let mut a = Aligner::new(unit, 2 * unit, 0, 2 * unit).unwrap();
+        let q: Vec<_> = (0..=u8::MAX).collect();
+        let mut t: Vec<_> = q.iter().rev().copied().collect();
+        t[90..93].copy_from_slice(&q[30..33]);
+        assert_eq!(a.score(&q, &t), Ok(3 * unit));
+        assert_eq!(a.score_at_least(&q, &t, usize::MAX), Ok(None));
+        t[93] = q[33];
+        assert_eq!(a.score(&q, &t), Err(AffineError::ScoreOverflow));
+        assert_eq!(a.score_at_least(&q, &t, usize::MAX), Err(AffineError::ScoreOverflow));
+    }
 
     #[test]
     fn unreachable_opening_does_not_force_quadratic_traceback() {
