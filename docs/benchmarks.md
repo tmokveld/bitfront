@@ -1,5 +1,9 @@
 # Benchmarks
 
+We aim to cover a wide range of workloads, but no benchmark suite can capture every application. The other libraries we compare against are excellent choices, and their relative performance can change with sequence length, edit rate, scoring model and hardware.
+
+Before choosing a library, benchmark it on your own data and hardware. Compare the same operation across libraries: computing a score alone can give a different performance ranking than reconstructing an alignment path.
+
 Open [Alignment benchmark in GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml) and select the run for the commit you want to compare. The run summary shows the timing and heap tables. Download the plots and raw measurements under **Artifacts**.
 
 | Artifact | Contents |
@@ -17,7 +21,7 @@ The [workflow](../.github/workflows/benchmark.yml) runs on pull requests, pushes
 
 ## Compare with Bitfront v0.2.0
 
-Run the [revision panel](../tools/align-bench/revisions.py) from the repository root on macOS or glibc Linux. It needs Git with the selected release tag, `tar`, Python 3, Rust 1.91.1 via rustup and a C compiler for the heap probe. Only plotting needs Pillow 9.1 or newer and, on Linux, DejaVu fonts. The competitor libraries are not required.
+Run the [revision panel](../tools/align-bench/revisions.py) from the repository root on macOS or glibc Linux. It needs Git with the selected release tag, `tar`, Python 3, Rust 1.91.1 via rustup and a C compiler for the heap probe. Only plotting needs Pillow 9.1 or newer and, on Linux, DejaVu fonts. You don’t need to install other alignment libraries.
 
 ```sh
 rustup toolchain install 1.91.1 --profile minimal
@@ -28,7 +32,7 @@ python3 tools/align-bench/revisions.py --baseline v0.2.0 --smoke > "$out/revisio
 python3 tools/align-bench/plot_revisions.py "$out/revisions.csv" "$out"
 ```
 
-Remove `--smoke` for the CI panel. The driver verifies `refs/tags/v0.2.0` against `b87b1e8162f512f025857a9b1430757475386e9b`, exports that commit to a temporary directory and renames only the exported Cargo package. Both libraries are linked into one release binary with the same flags, dependencies and inputs, without the CLI feature. CI uses portable code generation and one Rayon thread. CPU and compiler details are in the job log. The separate competitor jobs may use native code generation; don't divide measurements across jobs.
+Remove `--smoke` for the CI panel. The driver verifies `refs/tags/v0.2.0` against `b87b1e8162f512f025857a9b1430757475386e9b`, exports that commit to a temporary directory and renames only the exported Cargo package. Both libraries are linked into one release binary with the same flags, dependencies and inputs, without the CLI feature. CI uses portable code generation and one Rayon thread. CPU and compiler details are in the job log. Jobs that compare Bitfront with other libraries may use native code generation, so calculate ratios only within a job.
 
 The panel checks exact scores and inclusive hit/miss behavior against the release before reporting, replays returned paths and compares search results by pattern, strand, end and score. It also checks edit distances against direct rust-edlib calls and small global and local affine cases against scalar DP. Optimal tied paths need not be identical.
 
@@ -61,7 +65,7 @@ python3 tools/align-bench/plot_revisions.py "$out/revisions.csv" "$out"
 
 ## CLI and Python streams
 
-Run [streams.py](../tools/align-bench/streams.py) with CPython 3.11+ on macOS or Linux. Use a release CLI and a clean environment with the Python extension installed from the same checkout. Linux needs `/proc` and `cc` for the [CLI memory probe](../tools/align-bench/stream_rss.c), built once outside the timers. Neither panel needs the native competitor libraries.
+Run [streams.py](../tools/align-bench/streams.py) with CPython 3.11+ on macOS or Linux. Use a release CLI and a clean environment with the Python extension installed from the same checkout. Linux needs `/proc` and `cc` for the [CLI memory probe](../tools/align-bench/stream_rss.c), built once outside the timers. Neither panel requires other native alignment libraries.
 
 ```sh
 cargo +1.91.1 build --locked --release --bin bitfront
@@ -89,7 +93,7 @@ Smoke mode uses one round, small record counts and eight records per batch. The 
 - **Memory:** `peak_rss_bytes` is the largest process high-water mark across rounds, normalized to bytes. Each round uses a fresh process. This includes runtime, stacks, allocator retention and, for Python, imports and bounded validation. On Linux, `wait4` can count memory from before `exec`. A small native launcher forks the CLI and reports its child's `wait4` peak, so the launcher's small pre-exec footprint sets the floor instead of the Python driver. Timing starts immediately before that fork. Python workers read their own `VmHWM` from `/proc/self/status`. macOS uses direct `wait4` for the CLI and `getrusage` for Python.
 - **Scaling:** `round_ns`, `round_first_ns` and `round_rss_bytes` preserve all rounds separated by semicolons. Compare path rows within each case, API and worker count across `--counts`. Look for a plateau in the streams versus growth when materializing lists. A finite sweep is evidence for that input distribution, not a hard RSS bound: a large record, traceback, shared reference or per-worker scratch can exceed the batch byte target. For live heap and retained workspace use the instrumented Rust panel above.
 
-## Reading the competitor plots
+## Reading the comparison plots
 
 Each [edit-rate sweep](../tools/align-bench/README.md#edit-rate-plots) produces separate **score** and **traceback** PNGs. Each point is the median time per pair over nine rounds on four seeded 1,000 bp templates. Lower is faster. The CSVs include all 20 edit rates and every round. The logarithmic axis omits the 0% control.
 
@@ -105,7 +109,7 @@ The plots use unbounded calls. The tables also cover cutoffs and other lengths, 
 
 The [Levenshtein panel](../tools/align-bench/README.md) compares Bitfront, rust-edlib and WFA2-lib on global, prefix, suffix and infix searches. Score and path rows use the same four seeded pairs. Cutoff cases include both hits and misses. The runner validates results before timing and measures heap in a separate process.
 
-The table reports Criterion medians in nanoseconds per pair. Ratios divide the other library's measurement by Bitfront's, so **above 1× favors Bitfront**. Peak live heap includes working buffers and owned results, but excludes inputs and stack space.
+The table reports Criterion medians in nanoseconds per pair. Ratios divide the other library's measurement by Bitfront's. A ratio above 1× means Bitfront took less time or used less heap, depending on the column. Peak live heap includes working buffers and owned results, but excludes inputs and stack space.
 
 ## Affine
 
@@ -124,7 +128,7 @@ The plots show the fastest Parasail kernel for each task and edit rate. `local.c
 
 ## Sassy and Sassy2
 
-Each [search benchmark](../tools/align-bench/README.md#search-plots) produces a timing plot and a peak live heap plot. Lower is better on both. `search.csv` contains nine timing rounds, the median, hit counts and peak bytes. The plots label the native CPU features used by the build.
+Each [search benchmark](../tools/align-bench/README.md#search-plots) produces a timing plot and a peak live heap plot. Lower values indicate shorter runtimes and less heap memory use, respectively. `search.csv` contains nine timing rounds, the median, hit counts and peak bytes. The plots label the native CPU features used by the build.
 
 - **Sassy:** Time per 1,024 bp record for a single forward best hit with traceback. The seven workloads vary pattern length and edit limit. The plots show both `search` (Sassy) and `search_texts` (Sassy batch).
 - **Sassy2:** Time per scan of 16 GRCh38 records of 1,048,576 bp each. Both engines search both strands with 8 to 128 patterns of length 23 and an edit limit of 3. CI downloads only the required windows and verifies their SHA-256 checksum.

@@ -32,7 +32,7 @@ def project(directory, baseline):
     manifest = directory / "baseline/Cargo.toml"
     manifest.write_text(manifest.read_text().replace('name = "bitfront"', 'name = "bitfront-release"', 1))
     # Use the existing heap probe and locked dependency versions without building
-    # the native competitor libraries. Cargo updates only the temporary lockfile.
+    # the other native libraries. Cargo updates only the temporary lockfile.
     for name in ("build.rs", "heap.c", "Cargo.lock"):
         shutil.copyfile(BENCH / name, directory / name)
     (directory / "Cargo.toml").write_text(f'''[package]

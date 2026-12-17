@@ -5,6 +5,7 @@
 /bitfront-py/**/__pycache__/
 /bitfront-py/python/bitfront/_native*.so
 /bitfront-py/python/bitfront/_native*.pyd
+/assets/benchmarks/
 /tools/align-bench/target/
 /tools/align-bench/**/__pycache__/
 /fuzz/target/

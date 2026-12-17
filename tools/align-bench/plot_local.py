@@ -258,8 +258,8 @@ def render(path, lines, axis, metric, title, details, *, overlay=False, note="")
     def text(a, b, s, face, color=MUTED, anchor="lm"):
         pen.text((a, b), s, font=face, fill=color, anchor=anchor)
 
-    description = {"time": f"Median time per {axis.unit}   ·   Lower is faster", "heap": "Peak live heap   ·   Lower is better",
-                   "speedup": "Time ratio   ·   Above 1× favors final"}[metric]
+    description = {"time": f"Median time per {axis.unit}   ·   Lower is faster", "heap": "Peak live heap   ·   Lower means less memory",
+                   "speedup": "Above 1×: shorter runtime in the final version"}[metric]
     text(MARGIN, 174, title, TITLE, INK)
     text(WIDTH - MARGIN, 184, f"{axis.context}   ·   {description}", SUB, anchor="rm")
     gap = (WIDTH - 2 * MARGIN - sum(DETAIL.getlength(s) for s, _ in details)) / (len(details) - 1)

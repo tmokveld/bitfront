@@ -1,6 +1,6 @@
 // Built by revisions.py in a temporary Cargo workspace. Both revisions see
 // identical slices, dependencies, CPU features and compiler settings.
-#[allow(dead_code)] // The competitor tables use additional heap and workload helpers.
+#[allow(dead_code)] // The cross-library comparisons use additional heap and workload helpers.
 #[path = "src/heap.rs"]
 mod heap;
 #[allow(dead_code)]

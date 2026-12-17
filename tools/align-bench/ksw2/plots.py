@@ -37,7 +37,7 @@ def ratio(rows):
 
 def heatmap(out,grid,title,panels,path):
     fig = Figure(112+len(panels)*421,title,
-        'KSW2 ns / Bitfront ns, summed across two seeds. Teal > 1 favors Bitfront; rust < 1 favors KSW2.')
+        'KSW2 ns / Bitfront ns, summed across two seeds. Above 1× (teal), Bitfront took less time. Below 1× (rust), KSW2 took less time.')
     for k,(model,task,engine,band,subtitle) in enumerate(panels):
         top = 94+k*421
         fig.text(28,top,subtitle,16,align='start',bold=True)
@@ -74,8 +74,8 @@ def curves(out,grid,lengths,memory=False):
             'Two-piece global traceback, unbanded. Median of the two per-pair peaks; includes warmed retained capacity.', 'memory.svg')
     else:
         lines = [(r,f'{r/100:g}%',c) for r,c in zip((100,500,1000,2000),(TEAL,BLUE,GOLD,RED))]
-        title,caption,file = ('Where the gap-fill advantage changes sides',
-            'Two-piece traceback · KSW2 first pass (w = 30,001) / Bitfront. Above the 1× line favors Bitfront.', 'speedup.svg')
+        title,caption,file = ('Gap-fill runtime by sequence length and edit rate',
+            'Two-piece traceback · KSW2 first pass (w = 30,001) / Bitfront. Above 1×, Bitfront took less time.', 'speedup.svg')
     fig = Figure(480,title,caption)
     points = []
     for j,(key,name,color) in enumerate(lines):

@@ -65,7 +65,7 @@ def draw(arm, x86):
     svg = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="972" viewBox="0 0 1000 972" role="img" aria-labelledby="title desc">',
         f'<title id="title">{title}</title>',
-        '<desc id="desc">Median times and peak live heap. Both ratios compare the same fastest competitor with Bitfront. Above 1× favors Bitfront.</desc>',
+        '<desc id="desc">Both ratios use the method with the lowest median runtime in the other library for each workload. A ratio above 1× means Bitfront took less time or used less peak heap.</desc>',
         '<rect width="1000" height="972" fill="white"/>',
         '<g font-family="Helvetica Neue, Arial, DejaVu Sans, sans-serif" style="font-variant-numeric:tabular-nums">',
     ]
@@ -95,8 +95,8 @@ def draw(arm, x86):
 
     text(24, 35, title, 25, weight=700)
     text(976, 35, "1 thread · 9 timing rounds", 16, MUTED, "end")
-    text(24, 59, "Ratios = competitor / Bitfront. Both use the fastest competing method for that workload.", 15, MUTED)
-    text(976, 59, "Above 1× favors Bitfront", 15, BLUE, "end", 600)
+    text(24, 59, "Ratios = other library / Bitfront. Both use the method with the lowest median runtime.", 15, MUTED)
+    text(976, 59, "Above 1×: less time or heap for Bitfront", 15, BLUE, "end", 600)
     line(24, 74, 976, 74)
     text(24, 98, "Comparison", 14, MUTED, weight=600)
     starts = (124, 563)
