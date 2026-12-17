@@ -185,6 +185,35 @@ fn misplaced_guide_can_resynchronize_before_spending_the_forward_budget() {
 }
 
 #[test]
+fn duplicated_gap_with_empty_guide_spans_in_both_orientations() {
+    let q = draw(9 * STEP + 37);
+    let mut t = q.clone();
+    let d = 5 * STEP;
+    t.splice(2 * STEP..2 * STEP, q[..d].iter().copied());
+    // The length difference is attainable, independent of where the
+    // guide puts the jump. Reflection moves the partial tail to the front.
+    for (a, b) in [(&q, &t), (&t, &q)] {
+        for reverse in [false, true] {
+            for k in [0, d - 1, d, usize::MAX] {
+                let mut proof = evidence::guide(a, b).unwrap().0;
+                proof.upper = d;
+                for (i, s) in proof.pieces.iter_mut().enumerate() {
+                    s.end = if i == 0 { 0 } else { b.len() as u32 };
+                }
+                match solve(a, b, k, true, proof, reverse, BUDGET).unwrap() {
+                    Answer::Miss => assert!(k < d),
+                    Answer::Path(hit) => {
+                        assert!(k >= d);
+                        replay(Anchor::Global, a, b, &hit, d);
+                    }
+                    Answer::Score(_) => unreachable!(),
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn reflected_guide_may_be_the_only_optimum_outside_the_pilot() {
     // A valid first piece ends at (512,768). Reblocking after reflection
     // places the next top wall at 640. The pilot pays 257, though the

@@ -148,6 +148,68 @@ fn replace_left_boundary_without_leaving_a_stale_run_or_cost() {
     replay(Anchor::Global, &q, &t, &path, 1);
 }
 
+fn bytes_without_ff() -> Vec<u8> {
+    let mut x = 91273u32;
+    (0..MIN_LEN + MAX_TILE).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        (x % 255) as u8
+    }).collect()
+}
+
+#[test]
+fn successive_reopenings_replace_only_their_own_cuts() {
+    let mut q = bytes_without_ff();
+    // Twice, the piece to the right of the cut can skip the extra A for
+    // free. The second repair must not discard the first one's cost.
+    for i in [TILE, 5 * TILE] {
+        q[i - 1] = b'C';
+        q[i..i + SEED].fill(b'A');
+        q[i + SEED] = b'G';
+    }
+    let mut t = q.clone();
+    for i in [5 * TILE, TILE] { t.insert(i + SEED, b'A'); }
+    let mut cuts = Vec::new();
+    assert_eq!(solve(&q, &t, usize::MAX, Some(&mut cuts)), Some(2));
+    assert!(cuts.iter().all(|&((i, _), _)| i != TILE && i != 5 * TILE));
+    assert_eq!(cuts.iter().filter(|(_, d)| *d == 1).count(), 2);
+    replay(Anchor::Global, &q, &t, &super::replay(&q, &t, 2, cuts).unwrap(), 2);
+}
+
+#[test]
+fn an_unprovable_early_or_late_piece_restarts_at_the_original_cutoff() {
+    use crate::batch::{Aligner, Scoring};
+    let q = bytes_without_ff();
+    let mut worker = Aligner::new(Scoring::Levenshtein {
+        mode: crate::affine::Mode::Global, max_distance: None,
+    }).unwrap();
+    for at in [4 * TILE, q.len() - 2 * MAX_TILE] {
+        let mut t = q.clone();
+        // Keep both ends untrimmable. Every 255 costs an edit, and
+        // substitutions attain that lower bound.
+        t[0] = 255;
+        *t.last_mut().unwrap() = 255;
+        t[at..at + MAX_TILE / 2].fill(255);
+        let d = MAX_TILE / 2 + 2;
+        assert!(matches!(align(&q, &t, usize::MAX), Probe::Switch(None)));
+        for k in [0, d - 1, d, usize::MAX] {
+            let want = (k >= d).then_some(d);
+            assert_eq!(crate::distance_at_most(&q, &t, k).unwrap(), want);
+            let path = crate::align_at_most(&q, &t, k).unwrap();
+            assert_eq!(path.as_ref().map(|a| a.score), want);
+            if let Some(a) = path { replay(Anchor::Global, &q, &t, &a, d); }
+        }
+        for (a, b, cost) in [(&q[..], &t[..], d), (b"x\0", b"\xff\0", 1)] {
+            assert_eq!(worker.score(a, b).unwrap(), Some(cost));
+            let path = worker.align(a, b).unwrap().unwrap();
+            replay(Anchor::Global, a, b, &crate::Alignment {
+                score: path.score, target: path.target, runs: path.runs,
+            }, cost);
+        }
+    }
+}
+
 #[test]
 fn duplicated_prefix_requires_repricing_several_cuts_together() {
     // The free start of any interior piece can skip a complete copy.
