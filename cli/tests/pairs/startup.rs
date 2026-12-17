@@ -57,11 +57,12 @@ fn missing_input_is_reported_before_reading_stdin() {
     let missing = path("missing-input");
     let other = path("missing-other");
     let missing = missing.as_str();
+    let expected = missing.replace('\\', "\\x5c");
     for (q, t) in [(missing, "-"), ("-", missing), (missing, other.as_str())] {
         let (status, _, error) = pairs(q, t, None);
         assert_eq!(status.code(), Some(2));
         assert!(
-            error.starts_with(&format!("bitfront: pair 0: {missing}:")),
+            error.starts_with(&format!("bitfront: pair 0: {expected}:")),
             "{error}"
         );
     }
@@ -74,8 +75,9 @@ fn bad_query_is_reported_before_sniffing_target() {
     let (status, _, error) = pairs(&query, "-", None);
     std::fs::remove_file(&query).unwrap();
     assert_eq!(status.code(), Some(2));
+    let expected = query.replace('\\', "\\x5c");
     assert!(
-        error.contains(&format!("pair 0: {query}: q: truncated FASTQ quality")),
+        error.contains(&format!("pair 0: {expected}: q: truncated FASTQ quality")),
         "{error}"
     );
 }
