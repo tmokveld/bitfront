@@ -1,0 +1,73 @@
+# When the longest exact match wins a local alignment
+
+[Local alignment](../alignment.md#aligning-two-substrings) chooses a substring of each input to maximize similarity. Joining two exact matches can beat either one alone, but the extra matches have to pay for the edits between them.
+
+Suppose a match earns 4, a mismatch costs 20 and a gap of length $k>0$ costs $8+4k$. Consider `ABCDEFGHIJ` and `ABCZDEFGHIJDEFGHIJ`:
+
+```text
+Query    ABC-DEFGHIJ
+         ||| |||||||
+Target   ABCZDEFGHIJDEFGHIJ
+```
+
+Either copy of `DEFGHIJ` scores $7\times4=28$. Adding `ABC` earns 12 and skipping `Z` costs 12. The longer alignment ties at 28. Could a different combination of matches score more?
+
+## What can we clip for free?
+
+Let $r>0$ be the reward per match, $X>0$ the mismatch penalty and $g(k)$ the [affine or two-piece cost](affine-proofs.md#general-bound-for-affine-and-two-piece-gaps) of a gap. The cheapest edit costs
+
+$$
+C=\min(X,g(1)).
+$$
+
+A **run** is a stretch of consecutive exact matches along one diagonal. Two separate runs in an alignment have at least one edit between them.
+
+**Claim.** If the best similarity is positive, some optimal alignment consists of a single run or starts and ends with runs each worth strictly more than $C$.
+
+**Proof.** Clip any leading or trailing edits. Local alignment charges nothing for omitted ends. If at least two runs remain and the first run earns at most $C$, clip it and all edits up to the next run. We lose at most $C$ in matches and save at least $C$ in penalties. This cannot lower the score. Apply the same argument at either end until one run remains or both end runs earn more than $C$.
+
+Equality matters: in the example, clipping `ABC` and the gap loses exactly as much as it saves. Clipping an interior run would not be free, since we would still have to connect the matches on either side.
+
+## Bounding all the matches that can fit
+
+Find the longest common **substring**, of length $L$. Next, consider all maximal exact runs in the two strings: extend each diagonal match as far as possible in both directions. Keep the runs worth more than $C$ and draw the smallest rectangle enclosing them in the alignment grid. Let its height and width be $h$ query bytes and $w$ target bytes. An empty rectangle has both dimensions zero.
+
+**Claim.** If $\min(h,w)\leq L$, the maximum similarity is $rL$.
+
+**Proof.** The longest run attains $rL$. A single run cannot do better. In the multi-run case from the clipping proof, each end run belongs to a maximal run inside the rectangle. The alignment moves only forward, so every match between those ends lies inside it too, even a short run we did not use to draw the rectangle. Each match consumes a distinct byte on both axes. There can be at most $\min(h,w)$ matches, and edits only subtract from their value. If there are no matches, the empty alignment scores zero.
+
+In the example, $C=12$. Only runs of at least four matches qualify. Both copies of `DEFGHIJ` use **the same seven query bytes**:
+
+```text
+Query    ABC[DEFGHIJ]           height 7
+Target  ABCZ[DEFGHIJDEFGHIJ]    width 14
+```
+
+The shorter dimension is 7, exactly $L$. The score of **28** is optimal even though the target has room for fourteen matches.
+
+## One extra match changes the answer
+
+Prepend `K` to both strings. The left run now earns 16, enough to pay for the gap and still add 4:
+
+```text
+Query    KABC-DEFGHIJ
+         |||| |||||||
+Target   KABCZDEFGHIJDEFGHIJ
+```
+
+The longest exact match still scores 28, but the rectangle now spans eleven query bytes. The certificate is inconclusive. The gapped alignment scores $11\times4-12=32$. That is optimal here: any alignment with an edit pays at least 12 and can match at most eleven bytes.
+
+## Check the scores
+
+```sh
+bitfront distance --mode local --match 4 --affine 20,8,4 ABCDEFGHIJ ABCZDEFGHIJDEFGHIJ    # 28
+bitfront distance --mode local --match 4 --affine 20,8,4 KABCDEFGHIJ KABCZDEFGHIJDEFGHIJ  # 32
+```
+
+Try `--min-score 29`: the first pair misses and the second qualifies. With `--mode local`, even `distance` returns a similarity to maximize.
+
+These small examples illustrate the proof. Bitfront tries the [run certificate](../../src/local/affine/hull.rs) for **score-only** calls with configurable local scoring when equal byte pairs are sparse. It counts those pairs before indexing them. With $P$ equal pairs and input lengths $m,n$, enumerating the runs takes $O(m+n+P)$ work: extend only from the first pair of each maximal run. If the scan would cost too much or the rectangle is too large, the exact search continues. The proof does not pick a location or a path among ties.
+
+## Selected prior work
+
+[Smith and Waterman (1981)](https://doi.org/10.1016/0022-2836(81)90087-5) introduced the local alignment objective. [Gotoh (1982)](https://doi.org/10.1016/0022-2836(82)90398-9) gave an efficient recurrence for affine gap costs. The clipping argument above uses free ends and positive edit penalties; it does not apply to global alignment.

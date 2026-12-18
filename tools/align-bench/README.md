@@ -100,6 +100,7 @@ The standard panel (including CI, not `--smoke`) adds named controls. For each p
 |---|---|
 | `mixed-below`, `mixed-at` | Same four 10,000 bp global pairs with shared-alphabet substitutions and indels, at `d−1` and `d`. |
 | `sparse-loose`, `noisy-ends` | 10,000 bp global pairs at `4096`. Eight dispersed substitutions, or 80 substitutions at each end around a seven-base shift with eight interior substitutions. |
+| `placement-ends`, `placement-probe`, `placement-even`, `placement-middle` | Unbounded global, 4,096 by 4,097 bytes. [Move 80 substitutions](../../docs/proofs/algorithm-selection.md) around one fixed insertion. All four placements reuse the same templates and have exact distance 81. |
 | `head-16`, `head-17` | Unbounded prefix. Change one byte before the same 16,384 bp interior, from 16 to 17 leading mismatches. |
 | `ends-32-gap1`, `ends-33-gap1` | Unbounded global. Change the last of 33 leading bytes before that interior. The far end has 33 mismatches and one extra target byte. |
 | `global-random-ends`, `prefix-random-ends` | Same interior length, with independent random 64 bp ends (global) or a random 48 bp head (prefix). The nominal rate counts replaced positions, not necessarily mismatches. |

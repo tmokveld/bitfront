@@ -1,0 +1,17 @@
+# Alignment proofs and worked examples
+
+A path costing three edits proves that three suffice. To prove that three are **necessary**, Bitfront has to rule out every cheaper path, including ones that skip a promising match or leave a narrow band.
+
+| Question | Worked example |
+| --- | --- |
+| [Can we split a global alignment without trusting the cuts?](certified-partitions.md) | Two different target partitions attain the same minimum. [Seed witnesses](certified-partitions.md#how-many-witnesses-must-survive) restrict where a cheaper placement could hide. |
+| [What if the best path leaves the band?](exact-corridors.md) | For `ACGT` and `TACG`, following a unique match costs six, staying on the diagonal costs four and the optimum costs two. |
+| [When do the lengths settle an affine alignment?](affine-proofs.md) | One gap explains the entire difference between `ACGTAC` and `ACGATAC`. Changes to the example show when the proof stops working. |
+| [When does an exact match force the displacement?](affine-anchors.md) | Two strings each have a unique embedded copy. Matching the whole copy wins in one case and loses in the other. |
+| [How can an affine search skip work?](advanced-affine.md) | A gap priced at 43 can require a budget of 86. A tile corner can rule out a whole edge, and a byte can record a step from 253 to 256. |
+| [When does the longest exact match win a local alignment?](local-alignment.md) | Three extra matches just pay for a gap. A fourth makes the gapped path better. |
+| [Can a seed filter or a window boundary hide a hit?](lossless-search.md) | An eleven-byte hit needs ten bytes of history. Three overlapping hits follow it, even if the filter stops early. |
+| [How can traceback cross a gap without reopening it?](traceback.md) | The formula that wins on a ten-byte gap loses on both five-byte halves. Checkpoint replay and bidirectional splits recover the whole run. |
+| [Why switch algorithms at the same edit distance?](algorithm-selection.md) | Move the same 81 edits and compare how far a wavefront gets before Bitfront decides whether to continue. |
+
+The examples use literal byte comparisons. Run the short checks with the [CLI](../cli.md#aligning-two-strings). They illustrate the mathematics; the choice of algorithm also depends on input size, scoring, cutoff and whether you request a path. See the [benchmark methodology](../benchmarks.md) and [GitHub Actions results](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml) for performance measurements.

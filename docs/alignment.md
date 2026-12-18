@@ -20,6 +20,8 @@ Import `Alignment`, `Location`, `Run`, `Op`, `Cigar`, `CigarFormat` and `Error` 
 
 For [affine gap penalties](#affine-gap-penalties), create a reusable `bitfront::affine::Aligner` with `new` or `two_piece`. Pass the alignment mode to `score`, `locate`, `summary` or `align`.
 
+The [alignment proofs](proofs/README.md) explain when Bitfront can establish an optimum without searching the full grid and how it handles inconclusive checks.
+
 For [searching records in Rust](search.md), compile patterns with `bitfront::search::Searcher::new(patterns, k, options)`. Use `search` for one record, `search_many` for a batch or `contains` for a yes/no answer. The default searches both strands with IUPAC matching. Use `Options::literal()` for case-sensitive bytes.
 
 ## Comparing a read with a reference
@@ -79,6 +81,8 @@ fn main() -> Result<(), bitfront::Error> {
 
 For overlapping matches, `infix_endpoints_at_most(query, target, k, |end, score| { … })` visits each qualifying end once, in increasing order, without storing a list of alignments. To get a path for a particular end, call `suffix_align_at_most(query, &target[..end], score)`.
 
+The [endpoint proof](proofs/lossless-search.md) shows why a hit can need `query.len() + k - 1` bytes of overlap across a window boundary.
+
 To search two patterns against the same text, use `infix_pair_endpoints_at_most([a, b], target, k, |index, end, score| { … })`. The callback receives the pattern index (`0` or `1`). Ends increase within each pattern, but results for the two patterns can interleave.
 
 For many targets, compile equal-length byte patterns once with `InfixBatch::new(&[a, b, c], k)`. It returns `None` for an empty batch, mixed lengths or lengths outside `1..=64`. `batch.endpoints(target, |index, end, score| { … })` visits qualifying ends in increasing order within each pattern. Return `std::ops::ControlFlow::Continue(())` to keep searching or `Break(())` to stop the whole scan. Patterns match bytes literally and need not be distinct.
@@ -107,6 +111,8 @@ fn main() -> Result<(), bitfront::Error> {
 `steps()` walks `hit.runs` without allocating. Each step gives the byte ranges in the original query and target. At a deletion, the query range is empty. At an insertion, the target range is empty. If you trim or edit the path, use `Steps::from_runs(runs, query_start, target_start)` to walk the result.
 
 For the other modes, use `align`, `prefix_align` or `suffix_align`. All four alignment functions have an `_at_most` variant, as do the distance and location functions.
+
+See [exact traceback across boundaries](proofs/traceback.md) for how Bitfront reconstructs a path from saved rows and handles a gap spanning a split.
 
 ### Mapping bytes and ranges
 
@@ -254,6 +260,8 @@ fn main() -> Result<(), local::AffineError> {
 ```
 
 `score`, `locate` and `align` have the same inclusive `_at_least` variants as the free functions. Affine results report similarity rather than an edit count. `AlignmentSteps` maps the path in the original inputs.
+
+For sparse matches, `score` can sometimes [prove that the longest exact match attains the maximum similarity](proofs/local-alignment.md). A tied gapped path can have different ranges, so this shortcut only answers score requests.
 
 For different short- and long-gap rates, use `local::Aligner::two_piece` with the same `affine::Gap` values as global alignment. Each insertion or deletion pays the cheaper price for its **whole** length, including the first extension. Here one gap costs `4 + 2 × 1 = 6`, the other `24 + 32 = 56`. Neither the score nor the path includes a clipping penalty.
 

@@ -33,6 +33,10 @@ pub(crate) enum Scenario {
     MixedAt,
     SparseLoose,
     NoisyEnds,
+    PlacementEnds,
+    PlacementProbe,
+    PlacementEven,
+    PlacementMiddle,
     Head16,
     Head17,
     Ends32,
@@ -56,6 +60,10 @@ impl Scenario {
             Self::MixedAt => Some("mixed-at"),
             Self::SparseLoose => Some("sparse-loose"),
             Self::NoisyEnds => Some("noisy-ends"),
+            Self::PlacementEnds => Some("placement-ends"),
+            Self::PlacementProbe => Some("placement-probe"),
+            Self::PlacementEven => Some("placement-even"),
+            Self::PlacementMiddle => Some("placement-middle"),
             Self::Head16 => Some("head-16"),
             Self::Head17 => Some("head-17"),
             Self::Ends32 => Some("ends-32-gap1"),
@@ -80,8 +88,8 @@ impl Scenario {
             }
             Self::MixedAt | Self::InfixMixedAt => Some(distance),
             Self::SparseLoose | Self::NoisyEnds => Some(4_096),
-            Self::Head16 | Self::Head17 | Self::Ends32 | Self::Ends33
-            | Self::RandomEnds | Self::RandomHead => None,
+            Self::PlacementEnds | Self::PlacementProbe | Self::PlacementEven | Self::PlacementMiddle
+            | Self::Head16 | Self::Head17 | Self::Ends32 | Self::Ends33 | Self::RandomEnds | Self::RandomHead => None,
             Self::InfixEarly | Self::InfixLate | Self::InfixUnbounded => None,
             Self::InfixVacuous => Some(RESTART_LENGTH),
         }
@@ -93,17 +101,21 @@ pub(crate) const SPARSE_LOOSE: Case =
     Case::control(Scenario::SparseLoose, (SPARSE_EDITS * 10_000 / CONTROL_LENGTH) as u32);
 const RESTART_LENGTH: usize = 2048;
 const INTERIOR: usize = 16_384;
-pub(crate) const REGRESSIONS: [Case; 17] = [
+pub(crate) const REGRESSIONS: [Case; 21] = [
     Case::control(Scenario::MixedBelow, 1000),
     MIXED_AT,
     SPARSE_LOOSE,
     Case::control(Scenario::NoisyEnds, 182),
-    Case::cluster(Scenario::Head16, Mode::Prefix, 17, 0, 16),
-    Case::cluster(Scenario::Head17, Mode::Prefix, 17, 0, 17),
-    Case::cluster(Scenario::Ends32, Mode::Global, 66, 1, 66),
-    Case::cluster(Scenario::Ends33, Mode::Global, 66, 1, 67),
-    Case::cluster(Scenario::RandomEnds, Mode::Global, 128, 0, 128),
-    Case::cluster(Scenario::RandomHead, Mode::Prefix, 48, 0, 48),
+    Case::cluster(Scenario::PlacementEnds, Mode::Global, 4096, 1, 81),
+    Case::cluster(Scenario::PlacementProbe, Mode::Global, 4096, 1, 81),
+    Case::cluster(Scenario::PlacementEven, Mode::Global, 4096, 1, 81),
+    Case::cluster(Scenario::PlacementMiddle, Mode::Global, 4096, 1, 81),
+    Case::cluster(Scenario::Head16, Mode::Prefix, INTERIOR + 17, 0, 16),
+    Case::cluster(Scenario::Head17, Mode::Prefix, INTERIOR + 17, 0, 17),
+    Case::cluster(Scenario::Ends32, Mode::Global, INTERIOR + 66, 1, 66),
+    Case::cluster(Scenario::Ends33, Mode::Global, INTERIOR + 66, 1, 67),
+    Case::cluster(Scenario::RandomEnds, Mode::Global, INTERIOR + 128, 0, 128),
+    Case::cluster(Scenario::RandomHead, Mode::Prefix, INTERIOR + 48, 0, 48),
     Case::infix(Scenario::InfixEarly, 256, 0, 16_384),
     Case::infix(Scenario::InfixLate, 256, 0, 16_384),
     Case::infix(Scenario::InfixRepeat, 256, 312, 1024),
@@ -180,8 +192,7 @@ impl Case {
         Self { mode: Mode::Global, length: CONTROL_LENGTH, rate_bp, flank: 0, scenario, swap: false }
     }
 
-    const fn cluster(scenario: Scenario, mode: Mode, ends: usize, flank: usize, edits: usize) -> Self {
-        let length = INTERIOR + ends;
+    const fn cluster(scenario: Scenario, mode: Mode, length: usize, flank: usize, edits: usize) -> Self {
         let rate_bp = ((edits * 10_000 + length / 2) / length) as u32;
         Self { scenario, mode, length, rate_bp, flank, swap: false }
     }
@@ -193,6 +204,28 @@ impl Case {
     pub(crate) fn pair(&self, index: usize) -> (Vec<u8>, Vec<u8>) {
         let (index, marked) = match self.scenario {
             Scenario::Seeded(cutoff) => (index, cutoff.is_some()),
+            Scenario::PlacementEnds | Scenario::PlacementProbe | Scenario::PlacementEven | Scenario::PlacementMiddle => {
+                // No T in the template: 80 substitutions and one insertion
+                // raise the T count by 81, certifying the same distance for all placements.
+                let n = self.length;
+                let q = SplitMix64::held_out(index).sequence(n, b"ACG");
+                let mut t = Vec::with_capacity(n + 1);
+                t.extend_from_slice(&q[..n / 2]);
+                t.push(b'T');
+                t.extend_from_slice(&q[n / 2..]);
+                for j in 0..80 {
+                    let pos = match self.scenario {
+                        Scenario::PlacementEven => j * (n - 1) / 79,
+                        Scenario::PlacementMiddle => n / 2 - 40 + j,
+                        // Spoil the second interior sample without changing either front at depth 32.
+                        Scenario::PlacementProbe if j == 39 => 362,
+                        _ if j < 40 => j,
+                        _ => n - 80 + j,
+                    };
+                    t[pos + usize::from(pos >= n / 2)] = b'T';
+                }
+                return (q, t);
+            }
             Scenario::Head16 | Scenario::Head17 | Scenario::Ends32 | Scenario::Ends33 => {
                 // Identical interiors and lengths on either side of each
                 // checkpoint. Only the byte before the interior changes.

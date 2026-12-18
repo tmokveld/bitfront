@@ -29,6 +29,8 @@ Set `Options::mode` to choose what the searcher reports for each pattern and rec
 | `Mode::All` | One optimal path per qualifying end, including overlaps. |
 | `Mode::Alignments` | Distinct paths within the cutoff, including nonoptimal alternatives. |
 
+For a worked example of `All`, see [why approximate search keeps every qualifying end](proofs/lossless-search.md). It follows a literal match across a window boundary and explains how a dense scan can take over without losing or repeating hits.
+
 In IUPAC mode, `max_n_frac` applies to the target span, not the whole record. `Minima`, `Best` and `All` test the chosen optimal path at each end before selecting hits. A rejected end breaks a plateau. Tied paths at one end need not have the same start. Use `Alignments` to test each distinct path separately; an exact match with too many `N` bases can leave a shorter, higher-cost path admissible.
 
 ## Searching multiple records and allowing overhangs

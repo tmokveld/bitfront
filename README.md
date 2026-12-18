@@ -194,17 +194,32 @@ Use `search_iter` in Python to stream records, or `contains` for a yes/no answer
 
 Wavefront alignment (WFA) skips long runs of matches, so it works well when two sequences are similar. As edits accumulate, the wavefront can widen, making each step more expensive. For **Levenshtein distance**, Bitfront can then switch to the bit-parallel Myers algorithm from [rust-edlib](https://github.com/tmokveld/rust-edlib). It detects AVX2 and AVX-512 at runtime on x86-64, uses NEON when the ARM64 target guarantees it and has a portable fallback.
 
-For **affine and two-piece affine gaps**, Bitfront can try a short wavefront search before switching to a SIMD grid. The grid packs differences between neighboring scores into single bytes so the CPU can update many cells at once. For large global alignments, a quick search in a narrow band can also rule out whole blocks of cells. If it finds a path costing 40, Bitfront can skip any block that would cost at least 41 in gap penalties alone, while still looking outside the band for a cheaper path.
+For long global comparisons, a matching substring suggests where to split the problem. What if a better alignment misses that match? Bitfront can [certify a partition](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/certified-partitions.md) by ruling out cheaper placements of each query piece, even at different target positions. It can also [check the boundaries of a narrow search](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/exact-corridors.md) and widen it wherever a better path might leave and come back.
 
-Bitfront’s affine wavefront implementation draws on [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib) and can combine [BiWFA](https://doi.org/10.1093/bioinformatics/btad074) with [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) to reconstruct a path. For **local alignment**, Bitfront adapts [lWFA](https://doi.org/10.64898/2026.11.23.768503) and can switch to SIMD Smith–Waterman when it encounters long flanks or many edits. Switching algorithms preserves the optimal score, though tied optima can yield different paths.
+For **affine and two-piece affine gaps**, Bitfront can sometimes [prove the optimal score](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/affine-proofs.md) before starting a general search. Take the global alignment of `ACGTAC` and `ACGATAC` from the quick start. The length difference forces at least one gap. A single gap at the extra `A` makes every other base match, so no alignment can cost less.
+
+| Route | How Bitfront finds the minimum cost |
+| --- | --- |
+| Direct proof | Detects identical sequences or a single gap that explains the entire difference, as above. |
+| Bounded proof | Uses a lower bound on the cost of additional gaps to prove that a few substitutions, possibly alongside one required gap, are optimal. |
+| [Certified anchors](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/affine-anchors.md) | Proves that matching an embedded copy between two gaps is optimal when a cheaper alignment could not disrupt all its unique words. |
+| Wavefront | Explores alignments in order of increasing cost, skipping runs of matches. This works well when the optimal cost is low. |
+| SIMD grid | Packs differences between neighboring scores into single bytes so the CPU can update many cells at once. This can be faster when the wavefront grows wide. |
+
+If the proofs leave the score open, Bitfront estimates how much work the wavefront and SIMD grid would each require. When the choice is close, it can try a short wavefront search before switching to the grid.
+
+For large global affine alignments, a quick search in a narrow band can also [rule out whole blocks of cells](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/advanced-affine.md). If it finds a path costing 40, Bitfront can skip any block that would cost at least 41 in gap penalties alone, while still looking outside the band for a cheaper path.
+
+Bitfront’s affine wavefront implementation draws on [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib) and can combine [BiWFA](https://doi.org/10.1093/bioinformatics/btad074) with [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) to [reconstruct a path even when the two searches meet inside a gap](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/traceback.md). For **local alignment**, Bitfront adapts [lWFA](https://doi.org/10.64898/2026.11.23.768503) and can switch to SIMD Smith–Waterman when it encounters long flanks or many edits. Switching algorithms preserves the optimal score, though tied optima can yield different paths.
 
 ## Documentation
 
 - [CLI](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md): input formats, output schemas, exit codes and resource limits
 - [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md): compare human DNA sequences, filter FASTQ reads and count overlapping repeats
+- [Alignment proofs](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/README.md): check optimal scores by hand, see why a narrow search can be exact and [move edits without changing the distance](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/algorithm-selection.md)
 - [Python](https://github.com/tmokveld/bitfront/blob/main/docs/python.md): reusable aligners, statistics and streaming
 - [Rust alignment](https://github.com/tmokveld/bitfront/blob/main/docs/alignment.md): scoring, CIGAR, coordinate mapping and batches
-- [Rust search](https://github.com/tmokveld/bitfront/blob/main/docs/search.md): compiled patterns, strands and hit selection
+- [Rust search](https://github.com/tmokveld/bitfront/blob/main/docs/search.md): compiled patterns, strands, hit selection and [why filtering keeps every qualifying end](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/lossless-search.md)
 - [C and C++](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md): linking, ownership and ABI compatibility
 - [Benchmark methodology](https://github.com/tmokveld/bitfront/blob/main/docs/benchmarks.md): reproduce the workloads and interpret timing and memory results from [GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 

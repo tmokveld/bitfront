@@ -130,6 +130,8 @@ The plots use unbounded calls. The tables also cover cutoffs and other lengths, 
 
 The [Levenshtein panel](../tools/align-bench/README.md) compares Bitfront, rust-edlib and WFA2-lib on global, prefix, suffix and infix searches. Score and path rows use the same four seeded pairs. Cutoff cases include both hits and misses. The runner validates results before timing and measures heap in a separate process.
 
+The four `placement-` rows hold the query, target length and exact distance fixed. Compare `placement-ends` with `placement-probe` to see the effect of moving one substitution into a sampled block. [The worked example](proofs/algorithm-selection.md) derives the distance and counts the wavefront updates before a switch.
+
 The table reports Criterion medians in nanoseconds per pair. Ratios divide the other library's measurement by Bitfront's. A ratio above 1× means Bitfront took less time or used less heap, depending on the column. Peak live heap includes working buffers and owned results, but excludes inputs and stack space.
 
 ## Affine

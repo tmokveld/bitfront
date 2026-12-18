@@ -401,9 +401,32 @@ mod tests {
     }
 
     #[test]
+    fn moving_edits_preserves_the_template_and_optimum() {
+        let cases = workload::REGRESSIONS;
+        let inputs = |scenario| {
+            let case = cases.iter().find(|c| c.scenario == scenario).unwrap();
+            case_pairs(case, workload::HELD_OUT.len())
+        };
+        let ends = inputs(Scenario::PlacementEnds);
+        for scenario in [Scenario::PlacementProbe, Scenario::PlacementEven, Scenario::PlacementMiddle] {
+            for (a, b) in ends.iter().zip(inputs(scenario)) {
+                assert_eq!(a.query, b.query);
+                assert_eq!(a.target.len(), b.target.len());
+                assert_eq!((a.distance, b.distance), (81, 81));
+                if scenario == Scenario::PlacementProbe {
+                    let changes: Vec<_> = a.target.iter().zip(&b.target).enumerate()
+                        .filter_map(|(i, (x, y))| (x != y).then_some(i)).collect();
+                    assert_eq!(changes, [39, 362]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn dispatch_controls_score_and_replay_in_all_three_engines() {
         for case in workload::cases(false).into_iter().filter(|case| {
             matches!(case.scenario, Scenario::NoisyEnds | Scenario::Head16 | Scenario::Head17
+                | Scenario::PlacementEnds | Scenario::PlacementProbe | Scenario::PlacementEven | Scenario::PlacementMiddle
                 | Scenario::Ends32 | Scenario::Ends33 | Scenario::RandomEnds | Scenario::RandomHead)
                 || (case.mode == Mode::Infix && case.length <= 2048)
         }) {
