@@ -10,7 +10,7 @@ checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
 name = "bitfront"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "memchr",
  "rayon",
@@ -184,9 +184,9 @@ dependencies = [
 
 [[package]]
 name = "rust-edlib"
-version = "0.10.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15eb48a4f62199ae3d95eae5315546b381e9c434c363c2f5d67dbac1c35bdebd"
+checksum = "22a973f9137b553227c749ca45aa0a2376857be613494bca358e39c57b6fcab2"
 
 [[package]]
 name = "serde"
