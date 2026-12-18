@@ -1,5 +1,6 @@
 // Built by revisions.py in a temporary Cargo workspace. Both revisions see
-// identical slices, dependencies, CPU features and compiler settings.
+// identical slices, CPU features and compiler settings. Each keeps its own
+// rust-edlib requirement, so backend changes are part of the comparison.
 #[allow(dead_code)] // The cross-library comparisons use additional heap and workload helpers.
 #[path = "src/heap.rs"]
 mod heap;

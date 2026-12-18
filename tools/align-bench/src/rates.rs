@@ -40,27 +40,28 @@ pub fn run_rates() -> io::Result<()> {
     for i in 1..=Samples::default().len() { write!(out, ",round_{i}_ns")?; }
     writeln!(out)?;
     for &rate in rates {
-        let mut report = |model: &str, mode: Mode, target, task, engines: [&str; 3], rows: [Samples; 3]| -> io::Result<()> {
+        let mut report = |model: &str, mode: Mode, target, task, engine: &str, row: Samples| -> io::Result<()> {
             let op = if task == Task::Score { "score" } else { "align" };
-            for (engine, row) in engines.into_iter().zip(rows) {
-                write!(out, "{model},{},{LENGTH},{target},{rate},{op},{engine},{}", mode.name(), median(row))?;
-                for ns in row { write!(out, ",{ns}")?; }
-                writeln!(out)?;
-            }
-            Ok(())
+            write!(out, "{model},{},{LENGTH},{target},{rate},{op},{engine},{}", mode.name(), median(row))?;
+            for ns in row { write!(out, ",{ns}")?; }
+            writeln!(out)
         };
         for mode in [Mode::Global, Mode::Prefix, Mode::Suffix, Mode::Infix] {
             let flank = if mode == Mode::Global { 0 } else { 3 * LENGTH };
             let pairs = case_pairs(&Case::seeded(mode, LENGTH, rate, flank, None), 4);
             for task in [Task::Score, Task::Path] {
-                report("levenshtein", mode, LENGTH + flank, task, ["Bitfront", "rust-edlib", "WFA2"],
-                    levenshtein(mode, task, &pairs))?;
+                let rows = levenshtein(mode, task, &pairs);
+                for (engine, row) in ["Bitfront", "rust-edlib", "WFA2"].into_iter().zip(rows) {
+                    report("levenshtein", mode, LENGTH + flank, task, engine, row)?;
+                }
             }
         }
         let timings = affine::global_timings(LENGTH, rate);
         for (model, dual) in [("affine", false), ("dual", true)] {
-            for (task, engine) in [(Task::Score, "WFA2 High"), (Task::Path, "WFA2 Singletrack")] {
-                report(model, Mode::Global, LENGTH, task, ["Bitfront", engine, "BiWFA"], timings(task, dual))?;
+            for task in [Task::Score, Task::Path] {
+                for (engine, row) in timings(task, dual) {
+                    report(model, Mode::Global, LENGTH, task, engine, row)?;
+                }
             }
         }
     }

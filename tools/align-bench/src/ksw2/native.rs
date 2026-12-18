@@ -16,6 +16,26 @@ pub(super) struct Params {
 }
 pub(super) const EXACT: Params = Params { w: -1, z: -1, bonus: -1, flags: 0 };
 
+impl Params {
+    // Bound arithmetic and allocation before entering the native kernels.
+    pub(super) fn limit(self, n: usize, m: usize, path: bool) -> Option<&'static str> {
+        let short = n.min(m);
+        if short == 0 || n + m > 1_000_000 {
+            return Some("input-length");
+        }
+        let w = if self.w < 0 { n.max(m) } else { self.w as usize };
+        let cells = (n * m).min((2 * w + 1) * short);
+        let bytes = (n + m - 1) * (16 * (short.min(w + 1).div_ceil(16) + 1) + 8);
+        if path && bytes > 224 * 1024 * 1024 {
+            Some("trace-budget")
+        } else if cells > 110_000_000 {
+            Some("cell-budget")
+        } else {
+            None
+        }
+    }
+}
+
 unsafe extern "C" {
     fn bf_ksw_new(pooled: i32, scheme: *const i32) -> *mut c_void;
     fn bf_ksw_free(ws: *mut c_void);
@@ -43,7 +63,10 @@ impl Ksw {
     }
     pub fn run(&mut self, p: &Pair, cfg: Params) -> i32 {
         let (q, t) = p.encoded.split_at(p.query.len());
-        // SAFETY: Pair constructs two bounded nt4 slices; the exclusive workspace
+        self.run_encoded(q, t, cfg)
+    }
+    pub(super) fn run_encoded(&mut self, q: &[u8], t: &[u8], cfg: Params) -> i32 {
+        // SAFETY: Both callers supply bounded nt4 slices from Pair::encode; the exclusive workspace
         // outlives the call, which never keeps either sequence pointer.
         unsafe {
             bf_ksw_run(

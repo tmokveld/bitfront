@@ -10,6 +10,8 @@ use bitfront::{
 use rust_wfa2::aligner::{AlignmentStatus, WFAligner};
 use std::hint::black_box;
 
+pub(crate) const WAVEFRONT_EVENT_LIMIT: usize = 500;
+
 #[derive(Clone, Copy)]
 pub(super) enum Job {
     Bitfront,
@@ -65,7 +67,7 @@ impl Job {
             Self::Bitfront | Self::Bridge => {
                 Engine::Bf(s.bitfront(), matches!(self, Self::Bridge).then(Vec::new))
             }
-            Self::Wfa => Engine::Wfa(s.wfa(path, g.bin.ends_with(":high-cost") || g.events > 500)),
+            Self::Wfa => Engine::Wfa(s.wfa(path, g.bin.ends_with(":high-cost") || g.events > WAVEFRONT_EVENT_LIMIT)),
             Self::Encode => Engine::Encode(Vec::new()),
             Self::Native(..) | Self::Captured => Engine::Ksw(Ksw::new(s, pooled)),
         }
@@ -84,15 +86,8 @@ impl Job {
             }
             Self::Native(_, cfg) => {
                 for p in &g.inputs {
-                    let short = p.query.len().min(p.target.len());
-                    let w = if cfg.w < 0 { short } else { cfg.w as usize };
-                    let cells = p.cells().min((2 * w + 1) * short);
-                    let bytes = (p.total() - 1) * (16 * (short.min(w + 1).div_ceil(16) + 1) + 8);
-                    if path && bytes > 224 * 1024 * 1024 {
-                        return Some("trace-budget");
-                    }
-                    if cells > 110_000_000 {
-                        return Some("cell-budget");
+                    if let Some(reason) = cfg.limit(p.query.len(), p.target.len(), path) {
+                        return Some(reason);
                     }
                     if g.length > 10000 && g.events > 1600 {
                         return Some("no-reference");

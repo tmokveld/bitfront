@@ -4,6 +4,9 @@ use bitfront::{Op, affine::{Aligner, Gap, Mode}};
 use rust_wfa2::aligner::{AlignmentScope, AlignmentStatus, Heuristics, MemoryModel, WFAligner};
 use std::{hint::black_box, io::{self, Write}};
 
+#[cfg(feature = "ksw2")]
+mod panel;
+
 #[derive(Clone, Copy)]
 enum Task { Score, Locate, Summary, Align }
 
@@ -123,7 +126,42 @@ fn replay_charges_only_the_unpadded_part_of_terminal_gaps() {
     assert_eq!(replay(b"", b"AC", Mode::Infix, false, [(Op::Delete, 2)].into_iter()), 0);
 }
 
-fn measure(mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::Probe>, inputs: &[Pair]) -> Measurement<3> {
+#[derive(Clone, Copy, PartialEq)]
+enum Engine {
+    Bitfront, Wfa, BiWfa,
+    #[cfg(feature = "ksw2")]
+    Ksw,
+}
+
+const STANDARD: [Engine; 3] = [Engine::Bitfront, Engine::Wfa, Engine::BiWfa];
+#[cfg(not(feature = "ksw2"))]
+const GLOBAL: [Engine; 3] = STANDARD;
+#[cfg(feature = "ksw2")]
+const GLOBAL: [Engine; 4] = [Engine::Bitfront, Engine::Wfa, Engine::BiWfa, Engine::Ksw];
+
+impl Engine {
+    fn name(self, task: Comparison) -> &'static str {
+        match self {
+            Self::Bitfront => "Bitfront",
+            Self::Wfa if task == Comparison::Score => "WFA2 High",
+            Self::Wfa => "WFA2 Singletrack",
+            Self::BiWfa => "BiWFA",
+            #[cfg(feature = "ksw2")]
+            Self::Ksw => "KSW2",
+        }
+    }
+}
+
+fn measure<const N: usize>(
+    engines: [Engine; N], mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::Probe>, inputs: &[Pair],
+) -> Measurement<N> {
+    #[cfg(feature = "ksw2")]
+    if engines.contains(&Engine::Ksw) {
+        for p in inputs {
+            crate::ksw2::Global::admit(&p.query, &p.target, task == Comparison::Path)
+                .expect("KSW2 cannot run this global case; omit --features ksw2 for WFA2-only comparisons");
+        }
+    }
     let (operation, scope, model) = match task {
         Comparison::Score => (Task::Score, AlignmentScope::Score, MemoryModel::MemoryHigh),
         Comparison::Path => (Task::Align, AlignmentScope::Alignment, MemoryModel::MemorySingletrack),
@@ -155,17 +193,36 @@ fn measure(mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::P
             if task == Comparison::Path { black_box(a.sam_packed_cigar(true)); }
         }
     };
-    let models = [model, MemoryModel::MemoryUltraLow];
+    #[cfg(feature = "ksw2")]
+    let ksw = || crate::ksw2::Global::new(two_piece, task == Comparison::Path);
+    #[cfg(feature = "ksw2")]
+    let ksw_sweep = |a: &mut crate::ksw2::Global| {
+        for p in inputs {
+            black_box(a.run(black_box(&p.query), black_box(&p.target)));
+        }
+    };
     if let Some(probe) = probe {
-        let b = probe.peak(bitfront, bf_sweep);
-        let [wfa, bi] = models.map(|model| probe.peak(|| native(model), native_sweep));
-        assert!(wfa > 0 && bi > 0, "heap sampler did not observe WFA2");
-        return Measurement::Heap([b, wfa, bi]);
+        return Measurement::Heap(engines.map(|engine| {
+            let bytes = match engine {
+                Engine::Bitfront => return probe.peak(bitfront, bf_sweep),
+                Engine::Wfa => probe.peak(|| native(model), native_sweep),
+                Engine::BiWfa => probe.peak(|| native(MemoryModel::MemoryUltraLow), native_sweep),
+                #[cfg(feature = "ksw2")]
+                Engine::Ksw => probe.peak(ksw, ksw_sweep),
+            };
+            assert!(bytes > 0, "heap sampler did not observe {}", engine.name(task));
+            bytes
+        }));
     }
     let mut b = bitfront();
-    let mut w = models.map(native);
+    let mut wfa = engines.contains(&Engine::Wfa).then(|| native(model));
+    let mut bi = native(MemoryModel::MemoryUltraLow);
+    #[cfg(feature = "ksw2")]
+    let mut k = engines.contains(&Engine::Ksw).then(ksw);
     for p in inputs {
         let expected = b.score(&p.query, &p.target, mode).unwrap();
+        #[cfg(feature = "ksw2")]
+        if let Some(a) = &mut k { a.check(&p.query, &p.target, expected); }
         if task == Comparison::Path {
             let hit = b.align(&p.query, &p.target, mode).unwrap();
             assert_eq!(hit.score, expected);
@@ -178,7 +235,7 @@ fn measure(mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::P
             let runs = hit.runs.into_iter().map(|r| (r.op, r.len));
             assert_eq!(replay(&p.query[hit.query], &p.target[hit.target], Mode::Global, two_piece, runs), expected);
         }
-        for a in &mut w {
+        for a in wfa.iter_mut().chain([&mut bi]) {
             assert_eq!(score(a, p), expected);
             if task == Comparison::Path {
                 let runs = a.sam_packed_cigar(true).into_iter().map(decode_run);
@@ -186,24 +243,28 @@ fn measure(mode: Mode, task: Comparison, two_piece: bool, probe: Option<&heap::P
             }
         }
     }
-    Measurement::Time(samples(inputs.len(), |i| {
-        if i == 0 { bf_sweep(&mut b); } else { native_sweep(&mut w[i - 1]); }
+    Measurement::Time(samples(inputs.len(), |i| match engines[i] {
+        Engine::Bitfront => bf_sweep(&mut b),
+        Engine::Wfa => native_sweep(wfa.as_mut().unwrap()),
+        Engine::BiWfa => native_sweep(&mut bi),
+        #[cfg(feature = "ksw2")]
+        Engine::Ksw => ksw_sweep(k.as_mut().unwrap()),
     }))
 }
 
 // Keep one set of inputs for both tasks and both gap models.
-pub(super) fn global_timings(bp: usize, rate: u32) -> impl Fn(Comparison, bool) -> [Samples; 3] {
+pub(super) fn global_timings(bp: usize, rate: u32) -> impl Fn(Comparison, bool) -> [(&'static str, Samples); GLOBAL.len()] {
     let inputs = pairs(Template::Global, bp, rate, 0);
     move |task, two_piece| {
-        let Measurement::Time(rows) = measure(Mode::Global, task, two_piece, None, &inputs) else { unreachable!() };
-        rows
+        let Measurement::Time(rows) = measure(GLOBAL, Mode::Global, task, two_piece, None, &inputs) else { unreachable!() };
+        std::array::from_fn(|i| (GLOBAL[i].name(task), rows[i]))
     }
 }
 
 #[cfg(feature = "figures")]
 pub(super) fn global_paths(bp: usize, probe: Option<&heap::Probe>) -> Measurement<3> {
     let inputs = pairs(Template::Global, bp, 100, 0);
-    measure(Mode::Global, Comparison::Path, false, probe, &inputs)
+    measure(STANDARD, Mode::Global, Comparison::Path, false, probe, &inputs)
 }
 
 const USAGE: &str = "Usage: --bench affine -- [[--two-piece] [--task score|path] --case MODE TEMPLATE_BP RATE_BP [--flank BP] [--free-ends BP]]\n  \
@@ -211,7 +272,8 @@ const USAGE: &str = "Usage: --bench affine -- [[--two-piece] [--task score|path]
     --flank BP: total extra target bases for prefix, suffix or infix (default 3 × TEMPLATE_BP).\n  \
     --free-ends BP: use the infix inputs with this limit at each end of both sequences.\n  \
     --case defaults to score with mismatch 2 and gap 5 + n.\n  \
-    --two-piece uses mismatch 4 and gap min(6 + 2n, 24 + n) for score or path.";
+    --two-piece uses mismatch 4 and gap min(6 + 2n, 24 + n) for score or path.\n  \
+    With --features ksw2, use --panel matrix [--smoke] for global comparison CSV.";
 
 fn comparison(mut args: impl Iterator<Item = String>, probe: Option<&heap::Probe>, unit: &str) -> Result<(), &'static str> {
     let mut case = None;
@@ -266,24 +328,38 @@ fn comparison(mut args: impl Iterator<Item = String>, probe: Option<&heap::Probe
             return Err("--free-ends exceeds a generated query or target length");
         }
     }
-    let [b, wfa, bi] = match measure(mode, task, two_piece, probe, &inputs) {
-        Measurement::Time(rows) => rows.map(median),
-        Measurement::Heap(bytes) => bytes,
-    };
     let scoring = if two_piece { "two-piece affine" } else { "affine" };
-    let (label, model) = match task {
-        Comparison::Score => ("score", "High"),
-        Comparison::Path => ("path", "Singletrack"),
-    };
+    let label = if task == Comparison::Score { "score" } else { "path" };
     match free_ends {
         Some(n) => println!("\n### Four free ends {scoring} {label} ({n} bp per end, {} bp total flank): {unit}\n", case.flank),
         None if mode == Mode::Global => println!("\n### Global {scoring} {label}: {unit}\n"),
         None => println!("\n### {mode:?} {scoring} {label} ({} bp total flank): {unit}\n", case.flank),
     }
-    println!("| Template bp | Edits | Bitfront | WFA2 {model} | WFA2 BiWFA |");
-    println!("|---:|---:|---:|---:|---:|");
-    println!("| {} | {:.2}% | {b} | {wfa} | {bi} |", case.length, case.rate_bp as f64 / 100.0);
+    if mode == Mode::Global {
+        table(&case, task, GLOBAL, measure(GLOBAL, mode, task, two_piece, probe, &inputs));
+    } else {
+        table(&case, task, STANDARD, measure(STANDARD, mode, task, two_piece, probe, &inputs));
+    }
     Ok(())
+}
+
+fn table<const N: usize>(case: &Case, task: Comparison, engines: [Engine; N], result: Measurement<N>) {
+    let values = match result {
+        Measurement::Time(rows) => rows.map(median),
+        Measurement::Heap(bytes) => bytes,
+    };
+    print!("| Template bp | Edits |");
+    for engine in engines {
+        let name = if engine == Engine::BiWfa { "WFA2 BiWFA" } else { engine.name(task) };
+        print!(" {name} |");
+    }
+    println!();
+    print!("|---:|---:|");
+    for _ in engines { print!("---:|"); }
+    println!();
+    print!("| {} | {:.2}% |", case.length, case.rate_bp as f64 / 100.0);
+    for value in values { print!(" {value} |"); }
+    println!();
 }
 
 pub fn run_affine() -> io::Result<()> {
@@ -294,6 +370,15 @@ pub fn run_affine() -> io::Result<()> {
     if args.last().is_some_and(|s| s == "--bench") { args.pop(); }
     match args.as_slice() {
         [] => operations(probe.as_ref(), unit),
+        #[cfg(feature = "ksw2")]
+        [flag, name, rest @ ..] if flag == "--panel" && name == "matrix" => {
+            let smoke = match rest {
+                [] => false,
+                [s] if s == "--smoke" => true,
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+            };
+            return panel::run(smoke, probe.as_ref());
+        }
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
             return Ok(());

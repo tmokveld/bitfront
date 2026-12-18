@@ -43,6 +43,7 @@ def load(source):
 
 def main(source, directory, platform):
     data = load(source)
+    ksw2 = any(engine == "KSW2" for _, _, _, engine in data)
     directory.mkdir(parents=True, exist_ok=True)
     for (model, mode), (name, scoring) in PANELS.items():
         target = "1,000" if mode == "global" else "4,000"
@@ -53,6 +54,8 @@ def main(source, directory, platform):
                 peers = [("rust-edlib", GOLD), ("WFA2", RED)]
             else:
                 peers = [("WFA2 High" if task == "score" else "WFA2 Singletrack", RED), ("BiWFA", GREEN)]
+                if ksw2:
+                    peers.append(("KSW2", GOLD))
             lines = [Curve(engine, color, data.pop((model, mode, task, engine)))
                      for engine, color in [*peers, ("Bitfront", BLUE)]]
             path = directory / f"{mode}-{model}-1kb-{suffix}.png"

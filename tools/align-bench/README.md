@@ -6,11 +6,13 @@ Score rows request no traceback. Path rows time production and drop of the owned
 
 [Download the CI reports and plots](../../docs/benchmarks.md) to inspect a commit without running the benchmarks yourself. The [workflow](../../.github/workflows/benchmark.yml) builds WFA2-lib with a C/C++ toolchain, Make, CMake 3.16 or newer, and `libclang`. Bitfront itself does not need these tools.
 
-For a same-process comparison with [v0.2.0 or v0.1.0](../../docs/benchmarks.md#compare-with-bitfront-v020) or measurements of [CLI and Python streams](../../docs/benchmarks.md#cli-and-python-streams), use the standalone drivers. Neither builds WFA2-lib.
+For a same-process comparison with the [previous release](../../docs/benchmarks.md#previous-release-dashboard), [v0.2.0 or v0.1.0](../../docs/benchmarks.md#compare-with-bitfront-v020), or measurements of [CLI and Python streams](../../docs/benchmarks.md#cli-and-python-streams), use the standalone drivers. Neither builds WFA2-lib.
 
 ### KSW2 and minimap2
 
-The optional `ksw2` bench uses the SIMD kernels from minimap2 v2.31, a reused kalloc arena, and the same WFA2 dependency, timing rounds and heap sampler as the affine panel. From the repository root:
+CI includes the SIMD kernels from minimap2 v2.31 in the [global affine comparisons](#affine-searches) and [edit-rate plots](#edit-rate-plots). Run `python3 tools/align-bench/ksw2/run.py fetch` to fetch and verify the pinned source without building the separate mapper panel.
+
+The optional `ksw2` bench uses those kernels, a reused kalloc arena, and the same WFA2 dependency, timing rounds and heap sampler as the affine panel. From the repository root:
 
 ```sh
 out=tools/align-bench/target/ksw-results
@@ -119,14 +121,15 @@ CI produces separate score and traceback plots for all four Levenshtein modes an
 ```sh
 out=tools/align-bench/target/plots
 mkdir -p "$out"
+python3 tools/align-bench/ksw2/run.py fetch
 RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
-  --features rust-wfa2/native --bench rates > "$out/rates.csv"
+  --features ksw2 --bench rates > "$out/rates.csv"
 python3 tools/align-bench/plot_rates.py "$out/rates.csv" "$out"
 ```
 
 Append `-- --smoke` before the redirect for just 0%, 1%, 10% and 100% edits. The full sweep uses the [local rate panel](#local-csv-panels)'s 20 rates and four seeded 1,000 bp templates. Prefix, suffix and infix use 3,000 additional target bases at the free ends. All calls are unbounded. The runner checks scores and replays paths before timing. It rotates engine order over nine calibrated rounds and writes the median and each round in ns/pair. This is separate from the Criterion tables.
 
-Levenshtein compares Bitfront, rust-edlib and WFA2 High. Both [global affine models](#affine-searches) compare Bitfront and BiWFA with WFA2 High for score or Singletrack for traceback. The 0% control stays in the CSV but has no position on the logarithmic axis. Each CI alignment plot artifact also includes the [local affine plots](#local-affine-on-arm64-and-avx-512) and `runner.txt`.
+Levenshtein compares Bitfront, rust-edlib and WFA2 High. Both [global affine models](#affine-searches) compare Bitfront, KSW2 and BiWFA with WFA2 High for score or Singletrack for traceback. To omit KSW2, skip the fetch and use `--features rust-wfa2/native`. The 0% control stays in the CSV but has no position on the logarithmic axis. Each CI alignment plot artifact also includes the [local affine plots](#local-affine-on-arm64-and-avx-512) and `runner.txt`.
 
 ## Search plots
 
@@ -330,6 +333,20 @@ The runner checks scores and warms a separate aligner per operation before timin
 
 For an exact end-to-end comparison with the pinned WFA2-lib, pass `--case global TEMPLATE_BP RATE_BP`. Both WFA2 modes use one thread with heuristics off. The default `--task score` compares Bitfront `score` with `MemoryHigh` and `MemoryUltraLow` (BiWFA) in score-only scope, without retaining traceback history.
 
+To reproduce the CI comparison with **both WFA2-lib and KSW2**, run the following on AArch64 or SSE4.1+ x86-64. Repeat with `--two-piece` after `--` for the second gap model.
+
+```sh
+python3 tools/align-bench/ksw2/run.py fetch
+for task in score path; do
+  RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
+    --features ksw2 --bench affine -- --task "$task" --case global 10000 100
+done
+```
+
+KSW2 uses `extz2` for single-piece gaps and `extd2` for two pieces. Both use zero match reward, so the fixed-end score is the negative of Bitfront's cost. The comparison disables banding and Z-drop, checks the final cell rather than the extension maximum, and replays `M` columns against the original bases. Timing includes conversion from ASCII to nt4. Peak heap includes that buffer, the kalloc arena and the reusable packed CIGAR. Score-only calls skip CIGAR construction.
+
+The `ksw2` feature enables native WFA2 and adds KSW2 only to global cases. Each pair must have two nonempty canonical DNA sequences, at most 1,000,000 bases combined, at most 110 million cells and at most 224 MiB of estimated trace storage for paths. For larger comparisons use WFA2 alone:
+
 ```sh
 RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/align-bench/Cargo.toml \
   --features rust-wfa2/native --bench affine -- --case global 100000 500
@@ -376,6 +393,24 @@ RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/alig
 ```
 
 Use lengths `10000`, `20000`, `50000` or `100000` and rates `100` (1%) or `500` (5%) for long-read comparisons. **Start small:** Singletrack retains traceback history that can grow quadratically with the score. Long, dense cases such as 100,000 bp at 5% can require substantial RAM; avoid running those cases in parallel.
+
+### Global matrix
+
+Run the CI matrix from the repository root on a native [KSW2 host](#ksw2-and-minimap2).
+
+```sh
+b=tools/align-bench
+out=$(mktemp -d)
+python3 "$b/ksw2/run.py" fetch
+RUSTFLAGS='-C target-cpu=native' RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  cargo bench --locked --manifest-path "$b/Cargo.toml" --features ksw2 --bench affine \
+  -- --panel matrix > "$out/matrix.csv"
+python3 "$b/affine_report.py" "$out" --platform "$(uname -m)" > "$out/affine-report.md"
+```
+
+For a smaller run, add `--smoke` to `--panel matrix` and to `affine_report.py`. This keeps every length and rate but uses only the first seed. The [report guide](../../docs/benchmarks.md#reading-the-length-matrix) explains the ratios. The report checks the full set of measurements before publishing results.
+
+The matrix uses the unbounded one- and two-piece [global comparisons](#affine-searches) for score and traceback. `matrix.csv` reports nanoseconds per pair over a sweep, with peak bytes across the sweep. The target length identifies the template; query lengths vary with indels. Above 500 planted edits we omit Singletrack entirely, including validation, and retain BiWFA. Each measurement validates results, rotates engine order over nine calibrated rounds and measures heap separately from a fresh engine across two sweeps.
 
 ## Compare with a previous Bitfront commit
 

@@ -8,16 +8,37 @@ Open [Alignment benchmark in GitHub Actions](https://github.com/tmokveld/bitfron
 
 | Artifact | Contents |
 |---|---|
-| `revisions-v0.2.0-ubuntu-24.04` | Bitfront v0.2.0 vs the checked-out revision: `revisions.csv` and eight length/rate plots on Linux x86-64 |
-| `revisions-v0.2.0-ubuntu-24.04-arm` | The same paired comparison on Linux ARM64 |
-| `revisions-ubuntu-24.04` and `revisions-ubuntu-24.04-arm` | The original v0.1.0 comparison on those runners |
+| `regressions-ubuntu-24.04` and `regressions-ubuntu-24.04-arm` | Previous release vs working tree on one runner: `regressions.md`, paired `revisions.csv` and `runner.txt` |
+| `revisions-v0.2.0-ubuntu-24.04` and `revisions-v0.2.0-ubuntu-24.04-arm` | Manual runs only: v0.2.0 vs the checked-out revision, with `revisions.csv` and eight length/rate plots per runner |
+| `revisions-ubuntu-24.04` and `revisions-ubuntu-24.04-arm` | Manual runs only: the original v0.1.0 comparison on those runners |
 | `alignment-tables` | Levenshtein and affine reports in Markdown, plus Criterion samples and estimates for Levenshtein |
-| `alignment-plots-ubuntu-24.04` | Score and traceback plots, raw CSVs and runner details for Linux x86-64 |
+| `alignment-plots-ubuntu-24.04` | Score and traceback plots, `affine-report.md`, `matrix.csv`, rate CSVs and runner details for Linux x86-64 |
 | `alignment-plots-ubuntu-24.04-arm` | The same plots and measurements on Linux ARM64 |
 | `search-plots-ubuntu-24.04` | Sassy and Sassy2 timing and peak heap plots, `search.csv` and runner details for Linux x86-64 |
 | `search-plots-ubuntu-24.04-arm` | The same search plots and measurements on Linux ARM64 |
 
-The [workflow](../.github/workflows/benchmark.yml) runs on pull requests, pushes to `main` or `master`, and manual dispatch. Compare libraries **within the same job**. GitHub can assign different CPUs to different runs. For a different baseline, [compare Levenshtein scores with another commit](../tools/align-bench/README.md#compare-with-a-previous-bitfront-commit).
+Pull requests and pushes to `main` or `master` include the previous-release dashboard. To also compare against v0.1.0 and v0.2.0, select **Run workflow** in [Alignment benchmark](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml).
+
+Compare libraries **within the same job**. GitHub can assign different CPUs to different runs. For a different baseline, [compare Levenshtein scores with another commit](../tools/align-bench/README.md#compare-with-a-previous-bitfront-commit).
+
+## Previous-release dashboard
+
+Start with the two native comparisons in the Actions summary. Each compares the working tree with the newest stable tag **below the package version** on the same runner. For 0.4.0 that's v0.3.0. These are release comparisons, not changes since the last commit. The two versions use matching batch APIs. The panel also checks prefix scoring and traceback with 1,000 bp templates against 4,000 bp targets at 7.5%, 10%, 15% and 20% planted edits.
+
+- **Time:** the median must increase by at least 15% and 500 ns, exceed the old median by more than three times the larger median absolute deviation, and be slower in at least seven of nine paired rounds.
+- **Peak live heap:** the increase must reach both 20% and 16 KiB. Only the absolute threshold applies from zero.
+
+Signals don't fail CI. The summary shows up to eight per metric. Inspect the raw rounds before attributing a change to code. Missing pairs, invalid measurements and correctness mismatches fail the job.
+
+To reproduce with Python 3.11+, Git with release tags, Rust 1.91.1 and a C compiler on macOS or glibc Linux:
+
+```sh
+out=$(mktemp -d)
+RUSTFLAGS='-C target-cpu=native' python3 tools/align-bench/revisions.py --baseline previous --smoke > "$out/revisions.csv"
+python3 tools/align-bench/regressions.py "$out/revisions.csv" --platform "$(uname -m)"
+```
+
+Omit `--smoke` for CI coverage. `--baseline` also accepts an explicit pinned version. The driver verifies the tag against the [release pins](../tools/align-bench/revisions.py). A missing or unpinned predecessor is an error. The historical v0.1.0 and v0.2.0 panels below retain portable code generation.
 
 ## Compare with Bitfront v0.2.0
 
@@ -113,12 +134,18 @@ The table reports Criterion medians in nanoseconds per pair. Ratios divide the o
 
 ## Affine
 
-The [affine panel](../tools/align-bench/README.md#affine-searches) measures `score`, `locate`, `summary` and `align` for single- and two-piece gaps. The global plots compare Bitfront with WFA2 High for scores, Singletrack for traceback and BiWFA for both. The report also compares these engines on 10,000 bp templates with 1% planted edits. Matches are free.
+The [affine panel](../tools/align-bench/README.md#affine-searches) measures `score`, `locate`, `summary` and `align` for single- and two-piece gaps. The global plots compare Bitfront, KSW2 and WFA2-lib (High for scores, Singletrack for traceback and BiWFA for both). The run summary and `affine.md` also show median time and peak live heap on 10,000 bp templates with 1% planted edits. Matches are free.
 
 | Model | Mismatch | Gap of length `n` |
 |---|---:|---|
 | Affine | 2 | `5 + n` |
 | Two-piece | 4 | `min(6 + 2n, 24 + n)` |
+
+[KSW2 from minimap2 v2.31](https://github.com/lh3/minimap2/tree/3c28777e7e2dcc90f825de1b9f17a89cca7d4452) aligns both sequences end to end, without banding or Z-drop. Its measurements include DNA encoding and a reusable allocation arena. For traceback KSW2 reuses a packed `M/I/D` CIGAR, while Bitfront and WFA2 return owned runs that distinguish matches from mismatches. The runner checks each score and replays every path before timing. These are alignment costs, not mapping times.
+
+### Reading the length matrix
+
+The [global matrix](../tools/align-bench/README.md#global-matrix) runs on both Linux architectures. For each task and gap model, it crosses 128, 512, 1,000, 5,000 and 10,000 bp templates with 1%, 5%, 10% and 20% planted edits. Each cell uses four seeded pairs. The two ratios divide the faster measured WFA2 time and the KSW2 time, respectively, by Bitfront's time. **Above 1× favors Bitfront.** The WFA2 variant can change between cells. Above 500 planted edits the traceback comparison uses only BiWFA to bound memory. `matrix.csv` records each measured engine separately, including peak live heap.
 
 ## Local affine alignment
 

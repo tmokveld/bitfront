@@ -33,17 +33,39 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          # The driver verifies and exports both release tags.
+          # The driver resolves the previous release and verifies each selected tag.
           fetch-depth: 0
           persist-credentials: false
-      - name: Install benchmark and plot dependencies
+      - name: Install benchmark dependencies
         run: |
           rustup toolchain install 1.91.1 --profile minimal
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential python3-pil fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends build-essential
+      - name: Check for regressions against the previous release
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-cpu=native
+        run: |
+          mkdir -p results/previous
+          {
+            echo "$GITHUB_SHA"
+            rustc +1.91.1 -Vv
+            rustc +1.91.1 -C target-cpu=native --print cfg
+            lscpu
+          } > results/previous/runner.txt
+          /usr/bin/python3 tools/align-bench/revisions.py --baseline previous > results/previous/revisions.csv
+          /usr/bin/python3 tools/align-bench/regressions.py results/previous/revisions.csv \
+            --platform "${{ matrix.runner }}" | tee results/previous/regressions.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: regressions-${{ matrix.runner }}
+          path: results/previous/
+          if-no-files-found: error
       - name: Compare v0.1.0 and v0.2.0 with this revision on one runner
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
+          sudo apt-get install -y --no-install-recommends python3-pil fonts-dejavu-core
           rustc +1.91.1 -Vv
           lscpu
           for baseline in v0.1.0 v0.2.0; do
@@ -53,11 +75,13 @@ jobs:
             /usr/bin/python3 tools/align-bench/plot_revisions.py "$out/revisions.csv" "$out" --platform "${{ matrix.runner }}"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: revisions-${{ matrix.runner }}
           path: results/v0.1.0/
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: revisions-v0.2.0-${{ matrix.runner }}
           path: results/v0.2.0/
@@ -85,11 +109,15 @@ jobs:
           lscpu
           mkdir -p results
           sh tools/align-bench/run.sh | tee -a results/levenshtein.md "$GITHUB_STEP_SUMMARY"
-      - name: Measure affine operations and compare global alignments with WFA2
+      - name: Measure affine operations and compare global alignments with WFA2-lib and KSW2
         shell: bash
+        env:
+          RUSTFLAGS: -C target-cpu=native
         run: |
-          bench=(cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench affine)
+          python3 tools/align-bench/ksw2/run.py fetch
+          bench=(cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --features ksw2 --bench affine)
           "${bench[@]}" > results/affine.md
+          printf '\nGlobal comparisons use native builds. KSW2 runs unbanded without Z-drop, includes DNA encoding and reuses its arena and packed M/I/D CIGAR.\n' >> results/affine.md
           for task in score path; do
             "${bench[@]}" -- --task "$task" --case global 10000 100 >> results/affine.md
             "${bench[@]}" -- --two-piece --task "$task" --case global 10000 100 >> results/affine.md
@@ -164,9 +192,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential clang cmake libclang-dev pkg-config \
             g++-14 python3-pil fonts-dejavu-core
-      - name: Fetch pinned local alignment libraries
+      - name: Fetch pinned alignment libraries
         shell: bash
         run: |
+          python3 tools/align-bench/ksw2/run.py fetch
           fetch() {
             local dir="tools/align-bench/target/$1"
             git init -q "$dir"
@@ -184,7 +213,7 @@ jobs:
             -DCMAKE_C_FLAGS=-fno-strict-aliasing -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=OFF -DWITH_OPENMP=OFF
           cmake --build parasail-build --target parasail --parallel "$(nproc)"
-      - name: Measure edit-rate sweeps and plot scores and paths
+      - name: Measure edit-rate sweeps and global matrix
         shell: bash
         env:
           CC: gcc-14
@@ -204,11 +233,14 @@ jobs:
             lscpu
           } > results/runner.txt
           bench=(cargo bench --locked --manifest-path tools/align-bench/Cargo.toml
-                 --features 'rust-wfa2/native,lwfa,parasail,seqan3,ssw')
+                 --features 'ksw2,lwfa,parasail,seqan3,ssw')
           "${bench[@]}" --bench rates > results/rates.csv
           "${bench[@]}" --bench local -- --affine 2 6 5 3 --panel rate > results/local.csv
           /usr/bin/python3 tools/align-bench/plot_rates.py results/rates.csv results --platform "${{ matrix.runner }}"
           /usr/bin/python3 tools/align-bench/plot_local.py results/local.csv results --platform "${{ matrix.runner }}"
+          "${bench[@]}" --bench affine -- --panel matrix > results/matrix.csv
+          /usr/bin/python3 tools/align-bench/affine_report.py results --platform "${{ matrix.runner }}" \
+            | tee results/affine-report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: alignment-plots-${{ matrix.runner }}

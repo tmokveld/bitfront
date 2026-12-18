@@ -28,12 +28,16 @@ def command(*args):
     return sp.check_output(args, text=True).strip()
 
 
-def build():
+def fetch():
     if not MM.exists():
         sp.run(['git', 'clone', '--depth', '1', '--branch', 'v2.31',
                 'https://github.com/lh3/minimap2.git', MM], check=True)
     if command('git', '-C', MM, 'rev-parse', 'HEAD') != PIN:
         raise SystemExit(f'Expected minimap2 {PIN} in {MM}')
+
+
+def build():
+    fetch()
     artifacts = command('cargo', 'bench', '--manifest-path', BENCH / 'Cargo.toml', '--locked',
                         '--features', 'ksw2', '--bench', 'ksw2', '--no-run', '--message-format=json-render-diagnostics')
     executable, = [Path(a['executable']) for a in map(json.loads, artifacts.splitlines())
@@ -97,10 +101,13 @@ def profile(out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode',choices=['build','synth','replay','profile'])
+    parser.add_argument('mode',choices=['fetch','build','synth','replay','profile'])
     parser.add_argument('output',nargs='?',type=Path)
     parser.add_argument('keys',nargs='*')
     args = parser.parse_args()
+    if args.mode == 'fetch':
+        fetch()
+        return
     os.environ.update(FLAGS)
     if args.mode == 'build':
         build()

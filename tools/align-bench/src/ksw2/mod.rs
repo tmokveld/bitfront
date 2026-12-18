@@ -10,8 +10,11 @@ use crate::{
     heap,
     timing::{Samples, median, sample_into},
 };
+pub(super) use engine::WAVEFRONT_EVENT_LIMIT;
 use engine::{Engine, Job, jobs};
 use inputs::{Group, Pair};
+use model::Scheme;
+use native::{EXACT, Ksw, Params, SCORE};
 use std::{
     env,
     fs::File,
@@ -20,6 +23,68 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+
+// The affine report starts all engines with ASCII, unlike mapper replay.
+pub(super) struct Global {
+    engine: Ksw,
+    scheme: Scheme,
+    params: Params,
+    encoded: Vec<u8>,
+}
+
+impl Global {
+    pub fn admit(q: &[u8], t: &[u8], path: bool) -> Result<(), &'static str> {
+        if let Some(reason) = EXACT.limit(q.len(), t.len(), path) {
+            return Err(reason);
+        }
+        if !q.iter().chain(t).all(|b| b"ACGT".contains(b)) {
+            return Err("KSW2 global comparisons require canonical DNA");
+        }
+        Ok(())
+    }
+
+    pub fn new(two_piece: bool, path: bool) -> Self {
+        // With a zero match reward the fixed-end similarity is exactly -cost.
+        let scheme = if two_piece { Scheme([0, 4, 6, 2, 24, 1, 1]) } else { Scheme([0, 2, 5, 1, 5, 1, 1]) };
+        let params = Params { flags: if path { 0 } else { SCORE }, ..EXACT };
+        Self { engine: Ksw::new(scheme, true), scheme, params, encoded: Vec::new() }
+    }
+
+    pub fn run(&mut self, q: &[u8], t: &[u8]) -> i32 {
+        Pair::encode(q, t, &mut self.encoded);
+        let (query, target) = self.encoded.split_at(q.len());
+        self.engine.run_encoded(query, target, self.params)
+    }
+
+    pub fn check(&mut self, q: &[u8], t: &[u8], expected: usize) {
+        let score = self.run(q, t);
+        let result = self.engine.result();
+        assert_eq!(result.fields[1], 0, "KSW2 dropped before the global endpoint");
+        assert_eq!(usize::try_from(-score).unwrap(), expected, "KSW2 global cost");
+        if self.params.flags & SCORE == 0 {
+            assert_eq!(self.scheme.replay(q, t, result.cigar.iter().copied()), Some(score), "KSW2 CIGAR");
+        } else {
+            assert!(result.cigar.is_empty());
+        }
+    }
+}
+
+#[test]
+fn zero_reward_global_paths_cross_the_gap_breakpoint() {
+    for path in [false, true] {
+        let mut single = Global::new(false, path);
+        let mut dual = Global::new(true, path);
+        for n in [17, 18, 19] {
+            let long = [b"AC".as_slice(), &vec![b'G'; n], b"TA"].concat();
+            for (q, t) in [(&long[..], &b"ACTA"[..]), (b"ACTA", &long)] {
+                single.check(q, t, 5 + n);
+                dual.check(q, t, (6 + 2 * n).min(24 + n));
+            }
+        }
+        dual.check(b"AC", b"AC", 0);
+        dual.check(b"AG", b"AC", 4);
+    }
+}
 
 const KEY: &str = "panel,kind,bin,length,rate_bp,seed,events,model,task";
 

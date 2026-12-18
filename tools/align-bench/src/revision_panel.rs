@@ -122,26 +122,38 @@ fn reference(model: Model, pair: &Pair, score: usize) {
     }
 }
 
-// v0.2.0 has no batch API. Collect the same ordered result slots with one
-// reusable aligner and keep *all* owned paths live until the end of the call.
+// Use the same batch API on both sides since v0.3.0. The historical v0.2.0
+// comparison collects equivalent ordered results in a single-pair loop.
 fn ordered_batch(pass: &mut Pass<'_>, count: usize) {
-    use bitfront::{affine, batch};
-    use previous::affine::{Aligner, Mode::Global};
-
     let model = Model::Affine(Mode::Global);
     let [_, mismatch, open, extend, _, _] = model.costs();
     let inputs = Dataset::mixed(Mode::Global, 256, 500, count);
     let pairs: Vec<_> = inputs.pairs.iter().map(|p| (p.query.as_slice(), p.target.as_slice())).collect();
-    let old = || Aligner::new(mismatch, open, extend).unwrap();
-    let new = || batch::Aligner::new(batch::Scoring::Affine {
-        mode: affine::Mode::Global, mismatch, gap: affine::Gap { open, extend }, second_gap: None, max_score: None,
-    }).unwrap();
-    let old_scores = |a: &mut Aligner| black_box(&pairs).iter()
-        .map(|&(q, t)| a.score(q, t, Global).map(Some)).collect::<Vec<_>>();
-    let old_paths = |a: &mut Aligner| black_box(&pairs).iter()
-        .map(|&(q, t)| a.align(q, t, Global).map(Some)).collect::<Vec<_>>();
-    let new_scores = |a: &mut batch::Aligner| a.score_batch(black_box(&pairs));
-    let new_paths = |a: &mut batch::Aligner| a.align_batch(black_box(&pairs));
+    macro_rules! worker {
+        ($lib:ident) => {{
+            use $lib::{affine, batch};
+            let make = || batch::Aligner::new(batch::Scoring::Affine {
+                mode: affine::Mode::Global, mismatch, gap: affine::Gap { open, extend },
+                second_gap: None, max_score: None,
+            }).unwrap();
+            let scores = |a: &mut batch::Aligner| a.score_batch(black_box(&pairs));
+            let paths = |a: &mut batch::Aligner| a.align_batch(black_box(&pairs));
+            (make, scores, paths)
+        }};
+    }
+    let (new, new_scores, new_paths) = worker!(bitfront);
+    #[cfg(not(feature = "legacy"))]
+    let (old, old_scores, old_paths) = worker!(previous);
+    #[cfg(feature = "legacy")]
+    let (old, old_scores, old_paths) = {
+        use previous::affine::{Aligner, Mode::Global};
+        let make = || Aligner::new(mismatch, open, extend).unwrap();
+        let scores = |a: &mut Aligner| black_box(&pairs).iter()
+            .map(|&(q, t)| a.score(q, t, Global).map(Some)).collect::<Vec<_>>();
+        let paths = |a: &mut Aligner| black_box(&pairs).iter()
+            .map(|&(q, t)| a.align(q, t, Global).map(Some)).collect::<Vec<_>>();
+        (make, scores, paths)
+    };
 
     let scores = {
         let (mut a, mut b) = (old(), new());
@@ -173,29 +185,39 @@ fn ordered_batch(pass: &mut Pass<'_>, count: usize) {
 // Repeat one sparse pair so every traceback outgrows the inline history
 // and the warmed worker can reuse the same spill capacity.
 fn prefix_batch(pass: &mut Pass<'_>, count: usize) {
-    use bitfront::{affine, batch};
-
     const LENGTH: usize = 10_000;
     let query = [b'A'; LENGTH];
     let mut target = [b'A'; LENGTH];
     for b in target.iter_mut().step_by(100) { *b = b'C'; }
     let pairs = vec![(query.as_slice(), target.as_slice()); count];
-    let old_paths = || black_box(&pairs).iter()
-        .map(|&(q, t)| previous::prefix_align(q, t).map(Some)).collect::<Vec<_>>();
-    let new = || batch::Aligner::new(batch::Scoring::Levenshtein {
-        mode: affine::Mode::Prefix, max_distance: None,
-    }).unwrap();
-    let new_paths = |a: &mut batch::Aligner| a.align_batch(black_box(&pairs));
+    macro_rules! worker {
+        ($lib:ident) => {{
+            use $lib::{affine, batch};
+            let make = || batch::Aligner::new(batch::Scoring::Levenshtein {
+                mode: affine::Mode::Prefix, max_distance: None,
+            }).unwrap();
+            let paths = |a: &mut batch::Aligner| a.align_batch(black_box(&pairs));
+            (make, paths)
+        }};
+    }
+    let (new, new_paths) = worker!(bitfront);
+    #[cfg(not(feature = "legacy"))]
+    let (old, old_paths) = worker!(previous);
+    #[cfg(feature = "legacy")]
+    let (old, old_paths) = (|| (), |_: &mut ()| black_box(&pairs).iter()
+        .map(|&(q, t)| previous::prefix_align(q, t).map(Some)).collect::<Vec<_>>());
 
     let score = rust_edlib::prefix_distance(&query, &target).unwrap();
     assert_eq!(score, 100);
     let model = Model::Edit(Mode::Prefix);
-    let (left, right) = (old_paths(), new_paths(&mut new()));
+    let (left, right) = (old_paths(&mut old()), new_paths(&mut new()));
     assert_eq!((left.len(), right.len()), (count, count));
     for (l, r) in left.into_iter().zip(right) {
         let l = l.unwrap().unwrap();
         let r = r.unwrap().unwrap();
         assert_eq!((l.score, r.score), (score, score));
+        #[cfg(not(feature = "legacy"))]
+        assert_eq!(l.query, 0..LENGTH);
         assert_eq!(r.query, 0..LENGTH);
         assert_eq!((l.target.start, r.target.start), (0, 0));
         release::replay(model, &query, &target[l.target], score, &l.runs);
@@ -204,8 +226,8 @@ fn prefix_batch(pass: &mut Pass<'_>, count: usize) {
     let scores = list(std::iter::repeat_n(score, count));
     let id = format!("ordered-prefix,levenshtein,prefix,{LENGTH},100,1,{LENGTH},{count},unbounded,,{scores},path");
     let row = Row { id: &id, calls: count, target_bp: LENGTH, search: false };
-    pass.compare(row, &[Phase::Batch], || (), new,
-        |_, _| { black_box(old_paths()); }, |a, _| { black_box(new_paths(a)); });
+    pass.compare(row, &[Phase::Batch], old, new,
+        |a, _| { black_box(old_paths(a)); }, |a, _| { black_box(new_paths(a)); });
 }
 
 fn search(pass: &mut Pass<'_>, case: &str, patterns: &[&[u8]], records: &[&[u8]], k: usize) {
@@ -264,6 +286,12 @@ pub(super) fn run(pass: &mut Pass<'_>, smoke: bool) {
         for model in [Edit(Global), Affine(Global)] { inputs.measure(pass, model, false); }
         if rate == 2000 {
             for model in [Dual(Global), Fixed, Local, LocalDual] { inputs.measure(pass, model, false); }
+        }
+    }
+    // Match the native rate sweep: 1 kb templates against 4 kb targets.
+    if !cfg!(feature = "legacy") {
+        for rate in [750, 1000, 1500, 2000] {
+            Dataset::mixed(Prefix, 1000, rate, count).measure(pass, Edit(Prefix), false);
         }
     }
     for mode in [Global, Prefix, Suffix, Infix] {
@@ -326,7 +354,7 @@ pub(super) fn run(pass: &mut Pass<'_>, smoke: bool) {
     let periodic = motif.repeat(16);
     let queries: Vec<_> = (0..8).map(|i| &motif[i..i + 23]).collect();
     search(pass, "periodic", &queries, &[&periodic], 3);
-    if BASELINE == "v0.2.0" {
+    if BASELINE != "v0.1.0" {
         for count in [8, 64, 256] {
             if !smoke || count == 8 {
                 ordered_batch(pass, count);

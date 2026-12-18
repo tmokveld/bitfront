@@ -1,27 +1,110 @@
 """Compare a pinned Bitfront release and the working tree in one single-threaded binary."""
 
 import argparse
+import csv
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+from collections import defaultdict, namedtuple
 from pathlib import Path
+from statistics import median
 
 BENCH = Path(__file__).resolve().parent
 ROOT = BENCH.parents[1]
 RELEASES = {
     "v0.1.0": "7941ef9a33e9f6eb80f834cae55cee0d73a6f3be",
     "v0.2.0": "b87b1e8162f512f025857a9b1430757475386e9b",
+    "v0.3.0": "ff6cafc7842b7d21fd2f2d14b1241920ed20539c",
+    "v0.4.0": "47e527d23a7dbab2d4cdc0ad7587a5b264923164",
 }
+
+
+def previous_release():
+    import tomllib
+
+    with (ROOT / "Cargo.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["package"]["version"]
+    current = tuple(map(int, re.split(r"[-+]", version, maxsplit=1)[0].split(".")))
+    tags = subprocess.check_output(["git", "-C", ROOT, "tag", "--list", "v*"], text=True)
+    # Include pins even in a shallow checkout: a missing tag must never make
+    # the benchmark silently fall back to an older release.
+    releases = RELEASES.keys() | {tag for tag in tags.splitlines() if re.fullmatch(r"v\d+\.\d+\.\d+", tag)}
+    versions = {tuple(map(int, tag[1:].split("."))): tag for tag in releases}
+    previous = max((v for v in versions if v < current), default=None)
+    if previous is None:
+        raise SystemExit(f"No release before {version}")
+    tag = versions[previous]
+    if tag not in RELEASES:
+        raise SystemExit(f"Previous release {tag} is not pinned; verify its commit and add it to RELEASES")
+    return tag
+
+
+# The plotter and regression report compare exactly the same work, including
+# the cutoffs, optima and number of calls. Rows need not be adjacent.
+Workload = namedtuple("Workload", "case model mode length rate_bp patterns target_bp inputs "
+                                  "bound cutoffs scores task phase calls")
+Measurement = namedtuple("Measurement", "ns mad peak rounds")
+ROUNDS = tuple(f"round_{i}_ns" for i in range(1, 10))
+
+
+def load_pairs(source):
+    pairs = defaultdict(dict)
+    arches, baselines = set(), set()
+    with source.open(newline="") as file:
+        reader = csv.DictReader(file)
+        fields = reader.fieldnames or ()
+        if len(set(fields)) != len(fields) or {k for k in fields if k.startswith("round_")} != set(ROUNDS):
+            raise ValueError("Expected unique CSV columns and nine timing rounds")
+        for row in reader:
+            if None in row or None in row.values():
+                raise ValueError(f"Malformed CSV row {reader.line_num}")
+            arches.add(row["arch"])
+            version = row["revision"]
+            if version != "working":
+                baselines.add(version)
+            for field in ("length", "patterns", "target_bp", "inputs", "calls"):
+                row[field] = int(row[field])
+            row["rate_bp"] = int(row["rate_bp"]) if row["rate_bp"] else None
+            key = Workload(*(row[k] for k in Workload._fields))
+            if (not all((key.case, key.model, key.mode, key.bound, key.scores, key.task, key.phase))
+                    or min(key.length, key.patterns, key.target_bp, key.inputs) <= 0
+                    or key.calls != (1 if key.phase == "compile" else key.inputs)
+                    or (key.case == "mixed" and key.rate_bp is None)
+                    or (key.bound == "unbounded") != (not key.cutoffs)):
+                raise ValueError(f"Invalid workload at row {reader.line_num}")
+            samples = tuple(int(row[k]) for k in ROUNDS)
+            ns, mad, peak = int(row["median_ns"]), int(row["mad_ns"]), int(row["peak_bytes"])
+            if (version in pairs[key] or min(samples) <= 0 or median(samples) != ns
+                    or median(abs(n - ns) for n in samples) != mad or not 0 <= int(row["retained_bytes"]) <= peak):
+                raise ValueError(f"Invalid or duplicate measurement at row {reader.line_num}: {version}")
+            pairs[key][version] = Measurement(ns, mad, peak, samples)
+    if not pairs:
+        raise ValueError("No revision measurements")
+    if len(baselines) != 1 or not baselines.issubset(RELEASES):
+        raise ValueError("Expected one known release paired with the working tree")
+    if len(arches) != 1 or not all(arches):
+        raise ValueError("Expected one architecture")
+    baseline = baselines.pop()
+    for key, versions in pairs.items():
+        if versions.keys() != {baseline, "working"}:
+            missing = "working" if baseline in versions else baseline
+            raise ValueError(f"Missing {missing} measurement for {key.case} {key.model} {key.mode} "
+                             f"{key.length} bp {key.task} {key.phase}")
+    return pairs, arches.pop(), baseline
 
 
 def project(directory, baseline):
     git = ["git", "-C", ROOT]
     tag = "refs/tags/" + baseline
     release = RELEASES[baseline]
-    revision = subprocess.check_output(git + ["rev-parse", "--verify", tag + "^{commit}"], text=True)
-    if revision.strip() != release:
+    revision = subprocess.run(git + ["rev-parse", "--verify", "--quiet", tag + "^{commit}"],
+                              stdout=subprocess.PIPE, text=True)
+    if revision.returncode:
+        raise SystemExit(f"Missing {tag}; run git fetch origin tag {baseline}")
+    if revision.stdout.strip() != release:
         raise SystemExit(f"{tag} does not point to the released commit {release}")
     archive = directory / "baseline.tar"
     subprocess.run(git + ["archive", "-o", archive, "--prefix=baseline/", release,
@@ -49,6 +132,7 @@ name = "revisions"
 path = {json.dumps(str(BENCH / "revisions.rs"), ensure_ascii=False)}
 
 [features]
+legacy = []
 seqan3 = []
 ssw = []
 lwfa = []
@@ -71,16 +155,19 @@ codegen-units = 1
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", choices=RELEASES, default="v0.1.0",
-                        help="verified release tag (default: %(default)s)")
+    parser.add_argument("--baseline", choices=[*RELEASES, "previous"], default="v0.1.0",
+                        help="verified tag or the last stable release before Cargo.toml's version (default: %(default)s)")
     parser.add_argument("--smoke", action="store_true", help="fewer pairs and lengths, shorter rounds")
     args = parser.parse_args()
+    baseline = previous_release() if args.baseline == "previous" else args.baseline
     with tempfile.TemporaryDirectory(prefix="bitfront-revisions-") as tmp:
         directory = Path(tmp)
-        project(directory, args.baseline)
-        env = dict(os.environ, BITFRONT_BASELINE=args.baseline, RAYON_NUM_THREADS="1", OMP_NUM_THREADS="1")
+        project(directory, baseline)
+        env = dict(os.environ, BITFRONT_BASELINE=baseline, RAYON_NUM_THREADS="1", OMP_NUM_THREADS="1")
         env.setdefault("CARGO_TARGET_DIR", str(BENCH / "target/revisions"))
         command = ["cargo", "+1.91.1", "run", "--release", "--manifest-path", directory / "Cargo.toml"]
+        if baseline in ("v0.1.0", "v0.2.0"):
+            command += ["--features", "legacy"]
         if args.smoke:
             command += ["--", "--smoke"]
         subprocess.run(command, check=True, env=env)
