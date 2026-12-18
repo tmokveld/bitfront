@@ -1,0 +1,337 @@
+use super::{Model, Workspace};
+use crate::affine::{Alignment, Location, Mode::{self, EndsFree, Global, Infix, Prefix, Suffix}};
+use crate::affine::tests::oracle::{Costs, check, check_global, global_score, optimum, replay};
+
+// Exercise the kernel even on inputs that normal dispatch proves at the root.
+fn compare(ws: &mut Workspace, q: &[u8], t: &[u8], costs: Costs<'_>, expected: usize) {
+    let a = costs.aligner();
+    let model = Model::new(&a).unwrap();
+    let k = expected / a.unit;
+    let saved = (ws.saved.capacity(), ws.history.capacity());
+    assert_eq!(ws.compute::<false>(model, q, t, usize::MAX, usize::MAX), Ok(Some(k)));
+    assert_eq!((ws.saved.capacity(), ws.history.capacity()), saved);
+    if !q.is_empty() && !t.is_empty() && super::direct(q.len(), t.len()) {
+        // Scoring normally integrates the right edge. Check the bottom
+        // independently, particularly the last live lane of a short strip.
+        let bottom = &ws.edges[q.len()..q.len() + t.len()];
+        let score = model.gap(q.len()) + bottom.iter().map(|e| i64::from(e.delta)).sum::<i64>();
+        assert_eq!(score as usize, k);
+    }
+    if k > 0 {
+        assert_eq!(ws.compute::<true>(model, q, t, k - 1, usize::MAX), Ok(None));
+    }
+    assert_eq!(ws.compute::<true>(model, q, t, k, usize::MAX), Ok(Some(k)));
+    let mut runs = Vec::new();
+    let mut summary = ws.trace(model, super::Region::Global { prefix: 0, suffix: 0 }, q, t, k, Some(&mut runs)).unwrap();
+    runs.reverse();
+    summary.score *= a.unit;
+    let path = Alignment { query: 0..q.len(), target: 0..t.len(), score: expected, runs };
+    assert_eq!(replay(q, t, Global, costs, &path), summary);
+}
+
+const TARIFFS: &[Costs<'_>] = &[
+    Costs { mismatch: 1, gaps: &[(0, 1)] },
+    Costs { mismatch: 6, gaps: &[(4, 3)] },
+    Costs { mismatch: 127, gaps: &[(0, 3), (6, 1)] },
+    Costs { mismatch: 4, gaps: &[(20, 3), (0, 1)] },
+    Costs { mismatch: 6, gaps: &[(4, 3), (24, 2)] },
+    Costs { mismatch: 12, gaps: &[(48, 4), (8, 6)] },
+    Costs { mismatch: 127, gaps: &[(0, 63), (63, 1)] },
+    Costs { mismatch: 127, gaps: &[(125, 1), (0, 1)] },
+];
+
+#[test]
+fn binary_pairs_and_byte_limits() {
+    let mut ws = Workspace::default();
+    let words: Vec<_> = (1..32u32).map(|k| {
+        (0..k.ilog2()).map(|bit| if k >> bit & 1 == 0 { 0 } else { 255 }).collect::<Vec<_>>()
+    }).collect();
+    for &costs in TARIFFS {
+        for q in &words {
+            for t in &words {
+                let price = optimum(q, t, Global, costs).unwrap().score;
+                assert_eq!(global_score(q, t, costs), price);
+                compare(&mut ws, q, t, costs, price);
+            }
+        }
+    }
+    for costs in [Costs { mismatch: 128, gaps: &[(0, 1)] },
+        Costs { mismatch: 127, gaps: &[(0, 63), (64, 1)] }]
+    {
+        assert!(Model::new(&costs.aligner()).is_none());
+    }
+}
+
+#[test]
+fn neighboring_strips_and_partial_lanes() {
+    let mut ws = Workspace::default();
+    let mut state = 0x7da6_60edu32;
+    let mut bytes = |n, mask| (0..n).map(|_| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as u8 & mask
+    }).collect::<Vec<_>>();
+    for &costs in TARIFFS {
+        for (i, n) in [1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65].into_iter().enumerate() {
+            let mask = [0xff, 3, 1][i % 3];
+            let q = bytes(n, mask);
+            let t = bytes((i * 19) % 69 + 1, mask);
+            let score = optimum(&q, &t, Global, costs).unwrap().score;
+            compare(&mut ws, &q, &t, costs, score);
+            compare(&mut ws, &t, &q, costs, score);
+        }
+    }
+}
+
+#[test]
+fn paid_gaps_cross_tiles_in_both_directions() {
+    let mut ws = Workspace::default();
+    let q = [0; 1105];
+    for &costs in TARIFFS {
+        for n in [255, 256, 257, 801] {
+            let mut t = q.to_vec();
+            t.splice(248..248, std::iter::repeat_n(3, n));
+            compare(&mut ws, &q, &t, costs, costs.gap(n));
+            compare(&mut ws, &t, &q, costs, costs.gap(n));
+        }
+    }
+    // A substitution costs more than two opposing single-byte gaps.
+    let costs = TARIFFS[2];
+    compare(&mut ws, &q, &[255; 1108], costs, costs.gap(q.len()) + costs.gap(1108));
+    compare(&mut ws, b"", b"x", costs, costs.gap(1));
+}
+
+#[test]
+fn expensive_middle_after_a_cheap_start_then_reuse() {
+    let q: Vec<_> = (0..1071).map(|i| ((i * 73 + i / 29) % 211) as u8).collect();
+    let mut t = q.clone();
+    t[0] = 255;
+    t[370..981].fill(254);
+    t[1070] = 255;
+    t.splice(611..617, [1, 0, 128]);
+    for &costs in &[TARIFFS[1], TARIFFS[4]] {
+        let mut a = costs.aligner();
+        let price = global_score(&q, &t, costs);
+        assert_eq!(a.score(&q, &t, Global), Ok(price));
+        assert!(a.workspace.grid.saved.is_empty() && a.workspace.grid.history.is_empty());
+        assert_eq!(a.score_at_most(&q, &t, Global, 72), Ok(None));
+        check_global(&mut a, &q, &t, costs);
+        if cfg!(any(
+            all(target_arch = "aarch64", target_feature = "neon"),
+            all(target_arch = "x86_64", target_feature = "sse2"),
+        )) {
+            // A subsequent locate can clear the live checkpoints.
+            let path = a.align(&q, &t, Global).unwrap();
+            assert_eq!(path.score, price);
+            assert!(!a.workspace.grid.saved.is_empty());
+            assert!(a.workspace.grid.history.len() < q.len() * t.len() / super::W);
+        }
+        check(&mut a, b"\x80a", b"a\x80", Global, costs);
+        check(&mut a, b"abc", b"abc", Global, costs);
+    }
+}
+
+#[test]
+fn displaced_middle_and_a_false_pilot_match() {
+    let mut state = 0xa322_716du32;
+    let q: Vec<_> = (0..2197).map(|_| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as u8
+    }).collect();
+    let mut t = [&q[..439], &[255; 161], &q[439..1527], &q[1688..]].concat();
+    t[0] ^= 1;
+    t[2196] ^= 1;
+
+    let mut ws = Workspace::default();
+    let costs = TARIFFS[4];
+    for decoy in [false, true] {
+        if decoy {
+            // This sampled word is outside the diagonal pilot. Matching
+            // it would force a needless excursion in the opposite direction.
+            t[57..73].copy_from_slice(&q[512..528]);
+        }
+        let expected = global_score(&q, &t, costs);
+        let mut a = costs.aligner();
+        let model = Model::new(&a).unwrap();
+        for (q, t) in [(&q, &t), (&t, &q)] {
+            compare(&mut ws, q, t, costs, expected);
+            for k in [expected - 1, expected, expected + 1] {
+                let result = (k >= expected).then_some(expected);
+                assert_eq!(ws.compute::<false>(model, q, t, k, usize::MAX), Ok(result));
+            }
+            let path = a.align(q, t, Global).unwrap();
+            assert_eq!(path.score, expected);
+            assert_eq!(a.align_at_most(q, t, Global, expected).unwrap().as_ref(), Some(&path));
+            assert_eq!(a.summary(q, t, Global).unwrap(), replay(q, t, Global, costs, &path));
+        }
+    }
+}
+
+#[test]
+fn cheap_shift_can_finish_inside_a_trial() {
+    let costs = TARIFFS[4];
+    let q: Vec<_> = (0..601).map(|i| ((i * 19 + i / 31) % 251) as u8).collect();
+    let mut t = [&q[..147], &[255; 5], &q[147..448], &q[453..]].concat();
+    t[0] = 254;
+    t[600] = 254;
+    let mut a = costs.aligner();
+    check_global(&mut a, &q, &t, costs);
+    // A caller's small budget can end before the trial's own ceiling.
+    assert_eq!(a.align_at_most(&q, &t, Global, 20), Ok(None));
+    assert_eq!(a.align(&q, &t, Global).unwrap().score, 50);
+}
+
+#[test]
+fn competing_splits_of_the_mandatory_gap() {
+    for costs in [
+        TARIFFS[1], TARIFFS[4], Costs { mismatch: 10, gaps: &[(7, 4), (21, 1)] },
+        Costs { mismatch: 6, gaps: &[(4, 3), (4, 3)] }, Costs { mismatch: 7, gaps: &[(0, 3)] },
+    ] {
+        let mut a = costs.aligner();
+        for gap in [2, 3, 4, 19, 20, 21, 37] {
+            let short = b"aaaabaaaaa";
+            let mut t = [b"x", short.as_slice(), &vec![b'y'; gap - 1]].concat();
+            for i in [0, 1, 5, 9, gap + 9] {
+                t[i] = b'a';
+                check(&mut a, short, &t, Global, costs);
+                check(&mut a, &t, short, Global, costs);
+            }
+        }
+    }
+}
+
+#[test]
+fn free_word_screen_preserves_density_and_cutoff() {
+    // Literal bytes, a displaced first word, incomplete last word,
+    // both parities and every subset of the remaining words.
+    for n in 6..=10 {
+        let a: Vec<u8> = (0..8 * n + 5).map(|i| (i ^ 0x80) as u8).collect();
+        for mask in 0..1usize << n {
+            let mut b = vec![0xff; 13];
+            b.extend_from_slice(&a);
+            for i in 0..n {
+                if mask >> i & 1 == 0 { b[13 + 8 * i] ^= 0x80; }
+            }
+            let (missing, words) = super::disjoint(&a, &b);
+            let cutoff = (n / 2) * 9;
+            let skip = super::skip_index(&a, &b, 9, cutoff);
+            assert_eq!(skip, mask & 1 != 0 && 2 * mask.count_ones() as usize >= n);
+            assert!(!super::skip_index(&a, &b, 9, cutoff - 1));
+            if skip {
+                assert!(2 * missing <= words && 9 * missing <= cutoff);
+            }
+        }
+    }
+}
+
+#[test]
+fn free_axes_and_competing_endpoints() {
+    let mut ws = Workspace::default();
+    let words: Vec<_> = (2..16u32).map(|k| {
+        (0..k.ilog2()).map(|bit| if k >> bit & 1 == 0 { 0 } else { 255 }).collect::<Vec<_>>()
+    }).collect();
+    for costs in [TARIFFS[0], TARIFFS[2], TARIFFS[5], TARIFFS[6]] {
+        let a = costs.aligner();
+        let model = Model::new(&a).unwrap();
+        for q in &words {
+            for t in &words {
+                let (n, m) = (q.len(), t.len());
+                let rev = |w: &[u8]| w.iter().copied().rev().collect::<Vec<_>>();
+                let (rq, rt) = (rev(q), rev(t));
+                for limits @ [qp, qs, tp, ts] in [
+                    [0, 0, 0, m], [0, 0, m, 0], [0, 0, m, m], [n, n, m, m],
+                    [n, 0, 0, m], [1, 1, 1, 1], [n / 2, n - 1, m - 1, m / 2],
+                ] {
+                    let mode = EndsFree {
+                        query_prefix: qp, query_suffix: qs, target_prefix: tp, target_suffix: ts,
+                    };
+                    let expected = optimum(q, t, mode, costs).unwrap();
+                    let end = [expected.query.end, expected.target.end];
+                    let hit = (expected.score / a.unit, end[0], end[1]);
+                    assert_eq!(ws.free::<false, true>(model, &rq, &rt, limits), Ok(hit));
+                    assert_eq!(ws.free::<true, false>(model, q, t, limits), Ok(hit));
+                    let region = super::Region::Free { starts: [qp, tp], end };
+                    let mut runs = Vec::new();
+                    let mut summary = ws.trace(model, region, q, t, hit.0, Some(&mut runs)).unwrap();
+                    runs.reverse();
+                    summary.score *= a.unit;
+                    let path = Alignment {
+                        query: summary.query.clone(), target: summary.target.clone(),
+                        score: expected.score, runs,
+                    };
+                    assert_eq!(replay(q, t, mode, costs, &path), summary);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn free_end_checkpoints_and_reverse_locations() {
+    fn exercise(costs: Costs<'_>, mode: Mode, m: usize, expected: Location) {
+        let q = [0; 1057];
+        let t = vec![255; m];
+        let mut a = costs.aligner();
+        let k = expected.score;
+        assert_eq!(a.score(&q, &t, mode), Ok(k));
+        assert_eq!(a.locate(&q, &t, mode), Ok(expected.clone()));
+        assert!(a.workspace.grid.saved.is_empty() && a.workspace.grid.history.is_empty());
+        assert_eq!(a.align_at_most(&q, &t, mode, k - 1), Ok(None));
+        let path = a.align(&q, &t, mode).unwrap();
+        assert_eq!((path.score, path.query.end, path.target.end), (k, expected.query.end, expected.target.end));
+        let summary = replay(&q, &t, mode, costs, &path);
+        for limit in [k, k + 1] {
+            assert_eq!(a.locate_at_most(&q, &t, mode, limit).unwrap().as_ref(), Some(&expected));
+            assert_eq!(a.align_at_most(&q, &t, mode, limit).unwrap().as_ref(), Some(&path));
+            assert_eq!(a.summary_at_most(&q, &t, mode, limit).unwrap().as_ref(), Some(&summary));
+        }
+        check(&mut a, b"ab", b"ba", Infix, costs);
+    }
+    let costs = Costs { mismatch: 1, gaps: &[(0, 3)] };
+    for mode in [Prefix, Infix, Suffix] {
+        let start = if mode == Suffix { 64 } else { 0 };
+        exercise(costs, mode, 1121, Location { query: 0..1057, target: start..start + 1057, score: 1057 });
+    }
+    // Two opposing gaps beat every pairing. Skip 37 target bytes on
+    // each side to win both tie breaks in locate.
+    let mode = EndsFree { query_prefix: 37, query_suffix: 37, target_prefix: 37, target_suffix: 37 };
+    exercise(TARIFFS[2], mode, 1057, Location { query: 0..1057, target: 37..1020, score: 2052 });
+}
+
+#[test]
+fn certified_edges_with_a_shift_and_an_open_gap() {
+    // Both suffix tables are active. Leave a tile in an expensive gap,
+    // catch up after a long match, then pay for a dense divergent tail.
+    let mut rng = 0x8549_79ddu32;
+    let q: Vec<_> = (0..2113).map(|_| {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        (rng & 63) as u8
+    }).collect();
+    let mut t = q.clone();
+    t.splice(240..240, std::iter::repeat_n(254, 298));
+    t.drain(1331..1588);
+    t[0] ^= 128;
+    for b in t[1692..].iter_mut().step_by(5) { *b ^= 128; }
+
+    let costs = TARIFFS[4];
+    let k = global_score(&q, &t, costs);
+    let model = Model::new(&costs.aligner()).unwrap();
+    let mut ws = Workspace::default();
+    for (q, t) in [(&q, &t), (&t, &q)] {
+        assert_eq!(ws.compute::<false>(model, q, t, k - 1, usize::MAX), Ok(None));
+        assert_eq!(ws.compute::<false>(model, q, t, k, usize::MAX), Ok(Some(k)));
+        assert!(ws.bounds.iter().any(|&cost| cost > 0));
+        assert_eq!(ws.compute::<true>(model, q, t, k + 1, k), Ok(Some(k)));
+        let mut runs = Vec::new();
+        let region = super::Region::Global { prefix: 0, suffix: 0 };
+        let summary = ws.trace(model, region, q, t, k, Some(&mut runs)).unwrap();
+        runs.reverse();
+        let path = Alignment { score: k, query: 0..q.len(), target: 0..t.len(), runs };
+        assert_eq!(replay(q, t, Global, costs, &path), summary);
+    }
+}

@@ -1,10 +1,19 @@
 //! Exact shortcuts for searches with restricted edit scripts.
 
-use super::{Aligner, Goal, Hit, Path, Scoring, Search, dense};
+use super::{Aligner, Goal, Hit, Path, Search};
+use crate::affine::grid::Model;
 use crate::wavefront::matching_words;
+use memchr::memmem;
 use std::ops::ControlFlow::{self, Break, Continue};
 
 impl Search<'_> {
+    // A long target can admit sparse, disjoint start regions. Preserve
+    // their pinned recovery strategy even when a rectangle would fit.
+    pub(super) fn seedable(&self) -> bool {
+        let n = self.query.len() as i32;
+        n >= 32 && self.delta() >= 256.max(n / 2) && self.is_infix()
+    }
+
     pub(super) fn is_infix(&self) -> bool {
         self.starts.lo == 0 && self.starts.hi == self.target.len() as i32
             && self.ends.lo == -(self.query.len() as i32) && self.ends.hi == self.delta()
@@ -17,7 +26,7 @@ impl Aligner {
     // mandatory gap at the unshifted reach. The exact-gap case ran first.
     pub(super) fn one_gap<const TRACE: bool>(
         &self, search: &Search<'_>, cost: usize, prefix: usize, budget: usize,
-    ) -> ControlFlow<Option<Hit>> {
+    ) -> Option<Hit> {
         let (q, t) = (search.query, search.target);
         let (short, long) = if q.len() < t.len() { (q, t) } else { (t, q) };
         let shifted = &long[long.len() - short.len()..];
@@ -37,20 +46,17 @@ impl Aligner {
             }
             if after == short.len() {
                 let score = cost + errors * self.mismatch;
-                if !TRACE { return Break(Some(Hit::wavefront(score, q.len(), t.len()))); }
-                // Bidirectional traceback can choose a different tied gap.
-                let scoring = Scoring::new(self.mismatch, [self.first], score);
-                if !dense::singletrack(search, &scoring, score) { return Continue(()); }
+                if !TRACE { return Some(Hit::wavefront(score, q.len(), t.len())); }
                 let path = Path::Split {
                     query: split..split + (q.len() - short.len()),
                     target: split..split + (t.len() - short.len()),
                     left, right: score - cost - left, starts: search.starts,
                     query_end: q.len(), target_end: t.len(),
                 };
-                return Break(Some(Hit { score, path }));
+                return Some(Hit { score, path });
             }
         }
-        Break(None)
+        None
     }
 
     pub(super) fn proof(&self, search: &Search<'_>, cutoff: usize) -> ControlFlow<Option<Hit>> {
@@ -105,6 +111,101 @@ impl Aligner {
             Path::ScoreOnly
         } else {
             return Continue(());
+        };
+        Break(Some(Hit { score, path }))
+    }
+}
+
+// A verified embedding has a gap on either side. Under a cheaper price,
+// at least one of these disjoint words must match intact, and can only
+// match at this displacement. That forces both gap costs. Skip expensive
+// searches and ambiguous words instead of assuming an anchor is binding.
+fn locked(model: Model, short: &[u8], long: &[u8], at: usize, price: usize) -> bool {
+    let charge = model.disruption();
+    if charge == 0 { return false; }
+    let extra = price - model.extend() * (long.len() - short.len());
+    let count = extra.div_ceil(charge);
+    if count > 32 || short.len() / count < 8 { return false; }
+    let stride = short.len() / count;
+    (0..count).all(|i| {
+        let start = i * stride;
+        let word = &short[start..start + stride.min(24)];
+        let pos = at + start;
+        memmem::find(&long[..pos + word.len() - 1], word).is_none()
+            && memmem::find(&long[pos + 1..], word).is_none()
+    })
+}
+
+impl Aligner {
+    // Common ends, equality and a single gap with no changes have already
+    // been handled. q and t are nonempty with both terminal pairs unequal.
+    pub(super) fn simple<const TRACE: bool>(
+        &self, search: &Search<'_>, model: Model, cutoff: usize, prefix: usize, q: &[u8], t: &[u8],
+    ) -> ControlFlow<Option<Hit>> {
+        let unit = model.gap(1) as usize;
+        let drift = q.len().abs_diff(t.len());
+        if drift == 0 {
+            // With no drift, using gaps costs at least two starts.
+            let budget = (2 * unit).min(cutoff) / self.mismatch;
+            let mut i = 0;
+            for errors in 1..=budget.min(3) {
+                i += 1;
+                i += matching_words::<false>(&q[i..], &t[i..]);
+                if i == q.len() {
+                    return Break(Some(Hit {
+                        score: errors * self.mismatch, path: Path::Substitutions { start: 0 },
+                    }));
+                }
+            }
+            if cutoff < 2 * unit && budget <= 3 { return Break(None); }
+            return Continue(());
+        }
+
+        // Concavity puts a single byte in the smaller of two runs.
+        // At drift one, two runs must be in opposite directions.
+        let gap = |k| model.gap(k) as usize;
+        let required = gap(drift);
+        let two = unit + gap(if drift == 1 { 2 } else { drift - 1 });
+        let budget = (two.min(cutoff) - required) / self.mismatch;
+        if budget > 0 && let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, budget.min(3)) {
+            return Break(Some(hit));
+        }
+        if cutoff < two && budget <= 3 { return Break(None); }
+        if drift == 1 { return Continue(()); }
+
+        let (short, long) = if q.len() < t.len() { (q, t) } else { (t, q) };
+        // With no substitutions, two gaps in the same direction must
+        // flank the whole trimmed short input. Test the possible starts
+        // with a short necessary prefix. A prefix hit alone proves nothing.
+        let len = short.len().min(16);
+        let Some(index) = memmem::find(&long[1..drift + len - 1], &short[..len]) else {
+            // Rule out opposing runs and three co-directed runs as well.
+            // With two runs and a change we cannot improve on one and a change.
+            let price = required + self.mismatch;
+            if two < price && price <= cutoff && price <= unit + gap(drift + 1)
+                && (drift == 2 || price <= 2 * unit + gap(drift - 2))
+                && let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, 1)
+            {
+                return Break(Some(hit));
+            }
+            return Continue(());
+        };
+        let k = index + 1;
+        if long[k..k + short.len()] != *short { return Continue(()); }
+        let (left, right) = (gap(k), gap(drift - k));
+        let score = left + right;
+        // At most three cheaper substitutions were possible and were
+        // ruled out above, or we need an independent displacement proof.
+        let direct = score == two && two - required <= 4 * self.mismatch;
+        if !direct && !locked(model, short, long, k, score) { return Continue(()); }
+        if score > cutoff { return Break(None); }
+        if !TRACE { return Break(Some(Hit::wavefront(score, search.query.len(), search.target.len()))); }
+
+        let mid = prefix + short.len() / 2;
+        let (i, j) = if q.len() < t.len() { (mid, mid + k) } else { (mid + k, mid) };
+        let path = Path::Split {
+            query: i..i, target: j..j, left, right, starts: search.starts,
+            query_end: search.query.len(), target_end: search.target.len(),
         };
         Break(Some(Hit { score, path }))
     }

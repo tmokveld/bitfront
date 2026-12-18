@@ -1,5 +1,6 @@
-//! Visit splits right to left, tracing each leaf with Singletrack.
-//! All pieces share the same scratch space and optional reverse run list.
+//! Dispatch grid paths directly. Visit wavefront splits right to left,
+//! tracing each leaf with Singletrack. All pieces share the same scratch
+//! space and optional reverse run list.
 
 use super::compute::{Hit, Path, TraceRows};
 use super::wavefront::{Band, Rows};
@@ -26,6 +27,11 @@ impl Aligner {
     pub(super) fn trace(
         &mut self, query: &[u8], target: &[u8], hit: Hit, mut runs: Option<&mut Vec<Run>>,
     ) -> Result<Summary, Error> {
+        if let Path::Grid { model, region } = hit.path {
+            let result = self.workspace.grid.trace(model, region, query, target, hit.score, runs);
+            self.workspace.grid.release();
+            return result;
+        }
         if let Path::Split { query: q, target: t, left, right, starts, query_end, target_end } = hit.path {
             // The split owns no rows. Finish one child before reusing the
             // workspace for its sibling, and merge runs across both seams.
@@ -89,7 +95,7 @@ impl Aligner {
                 return Ok(Summary { score, query: 0..query.len(), target: start..start + query.len(), matches });
             }
             Path::Wavefront { query_end, target_end, reduced } => (query_end, target_end, reduced),
-            Path::Split { .. } | Path::ScoreOnly => unreachable!("leaf traceback requires an endpoint"),
+            Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly => unreachable!("leaf traceback requires an endpoint"),
         };
         let trace = if let Some(second) = self.second.filter(|_| reduced) {
             let r = second.reduction;

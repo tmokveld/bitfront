@@ -214,10 +214,10 @@ impl<const N: usize> Scoring<N> {
     }
 }
 
-struct Bound {
-    limit: usize,
+pub(super) struct Bound {
+    pub(super) limit: usize,
     // A dispatch hint only. Never use it to discard a diagonal or a score.
-    likely_tight: bool,
+    pub(super) likely_tight: bool,
 }
 
 impl Search<'_> {
@@ -247,12 +247,16 @@ impl Search<'_> {
     /// Price one real script from a pinned start to tighten the return
     /// cone. A bad guess only widens the cone. Never accept this script
     /// or use its positions as anchors in the exact search.
-    fn script_bound<const N: usize>(&self, first: usize, scoring: &Scoring<N>) -> Bound {
+    pub(super) fn script_bound<const N: usize, const WIDE: bool>(
+        &self, first: usize, scoring: &Scoring<N>,
+    ) -> Bound {
         let Scoring { mismatch, gaps, limit, .. } = *scoring;
         let gap = |len: usize| gaps.iter().map(|g| g.open + len * g.extend).min().unwrap();
         let (mut q, mut t) = (&self.query[first..], &self.target[first..]);
         let mut cost = 0;
         let mut unsupported = 0;
+        let mut retries = if WIDE && self.query.len() >= 512 { 8 } else { 0 };
+        let window = (self.query.len() / 4).clamp(64, 2048);
         while q.len().min(t.len()) >= 8 && cost < limit {
             let a = u64::from_le_bytes(*q.first_chunk().unwrap());
             let b = u64::from_le_bytes(*t.first_chunk().unwrap());
@@ -277,6 +281,22 @@ impl Search<'_> {
                     t = &t[(-shift).max(0) as usize..];
                     continue;
                 }
+                // A second estimate can afford another few offsets.
+                if WIDE {
+                    let nearby = |a: &[u8], b: &[u8]| {
+                        (4..=12.min(b.len() - 5)).find(|&k| b[k..k + 5] == a[..5])
+                    };
+                    if let Some(k) = nearby(q, t) {
+                        cost += gap(k);
+                        t = &t[k..];
+                        continue;
+                    }
+                    if let Some(k) = nearby(t, q) {
+                        cost += gap(k);
+                        q = &q[k..];
+                        continue;
+                    }
+                }
                 // The remaining length difference predicts a long gap.
                 // Also allow a word's worth of drift in the suffix.
                 let d = q.len().abs_diff(t.len());
@@ -290,6 +310,25 @@ impl Search<'_> {
                         continue;
                     }
                 }
+                // Only the secondary dispatch estimate looks farther
+                // for an offset. Charge the skipped bytes as a real gap.
+                if retries > 0 && q.len().min(t.len()) >= 12 {
+                    retries -= 1;
+                    let shift = |long: &[u8], short: &[u8]| {
+                        let end = long.len().min(window + 12);
+                        memchr::memmem::find(&long[1..end], &short[..12]).map(|k| k + 1)
+                    };
+                    if let Some(k) = shift(q, t) {
+                        cost += gap(k);
+                        q = &q[k..];
+                        continue;
+                    }
+                    if let Some(k) = shift(t, q) {
+                        cost += gap(k);
+                        t = &t[k..];
+                        continue;
+                    }
+                }
                 // Neither a substitution nor a shift restored a short match.
                 // Runs of these charges often mean the script lost its place.
                 unsupported += mismatch;
@@ -299,7 +338,16 @@ impl Search<'_> {
             cost += mismatch;
         }
         let supported = cost - unsupported;
-        cost += q.len().min(t.len()) * mismatch;
+        if cost < limit && self.ends.lo == self.ends.hi {
+            // With fewer than eight pairs left, count actual unequal
+            // bytes. The last paid gap can go before or after this tail.
+            let (short, long) = if q.len() < t.len() { (q, t) } else { (t, q) };
+            let errors = |s: &[u8]| s.iter().zip(short).filter(|(a, b)| a != b).count();
+            let shifted = &long[long.len() - short.len()..];
+            cost += errors(long).min(errors(shifted)) * mismatch;
+        } else {
+            cost += q.len().min(t.len()) * mismatch;
+        }
         // After pairing the shorter remainder, pay only for the part
         // of the longer tail needed to reach a legal end diagonal.
         let k = self.delta() + q.len() as i32 - t.len() as i32;
@@ -468,8 +516,7 @@ impl Workspace {
         let anchored = !REVERSE && search.starts.lo == search.starts.hi;
         let global = anchored && search.ends.lo == search.ends.hi;
         let recovering = search.goal == Goal::Recover;
-        let (n, m) = (search.query.len() as i32, search.target.len() as i32);
-        if !REVERSE && n >= 32 && m - n >= 256.max(n / 2) && search.is_infix()
+        if !REVERSE && search.seedable()
             && let std::ops::ControlFlow::Break(result) = self.seeded::<N, TRACE>(search, scoring, pad)?
         {
             return Ok(result);
@@ -497,7 +544,7 @@ impl Workspace {
         let bound = if anchored && (global || TRACE) && !recovering && limit > pad
             && search.query.len().min(search.target.len()) - first as usize >= 128
         {
-            search.script_bound(first as usize, &scoring)
+            search.script_bound::<N, false>(first as usize, &scoring)
         } else {
             Bound { limit, likely_tight: false }
         };

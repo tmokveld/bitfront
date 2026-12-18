@@ -7,11 +7,13 @@ use super::{Aligner, Error, Gap, Location, Mode, SecondPiece};
 use crate::wavefront::{UNREACHABLE, coordinates_fit, matching_ends, matching_words};
 use std::ops::{ControlFlow::Break, Range};
 
+mod adaptive;
 mod dense;
 mod proof;
 
 #[derive(Default)]
 pub(super) struct Workspace {
+    pub(super) grid: super::grid::Workspace,
     gaps: [Rows<Indels>; 2],
     scratch: dense::Scratch,
 }
@@ -41,9 +43,10 @@ impl Hit {
 }
 
 pub(super) enum Path {
+    Grid { model: super::grid::Model, region: super::grid::Region },
     // A free-end meeting certifies a cost, not a preferred endpoint.
     ScoreOnly,
-    // The lower bound excludes gaps on every optimal path.
+    // Pairing every byte is optimal on this fixed interval.
     Substitutions { start: usize },
     // Only a leaf can depend on a reduced history. Keep its units with
     // the hit, not as mutable state that the next search must reset.
@@ -248,7 +251,7 @@ impl Aligner {
                     score, query: 0..query.len(), target: start..start + query.len(),
                 })),
                 Path::Wavefront { query_end, target_end, .. } => (query_end, target_end),
-                Path::Split { .. } | Path::ScoreOnly => unreachable!("locations require an endpoint"),
+                Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly => unreachable!("locations require an endpoint"),
             };
             if pinned_start || score == 0 {
                 // Exact matches reach back to the first input axis.
@@ -269,7 +272,7 @@ impl Aligner {
         let (n, m) = match path {
             Path::SingleGap { query, target, .. } => (query.end, target.end),
             Path::Wavefront { query_end, target_end, .. } => (query_end, target_end),
-            Path::Split { .. } | Path::ScoreOnly | Path::Substitutions { .. } => unreachable!("reverse endpoint"),
+            Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly | Path::Substitutions { .. } => unreachable!("reverse endpoint"),
         };
         Ok(Some(Location { score, query: q - n..q, target: t - m..t }))
     }
@@ -311,9 +314,11 @@ impl Aligner {
         let end = search.starts.lo.clamp(search.ends.lo, search.ends.hi);
         let start = end.clamp(search.starts.lo, search.starts.hi);
         let gap = start.abs_diff(end) as usize;
-        let gap_cost = |len| self.first.cost(len).into_iter()
-            .chain(self.second.and_then(|s| s.gap.cost(len))).min();
+        let (first, second) = (self.first, self.second);
+        let gap_cost = |len| first.cost(len).into_iter()
+            .chain(second.and_then(|s| s.gap.cost(len))).min();
         let mut required = 0;
+        let mut flanks = None;
         if gap != 0 {
             let Some(cost) = gap_cost(gap).filter(|&cost| cost <= cutoff) else { return Ok(None) };
             required = cost;
@@ -325,14 +330,26 @@ impl Aligner {
                 let path = Path::SingleGap { query: q, target: t, prefix };
                 return Ok(Some(Hit { score: cost, path }));
             }
+            flanks = Some((prefix, suffix));
+        }
+        if !REVERSE && search.starts.lo == 0 && search.starts.hi == 0 && search.ends.lo == search.ends.hi {
+            if search.goal != Goal::Recover
+                && let Break(hit) = self.adaptive::<TRACE>(search, cutoff, required, flanks)
+            {
+                return hit;
+            }
             // Fixed ends force this drift. With a single price, every
             // additional gap costs at least another opening, even on a tie.
-            let slack = cutoff - cost;
-            if !REVERSE && self.second.is_none() && slack < self.first.open
-                && search.starts.lo == search.starts.hi && search.ends.lo == search.ends.hi
-                && let Break(hit) = self.one_gap::<TRACE>(search, cost, prefix, slack / self.mismatch)
-            {
-                return Ok(hit);
+            let slack = cutoff - required;
+            if let Some((prefix, _)) = flanks && self.second.is_none() && slack < self.first.open {
+                let hit = self.one_gap::<TRACE>(search, required, prefix, slack / self.mismatch);
+                // Only this cutoff-dependent route must also match the
+                // gap chosen by an unrestricted wavefront traceback.
+                if !TRACE || hit.as_ref().is_none_or(|h| {
+                    dense::singletrack(search, &Scoring::new(self.mismatch, [self.first], h.score), h.score)
+                }) {
+                    return Ok(hit);
+                }
             }
         }
         // Substituting every paired byte and paying that one gap is a legal
@@ -351,6 +368,12 @@ impl Aligner {
         if query_span <= 0 { limit = limit.min(target_gap); }
         if !REVERSE && cutoff != 0 && search.is_infix() && let Break(result) = self.proof(search, cutoff) {
             return Ok(result);
+        }
+        if search.goal != Goal::Recover
+            && (search.starts.lo != search.starts.hi || search.ends.lo != search.ends.hi)
+            && let Break(hit) = self.free_grid::<TRACE, REVERSE>(search, cutoff)
+        {
+            return hit;
         }
         let Some(SecondPiece { gap: other, reduction }) = self.second else {
             return self.workspace.run::<1, TRACE, REVERSE>(search, Scoring::new(self.mismatch, [self.first], limit), cutoff);

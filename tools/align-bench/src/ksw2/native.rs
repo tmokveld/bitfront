@@ -131,6 +131,24 @@ mod tests {
                 found = true;
                 let p = &g.inputs[0];
                 let optimum = DUAL.oracle(&p.query, &p.target).global;
+                // A complete path in a speculative band can still miss the
+                // optimum. Check cost, replay and both neighboring cutoffs.
+                let mut engine = crate::ksw2::engine::Job::Bitfront.engine(&g, true, true);
+                for path in [false, true] {
+                    assert_eq!(engine.run::<true>(crate::ksw2::engine::Job::Bitfront, path, p), optimum);
+                }
+                let mut aligner = DUAL.bitfront();
+                let (q, t) = (&p.query, &p.target);
+                let mode = bitfront::affine::Mode::Global;
+                let cost = DUAL.cost(p.total(), optimum) as usize;
+                let hit = aligner.align(q, t, mode).unwrap();
+                assert_eq!(hit.score, cost);
+                assert_eq!(aligner.score_at_most(q, t, mode, cost - 1), Ok(None));
+                assert_eq!(aligner.align_at_most(q, t, mode, cost - 1), Ok(None));
+                for k in [cost, cost + 1] {
+                    assert_eq!(aligner.score_at_most(q, t, mode, k), Ok(Some(cost)));
+                    assert_eq!(aligner.align_at_most(q, t, mode, k).unwrap().as_ref(), Some(&hit));
+                }
                 for pooled in [true, false] {
                     let mut a = Ksw::new(DUAL, pooled);
                     for w in [32, 64, -1] {

@@ -1,13 +1,74 @@
 #![no_main]
 
 use bitfront::{affine::{Gap, Mode}, batch::Scoring};
-use bitfront_fuzz::{affine_oracle::{Costs, check}, check_batch, pair};
+use bitfront_fuzz::{affine_oracle::{Costs, check, check_global}, check_batch, pair};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[flags, split, x, o, e, p, f, qp, qs, tp, ts], bytes)) = data.split_first_chunk::<11>() else {
         return;
     };
+    // A rolling scalar oracle keeps much larger global cases affordable.
+    // Vary both partial strips and the last tile. Force a nonempty core
+    // even after common-end cancellation, then reuse it on a tiny pair.
+    if matches!(flags, 245 | 250) && bytes.len() >= 64 {
+        // Occasionally exercise the long-range pilot and both suffix tables.
+        let n = match split {
+            0 => 2048 + usize::from(qp),
+            1..=7 => 1021 + usize::from(qp % 49),
+            _ => 224 + usize::from(split),
+        };
+        let mut q: Vec<_> = bytes.iter().copied().cycle().take(n).collect();
+        let mut t = q.clone();
+        let width = 1 + usize::from(qs);
+        let at = n / 2;
+        let extra = bytes.iter().copied().rev().cycle().take(width);
+        match tp % 4 {
+            0 => { t.splice(at..at, extra); }
+            1 => { t.splice(at..at, extra); t.drain(1..1 + width.min(at - 1)); }
+            2 => {
+                let flank = n / 5;
+                for b in &mut t[flank..n - flank] { *b ^= x | 1; }
+            }
+            _ => {
+                t.splice(0..0, extra);
+                t.extend(bytes.iter().copied().cycle().take(1 + usize::from(ts)));
+            }
+        }
+        if tp % 4 != 3 {
+            q[0] = !t[0];
+            q[n - 1] = !t[t.len() - 1];
+        }
+        let gaps = [(usize::from(o % 56), 1 + usize::from(e % 8)),
+                    (usize::from(p % 56), 1 + usize::from(f % 8))];
+        let costs = Costs { mismatch: 1 + usize::from(x % 127), gaps: &gaps[..1 + usize::from(flags & 1)] };
+        let mut a = costs.aligner();
+        check_global(&mut a, &q, &t, costs);
+        check(&mut a, &t[..7], &q[..8], Mode::Global, costs);
+        return;
+    }
+    // Give the free-end selector obligatory spans, paid edges and ties.
+    // These cases keep the independent whole-gap oracle affordable.
+    if matches!(flags, 244 | 249) && bytes.len() >= 32 {
+        let n = 96 + usize::from(split % 49);
+        let m = 96 + usize::from(e % 49);
+        let q: Vec<_> = bytes.iter().copied().cycle().take(n).collect();
+        let t: Vec<_> = bytes.iter().rev().copied().cycle().take(m).collect();
+        let gaps = [(usize::from(o % 48), 1 + usize::from(e % 8)),
+                    (usize::from(p % 48), 1 + usize::from(f % 8))];
+        let costs = Costs { mismatch: 1 + usize::from(x % 127), gaps: &gaps[..1 + usize::from(flags & 1)] };
+        let mode = match split % 5 {
+            0 => Mode::Prefix,
+            1 => Mode::Suffix,
+            2 => Mode::Infix,
+            _ => Mode::EndsFree {
+                query_prefix: usize::from(qp % 24), query_suffix: usize::from(qs % 24),
+                target_prefix: usize::from(tp) % (m + 1), target_suffix: usize::from(ts) % (m + 1),
+            },
+        };
+        check(&mut costs.aligner(), &q, &t, mode, costs);
+        return;
+    }
     // The reference enumerates every complete gap at every cell (cubic work).
     // Two infix flag values exercise broad free-start probes and the
     // crossover from direct to pinned traceback at the largest dense lag.

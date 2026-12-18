@@ -18,7 +18,7 @@ impl Scheme {
     fn divisor(self) -> i32 {
         if self.0[0] % 2 == 0 { 2 } else { 1 }
     }
-    fn costs(self) -> [i32; 5] {
+    pub(super) fn costs(self) -> [i32; 5] {
         let [a, b, o, e, p, f, _] = self.0;
         [2 * (a + b), 2 * o, 2 * e + a, 2 * p, 2 * f + a].map(|v| v / self.divisor())
     }

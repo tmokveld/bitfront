@@ -31,6 +31,7 @@ use crate::{Cigar, CigarFormat, Run};
 use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod compute;
+mod grid;
 mod trace;
 mod wavefront;
 
@@ -217,26 +218,33 @@ impl Alignment {
     }
 }
 
-/// A fixed scoring scheme with reusable wavefront storage.
+/// A fixed scoring scheme with reusable scratch storage.
 ///
-/// Scores and locations use rolling wavefronts. With either gap model,
-/// score-only searches can meet in the middle even with free ends.
-/// Large alignments with short score lags can split traceback bidirectionally.
-/// With free ends, a narrow search can bound the cost but cannot choose the
-/// endpoint. Once the exact cost and end are known, traceback can use a narrow
-/// band and retry without it if necessary. Summaries and alignments choose the same path
-/// on ties, even with a successful cutoff. The number of matches
-/// can differ between equally optimal paths. Scratch capacity is reused across
-/// calls; use a fresh aligner to release a previous search's high-water mark.
+/// Scores and locations omit traceback. Summaries and alignments choose
+/// the same path on ties, even with a successful cutoff. The number of
+/// matches can differ between equally optimal paths. Use a fresh aligner
+/// to release storage retained from earlier searches.
 ///
-/// Work depends on the number and widths of score rows visited, plus the
+/// For similar inputs, wavefronts can meet in the middle even with free
+/// ends. Large alignments with short score lags can split traceback
+/// bidirectionally. With free ends a narrow search can bound the cost but
+/// cannot choose the endpoint. Once the exact cost and end are known,
+/// traceback can try a narrow band and retry without it if necessary.
+///
+/// Wavefront work depends on the number and widths of score rows visited, plus the
 /// bytes compared during match extension. Free starts can make even the
 /// first row as wide as an input. Zero-cutoff containment in either direction
 /// uses linear substring search. With fixed small penalties, rolling searches
 /// keep a bounded number of rows; traceback may retain a quadratic number of
 /// offsets in the score before switching to splits. Large, relatively prime
-/// penalties use sparse score events instead: that avoids allocating by
-/// penalty value, but traceback retains all reached match rows in this case.
+/// penalties use sparse score events to avoid allocating by penalty value.
+/// Traceback then retains all reached match rows.
+///
+/// For heavier searches with small penalties a SIMD grid can visit the
+/// full rectangle. Global alignment can also price a narrow corridor first
+/// to rule out parts of that rectangle. Cost and location use rolling edges.
+/// Traceback stores one byte per padded cell for small rectangles. For larger
+/// ones it saves tile boundaries and recomputes visited tiles on demand.
 ///
 /// All searches reject invalid free-end limits and unrepresentable dimensions
 /// or buffers. Unbounded searches also report [`Error::ScoreOverflow`] if the

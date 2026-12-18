@@ -1,0 +1,209 @@
+//! Affine alignment by bounded differences. The interior carries the
+//! derivative of the best prefix cost and an offer to extend each gap.
+//! Only the boundaries need absolute prices.
+
+use super::{Aligner, Gap};
+use std::collections::TryReserveError;
+
+mod band;
+mod free;
+mod kernel;
+mod missing;
+pub(super) use missing::{disjoint, skip_index};
+mod trace;
+
+#[cfg(test)]
+mod tests;
+
+use kernel::{History, PAD, W};
+
+// Covers a full rectangle up to 50 kb square even without pruning. On
+// larger problems the cap applies to the tiles actually visited.
+const TILE: usize = 256;
+const MAX_EDGES: usize = (64 << 20) / size_of::<Edge>();
+const RETAIN: usize = 2 << 20;
+
+// Bounds all scalar arithmetic, including script pricing on 32-bit targets.
+// The largest charge per byte is 127 in normalized units.
+pub(super) const MAX_SPAN: usize = 2_000_000;
+
+pub(super) const SIMD: bool = cfg!(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+));
+
+pub(super) enum Region {
+    Global { prefix: usize, suffix: usize },
+    Free { starts: [usize; 2], end: [usize; 2] },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Piece {
+    start: i8,
+    extend: i8,
+}
+
+impl Piece {
+    fn new(g: Gap) -> Option<Self> {
+        Some(Self { start: g.cost(1)?.try_into().ok()?, extend: g.extend.try_into().ok()? })
+    }
+
+    fn price(self, n: usize) -> i64 {
+        i64::from(self.start) + i64::from(self.extend) * (n as i64 - 1)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Model {
+    // The first piece has the lower extension cost. The pruning proof
+    // uses its offer, even when the other piece wins at length one.
+    first: Piece,
+    second: Piece,
+    mismatch: i8,
+}
+
+impl Model {
+    pub(super) fn new(a: &Aligner) -> Option<Self> {
+        let mut first = Piece::new(a.first)?;
+        let mut second = Piece::new(a.second.map_or(a.first, |s| s.gap))?;
+        // Adjacent prices differ by at most u = gap(1). Each offer
+        // subtracts its own start price P and lies in [-u-open, u].
+        // This check gives u + max(P) <= 127, hence 2u <= 126.
+        first.start.checked_add(second.start)?;
+        if first.extend > second.extend {
+            std::mem::swap(&mut first, &mut second);
+        }
+        Some(Self { first, second, mismatch: a.mismatch.try_into().ok()? })
+    }
+
+    fn dual(self) -> bool { self.first != self.second }
+
+    pub(super) fn gap(self, n: usize) -> i64 {
+        if n == 0 { 0 } else { self.first.price(n).min(self.second.price(n)) }
+    }
+
+    pub(super) fn extend(self) -> usize { self.first.extend as usize }
+
+    // After subtracting the cheapest slope times the net displacement,
+    // this much can be charged per disrupted, disjoint word of length ≥ 2.
+    pub(super) fn disruption(self) -> usize {
+        let e = self.extend();
+        (self.mismatch as usize).min(self.gap(1) as usize - e).min(4 * e)
+    }
+
+    fn axis(self, edges: &mut [Edge]) {
+        let mut last = 0;
+        for (k, e) in edges.iter_mut().enumerate() {
+            let cost = self.gap(k + 1);
+            *e = Edge::boundary((cost - last) as i8);
+            last = cost;
+        }
+    }
+}
+
+// A horizontal or vertical cut. The delta runs along the cut. The
+// perpendicular gap offers are relative to the previous price on the cut.
+#[derive(Default, Clone, Copy)]
+struct Edge {
+    delta: i8,
+    first: i8,
+    second: i8,
+}
+
+impl Edge {
+    fn boundary(delta: i8) -> Self { Self { delta, first: delta, second: delta } }
+
+    fn credit(self) -> i64 { i64::from(self.delta) - i64::from(self.first) }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Slab {
+    column: usize,
+    offset: usize,
+}
+
+// Reaching the edge cap depends only on the input. An allocator
+// refusal can vary across otherwise identical calls, including retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Decline {
+    CheckpointLimit,
+    Allocation,
+}
+
+impl From<TryReserveError> for Decline {
+    fn from(_: TryReserveError) -> Self { Self::Allocation }
+}
+
+#[derive(Default)]
+pub(super) struct Workspace {
+    symbols: Vec<i8>,
+    edges: Vec<Edge>,
+    bounds: Vec<i64>,
+    slabs: Vec<Slab>,
+    height: usize,
+    saved: Vec<Edge>,
+    history: Vec<History>,
+}
+
+fn grow<T: Default + Copy>(v: &mut Vec<T>, len: usize) -> Result<(), Decline> {
+    if v.len() < len {
+        v.try_reserve_exact(len - v.len())?;
+        v.resize(len, T::default());
+    }
+    Ok(())
+}
+
+fn direct(n: usize, m: usize) -> bool {
+    n.saturating_mul(m) <= 1024 * 1024 && kernel::vectors(n, m) * W <= RETAIN
+}
+
+impl Workspace {
+    // Avoid pinning the storage of an unusually large call across a batch.
+    pub(super) fn release(&mut self) {
+        if self.saved.capacity() > RETAIN / size_of::<Edge>() { self.saved = Vec::new(); }
+        if self.edges.capacity() > RETAIN / size_of::<Edge>() { self.edges = Vec::new(); }
+    }
+
+    // Only a completed search may reject the caller's inclusive cutoff.
+    // Keep storage failures distinct from an exact miss.
+    pub(super) fn compute<const TRACE: bool>(
+        &mut self, model: Model, q: &[u8], t: &[u8], limit: usize, script: usize,
+    ) -> Result<Option<usize>, Decline> {
+        let (n, m) = (q.len(), t.len());
+        if n == 0 || m == 0 {
+            let gap = model.gap(n + m) as usize;
+            return Ok((gap <= limit).then_some(gap));
+        }
+        grow(&mut self.symbols, m + 2 * PAD)?;
+        for (slot, &b) in self.symbols[PAD..].iter_mut().zip(t.iter().rev()) { *slot = b as i8; }
+
+        let cost = if direct(n, m) {
+            grow(&mut self.edges, n + m + PAD)?;
+            if TRACE { grow(&mut self.history, kernel::vectors(n, m))?; }
+            let (left, top) = self.edges.split_at_mut(n);
+            model.axis(left);
+            model.axis(&mut top[..m]);
+            let symbols = &self.symbols[..m + 2 * PAD];
+            fill::<TRACE>(model, q, symbols, top, left, &mut self.history);
+            model.gap(m) + left.iter().map(|e| i64::from(e.delta)).sum::<i64>()
+        } else {
+            grow(&mut self.edges, TILE + m + PAD)?;
+            // Keep checkpoint capacity decisions stable across successful
+            // cutoffs. For endpoint or cost alone the caller can narrow it.
+            let upper = if TRACE { script } else { script.min(limit) };
+            self.banded::<TRACE>(model, q, t, upper)?
+        };
+        debug_assert!(cost >= 0);
+        Ok((cost as usize <= limit).then_some(cost as usize))
+    }
+}
+
+fn fill<const TRACE: bool>(
+    model: Model, q: &[u8], symbols: &[i8], top: &mut [Edge], left: &mut [Edge], history: &mut [History],
+) {
+    if model.dual() {
+        kernel::fill::<true, TRACE>(model, q, symbols, top, left, history);
+    } else {
+        kernel::fill::<false, TRACE>(model, q, symbols, top, left, history);
+    }
+}

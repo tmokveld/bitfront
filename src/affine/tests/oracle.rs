@@ -127,8 +127,43 @@ pub fn replay(q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>, path: &Alignment
     Summary { score: path.score, query: a.clone(), target: b.clone(), matches }
 }
 
+// Rolling absolute costs for larger, small-penalty global cases. Independent
+// of lane arithmetic, clipping, tiling, and how far a wavefront reaches.
+// Keep using the whole-gap oracle for arbitrary allowances and overflow.
+pub fn global_score(q: &[u8], t: &[u8], costs: Costs<'_>) -> usize {
+    let mut row: Vec<_> = (0..=t.len()).map(|j| if j == 0 { 0 } else { costs.gap(j) }).collect();
+    let mut down = vec![[usize::MAX; 2]; row.len()];
+    for (i, &b) in q.iter().enumerate() {
+        let mut diag = row[0];
+        row[0] = costs.gap(i + 1);
+        let mut right = [usize::MAX; 2];
+        for j in 1..=t.len() {
+            let mut h = diag + usize::from(b != t[j - 1]) * costs.mismatch;
+            diag = row[j];
+            for (k, &(o, e)) in costs.gaps.iter().enumerate() {
+                down[j][k] = down[j][k].min(row[j] + o) + e;
+                right[k] = right[k].min(row[j - 1] + o) + e;
+                h = h.min(down[j][k]).min(right[k]);
+            }
+            row[j] = h;
+        }
+    }
+    row[t.len()]
+}
+
+pub fn check_global(aligner: &mut Aligner, q: &[u8], t: &[u8], costs: Costs<'_>) {
+    let expected = Location { query: 0..q.len(), target: 0..t.len(), score: global_score(q, t, costs) };
+    check_result(aligner, q, t, Mode::Global, costs, Some(expected));
+}
+
 pub fn check(aligner: &mut Aligner, q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>) {
-    let Some(expected) = optimum(q, t, mode, costs) else {
+    check_result(aligner, q, t, mode, costs, optimum(q, t, mode, costs));
+}
+
+fn check_result(
+    aligner: &mut Aligner, q: &[u8], t: &[u8], mode: Mode, costs: Costs<'_>, expected: Option<Location>,
+) {
+    let Some(expected) = expected else {
         assert_eq!(aligner.score(q, t, mode), Err(Error::ScoreOverflow));
         assert_eq!(aligner.locate(q, t, mode), Err(Error::ScoreOverflow));
         assert_eq!(aligner.summary(q, t, mode), Err(Error::ScoreOverflow));

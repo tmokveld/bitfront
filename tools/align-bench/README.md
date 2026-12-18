@@ -21,6 +21,33 @@ python3 tools/align-bench/ksw2/analyze.py "$out"
 
 Omit the lengths for the full grid. For actual mapper calls, put a matched `ref.fa`, `reads.fa` and optional `mates.fa` in `tools/align-bench/target/ksw-data/LABEL/`, with `LABEL` one of `sr`, `hifi`, `hq`, `ont`. Run `python3 tools/align-bench/ksw2/run.py replay "$out" LABEL`, then rerun the analysis. This builds a separate instrumented mapper, checks its output against stock and replays the actual kernel inputs. The driver needs Git, Python 3, GNU Make, zlib headers and the WFA2 build prerequisites. Use an AArch64 or SSE4.1+ x86-64 host with macOS or glibc Linux. Build on the measurement host; these binaries target its CPU.
 
+#### Individual affine requests
+
+After the KSW2 build above, [paired.py](ksw2/paired.py) reuses the same inputs, engine wrappers, sampling code and heap probe. It needs the Git object for v0.3.0 (`ff6cafc7842b7d21fd2f2d14b1241920ed20539c`). Each output directory must be new. Run from the repository root.
+
+```sh
+p=tools/align-bench/ksw2/paired.py
+out=$(mktemp -d)
+python3 "$p" build "$out/public"
+python3 "$p" synth "$out/public" "$out/times" 128 512 2000
+python3 "$p" synth "$out/public" "$out/reversed" 128 512 2000 --order reverse
+python3 "$p" synth "$out/public" "$out/heap" 512 --measure heap
+python3 "$p" synth "$out/public" "$out/bounds" 512 --engines release,current \
+  --tasks locate,summary,path-miss,path-at,score-loose
+python3 "$p" build "$out/forced" --controls force
+python3 "$p" synth "$out/forced" "$out/choices" 512 --engines current,wave,grid,raw
+python3 "$p" build "$out/observed" --controls diagnose
+python3 "$p" synth "$out/observed" "$out/checks" 512 --measure check \
+  --engines currentlog,wavelog,gridlog,rawlog
+```
+
+* `current` calls the working library. `release` uses the frozen tree. Both use the benchmark lockfile. The remaining default engines are `ksw` (full), `mapper` (configured, potentially heuristic) and `wfa`. Add `bridge` for a separate path measurement that packs the current library's owned runs into a reusable M/I/D CIGAR and converts the score. Compare score with score and path with path.
+* For existing captures, use `replay "$out/public" "$out/real" hifi hq --inputs DIR` in place of `synth …`. DIR contains the capture TSVs. Only canonical, complete first fills are comparable. Each retains its original call ID. For custom pairs use `panel "$out/public" "$out/custom" pairs --inputs DIR`. Each tab-separated line of `DIR/pairs.tsv` supplies kind, integer seed, rate in basis points, tariff, query hex and target hex. A tariff is `affine`, `ont`, `hifi`, `sr` or five comma-separated penalties `X,O1,E1,O2,E2`. Custom prices use a rolling scalar oracle and Rust engines only. Repeat a single piece. The benchmark limits custom arithmetic and rectangle sizes.
+* `--controls` builds temporary source copies. `wave` keeps the elementary proofs but skips global grid prediction and trials. `grid` tries the fixed-end grid after equal-flank cancellation. `raw` skips equal-flank cancellation. Both grid controls still use certified banding on large rectangles. Both retain an exact fallback. Match `REQUEST` and `OBSERVE` records in the separate check log. Require nonzero grid cells and a completed grid before counting a forced SIMD result. Each instrumented request includes a cold validation followed by three warm calls. Use ordinary binaries for timing. Compute the reference minimum of applicable engines **per input** before summing. `--variant NAME=CHECKOUT` adds a compatible source tree.
+* Timing CSVs include calibration counts and all nine rotated rounds. `--us` sets minimum calibration time per input. Use `--measure fresh` for construction and destruction per call. `heap` gives cold and warm allocation counts, peak across two calls and retained bytes. `tail` follows the first request with 1,024 short calls. Heap measurement includes both pooled and unpooled KSW2. Entry checks, input preparation and correctness validation are outside timing and allocation probes.
+* For a sampling profiler, pass a single custom pair, one engine, one task and `--measure profile`. The log records `PROFILE`, the selected engine, completed calls, loop time in nanoseconds and the request fields. This mode repeats the first admitted call in blocks of 64 for at least five seconds. Process counters include setup and validation. Use the ordinary rotated rounds for speed comparisons.
+* Check the accompanying JSON exit status and limits CSV. A timeout or a failed heuristic is never a successful exact measurement. Use `--rates` and `--seeds` to select a synthetic subset. The default synthetic budgets apply unless `--large` lists specific engines. The opt-in can require multiple gigabytes **per engine** on a 64-bit host. Allow at least 24 GiB for a full 50 kb comparison. Set `--timeout` in seconds per key. See the [GitHub Actions benchmark workflow](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml) for routine benchmark results.
+
 ### Default panel
 
 From the repository root, run the locked release benchmark:
