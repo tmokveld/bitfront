@@ -9,7 +9,12 @@ repository = "https://github.com/tmokveld/bitfront"
 documentation = "https://docs.rs/bitfront"
 readme = "README.md"
 keywords = ["alignment", "levenshtein", "edit-distance", "bioinformatics", "fuzzy-search"]
-categories = ["algorithms", "science::bioinformatics", "command-line-utilities"]
+categories = [
+    "algorithms",
+    "science::bioinformatics::sequence-analysis",
+    "command-line-utilities",
+    "text-processing",
+]
 include = [
     "/src/**/*.rs", "/cli/src/**/*.rs", "/cli/tests/**/*.rs", "/cli/tests/conformance.tsv", "!._*",
     "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/skills/bitfront/SKILL.md",

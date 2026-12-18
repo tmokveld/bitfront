@@ -4,9 +4,22 @@
   <img src="https://raw.githubusercontent.com/tmokveld/bitfront/main/assets/bitfront.png" width="128" alt="Bitfront logo">
 </p>
 
-Bitfront is a Rust library and command-line tool for exact pairwise alignment and approximate search. Compare two byte strings, find a read in a longer reference or search FASTA, FASTQ and plain text for a set of patterns. As a user you only need to choose the scoring model and the result you need. Bitfront chooses an algorithm for each pair and can switch algorithms during alignment without changing the optimal score.
+[![crates.io](https://img.shields.io/crates/v/bitfront.svg)](https://crates.io/crates/bitfront)
+[![PyPI](https://img.shields.io/pypi/v/bitfront.svg)](https://pypi.org/project/bitfront/)
+[![docs.rs](https://docs.rs/bitfront/badge.svg)](https://docs.rs/bitfront)
+[![CI](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml/badge.svg?branch=main)](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tmokveld/bitfront/blob/main/LICENSE)
+
+Bitfront is a Rust library and command-line tool for exact pairwise sequence alignment and approximate string matching in FASTA, FASTQ and plain text. You choose the scoring model and the result you need. Bitfront [selects an algorithm for each pair](#how-it-works) and can switch algorithms mid-alignment without changing the optimal score.
 
 [CLI](#command-line-alignment-and-search) · [Python](#python) · [Rust](#rust-api) · [C and C++](#c-and-c) · [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) · [Benchmarks on GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
+
+## Common use cases
+
+- **Fast pairwise alignment:** Compare sequences end to end (global), find the most similar regions (local) or align overlapping ends. Compute just the score or recover the full alignment as a CIGAR string.
+- **Approximate sequence search:** Screen both strands for primers, adapters or sequence motifs. Search for many patterns at once, allowing substitutions, insertions and deletions.
+- **High-throughput read processing:** Align batches of reads to a shared reference or filter FASTQ records by sequence while preserving quality scores.
+- **Fuzzy text search:** Find words or phrases within a given edit distance, even when the spelling varies.
 
 ## Quick start
 
@@ -179,9 +192,11 @@ Use `search_iter` in Python to stream records, or `contains` for a yes/no answer
 
 ## How it works
 
-When two inputs differ at only a few positions, wavefront alignment (WFA) can skip long matching runs. For Levenshtein distance with many edits, Bitfront can switch to the bit-parallel Myers algorithm from [rust-edlib](https://github.com/tmokveld/rust-edlib). On x86-64, rust-edlib checks for AVX2 and AVX-512 at runtime. On ARM64, it can use NEON when the Rust target guarantees it. Portable implementations remain available without special build flags.
+Wavefront alignment (WFA) skips long runs of matches, so it works well when two sequences are similar. As edits accumulate, the wavefront can widen, making each step more expensive. For **Levenshtein distance**, Bitfront can then switch to the bit-parallel Myers algorithm from [rust-edlib](https://github.com/tmokveld/rust-edlib). It detects AVX2 and AVX-512 at runtime on x86-64, uses NEON when the ARM64 target guarantees it and has a portable fallback.
 
-For affine gaps, Bitfront draws on [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib) and can combine [BiWFA](https://doi.org/10.1093/bioinformatics/btad074) with [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) to reconstruct a path. Local alignment adapts [Li et al.’s lWFA](https://doi.org/10.64898/2026.11.23.768503). Long flanks or many edits can trigger a switch to SIMD Smith–Waterman. Both algorithms find the maximum similarity. Tied optima can have different paths.
+For **affine and two-piece affine gaps**, Bitfront can try a short wavefront search before switching to a SIMD grid. The grid packs differences between neighboring scores into single bytes so the CPU can update many cells at once. For large global alignments, a quick search in a narrow band can also rule out whole blocks of cells. If it finds a path costing 40, Bitfront can skip any block that would cost at least 41 in gap penalties alone, while still looking outside the band for a cheaper path.
+
+Bitfront’s affine wavefront implementation draws on [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib) and can combine [BiWFA](https://doi.org/10.1093/bioinformatics/btad074) with [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) to reconstruct a path. For **local alignment**, Bitfront adapts [lWFA](https://doi.org/10.64898/2026.11.23.768503) and can switch to SIMD Smith–Waterman when it encounters long flanks or many edits. Switching algorithms preserves the optimal score, though tied optima can yield different paths.
 
 ## Documentation
 
@@ -191,6 +206,7 @@ For affine gaps, Bitfront draws on [WFA2-lib](https://github.com/Marco-Sola-Lab/
 - [Rust alignment](https://github.com/tmokveld/bitfront/blob/main/docs/alignment.md): scoring, CIGAR, coordinate mapping and batches
 - [Rust search](https://github.com/tmokveld/bitfront/blob/main/docs/search.md): compiled patterns, strands and hit selection
 - [C and C++](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md): linking, ownership and ABI compatibility
+- [Benchmark methodology](https://github.com/tmokveld/bitfront/blob/main/docs/benchmarks.md): reproduce the workloads and interpret timing and memory results from [GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 
 ### Install the agent skill
 
@@ -213,6 +229,8 @@ Run `cargo test --locked` for the Rust library, CLI and API examples. For Python
 ## License
 
 [MIT](https://github.com/tmokveld/bitfront/blob/main/LICENSE).
+
+Contact: Tom Mokveld <info@tomokveld.com>
 
 ## Development
 
