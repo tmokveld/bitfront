@@ -94,29 +94,28 @@ const INTERIOR_SEED: usize = 32;
 pub(crate) fn matching_interior<const REVERSE: bool>(a: &[u8], b: &[u8], s: u64) -> bool {
     if REVERSE {
         let n = a.len().min(b.len());
-        matching_blocks(&a[a.len() - n..], &b[b.len() - n..], s, None)
+        matching_blocks(&a[a.len() - n..], &b[b.len() - n..], s, None, false)
     } else {
-        matching_blocks(a, b, s, None)
+        matching_blocks(a, b, s, None, false)
     }
 }
 
-fn matching_blocks(a: &[u8], b: &[u8], s: u64, combined: Option<u64>) -> bool {
+fn matching_blocks(a: &[u8], b: &[u8], s: u64, combined: Option<u64>, trace: bool) -> bool {
     let n = a.len().min(b.len());
     let work = 8 * n as u64;
     if n < 8 * INTERIOR_SEED || s * s > work { return false; }
     let inner = (n / 4).min(2 * work.isqrt() as usize);
-    // Two fronts split the speculative depth. Don't count blocks they
-    // have already crossed, or ones hidden behind two expensive flanks.
+    // Two fronts split the speculative depth. Once even the farther
+    // blocks look spent, don't search for another island deeper in.
     let radius = if let Some(reached) = combined {
-        let near = (4 * n as u64).isqrt();
-        if reached >= 2 * near { return false; }
-        near as usize
+        if reached >= 2 * inner as u64 { return false; }
+        (4 * n as u64).isqrt() as usize
     } else {
         inner
     };
 
     let last = n - INTERIOR_SEED;
-    [(radius, inner), (last - radius, last - inner)].into_iter().all(|(i, j)| {
+    let supported = |i: usize, j: usize| {
         let seed = &a[i..i + INTERIOR_SEED];
         let offset = if seed == &b[i..i + INTERIOR_SEED] {
             radius
@@ -130,17 +129,38 @@ fn matching_blocks(a: &[u8], b: &[u8], s: u64, combined: Option<u64>) -> bool {
         if i == j { return true; }
         let k = j - radius + offset;
         a[j..j + INTERIOR_SEED] == b[k..k + INTERIOR_SEED]
-    })
+    };
+
+    let left = supported(radius, inner);
+    let right = || supported(last - radius, last - inner);
+    let Some(reached) = combined else { return left && right(); };
+    let unspent = reached < 2 * radius as u64;
+    let next = (inner + INTERIOR_SEED).max(reached as usize);
+    let middle = n / 2 - INTERIOR_SEED;
+    // A cheap score restart needs stronger contrary evidence: keep at
+    // least the original spacing (inner - radius) plus the drift margin.
+    // Before discarding history, two disjoint blocks suffice.
+    let room = if trace { INTERIOR_SEED } else { inner };
+    if next + room > middle { return unspent && left && right(); }
+    if left == right() { return unspent && left; }
+
+    // A single edit can spoil one pair or change its displacement. On
+    // disagreement, require fresh support on BOTH sides beyond the old
+    // samples and the observed reach. Leave room for drift at the midpoint
+    // where possible, keeping the two blocks in each half disjoint.
+    let confirm = (middle - radius).max(next + INTERIOR_SEED);
+    supported(next, confirm) && supported(last - next, last - confirm)
 }
 
 // Both fronts may already have crossed long islands. Don't extrapolate
 // their average speed through the middle: price each remaining byte as
 // an edit. The two furthest reaches needn't meet on compatible diagonals,
 // so this is a cost estimate, never a cutoff or a score.
-fn keep_fronts(a: &[u8], b: &[u8], s: u64, reached: u64, limit: u64, work: u64) -> bool {
-    let remaining = (a.len().max(b.len()) as u64).saturating_sub(reached);
-    let d = limit.min(s + remaining);
-    d * d <= s * s + work || matching_blocks(a, b, s, Some(reached))
+fn keep_fronts<const TRACE: bool>(a: &[u8], b: &[u8], s: u64, reached: u64, limit: u64) -> bool {
+    let longer = a.len().max(b.len()) as u64;
+    let work = if TRACE { 16 * b.len() as u64 } else { 8 * longer };
+    let d = limit.min(s + longer.saturating_sub(reached));
+    d * d <= s * s + work || matching_blocks(a, b, s, Some(reached), TRACE)
 }
 
 pub(crate) fn global_hint(a: &[u8], b: &[u8], first: usize, score: usize, reached: u64) -> Option<usize> {
@@ -156,7 +176,7 @@ pub(crate) fn global_hint(a: &[u8], b: &[u8], first: usize, score: usize, reache
     // from the average speed used to choose the first Myers band.
     if estimate <= u64::BITS as u64 {
         if score < SMALL_FRONT && s * s * b.len() as u64 <= 4 * reached * reached { return None; }
-    } else if keep_fronts(a, b, s, reached, upper, 8 * upper) {
+    } else if keep_fronts::<false>(a, b, s, reached, upper) {
         return None;
     }
     let headroom = if score < SMALL_FRONT { 0 } else { estimate / 4 };
@@ -288,7 +308,7 @@ impl TracePolicy {
         if reached < TRACE_BYTES_PER_EDIT * s {
             // A short trace can be almost complete despite a high edit
             // rate. Restarting loses both the front and its history.
-            if keep_fronts(q, t, s, reached, self.limit as u64, 16 * t.len() as u64) {
+            if keep_fronts::<true>(q, t, s, reached, self.limit as u64) {
                 return Continue(());
             }
             return Break(None);
@@ -310,7 +330,12 @@ impl TracePolicy {
         if pressure || hint.is_some() {
             // A shifted diagonal can fit history without fitting the time budget.
             let budget = if pressure { self.history } else { self.crossover };
-            if !fits_budget(q, t, budget) { return Break(hint); }
+            if !fits_budget(q, t, budget) {
+                // A burst at one end can skew the forecast even after the
+                // other front has crossed its first sample. Recheck next time.
+                if matching_blocks(q, t, s, Some(reached), true) { return Continue(()); }
+                return Break(hint);
+            }
             self.forecast = false;
         }
         Continue(())

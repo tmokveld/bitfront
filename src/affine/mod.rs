@@ -243,8 +243,9 @@ impl Alignment {
 /// For heavier searches with small penalties a SIMD grid can visit the
 /// full rectangle. Global alignment can also price a narrow corridor first
 /// to rule out parts of that rectangle. Cost and location use rolling edges.
-/// Traceback stores one byte per padded cell for small rectangles. For larger
-/// ones it saves tile boundaries and recomputes visited tiles on demand.
+/// For small rectangles traceback stores one byte per padded cell, or
+/// four bits for eligible single-piece global alignments on AVX2. For
+/// larger ones it saves tile boundaries and recomputes visited tiles on demand.
 ///
 /// All searches reject invalid free-end limits and unrepresentable dimensions
 /// or buffers. Unbounded searches also report [`Error::ScoreOverflow`] if the

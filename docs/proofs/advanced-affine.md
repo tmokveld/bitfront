@@ -52,6 +52,8 @@ $$
 
 A **miss** rules out the affine cutoff. A hit alone proves nothing about affordability under the weighted model.
 
+The search can skip a unit test known to succeed. Suppose the quick script has already paired $r$ equal bytes in order on inputs of lengths $n$ and $m$. Keeping those pairs and deleting or inserting every other byte costs at most $n+m-2r$ unit edits. The witness holds even if the script stopped early. It can save a probe but cannot decide the weighted result.
+
 For `ACGTAC` and `ACGATGC`, $d=1$ and $L=2$. With `--affine 6,4,3`, the bound gives $7+(2-1)\times3=10$. A cutoff of 9 is impossible. At 10 the unit test passes, but the [actual minimum is 13](affine-proofs.md#unequal-lengths).
 
 ```sh
@@ -108,6 +110,8 @@ With the same gap penalty, a prefix consisting of 83 gap bytes costs 253. One mo
 Why is the direction unambiguous? Adjacent horizontal or vertical prefix scores differ by at most $u=g(1)$ in either direction. Adding a byte costs at most a one-byte gap. Removing the last byte from an optimal prefix path either shortens a gap or leaves its partner to be consumed by a one-byte gap, possibly extending an existing one. On a tile boundary this argument uses the monotone walls: moving the trailing steps onto the adjacent column or row stays inside the computed region when both cells are present.
 
 A diagonal step spans two such differences. In normalized score units the [byte grid](../../src/affine/grid.rs) requires the mismatch price and the sum of the two one-byte gap prices to fit in 127, counting a single formula twice. Thus $2u\leq126$. Every adjacent or diagonal difference fits in a signed byte, so its residue identifies it uniquely.
+
+For a direct single-piece global trace, the AVX2 strips can store **two residues per byte** when $2u+X<16$. Adjacent differences fit in four signed bits because $u\leq7$. A diagonal difference can be as low as $-2u$ by the adjacent-step bound, but cannot exceed the price of taking the pair, at most $X$. The entire interval $[-2u,X]$ is narrower than 16. Comparing residues modulo 16 therefore decides whether a pair attains the optimum without having to decode a signed diagonal difference.
 
 A long jump does **not** have this guarantee. A 100-byte gap costs 304, whose residue is only 48. [Traceback](../../src/affine/grid/trace.rs) sums consecutive signed differences in a wider integer until a whole gap explains the cost. [Across a tile boundary](traceback.md#the-same-split-at-a-grid-checkpoint) it retains the gap direction, formula and excess of the gap-ending cost over the best prefix cost. Otherwise it could reopen a gap or switch formulas halfway through. Score-only calls need no traceback history.
 

@@ -82,18 +82,26 @@ pub(super) fn columns(reversed: &[i8], start: usize, width: usize) -> &[i8] {
 }
 
 // Each full strip takes m+PAD clocks. The final strip stops at its
-// last live row. A clock stores one byte per lane, H modulo 256.
+// last live row. Each clock produces W residues, before packing.
 pub(super) fn vectors(n: usize, m: usize) -> usize {
     n + n.div_ceil(W) * (m - 1)
 }
 
 #[inline(never)]
-pub(super) fn fill<const DUAL: bool, const TRACE: bool>(
+pub(super) fn fill<const DUAL: bool, const TRACE: bool, const PACKED: bool>(
     model: Model, q: &[u8], symbols: &[i8], top: &mut [Edge], left: &mut [Edge], trace: &mut [History],
 ) {
     let m = symbols.len() - 2 * PAD;
     debug_assert!(!q.is_empty() && m != 0);
     debug_assert!(top.len() >= m + PAD && left.len() == q.len());
-    debug_assert!(!TRACE || trace.len() >= vectors(q.len(), m));
+    debug_assert!(!PACKED || (TRACE && !DUAL && model.packed()));
+    debug_assert!(!TRACE || trace.len() * if PACKED { 2 } else { 1 } >= vectors(q.len(), m));
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    if PACKED {
+        layout::fill::<false, true, 16>(model, q, symbols, top, left, wide::bytemuck::cast_slice_mut(trace));
+    } else {
+        layout::fill::<DUAL, TRACE, W>(model, q, symbols, top, left, trace);
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     layout::fill::<DUAL, TRACE>(model, q, symbols, top, left, trace);
 }

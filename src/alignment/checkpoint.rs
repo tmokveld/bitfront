@@ -378,6 +378,28 @@ mod tests {
     }
 
     #[test]
+    fn global_checkpoints_survive_one_interior_substitution() {
+        use crate::tests::oracle::{Anchor, replay};
+
+        // Independent shifts on either side of the core. A substitution
+        // anywhere in the matching run should not evict both histories.
+        let middle: Vec<_> = (0..1024).map(|i| (i % 251) as u8).collect();
+        let q = [&[252; 33][..], &middle, &[253; 33]].concat();
+        let mut t = [&[254; 38][..], &middle, &[255; 34]].concat();
+        let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
+        let mut scratch = Scratch::reusable();
+        for i in (0..middle.len()).step_by(23) {
+            t[38 + i] = 255;
+            let Probe::Hit(hit) = probe(&q, &t, t.len(), false, frame, &mut scratch).unwrap() else {
+                panic!("lost the trace with one edit at {i}");
+            };
+            // Each 254 or 255 in the target requires an edit.
+            replay(Anchor::Global, &q, &t, &hit, 73);
+            t[38 + i] = middle[i];
+        }
+    }
+
+    #[test]
     fn exhausted_bound_is_a_miss_even_at_a_density_checkpoint() {
         let (q, t) = ([b'A'; 1024], [b'C'; 1024]);
         let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };

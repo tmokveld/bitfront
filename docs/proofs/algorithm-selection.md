@@ -1,6 +1,6 @@
 # Same edit distance, different search
 
-Move one substitution from position 39 to position 362. The input lengths stay the same, the optimal distance stays at 81 and the first 64 edits of a two-ended wavefront cover exactly as much of the target. Why would Bitfront continue the wavefront for one pair and switch to Myers for the other?
+Move one substitution from position 39 to position 362. The input lengths stay the same, the optimal distance stays at 81 and the first 64 edits of a two-ended wavefront cover exactly as much of the target. But now one of the blocks Bitfront checks before switching algorithms no longer matches. How much should that one block matter?
 
 ## Four pairs with a known distance
 
@@ -46,24 +46,30 @@ A wavefront tracks the furthest position reachable on each diagonal for a given 
 
 Before switching, Bitfront looks for a 32-byte match 128 bytes in from each end of the common coordinate range. It allows a shift, then checks the same shift at a second block 362 bytes in. Both ends pass, so Bitfront keeps the existing fronts. They meet before the next scheduled check.
 
-**One moved substitution.** There are still 39 substitutions at the left end, so the front there still stops after 32 bytes. The first interior block matches at its original position. But the second block now starts with `T`, so confirmation fails. Bitfront switches to the bit-parallel Myers search. Here the prediction missed a cheap continuation. The extra work does not change the score.
+**One moved substitution.** There are still 39 substitutions at the left end, so the front there still stops after 32 bytes. The first interior block matches at its original position. But the second block now starts with `T`, so confirmation fails. Switching to bit-parallel Myers here would discard both fronts with only 17 edits to go.
+
+The right end still passes. When the ends disagree, Bitfront looks for fresh evidence on **both** sides. On the left it compares positions 394–425, just beyond the failed confirmation, and 1,888–1,919, leaving room for a shift before the midpoint. It checks the mirror positions on the right. Both pairs match, so the fronts continue to the same meeting depth as before. Each new pair can have its own shift: one insertion or deletion could have changed the displacement between the original blocks.
+
+The retry requires room in each half for two disjoint blocks beyond the original pair and the observed progress. If both ends fail, there is no retry. Even a successful check buys only the next doubling of the search depth. Exact blocks don't tell us the cost of the intervening gaps.
 
 **Evenly spaced edits.** With 32 edits each front can reach the next `T` after skipping the intervening matches. Together they cover 3,317 target bytes, well above the slow-progress threshold of $12\times64=768$. There is no need to sample the interior.
 
-**Edits in the middle.** Removing identical ends leaves only 80 `A`s against 81 `T`s. The shorter problem has earlier checkpoints. At combined depth 16 the search switches to Myers on the trimmed strings.
+**Edits in the middle.** Removing identical ends leaves only 80 `A`s against 81 `T`s. The scorer defers a long-range prediction at its first check, depth 8. At depth 16 it switches to Myers on the trimmed strings. There isn't room for the interior checks.
 
 ### Counting the work before a switch
 
-For these inputs a front at depth $s$ updates $2s+1$ diagonal positions. From depth 1 through $s$ that gives $s(s+2)$ updates. At distance 81 the two depths are 41 and 40. A switch at 64 instead stops both at 32.
+For these inputs a front at depth $s$ updates $2s+1$ diagonal positions. From depth 1 through $s$ that gives $s(s+2)$ updates. At distance 81 the two depths are 41 and 40. Switching at 64 instead would throw away 2,176 updates to save 1,267 more.
 
 | Placement | Final forward and reverse depths | Wavefront updates | How the score finishes |
 | --- | ---: | ---: | --- |
 | Ends | 41 and 40 | 3,443 | Fronts meet |
-| Moved substitution | 32 and 32 | 2,176 | Myers on 4,096 by 4,097 bytes |
+| Moved substitution | 41 and 40 | 3,443 | Fronts meet after a second sample |
 | Even | 41 and 40 | 3,443 | Fronts meet |
 | Middle | 8 and 8 | 160 | Myers on 80 by 81 bytes |
 
 These are counts from the [row widths](../../src/wavefront.rs), not timings. They exclude match extension, trimming, the interior checks and all work done by Myers. Fewer wavefront updates alone do not imply a faster alignment.
+
+A [path request](../../src/alignment.rs) first tries a smaller cone through 16 edits. It then uses [two fronts with history](../../src/alignment/checkpoint.rs). The same interior checks protect the first two placements at depth 64. The evenly spaced edits again need no sample. For the trimmed middle, the path search switches at 64 rather than 16. Restarting a path search can be particularly expensive because the new backend needs its own traceback storage.
 
 ## What a restart can prove
 

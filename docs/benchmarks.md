@@ -19,7 +19,7 @@ Open [Alignment benchmark in GitHub Actions](https://github.com/tmokveld/bitfron
 
 Pull requests and pushes to `main` or `master` include the previous-release dashboard. To also compare against v0.1.0 and v0.2.0, select **Run workflow** in [Alignment benchmark](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml).
 
-Compare libraries **within the same job**. GitHub can assign different CPUs to different runs. For a different baseline, [compare Levenshtein scores with another commit](../tools/align-bench/README.md#compare-with-a-previous-bitfront-commit).
+Compare libraries **within the same job**. The portable Levenshtein table and native affine table run in parallel on separate x86-64 runners. Each job measures all engines in its table and writes its own summary. The `tables` job combines their files into `alignment-tables`. GitHub can assign different CPUs even within one workflow run. For a different baseline, [compare Levenshtein scores with another commit](../tools/align-bench/README.md#compare-with-a-previous-bitfront-commit).
 
 ## Previous-release dashboard
 
@@ -130,7 +130,7 @@ The plots use unbounded calls. The tables also cover cutoffs and other lengths, 
 
 The [Levenshtein panel](../tools/align-bench/README.md) compares Bitfront, rust-edlib and WFA2-lib on global, prefix, suffix and infix searches. Score and path rows use the same four seeded pairs. Cutoff cases include both hits and misses. The runner validates results before timing and measures heap in a separate process.
 
-The four `placement-` rows hold the query, target length and exact distance fixed. Compare `placement-ends` with `placement-probe` to see the effect of moving one substitution into a sampled block. [The worked example](proofs/algorithm-selection.md) derives the distance and counts the wavefront updates before a switch.
+The four `placement-` rows hold the query, target length and exact distance fixed. Compare `placement-ends` with `placement-probe` to see the effect of moving one substitution into a sampled block. [The worked example](proofs/algorithm-selection.md) derives the distance and counts the wavefront updates before the fronts meet or the scorer switches algorithms.
 
 The table reports Criterion medians in nanoseconds per pair. Ratios divide the other library's measurement by Bitfront's. A ratio above 1× means Bitfront took less time or used less heap, depending on the column. Peak live heap includes working buffers and owned results, but excludes inputs and stack space.
 
@@ -144,6 +144,8 @@ The [affine panel](../tools/align-bench/README.md#affine-searches) measures `sco
 | Two-piece | 4 | `min(6 + 2n, 24 + n)` |
 
 [KSW2 from minimap2 v2.31](https://github.com/lh3/minimap2/tree/3c28777e7e2dcc90f825de1b9f17a89cca7d4452) aligns both sequences end to end, without banding or Z-drop. Its measurements include DNA encoding and a reusable allocation arena. For traceback KSW2 reuses a packed `M/I/D` CIGAR, while Bitfront and WFA2 return owned runs that distinguish matches from mismatches. The runner checks each score and replays every path before timing. These are alignment costs, not mapping times.
+
+Compare `score` with `locate` and `summary` with `align` when interpreting the release dashboard. The first two need no traceback history. The other two can store history even on a cutoff miss, since the final score may only be known after the search. A reusable aligner keeps scratch space across pairs, so a sweep that mixes grid and wavefront searches can peak higher than any pair measured in isolation. Check the runner's CPU features as well: the crossover and history format depend on the available SIMD kernel.
 
 ### Reading the length matrix
 

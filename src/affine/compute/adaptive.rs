@@ -2,7 +2,7 @@
 //! the regular wavefront search still has to run. Only a proof or a
 //! completed exact search can break with a caller-visible miss.
 
-use super::{Aligner, Error, Hit, Path, Scoring, Search, dense::Bound, span};
+use super::{Aligner, Error, Hit, Path, Scoring, Search, dense::{self, Bound}, span};
 use crate::affine::grid::{self, MAX_SPAN, Model, Region, SIMD};
 use crate::wavefront::matching_ends;
 use std::ops::ControlFlow::{self, Break, Continue};
@@ -20,21 +20,52 @@ fn declined<const TRACE: bool>(reason: grid::Decline) -> Decision {
     }
 }
 
+fn trial_limit(span: usize) -> usize {
+    (3 * span.isqrt()).clamp(80, 384)
+}
+
 // Work at price s grows roughly as s² / extend. Compare with the area
 // after cancelling common ends, capped by a narrower estimate for the
 // tiled search. Two independent gap pieces cost more per wavefront cell.
 // All quantities here are scheduling hints, never exclusion bounds.
-fn crossover(n: usize, m: usize, model: Model, dual: bool) -> usize {
+fn crossover<const TRACE: bool>(a: &Aligner, search: &Search<'_>, n: usize, m: usize, model: Model) -> usize {
+    let dual = a.second.is_some();
     let extend = model.extend();
     let span = n.max(m);
-    let scale = (n as u64 * m as u64 * extend as u64).isqrt() as usize;
-    let full = (scale * if dual { 5 } else { 7 } / 12).saturating_sub(18);
-    let tiles = (span as u64 * extend as u64 * 96).isqrt() as usize;
-    let allowance = if dual { (span / 12).min(tiles / 2) } else { (span / 4).min(tiles) };
     // No wavefront widens until it can pay for the first gap.
     // Limit the adjustment on small trimmed rectangles.
-    let delay = model.gap(1) as usize;
-    (full + delay.min(full / 3)).min(tiles + allowance)
+    let adjust = |price: usize| {
+        let full = price.saturating_sub(18);
+        full + (model.gap(1) as usize).min(full / 3)
+    };
+    let mut area = n as u64 * m as u64;
+    let mut trace_floor = 0;
+    let mut trace_ceiling = usize::MAX;
+    if !dual && let Some((padded, lanes)) = grid::direct_shape(n, m) {
+        // Count work in 16-byte units, including tail and skew padding.
+        // For a packable strip or a diagonal this also prices the trace
+        // bytes. Compare the cone at that price with half the history.
+        let work = padded / (lanes / 16);
+        let price = || (work * extend).isqrt() * 7 / 12;
+        let history = || dense::compact_history(search, &Scoring::new(a.mismatch, [a.first], price()));
+        if lanes == 32 && n.min(m) >= 2 * lanes {
+            if !TRACE {
+                area = area.min(work as u64);
+            } else if model.packed() && history().is_some_and(|bytes| bytes >= work / 2) {
+                // Don't pull work already affordable as a wavefront
+                // trial into the grid just for wider lanes. That leaves
+                // both histories live across otherwise sparse batches.
+                trace_ceiling = adjust(price()).max(trial_limit(span));
+            }
+        } else if TRACE && lanes == 16 && history().is_some_and(|bytes| bytes <= work / 2) {
+            trace_floor = price();
+        }
+    }
+    let scale = (area * extend as u64).isqrt() as usize;
+    let direct = adjust(scale * if dual { 5 } else { 7 } / 12).clamp(trace_floor, trace_ceiling);
+    let tiles = (span as u64 * extend as u64 * 96).isqrt() as usize;
+    let allowance = if dual { (span / 12).min(tiles / 2) } else { (span / 4).min(tiles) };
+    direct.min(tiles + allowance)
 }
 
 impl Aligner {
@@ -91,7 +122,7 @@ impl Aligner {
         })))
     }
 
-    fn forecast<const WIDE: bool>(&self, search: &Search<'_>, cap: usize) -> Bound {
+    fn forecast<const WIDE: bool>(&self, search: &Search<'_>, cap: usize) -> (Bound, usize) {
         if let Some(s) = self.second {
             search.script_bound::<2, WIDE>(0, &Scoring::new(self.mismatch, [self.first, s.gap], cap))
         } else {
@@ -118,21 +149,37 @@ impl Aligner {
         }
 
         let extend = model.extend();
-        let cross = crossover(n, m, model, self.second.is_some());
+        let cross = crossover::<TRACE>(self, search, n, m, model);
         let mut script = usize::MAX;
         if cross != 0 {
             // Stop pricing once the estimate is decisive. A clipped
             // estimate cannot be used as a feasible price.
             let cap = (2 * cross).max(required + cross / 8);
             let core = Search { query: q, target: t, ..*search };
-            let bound = self.forecast::<false>(&core, cap);
+            let (bound, matched) = self.forecast::<false>(&core, cap);
             let threshold = if n.min(m) > 256 { cross.max(required + cross / 10) } else { cross };
             if bound.limit < threshold { return Continue(()); }
 
-            // Beyond the mandatory drift every additional unit edit
-            // costs at least min(X, e). An inconclusive probe is harmless.
-            if cutoff <= cross.min(256) {
-                let extra = (cutoff - required) / extend.min(self.mismatch);
+            // A tight cutoff can make the rolling cone much cheaper
+            // than a direct fill. Try it for a single piece at no more
+            // than half the projected work. Never use its hit to choose
+            // a traceback: wider budgets must produce the same ties.
+            let unit = extend.min(self.mismatch);
+            if self.second.is_none() && cutoff < cross && grid::direct_shape(n, m).is_some()
+                && 2 * cutoff * cutoff <= cross * cross
+            {
+                let prices = Scoring::new(self.mismatch, [self.first], cutoff);
+                if dense::guard(&prices, search, cutoff).is_some()
+                    && let Ok(hit) = self.workspace.run::<1, false, false>(search, prices, cutoff)
+                    && (!TRACE || hit.is_none())
+                {
+                    return Break(Ok(hit));
+                }
+            } else if cutoff <= cross.min(256) && cutoff - required < 2 * (n.min(m) - matched) * unit {
+                // Beyond mandatory drift each extra unit edit costs at
+                // least min(X, e). Keeping the witnessed pairs and
+                // deleting/inserting every other byte caps unit cost.
+                let extra = (cutoff - required) / unit;
                 if let Ok(None) = rust_edlib::distance_at_most(q, t, n.abs_diff(m) + extra) {
                     return Break(Ok(None));
                 }
@@ -141,7 +188,7 @@ impl Aligner {
             let uncertain = !bound.likely_tight && n.min(m) >= 24;
             let mut estimate = bound.limit;
             if uncertain {
-                estimate = estimate.min(self.forecast::<true>(&core, cap).limit);
+                estimate = estimate.min(self.forecast::<true>(&core, cap).0.limit);
                 if estimate < threshold { return Continue(()); }
             }
             if estimate < cap { script = estimate; }
@@ -149,7 +196,7 @@ impl Aligner {
             // Short shifts can fool both estimates. A bounded weighted
             // search may finish cheaply, including history if required.
             // Never expose a failed trial as a miss above its own ceiling.
-            let trial = (3 * n.max(m).isqrt()).clamp(80, 384);
+            let trial = trial_limit(n.max(m));
             if uncertain && n.min(m) >= 512 && required <= trial {
                 let (small, big) = if n < m { (q, t) } else { (t, q) };
                 let (missing, _) = grid::disjoint(small, big);

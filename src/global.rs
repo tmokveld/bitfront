@@ -289,6 +289,27 @@ mod tests {
     use super::{Probe, bidirectional, dispatch};
 
     #[test]
+    fn global_fronts_survive_one_interior_substitution() {
+        // Neither end gets through its 33 substitutions in the first 32
+        // edits. Sweep a further edit across both sides of a one-byte gap.
+        // Each 255 costs an edit, so meeting at 68 is optimal.
+        let q: Vec<_> = (0..1023).map(|i| (i % 251) as u8).collect();
+        let mut t = q.clone();
+        t[..33].fill(255);
+        t[q.len() - 33..].fill(255);
+        t.insert(q.len() / 2, 255);
+        let first = dispatch::initial_budget(q.len());
+        for i in 33..q.len() - 33 {
+            let j = i + usize::from(i >= q.len() / 2);
+            t[j] = 255;
+            for (a, b) in [(&q, &t), (&t, &q)] {
+                assert!(matches!(bidirectional(a, b, first), Probe::Hit(68)), "edit at {i}");
+            }
+            t[j] = q[i];
+        }
+    }
+
+    #[test]
     fn global_fronts_distinguish_spent_islands_from_a_matching_interior() {
         let island: Vec<_> = (0..400).map(|i| (i % 29) as u8).collect();
         let q = [&b"AC"[..], &island, &[b'G'; 220], &island, b"AC"].concat();

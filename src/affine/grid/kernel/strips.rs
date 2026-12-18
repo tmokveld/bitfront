@@ -2,7 +2,7 @@
 //! lets it read the first's carry from the previous clock. Both updates
 //! can then run independently. Only the final strip can have a short tail.
 
-use super::{Edge, Front, History, Model, PAD, W, letters, update};
+use super::{Edge, Front, Model, PAD, W, letters, update};
 pub(super) use wide::i8x32 as V;
 
 impl Front {
@@ -56,14 +56,24 @@ impl Strip {
     }
 
     #[inline(always)]
-    fn step<const DUAL: bool, const TRACE: bool>(
-        &mut self, model: Model, k: usize, word: &[i8], carry: Edge, history: &mut [History],
+    fn step<const DUAL: bool, const TRACE: bool, const BYTES: usize>(
+        &mut self, model: Model, k: usize, word: &[i8], carry: Edge, history: &mut [[i8; BYTES]],
     ) {
         let north = self.south.shift(carry);
         (self.east, self.south) = update::<DUAL>(model, self.letters, word, self.east, north);
         if TRACE {
             self.price += self.south.delta;
-            history[k] = self.price.to_array();
+            if BYTES == W {
+                history[k].copy_from_slice(self.price.as_array());
+            } else {
+                // Pair lane r and lane r + 16 in a single store. Mask
+                // before shifting so no bits spill between adjacent bytes.
+                use wide::{bytemuck::cast, u16x8};
+                let [low, high]: [u16x8; 2] = cast(self.price);
+                let mask = u16x8::splat(0x0f0f);
+                let packed: [i8; 16] = cast((low & mask) | ((high & mask) << 4u32));
+                history[k].copy_from_slice(&packed);
+            }
         }
         if k < PAD {
             // Lane i first consumes the left border at clock i.
@@ -78,8 +88,8 @@ impl Strip {
 }
 
 #[inline(always)]
-pub(super) fn fill<const DUAL: bool, const TRACE: bool>(
-    model: Model, q: &[u8], symbols: &[i8], top: &mut [Edge], left: &mut [Edge], mut trace: &mut [History],
+pub(super) fn fill<const DUAL: bool, const TRACE: bool, const BYTES: usize>(
+    model: Model, q: &[u8], symbols: &[i8], top: &mut [Edge], left: &mut [Edge], mut trace: &mut [[i8; BYTES]],
 ) {
     let m = symbols.len() - 2 * PAD;
     let mut offset = 0i8;
@@ -97,19 +107,19 @@ pub(super) fn fill<const DUAL: bool, const TRACE: bool>(
         let mut lead = symbols.windows(W).rev().enumerate();
         let mut follow = lead.clone();
         for (k, word) in lead.by_ref().take(W) {
-            first.step::<DUAL, TRACE>(model, k, word, top[k], upper);
+            first.step::<DUAL, TRACE, BYTES>(model, k, word, top[k], upper);
         }
         for ((k, word), (l, next)) in lead.zip(follow.by_ref()) {
             let carry = first.south.lane(PAD);
-            first.step::<DUAL, TRACE>(model, k, word, top[k], upper);
-            second.step::<DUAL, TRACE>(model, l, next, carry, lower);
+            first.step::<DUAL, TRACE, BYTES>(model, k, word, top[k], upper);
+            second.step::<DUAL, TRACE, BYTES>(model, l, next, carry, lower);
             if l >= PAD { top[l - PAD] = second.south.lane(PAD); }
             if k + 1 >= m { a[k + 1 - m] = first.east.lane(k + 1 - m); }
         }
         // Only the first tail clock uses the carry. Lane zero is then
         // past the right boundary and cannot influence another live cell.
         for (l, word) in follow {
-            second.step::<DUAL, TRACE>(model, l, word, first.south.lane(PAD), lower);
+            second.step::<DUAL, TRACE, BYTES>(model, l, word, first.south.lane(PAD), lower);
             top[l - PAD] = second.south.lane(PAD);
             b[l + 1 - m] = second.east.lane(l + 1 - m);
         }
@@ -120,7 +130,7 @@ pub(super) fn fill<const DUAL: bool, const TRACE: bool>(
         let (record, rest) = trace.split_at_mut(if TRACE { clocks } else { 0 });
         trace = rest;
         for (k, word) in symbols.windows(W).rev().take(clocks).enumerate() {
-            strip.step::<DUAL, TRACE>(model, k, word, top[k], record);
+            strip.step::<DUAL, TRACE, BYTES>(model, k, word, top[k], record);
             if k + 1 >= rows.len() { top[k + 1 - rows.len()] = strip.south.lane(rows.len() - 1); }
             if k + 1 >= m { side[k + 1 - m] = strip.east.lane(k + 1 - m); }
         }

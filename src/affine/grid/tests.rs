@@ -85,6 +85,42 @@ fn neighboring_strips_and_partial_lanes() {
 }
 
 #[test]
+fn wrapped_direct_history_across_strips_and_price_limits() {
+    let mut ws = Workspace::default();
+    // Uneven strip tails and gaps on both sides of the diagonal. Even
+    // H(1,1) - H(0,1) is negative, and later prices wrap many times.
+    let q: Vec<_> = (0..223).map(|i| ((i * 17 + i / 3) % 251) as u8).collect();
+    let mut t = q.clone();
+    for i in (5..t.len()).step_by(7) { t[i] = 255; }
+    t.splice(47..47, [253; 23]);
+    t.drain(164..175);
+
+    // 2u + X = 15, then 16. Return to the compact representation
+    // after using the same storage for ordinary byte histories.
+    for (index, costs) in [
+        Costs { mismatch: 3, gaps: &[(5, 1)] },
+        Costs { mismatch: 4, gaps: &[(5, 1)] },
+        Costs { mismatch: 1, gaps: &[(7, 1)] },
+        Costs { mismatch: 2, gaps: &[(5, 1)] },
+    ].into_iter().enumerate() {
+        let mut a = costs.aligner();
+        for (q, t) in [(&q, &t), (&t, &q)] {
+            let score = global_score(q, t, costs);
+            compare(&mut ws, q, t, costs, score);
+            if index == 0 && super::W == 32 {
+                assert!(ws.history.capacity() * super::W < q.len() * t.len());
+            }
+            check_global(&mut a, q, t, costs);
+            let path = a.align(q, t, Global).unwrap();
+            let summary = replay(q, t, Global, costs, &path);
+            let loose = 2 * score + 1;
+            assert_eq!(a.summary_at_most(q, t, Global, loose), Ok(Some(summary)));
+            assert_eq!(a.align_at_most(q, t, Global, loose), Ok(Some(path)));
+        }
+    }
+}
+
+#[test]
 fn paid_gaps_cross_tiles_in_both_directions() {
     let mut ws = Workspace::default();
     let q = [0; 1105];
@@ -100,6 +136,31 @@ fn paid_gaps_cross_tiles_in_both_directions() {
     let costs = TARIFFS[2];
     compare(&mut ws, &q, &[255; 1108], costs, costs.gap(q.len()) + costs.gap(1108));
     compare(&mut ws, b"", b"x", costs, costs.gap(1));
+}
+
+#[test]
+fn tight_cutoff_preserves_tied_gaps_after_a_long_shift() {
+    // The first and last substitutions prevent cancellation. Opposing
+    // shifts exceed the fast script's reach, even though a cheap path
+    // exists. Each gap can slide within a repeated byte run: a rolling
+    // search that establishes affordability must not choose either gap.
+    let costs = Costs { mismatch: 3, gaps: &[(5, 1)] };
+    let mut a = costs.aligner();
+    let mut q: Vec<_> = (0..321).map(|i| (i % 239) as u8).collect();
+    q[42..72].fill(240);
+    q[258..281].fill(241);
+    let mut t = [&q[..42], &q[59..258], &[241; 17], &q[258..]].concat();
+    t[0] = 252;
+    t[320] = 253;
+    for (q, t) in [(&q, &t), (&t, &q)] {
+        check_global(&mut a, q, t, costs);
+        let path = a.align(q, t, Global).unwrap();
+        let summary = replay(q, t, Global, costs, &path);
+        for budget in [path.score * 2, path.score * 4, usize::MAX] {
+            assert_eq!(a.summary_at_most(q, t, Global, budget).unwrap().as_ref(), Some(&summary));
+            assert_eq!(a.align_at_most(q, t, Global, budget).unwrap().as_ref(), Some(&path));
+        }
+    }
 }
 
 #[test]

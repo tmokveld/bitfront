@@ -52,11 +52,13 @@ impl Scratch {
     // once per score, MIN stays negative; pre-gap scores fit as well.
     // Saturating sums preserve the meeting test against a representable
     // target length. Promote once, never retain two sets of high-water marks.
-    pub(super) fn select(&mut self, search: &Search<'_>, limit: usize) -> &mut Storage {
+    pub(super) fn fits(search: &Search<'_>, limit: usize) -> bool {
         const MAX: usize = i16::MAX as usize;
-        if matches!(self.0, Storage::Compact(_))
-            && (search.query.len().max(search.target.len()) >= MAX || limit > MAX)
-        {
+        search.query.len().max(search.target.len()) < MAX && limit <= MAX
+    }
+
+    pub(super) fn select(&mut self, search: &Search<'_>, limit: usize) -> &mut Storage {
+        if matches!(self.0, Storage::Compact(_)) && !Self::fits(search, limit) {
             self.0 = Storage::Wide(Buffers::default());
         }
         &mut self.0

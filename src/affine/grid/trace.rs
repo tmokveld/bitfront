@@ -1,5 +1,5 @@
-//! Recover a path from H modulo 256. Both a single step and a diagonal
-//! step have a signed byte difference. For longer gaps sum the individual
+//! Recover a path from H modulo 256 or 16. Compare the residue of the
+//! diagonal step with the pair price. For gaps sum the individual signed
 //! differences in wide arithmetic. No predecessor or gap planes are needed.
 
 use super::{Edge, History, Model, PAD, Region, TILE, W, Workspace, direct, fill, kernel};
@@ -23,6 +23,7 @@ struct Block<'a> {
     model: Model,
     history: &'a [History],
     width: usize,
+    shift: u32,
     starts: [usize; 2],
     incoming: [&'a [Edge]; 2],
     borders: &'a Borders,
@@ -33,13 +34,18 @@ impl Block<'_> {
         if i == 0 || j == 0 {
             if self.incoming[0].is_empty() {
                 let paid = i.saturating_sub(self.starts[0]) + j.saturating_sub(self.starts[1]);
-                return self.model.gap(paid) as i8;
+                return (self.model.gap(paid) as i8) << self.shift;
             }
             return self.borders[usize::from(i == 0)][i + j];
         }
         let lane = (i - 1) % W;
         let strip = (i - 1) / W;
-        self.history[strip * (self.width + PAD) + lane + j - 1][lane]
+        let index = strip * (self.width + PAD) + lane + j - 1;
+        if self.shift == 0 { return self.history[index][lane]; }
+        // Put the residue in the high nibble. Wrapping subtraction
+        // then gives the difference modulo 16, still shifted by four.
+        let pair = self.history[index / 2][index % 2 * 16 + lane % 16];
+        if lane < 16 { pair << 4 } else { pair & -16 }
     }
 
     // Prefer the shortest attaining gap, target first. At a wall the
@@ -54,7 +60,7 @@ impl Block<'_> {
                 let room = [j, i][axis];
                 if n > room || carry.is_some_and(|c| c.axis != axis) { continue; }
                 let prev = if axis == 0 { self.at(i, j - n) } else { self.at(i - n, j) };
-                diff[axis] += i64::from(last[axis].wrapping_sub(prev));
+                diff[axis] += i64::from(last[axis].wrapping_sub(prev) >> self.shift);
                 last[axis] = prev;
                 let op = [Op::Delete, Op::Insert][axis];
                 let fresh = carry.map_or_else(|| model.gap(n), |c| pieces[c.piece].price(n));
@@ -100,7 +106,7 @@ impl Workspace {
         top[..width].copy_from_slice(incoming[1]);
         let symbols = kernel::columns(&self.symbols[..m + 2 * PAD], col, width);
         fill::<true>(model, &q[row..i], symbols, top, side, &mut self.history);
-        Block { model, history: &self.history, width, starts: [0, 0], incoming, borders }
+        Block { model, history: &self.history, width, shift: 0, starts: [0, 0], incoming, borders }
     }
 
     pub(in crate::affine) fn trace(
@@ -110,6 +116,7 @@ impl Workspace {
             if let Some(out) = runs.as_deref_mut() { push_run(out, op, len).map_err(|_| Error::InputTooLong)?; }
             Ok::<_, Error>(())
         };
+        let shift = if model.packed() && matches!(region, Region::Global { .. }) { 4 } else { 0 };
         let (prefix, suffix, starts, end) = match region {
             Region::Global { prefix, suffix } => (prefix, suffix, [0, 0], [q.len(), t.len()]),
             Region::Free { starts, end } => (0, 0, starts, end),
@@ -124,7 +131,7 @@ impl Workspace {
         let mut borders = [[0; TILE + 1]; 2];
         while i != 0 && j != 0 {
             let (row, col, block) = if direct(n, m) {
-                (0, 0, Block { model, history: &self.history, width: m, starts, incoming: [&[], &[]], borders: &borders })
+                (0, 0, Block { model, history: &self.history, width: m, shift, starts, incoming: [&[], &[]], borders: &borders })
             } else {
                 let block = self.refill(model, q, m, i, j, &mut borders);
                 (i - block.incoming[0].len(), j - block.width, block)
@@ -133,7 +140,7 @@ impl Workspace {
                 let (y, x) = (i - row, j - col);
                 let same = q[i - 1] == t[j - 1];
                 let price = if same { 0 } else { model.mismatch };
-                if carry.is_none() && block.at(y, x).wrapping_sub(block.at(y - 1, x - 1)) == price {
+                if carry.is_none() && block.at(y, x).wrapping_sub(block.at(y - 1, x - 1)) == price << block.shift {
                     i -= 1;
                     j -= 1;
                     matches += usize::from(same);

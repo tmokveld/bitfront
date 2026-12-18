@@ -35,6 +35,17 @@ fn trace_cells(search: &Search<'_>, score: usize, extend: usize, pad: usize, dri
     (score + 1).saturating_mul(1 + 2 * pad + span)
 }
 
+// Compare the guarded global M cone plus its row descriptors with the
+// grid's direct history. This is a scheduling estimate, not an allocation
+// bound: a reused aligner may already have promoted its offsets to i32.
+pub(super) fn compact_history(search: &Search<'_>, scoring: &Scoring<1>) -> Option<usize> {
+    let score = scoring.limit;
+    if !Scratch::fits(search, score) { return None; }
+    let pad = guard(scoring, search, score)?;
+    let cells = trace_cells(search, score, scoring.min_extend, pad, 0);
+    Some(cells * size_of::<i16>() + (score + 1) * size_of::<super::Level>())
+}
+
 // A different lag, penalty unit or extension can change where traceback
 // splits. Reduce only if both searches would retain the whole winning
 // history. Sparse event searches never split.
@@ -245,11 +256,13 @@ impl Search<'_> {
     }
 
     /// Price one real script from a pinned start to tighten the return
-    /// cone. A bad guess only widens the cone. Never accept this script
-    /// or use its positions as anchors in the exact search.
+    /// cone. Also count the exact pairs witnessed before clipping. A
+    /// bad guess only widens the cone. Never use the script as an answer
+    /// or its positions as anchors in the exact search.
     pub(super) fn script_bound<const N: usize, const WIDE: bool>(
         &self, first: usize, scoring: &Scoring<N>,
-    ) -> Bound {
+    ) -> (Bound, usize) {
+        let mut matched = first;
         let Scoring { mismatch, gaps, limit, .. } = *scoring;
         let gap = |len: usize| gaps.iter().map(|g| g.open + len * g.extend).min().unwrap();
         let (mut q, mut t) = (&self.query[first..], &self.target[first..]);
@@ -262,6 +275,7 @@ impl Search<'_> {
             let b = u64::from_le_bytes(*t.first_chunk().unwrap());
             if (a ^ b) as u8 == 0 {
                 let same = crate::wavefront::matching_words::<false>(q, t);
+                matched += same;
                 q = &q[same..];
                 t = &t[same..];
                 continue;
@@ -358,7 +372,7 @@ impl Search<'_> {
         // lookahead to support at least 7/8 of the budget, and don't trust
         // substitutions when two opposing gaps would cost less.
         let likely_tight = supported >= limit - limit / 8 && mismatch <= 2 * gap(1);
-        Bound { limit, likely_tight }
+        (Bound { limit, likely_tight }, matched)
     }
 
     // A mismatch in the first word advances by at most seven bytes after
@@ -544,7 +558,7 @@ impl Workspace {
         let bound = if anchored && (global || TRACE) && !recovering && limit > pad
             && search.query.len().min(search.target.len()) - first as usize >= 128
         {
-            search.script_bound::<N, false>(first as usize, &scoring)
+            search.script_bound::<N, false>(first as usize, &scoring).0
         } else {
             Bound { limit, likely_tight: false }
         };

@@ -78,6 +78,14 @@ impl Model {
 
     fn dual(self) -> bool { self.first != self.second }
 
+    // For a single-piece direct trace on two 32-byte strips, keep
+    // two lanes per byte. Adjacent differences are in [-u,u]; a
+    // diagonal difference is in [-2u,X]. Neither interval can contain
+    // two values congruent modulo 16. Use the normalized prices.
+    pub(super) fn packed(self) -> bool {
+        W == 32 && !self.dual() && 2 * i16::from(self.first.start) + i16::from(self.mismatch) < 16
+    }
+
     pub(super) fn gap(self, n: usize) -> i64 {
         if n == 0 { 0 } else { self.first.price(n).min(self.second.price(n)) }
     }
@@ -157,6 +165,12 @@ fn direct(n: usize, m: usize) -> bool {
     n.saturating_mul(m) <= 1024 * 1024 && kernel::vectors(n, m) * W <= RETAIN
 }
 
+// Padded cells and SIMD width. Test the usual direct limits even if
+// the selected trace format will store fewer bytes.
+pub(super) fn direct_shape(n: usize, m: usize) -> Option<(usize, usize)> {
+    direct(n, m).then(|| (kernel::vectors(n, m) * W, W))
+}
+
 impl Workspace {
     // Avoid pinning the storage of an unusually large call across a batch.
     pub(super) fn release(&mut self) {
@@ -179,12 +193,17 @@ impl Workspace {
 
         let cost = if direct(n, m) {
             grow(&mut self.edges, n + m + PAD)?;
-            if TRACE { grow(&mut self.history, kernel::vectors(n, m))?; }
             let (left, top) = self.edges.split_at_mut(n);
             model.axis(left);
             model.axis(&mut top[..m]);
             let symbols = &self.symbols[..m + 2 * PAD];
-            fill::<TRACE>(model, q, symbols, top, left, &mut self.history);
+            if TRACE && model.packed() {
+                grow(&mut self.history, kernel::vectors(n, m).div_ceil(2))?;
+                kernel::fill::<false, true, true>(model, q, symbols, top, left, &mut self.history);
+            } else {
+                if TRACE { grow(&mut self.history, kernel::vectors(n, m))?; }
+                fill::<TRACE>(model, q, symbols, top, left, &mut self.history);
+            }
             model.gap(m) + left.iter().map(|e| i64::from(e.delta)).sum::<i64>()
         } else {
             grow(&mut self.edges, TILE + m + PAD)?;
@@ -202,8 +221,8 @@ fn fill<const TRACE: bool>(
     model: Model, q: &[u8], symbols: &[i8], top: &mut [Edge], left: &mut [Edge], history: &mut [History],
 ) {
     if model.dual() {
-        kernel::fill::<true, TRACE>(model, q, symbols, top, left, history);
+        kernel::fill::<true, TRACE, false>(model, q, symbols, top, left, history);
     } else {
-        kernel::fill::<false, TRACE>(model, q, symbols, top, left, history);
+        kernel::fill::<false, TRACE, false>(model, q, symbols, top, left, history);
     }
 }
