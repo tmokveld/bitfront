@@ -35,6 +35,51 @@ fn check_anchor<const REVERSE: bool>(query: &[u8], target: &[u8], d: usize) {
 }
 
 #[test]
+fn global_worker_survives_an_unsupported_profile_and_a_large_handoff() {
+    use crate::batch::{Aligner, Scoring};
+    for (len, alphabet, stride) in [(32_773, 4, 12), (132_000, 7, 24)] {
+        let q: Vec<_> = (0..len).map(|i| (i % alphabet) as u8).collect();
+        let mut t = q.clone();
+        for byte in t.iter_mut().step_by(stride) { *byte = 255; }
+        *t.last_mut().unwrap() = 255;
+        let d = t.iter().filter(|&&x| x == 255).count();
+        for max_distance in [None, Some(d)] {
+            let mut worker = Aligner::new(Scoring::Levenshtein {
+                mode: crate::affine::Mode::Global, max_distance,
+            }).unwrap();
+            for (x, y, z) in [(&q[..], &t[..], d), (b"aa", b"a", 1), (&t, &q, d), (b"x\0", b"\xff\0", 1)] {
+                assert_eq!(worker.score(x, y).unwrap(), Some(z));
+                let hit = worker.align(x, y).unwrap().unwrap();
+                assert_eq!(hit.query, 0..x.len());
+                let owned = crate::Alignment { target: hit.target, score: hit.score, runs: hit.runs };
+                oracle::replay(oracle::Anchor::Global, x, y, &owned, z);
+            }
+        }
+    }
+}
+
+#[test]
+fn global_handoff_honors_the_original_bound_in_both_directions() {
+    // None of the marked bytes occurs in the source. Each costs one edit,
+    // and the substitutions and adjacent insertion attain that lower bound.
+    let mut seed = 0x3759_a0b1u32;
+    let q: Vec<_> = (0..70_103).map(|_| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed & 3) as u8
+    }).collect();
+    let mut t = q.clone();
+    for b in t[41..69_997].iter_mut().step_by(19) { *b = 255; }
+    t.splice(31_417..31_417, [254; 127]);
+    let d = t.iter().filter(|&&b| b >= 254).count();
+    for (a, b) in [(&q, &t), (&t, &q)] {
+        check(a, b, d);
+        oracle::check_paths(oracle::Anchor::Global, a, b, d, &[d - 1, d, d + 1, usize::MAX]);
+    }
+}
+
+#[test]
 fn dense_flanks_keep_the_full_cutoff_after_the_probe() {
     let query = [b'A'; 129];
     let bad = [b'C'; 24];
@@ -46,6 +91,23 @@ fn dense_flanks_keep_the_full_cutoff_after_the_probe() {
     let right = [free.as_slice(), &good, &bad].concat();
     check_anchor::<false>(&query, &left, 24);
     check_anchor::<true>(&query, &right, 24);
+}
+
+#[test]
+fn shifted_flanks_finish_after_a_dense_first_front() {
+    let core: Vec<_> = (0..2049).map(|i| (i % 251) as u8).collect();
+    let mut query = [b"pin".as_slice(), &core].concat();
+    let mut target = [b"pin".as_slice(), &[255; 23], &core, &[254; 91]].concat();
+    // Any competitive span must consume all 23 markers. Substituting
+    // even one leaves a nonzero shift smaller than the core's period,
+    // so only deleting them all can finish at cost 23.
+    let end = query.len() + 23;
+    check_anchor::<false>(&query, &target, 23);
+    assert_eq!(prefix_locate_at_most(&query, &target, 23), Ok(Some(Location { score: 23, target: 0..end })));
+    query.reverse();
+    target.reverse();
+    check_anchor::<true>(&query, &target, 23);
+    assert_eq!(suffix_locate(&query, &target), Ok(Location { score: 23, target: 91..target.len() }));
 }
 
 #[test]

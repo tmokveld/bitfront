@@ -270,8 +270,9 @@ fn diagonal_trace(q: &[u8], t: &[u8], limit: usize, matched: usize, frame: Frame
     }
 }
 
-pub(super) fn probe(
-    q: &[u8], t: &[u8], limit: usize, wide: bool, frame: Frame, scratch: &mut Scratch,
+pub(super) fn probe<'a>(
+    q: &'a [u8], t: &'a [u8], limit: usize, wide: bool, frame: Frame, scratch: &mut Scratch,
+    global: &mut Option<rust_edlib::GlobalProbe<'a>>,
 ) -> Result<Probe<Alignment>, Error> {
     let (n, m) = (q.len() as i32, t.len() as i32);
     let reuse = scratch.fronts.is_some();
@@ -314,7 +315,8 @@ pub(super) fn probe(
         if score == inspect && score < limit {
             let reached = f.front.furthest() as u64 + r.front.furthest() as u64;
             if !wide && n == m && dispatch::try_diagonal(t.len(), score, reached) {
-                let proof = rust_edlib::GlobalProbe::new(q, t);
+                // Retain even an inconclusive proof for the final handoff.
+                let proof = global.get_or_insert_with(|| rust_edlib::GlobalProbe::new(q, t));
                 if proof.diagonal_score().is_some() {
                     release(f.front, r.front);
                     scratch.release_temporary_history();
@@ -358,7 +360,7 @@ mod tests {
             }
             for (q, t) in [(&q, &t), (&t, &q)] {
                 let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
-                let result = probe(q, t, N, false, frame, &mut scratch).unwrap();
+                let result = probe(q, t, N, false, frame, &mut scratch, &mut None).unwrap();
                 assert!(matches!(result, Probe::Hit(hit) if hit.score <= 2 * (end / spacing + shift)));
             }
         }
@@ -372,7 +374,7 @@ mod tests {
         for drift in [0, 7] {
             let t = [&vec![254; 33 + drift][..], &middle, &[255; 34]].concat();
             let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
-            let result = probe(&q, &t, t.len(), false, frame, &mut scratch).unwrap();
+            let result = probe(&q, &t, t.len(), false, frame, &mut scratch, &mut None).unwrap();
             assert!(matches!(result, Probe::Hit(hit) if hit.score == 67 + drift));
         }
     }
@@ -390,7 +392,7 @@ mod tests {
         let mut scratch = Scratch::reusable();
         for i in (0..middle.len()).step_by(23) {
             t[38 + i] = 255;
-            let Probe::Hit(hit) = probe(&q, &t, t.len(), false, frame, &mut scratch).unwrap() else {
+            let Probe::Hit(hit) = probe(&q, &t, t.len(), false, frame, &mut scratch, &mut None).unwrap() else {
                 panic!("lost the trace with one edit at {i}");
             };
             // Each 254 or 255 in the target requires an edit.
@@ -403,7 +405,7 @@ mod tests {
     fn exhausted_bound_is_a_miss_even_at_a_density_checkpoint() {
         let (q, t) = ([b'A'; 1024], [b'C'; 1024]);
         let frame = Frame { prefix: 0, suffix: 0, target_len: t.len() };
-        let result = probe(&q, &t, 64, false, frame, &mut Scratch::default());
+        let result = probe(&q, &t, 64, false, frame, &mut Scratch::default(), &mut None);
         assert!(matches!(result, Ok(Probe::Exhausted { through: 64 })));
     }
 }

@@ -23,7 +23,6 @@
 pub mod affine;
 mod alignment;
 pub mod batch;
-mod corridor;
 mod dispatch;
 mod endpoints;
 mod flank;

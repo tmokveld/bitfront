@@ -335,31 +335,25 @@ fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
         if let Some(probe) = global.as_ref().filter(|probe| probe.diagonal_score().is_some()) {
             return frame.restore::<REVERSE>(Alignment::from_edlib(probe.align_runs(Some(limit)))?);
         }
-        checkpoint::probe(query, target, limit, wide, frame, scratch)?
+        checkpoint::probe(query, target, limit, wide, frame, scratch, &mut global)?
     } else {
         Probe::Switch(None)
     };
     native.finish(limit, |hit| Ok(Some(hit)), |hint| {
         scratch.release_temporary_history();
         if !ANCHORED {
-            let core = match crate::partition::align(query, target, limit) {
-                Probe::Switch(_) => crate::corridor::align(query, target, limit),
-                result => result,
-            };
-            match core {
+            match crate::partition::align(query, target, limit) {
                 Probe::Hit(hit) => return frame.restore::<REVERSE>(Some(hit)),
                 Probe::Exhausted { through } if through >= limit => return Ok(None),
                 _ => {}
             }
+            let probe = global.unwrap_or_else(|| GlobalProbe::new(query, target));
+            let hit = Alignment::from_edlib(probe.resume_runs(cutoff, hint))?;
+            return frame.restore::<REVERSE>(hit);
         }
         let restart = |bound| {
-            let result = if let Some(probe) = &global {
-                probe.align_runs(bound)
-            } else {
-                let mode = if REVERSE { AlignmentMode::Suffix } else if ANCHORED { AlignmentMode::Prefix } else { AlignmentMode::Global };
-                rust_edlib::align_runs(query, target, mode, bound, &[])
-            };
-            Alignment::from_edlib(result)
+            let mode = if REVERSE { AlignmentMode::Suffix } else { AlignmentMode::Prefix };
+            Alignment::from_edlib(rust_edlib::align_runs(query, target, mode, bound, &[]))
         };
         // A hit at a tighter bound is optimal. On a miss the original
         // cutoff still applies; don't try two bands of nearly equal width.

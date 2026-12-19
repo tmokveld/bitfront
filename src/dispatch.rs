@@ -218,7 +218,14 @@ pub(crate) fn switch_anchor<const TRACE: bool, const REVERSE: bool>(
         };
         if !extends(a, b) && !extends(b, a) { return true; }
     }
-    !matching_interior::<REVERSE>(a, b, score as u64)
+    // A short overhang at the pinned end can hide an otherwise sparse
+    // alignment. Before restarting, let the score front cross it if the
+    // next doubling costs at most half a scan. Row i has at most 2i+1
+    // cells. Reconsider from the live front, never a narrower cutoff.
+    let s = score as u64;
+    let next = (2 * s).min(limit as u64);
+    if !TRACE && (next - s) * (next + s + 2) <= n as u64 / 2 { return false; }
+    !matching_interior::<REVERSE>(a, b, s)
 }
 
 // Reserve early handoffs for large near-balanced cores, away from a narrow

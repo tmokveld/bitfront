@@ -64,20 +64,17 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
     // If one doubling could cover the gap, the first checkpoint is still a
     // useful density sample even when it cannot yet reach the endpoint.
     let mut hint = None;
+    let mut diagonal = None;
     if gap <= 2 * k && coordinates_fit(a.len(), b.len()) {
-        match bidirectional(a, b, k) {
+        match bidirectional(a, b, k, &mut diagonal) {
             Probe::Hit(d) => return Ok(d),
             Probe::Switch(h) => hint = h,
             Probe::Exhausted { .. } => unreachable!("an unbounded search cannot miss"),
         }
     }
-    if let Probe::Hit(d) = crate::corridor::score(a, b, usize::MAX) {
-        return Ok(d);
-    }
-    match hint {
-        Some(h) => rust_edlib::distance_with_hint(a, b, h),
-        None => rust_edlib::distance(a, b),
-    }.map_err(Error::from_edlib)
+    diagonal.unwrap_or_else(|| GlobalProbe::new(a, b)).resume_distance(None, hint)
+        .map(|d| d.expect("unbounded global score"))
+        .map_err(Error::from_edlib)
 }
 
 /// Both ends mismatch after trimming. A script of two or three edits must
@@ -163,7 +160,7 @@ fn gap_probe(short: &[u8], long: &[u8], gap: usize) -> Option<usize> {
     }
 }
 
-fn bidirectional(a: &[u8], b: &[u8], first: usize) -> Probe<usize> {
+fn bidirectional<'a>(a: &'a [u8], b: &'a [u8], first: usize, diagonal: &mut Option<GlobalProbe<'a>>) -> Probe<usize> {
     let (mut f, mut r) = (Front::new(), Front::new());
     let (mut left, mut right) = (0, 0);
     let m = b.len() as i32;
@@ -186,7 +183,7 @@ fn bidirectional(a: &[u8], b: &[u8], first: usize) -> Probe<usize> {
             checkpoint *= 2;
             let reached = f.furthest() as u64 + r.furthest() as u64;
             if end == 0 && dispatch::try_diagonal(upper, score, reached) {
-                if let Some(d) = GlobalProbe::new(a, b).diagonal_score() {
+                if let Some(d) = diagonal.insert(GlobalProbe::new(a, b)).diagonal_score() {
                     return Probe::Hit(d);
                 }
             }
@@ -231,15 +228,9 @@ pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, E
     }
     let mut diagonal = None;
     // Only the final handoff, never a speculative gap_probe trial.
-    let probe = match bounded(a, b, k, &mut diagonal, &mut Front::new()) {
-        Probe::Switch(_) => crate::corridor::score(a, b, k),
-        result => result,
-    };
-    probe.finish(k, |d| Ok(Some(d)), |_| {
-        match diagonal {
-            Some(probe) => probe.distance_at_most(k),
-            None => rust_edlib::distance_at_most(a, b, k),
-        }.map_err(Error::from_edlib)
+    bounded(a, b, k, &mut diagonal, &mut Front::new()).finish(k, |d| Ok(Some(d)), |hint| {
+        diagonal.unwrap_or_else(|| GlobalProbe::new(a, b))
+            .resume_distance(Some(k), hint).map_err(Error::from_edlib)
     })
 }
 
@@ -303,7 +294,7 @@ mod tests {
             let j = i + usize::from(i >= q.len() / 2);
             t[j] = 255;
             for (a, b) in [(&q, &t), (&t, &q)] {
-                assert!(matches!(bidirectional(a, b, first), Probe::Hit(68)), "edit at {i}");
+                assert!(matches!(bidirectional(a, b, first, &mut None), Probe::Hit(68)), "edit at {i}");
             }
             t[j] = q[i];
         }
@@ -317,13 +308,13 @@ mod tests {
         let first = dispatch::initial_budget(q.len());
         // Extrapolating through the incompatible center keeps expanding
         // needlessly. The useful exact runs are already behind the fronts.
-        assert!(matches!(bidirectional(&q, &t, first), Probe::Switch(_)));
+        assert!(matches!(bidirectional(&q, &t, first, &mut None), Probe::Switch(_)));
 
         let mut t = q.clone();
         let end = t.len() - 33;
         t[..33].fill(250);
         t[end..].fill(251);
         t[33..end].rotate_left(7);
-        assert!(matches!(bidirectional(&q, &t, first), Probe::Hit(d) if d <= 80));
+        assert!(matches!(bidirectional(&q, &t, first, &mut None), Probe::Hit(d) if d <= 80));
     }
 }

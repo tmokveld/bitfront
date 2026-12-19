@@ -92,7 +92,7 @@ Bitfront verifies the first seed literally after hashing and checks the nearby s
 
 For a repeated seed, Bitfront can keep the interval from the first to the last plausible diagonal. Filling holes in this interval admits extra candidates, so it is safe for exclusion. If a window is too wide, each endpoint still needs support from at least $s-k-3$ distinct starting seeds. Many copies of one seed cannot supply that support. Bitfront checks the resulting window with an exact bounded infix search.
 
-The small strings above illustrate the proof. The [partition search](../../src/partition.rs) runs on long inputs and can retry with larger pieces. An incomplete [witness scan](../../src/witness.rs) cannot establish absence. If the partition fails, Bitfront can try an [adaptive corridor](exact-corridors.md) or resume the ordinary exact search with the original cutoff.
+The small strings above illustrate the proof. The [partition search](../../src/partition.rs) runs on long inputs and can retry with larger pieces. An incomplete [witness scan](../../src/witness.rs) cannot establish absence. If the partition fails, Bitfront can continue the wavefront. At handoff, rust-edlib can try an [adaptive corridor](exact-corridors.md) before falling back to ordinary Myers with the original cutoff.
 
 ## Check the scores
 
