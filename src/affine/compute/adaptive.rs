@@ -164,6 +164,14 @@ impl Aligner {
         let (query, target) = (search.query, search.target);
         let model = if SIMD && query.len() + target.len() <= MAX_SPAN { Model::new(self) } else { None };
         let linear = !TRACE && (self.first.open == 0 || self.second.is_some_and(|s| s.gap.open == 0));
+        // Test the full inputs. Trimming a flank can hide a tied shift
+        // across its boundary. Only a unique script can replace traceback.
+        if TRACE && query.len().min(target.len()) >= 64
+            && query.len().abs_diff(target.len()) >= 128.max(query.len().min(target.len()) / 2)
+            && let Some(hit) = self.separated_script(query, target)
+        {
+            return Break(Ok((hit.score <= cutoff).then_some(hit)));
+        }
         if model.is_none() && !linear && (TRACE || query.len().abs_diff(target.len()) < 128) {
             return Continue(());
         }

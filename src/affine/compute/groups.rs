@@ -2,10 +2,12 @@
 //! script supplies an upper bound. The lower bound must independently
 //! rule out every cheaper script before the probe can answer.
 
-use super::{Aligner, Gap};
+use super::{Aligner, Gap, Hit};
 use crate::affine::grid::Words;
 use crate::wavefront::matching_words;
 use std::ops::ControlFlow::{self, Break, Continue};
+
+mod recovery;
 
 struct Prices {
     x: usize,
@@ -261,17 +263,26 @@ impl Prices {
 impl Aligner {
     pub(super) fn insertion_groups(&self, q: &[u8], t: &[u8], cutoff: usize) -> ControlFlow<Option<usize>> {
         let (q, t) = if q.len() < t.len() { (q, t) } else { (t, q) };
+        let Some(prices) = self.group_prices(q, t) else { return Continue(()); };
+        if let Break(hit) = prices.symbols(q, t, cutoff) { return Break(hit); }
+        prices.windows(q, t, cutoff)
+    }
+
+    pub(super) fn separated_script(&self, q: &[u8], t: &[u8]) -> Option<Hit> {
+        let (q, t) = if q.len() < t.len() { (q, t) } else { (t, q) };
+        self.group_prices(q, t)?.recovery(q, t)
+    }
+
+    fn group_prices(&self, q: &[u8], t: &[u8]) -> Option<Prices> {
         let gaps = [self.first, self.second.map_or(self.first, |s| s.gap)];
         // Every move consumes at least one byte and costs at most 256.
         // The witness bounds all later budgets, even at a maximal cutoff.
         if self.mismatch > 128 || gaps.iter().any(|g| g.open.max(g.extend) > 128)
             || q.len() + t.len() > usize::MAX / 1024
         {
-            return Continue(());
+            return None;
         }
-        let prices = Prices { x: self.mismatch, gaps, e: gaps[0].extend.min(gaps[1].extend) };
-        if let Break(hit) = prices.symbols(q, t, cutoff) { return Break(hit); }
-        prices.windows(q, t, cutoff)
+        Some(Prices { x: self.mismatch, gaps, e: gaps[0].extend.min(gaps[1].extend) })
     }
 }
 

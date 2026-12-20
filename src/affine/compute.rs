@@ -69,6 +69,9 @@ pub(super) enum Path {
     },
     // All of the shorter span matched around one mandatory length difference.
     SingleGap { query: Range<usize>, target: Range<usize>, prefix: usize },
+    // Every byte of the shorter input matches. These ranges on the longer
+    // side are forced. Four gaps fit in the space already needed by Split.
+    Separated([Range<usize>; 4]),
 }
 
 #[derive(Clone, Copy)]
@@ -281,7 +284,9 @@ impl Aligner {
                     score, query: 0..query.len(), target: start..start + query.len(),
                 })),
                 Path::Wavefront { query_end, target_end, .. } => (query_end, target_end),
-                Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly => unreachable!("locations require an endpoint"),
+                Path::Separated(_) | Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly => {
+                    unreachable!("locations require an endpoint")
+                }
             };
             if pinned_start || score == 0 {
                 // Exact matches reach back to the first input axis.
@@ -302,7 +307,9 @@ impl Aligner {
         let (n, m) = match path {
             Path::SingleGap { query, target, .. } => (query.end, target.end),
             Path::Wavefront { query_end, target_end, .. } => (query_end, target_end),
-            Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly | Path::Substitutions { .. } => unreachable!("reverse endpoint"),
+            Path::Separated(_) | Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly | Path::Substitutions { .. } => {
+                unreachable!("reverse endpoint")
+            }
         };
         Ok(Some(Location { score, query: q - n..q, target: t - m..t }))
     }

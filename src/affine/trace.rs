@@ -71,6 +71,20 @@ impl Aligner {
         };
         let score = hit.score;
         let (query_end, target_end, reduced) = match hit.path {
+            Path::Separated(gaps) => {
+                let (n, m) = (query.len(), target.len());
+                if record {
+                    let op = if n > m { Op::Insert } else { Op::Delete };
+                    let mut end = n.max(m);
+                    for gap in gaps.into_iter().rev().filter(|g| !g.is_empty()) {
+                        emit(Op::Match, end - gap.end)?;
+                        emit(op, gap.len())?;
+                        end = gap.start;
+                    }
+                    emit(Op::Match, end)?;
+                }
+                return Ok(Summary { score, query: 0..n, target: 0..m, matches: n.min(m) });
+            }
             Path::SingleGap { query, target, prefix } => {
                 let matches = query.len().min(target.len());
                 let gap = if query.len() > target.len() { Op::Insert } else { Op::Delete };

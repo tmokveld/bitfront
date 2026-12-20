@@ -123,3 +123,66 @@ fn marked_chunks_preserve_separators_and_premiums() {
         }
     }
 }
+
+#[test]
+fn a_forced_script_replays_in_both_orientations() {
+    use crate::CigarFormat;
+    let q: Vec<u8> = (0..128).collect();
+    let mut t = [&q[..32], &[255; 73], &q[32..96], &[254; 91], &q[96..]].concat();
+    for costs in [SINGLE, DUAL] {
+        let mut a = costs.aligner();
+        for shared in [false, true] {
+            // The shared case needs window charges and pinned words.
+            t[32..105].fill(if shared { 4 } else { 255 });
+            t[169..260].fill(if shared { 8 } else { 254 });
+            for (q, t, op) in [(&q, &t, 'D'), (&t, &q, 'I')] {
+                let hit = a.separated_script(q, t).expect("the two gap positions are forced");
+                assert_eq!(hit.score, costs.gap(73) + costs.gap(91));
+                check_global(&mut a, q, t, costs);
+                let path = a.align(q, t, Mode::Global).unwrap();
+                assert_eq!(path.cigar(CigarFormat::Extended).to_string(), format!("32=73{op}64=91{op}32="));
+            }
+        }
+    }
+}
+
+#[test]
+fn sliding_or_swapping_gaps_requires_the_original_traceback() {
+    let q: Vec<u8> = (0..192).collect();
+    let mut a = SINGLE.aligner();
+    for shift in [1, 11] {
+        let mut t = [&q[..64], &[255; 80], &q[64..128], &[254; 96], &q[128..]].concat();
+        t[144-shift..144].copy_from_slice(&q[64-shift..64]);
+        assert!(a.separated_script(&q, &t).is_none());
+        check_global(&mut a, &q, &t, SINGLE);
+        t[64..144].fill(255);
+        t[64..64+shift].copy_from_slice(&q[64..64+shift]);
+        assert!(a.separated_script(&q, &t).is_none());
+        check_global(&mut a, &q, &t, SINGLE);
+    }
+    // Both boundaries resist local slides. Either middle copy supplies
+    // the same matches, exchanging the lengths of the two gaps.
+    let mut t = [&q[..64], &[255; 48], &q[64..128], &[255; 48], &q[64..128], &[255; 48], &q[128..]].concat();
+    assert!(a.separated_script(&q, &t).is_none());
+    check_global(&mut a, &q, &t, SINGLE);
+    t.clear();
+    for block in q.chunks(32) {
+        if !t.is_empty() { t.extend_from_slice(&[255; 36]); }
+        t.extend_from_slice(block);
+    }
+    assert!(a.separated_script(&q, &t).is_none());
+    check_global(&mut a, &q, &t, SINGLE);
+}
+
+#[test]
+fn the_shortest_interior_needs_three_disjoint_words() {
+    let q: Vec<u8> = (0..128).collect();
+    let costs = Costs { mismatch: 3, gaps: &[(2, 1)] };
+    let mut a = costs.aligner();
+    for width in [23, 24] {
+        let mid = 32 + width;
+        let t = [&q[..32], &[4; 73], &q[32..mid], &[8; 91], &q[mid..]].concat();
+        assert_eq!(a.separated_script(&q, &t).is_some(), width == 24);
+        check_global(&mut a, &q, &t, costs);
+    }
+}
