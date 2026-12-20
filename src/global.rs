@@ -202,8 +202,10 @@ fn bidirectional<'a>(a: &'a [u8], b: &'a [u8], first: usize, diagonal: &mut Opti
                 }
             }
             let hint = dispatch::global_hint(a, b, first, score, reached);
-            if let Some(d) = crate::partition::sampled_score(a, b, usize::MAX, score, hint.is_some(), || reached) {
-                return Probe::Hit(d);
+            if let Some(result) = crate::partition::sampled_score(
+                a, b, usize::MAX, score, hint.is_some(), || reached, diagonal,
+            ) {
+                return result;
             }
             if hint.is_some() { return Probe::Switch(hint); }
         }
@@ -287,8 +289,10 @@ fn bounded<'a>(
             }
             checkpoint = checkpoint.saturating_mul(2);
             let switch = checkpoint <= limit && dispatch::switch_bounded(a, b, k, score as u64, front.offsets(), &mut wide);
-            if let Some(d) = crate::partition::sampled_score(a, b, k, score as usize, switch, || front.furthest() as u64) {
-                return if d <= k { Probe::Hit(d) } else { Probe::Exhausted { through: k } };
+            if let Some(result) = crate::partition::sampled_score(
+                a, b, k, score as usize, switch, || front.furthest() as u64, diagonal,
+            ) {
+                return result;
             }
             if switch { return Probe::Switch(None); }
         }

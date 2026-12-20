@@ -5,6 +5,7 @@
 
 use crate::witness::{GROUP, SEED, Seed, bucket, cone, witnesses};
 use crate::{Alignment, alignment::push_run, dispatch::Probe};
+use rust_edlib::GlobalProbe;
 
 const MIN_SLACK: usize = 2048;
 const MIN_LEN: usize = 64 * 1024;
@@ -182,19 +183,43 @@ fn solve(q: &[u8], t: &[u8], limit: usize, mut cuts: Option<&mut Vec<(Cut, usize
     Some(score)
 }
 
+// Sampling selects a complete solver. It need not characterize the
+// remaining bytes and cannot exclude a placement or a score.
+fn binary_prefix(q: &[u8]) -> bool {
+    let sample = &q[..128];
+    let x = sample[0];
+    let Some(&y) = sample.iter().find(|&&v| v != x) else { return false };
+    sample.iter().all(|&v| v == x || v == y)
+}
+
 // Sample once, at depth 512 or an earlier handoff. Noisy ends and rotations
 // can look expensive at 64 but finish before 512. Compare projected squared
 // distance (depth * length / reach)^2 to a linear preparation cost.
 // At the full checkpoint, 32 diagonals per input byte can already
 // fund the index. Earlier density estimates need more headroom.
-pub(crate) fn sampled_score(
-    q: &[u8], t: &[u8], limit: usize, depth: usize, switching: bool, reach: impl FnOnce() -> u64,
-) -> Option<usize> {
+pub(crate) fn sampled_score<'a>(
+    q: &'a [u8], t: &'a [u8], limit: usize, depth: usize, switching: bool, reach: impl FnOnce() -> u64,
+    probe: &mut Option<GlobalProbe<'a>>,
+) -> Option<Probe<usize>> {
     const CHECK: usize = 512;
     if depth > CHECK || (depth < CHECK && !switching) || limit < MIN_SLACK { return None; }
     let scans = if depth == CHECK { 32 } else { 64 };
     if reach().pow(2) >= (depth * depth / scans) as u64 * q.len().max(t.len()) as u64 { return None; }
-    score(q, t, limit)
+    let short = if q.len() <= t.len() { q } else { t };
+    if short.len() >= MIN_LEN && t.len().max(q.len()) <= MAX_LEN
+        && q.len().abs_diff(t.len()) <= short.len() / SEED
+        && limit.saturating_sub(q.len().abs_diff(t.len())) >= MIN_SLACK
+        && binary_prefix(short) && !repetitive(short)
+    {
+        // A single eight-byte seed carries at most eight bits here.
+        // Let the backend index overlapping pairs. The explicit probe
+        // keeps any diagonal result and skips a second wavefront.
+        let solver = probe.get_or_insert_with(|| GlobalProbe::new(q, t));
+        if let Ok(answer) = solver.distance_at_most(limit) {
+            return Some(answer.map_or(Probe::Exhausted { through: limit }, Probe::Hit));
+        }
+    }
+    score(q, t, limit).map(|d| if d <= limit { Probe::Hit(d) } else { Probe::Exhausted { through: limit } })
 }
 
 pub(crate) fn score(q: &[u8], t: &[u8], limit: usize) -> Option<usize> {

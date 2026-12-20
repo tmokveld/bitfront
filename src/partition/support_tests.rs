@@ -310,10 +310,41 @@ fn full_sample_needs_less_headroom_than_a_first_projection() {
     t[0] = 255;
     *t.last_mut().unwrap() = 255;
     let at = |depth, width| {
-        sampled_score(&q, &t, MIN_SLACK, depth, true, || width)
+        match sampled_score(&q, &t, MIN_SLACK, depth, true, || width, &mut None) {
+            Some(Probe::Hit(d)) => Some(d),
+            None => None,
+            _ => panic!("unexpected cutoff miss"),
+        }
     };
     // Identical projected price. Only the mature sample pays for a cut.
     assert_eq!(at(256, 10_000), None);
     assert_eq!(at(512, 20_000), Some(2));
     assert_eq!(at(512, 24_576), None);
+}
+
+#[test]
+fn paired_seed_dispatch_keeps_cutoffs_even_on_a_misleading_sample() {
+    let mut q = bytes_without_ff();
+    for c in &mut q[..128] { *c &= 1; }
+    q[..5].copy_from_slice(&[0, 1, 1, 0, 1]);
+    let mut t = q.clone();
+    t.swap(0, 1);
+    for c in t.iter_mut().step_by(32).skip(1) { *c = 255; }
+    *t.last_mut().unwrap() = 255;
+    // Target 1010 costs two from every prefix of 01101: no single
+    // insertion in 011 or deletion from 01101 suffices. Each later
+    // 255 needs another edit. A substitution script meets this bound.
+    let d = t.len().div_ceil(32) + 2;
+    assert!(binary_prefix(&q));
+    assert!(!binary_prefix(&t));
+    let mut proof = None;
+    for k in [d - 1, d, usize::MAX] {
+        let result = sampled_score(&q, &t, k, 512, false, || 1000, &mut proof);
+        if k < d {
+            assert!(matches!(result, Some(Probe::Exhausted { through }) if through == k));
+        } else {
+            assert!(matches!(result, Some(Probe::Hit(score)) if score == d));
+        }
+        assert!(proof.as_ref().unwrap().diagonal_score().is_none());
+    }
 }
