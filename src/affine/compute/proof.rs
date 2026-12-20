@@ -59,6 +59,46 @@ impl Aligner {
         None
     }
 
+    // Write G for the cheaper whole-run gap price and d for the drift.
+    // Opposing gaps cost at least G(1)+G(d+1). For d>=2, splitting d
+    // bytes into two positive runs costs at least G(1)+G(d-1): the
+    // minimum of the concave sum is at an end. Further splits cannot
+    // help. Below both thresholds only one run (or none at d=0) can win.
+    pub(super) fn sparse_placement<const TRACE: bool>(
+        &self, search: &Search<'_>, cutoff: usize, required: usize, prefix: Option<usize>,
+        gap: impl Fn(usize) -> Option<usize>,
+    ) -> ControlFlow<Option<Hit>> {
+        let (q, t) = (search.query, search.target);
+        let d = q.len().abs_diff(t.len());
+        let next = if d >= 2 { d - 1 } else { d + 1 };
+        // An unrepresentable rival price exceeds every inclusive cutoff.
+        let rival = gap(1).and_then(|a| a.checked_add(gap(next)?));
+        let limit = cutoff.min(rival.map_or(usize::MAX, |p| p - 1));
+        let Some(slack) = limit.checked_sub(required) else { return Continue(()) };
+        let budget = slack / self.mismatch;
+        if let Some(prefix) = prefix {
+            if let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, budget) {
+                return Break(Some(hit));
+            }
+        } else {
+            // A split already supplies the exact optimum. If both ends
+            // are pinned and no opposing gaps fit, the diagonal is unique.
+            let path = Path::Substitutions { start: 0 };
+            if search.goal == Goal::Recover && cutoff == limit {
+                return Break(Some(Hit { score: cutoff, path }));
+            }
+            let mut i = 0;
+            for errors in 0..=budget {
+                i += matching_words::<false>(&q[i..], &t[i..]);
+                if i == q.len() {
+                    return Break(Some(Hit { score: errors * self.mismatch, path }));
+                }
+                i += 1;
+            }
+        }
+        if cutoff == limit { Break(None) } else { Continue(()) }
+    }
+
     pub(super) fn proof(&self, search: &Search<'_>, cutoff: usize) -> ControlFlow<Option<Hit>> {
         let (q, t) = (search.query, search.target);
         if q.len() < 32 || t.len() < q.len() { return Continue(()); }

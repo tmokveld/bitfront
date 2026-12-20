@@ -15,7 +15,7 @@ pub(super) use offsets::{Offset, Scratch};
 // `recent` has one bit per predecessor lag. A gap opening also needs
 // one diagonal of padding for its shifted read. Longer lags use sparse
 // score events, not larger rings proportional to caller penalties.
-const MAX_LAG: usize = u64::BITS as usize;
+pub(super) const MAX_LAG: usize = u64::BITS as usize;
 
 // Budget the retained M offsets, not the rolling fronts or the output.
 // At level s the narrower of the start and return cones has radius at

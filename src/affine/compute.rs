@@ -367,6 +367,16 @@ impl Aligner {
             {
                 return hit;
             }
+            // A gap start this large rules out both dense engines.
+            // A strict bound on competing scripts can also avoid retaining
+            // a sparse row for every possible (but unfinishable) gap.
+            if gap_cost(1).is_none_or(|u| u >= dense::MAX_LAG)
+                && let Break(hit) = self.sparse_placement::<TRACE>(
+                    search, cutoff, required, flanks.map(|f| f.0), gap_cost,
+                )
+            {
+                return Ok(hit);
+            }
             // Fixed ends force this drift. With a single price, every
             // additional gap costs at least another opening, even on a tie.
             let slack = cutoff - required;

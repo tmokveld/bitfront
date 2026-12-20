@@ -78,3 +78,51 @@ fn sparse_trace_keeps_wide_prices_separate_from_offsets() {
         assert_eq!(a.align_at_most(&q, &t, Mode::Global, 2 * x - 1), Ok(None));
     }
 }
+
+#[test]
+fn sparse_openings_can_exclude_every_gap_below_a_paired_script() {
+    let x = 32769;
+    let n = 32767;
+    let q = vec![0; n];
+    let mut t = q.clone();
+    t[0] = 255;
+    t[n - 1] = 1;
+    // An unrestricted sparse search would retain a quadratic number
+    // of reach cells for a gap that can never return to the diagonal.
+    let mut a = Costs { mismatch: x, gaps: &[(x + 1, 1)] }.aligner();
+    assert_eq!(a.score(&q, &t, Mode::Global), Ok(2 * x));
+    assert_eq!(a.locate(&q, &t, Mode::Global).unwrap().score, 2 * x);
+    assert_eq!(a.summary(&q, &t, Mode::Global).unwrap().matches, n - 2);
+    let path = a.align(&q, &t, Mode::Global).unwrap();
+    assert_eq!(a.align_at_most(&q, &t, Mode::Global, 2 * x), Ok(Some(path)));
+    assert_eq!(a.align_at_most(&q, &t, Mode::Global, 2 * x - 1), Ok(None));
+    assert_eq!(a.workspace.history_len(), 0);
+}
+
+#[test]
+fn sparse_single_run_strict_price_and_ambiguous_cuts() {
+    let q = b"aaaabbbaaaaabbabaaaaaab";
+    for x in [1, 7, 64, 65, 127, 128] {
+        for gaps in [&[(63, 1)][..], &[(64, 1)], &[(63, 5), (91, 1)], &[(91, 1), (63, 5)]] {
+            let costs = Costs { mismatch: x, gaps };
+            let mut a = costs.aligner();
+            for d in [0, 1, 2, 6, 7, 8, 15] {
+                let mut t = q.to_vec();
+                t[0] = 255;
+                t[q.len() - 1] = 254;
+                t.splice(9..9, std::iter::repeat_n(b'a', d));
+                for (u, v) in [(&q[..], t.as_slice()), (t.as_slice(), &q[..])] {
+                    check_global(&mut a, u, v, costs);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sparse_placement_handles_an_unrepresentable_rival() {
+    let mut a = Costs { mismatch: usize::MAX, gaps: &[(usize::MAX, 1)] }.aligner();
+    assert_eq!(a.align(&[0], &[1], Mode::Global).unwrap().score, usize::MAX);
+    assert_eq!(a.score_at_most(&[0], &[1], Mode::Global, usize::MAX - 1), Ok(None));
+    assert_eq!(a.align_at_most(&[0, 0], &[1, 1], Mode::Global, usize::MAX), Ok(None));
+}
