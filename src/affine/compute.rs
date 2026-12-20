@@ -12,6 +12,7 @@ mod band;
 mod dense;
 mod groups;
 mod proof;
+mod reprice;
 #[cfg(test)]
 mod sparse_tests;
 
@@ -500,6 +501,23 @@ impl Workspace {
         let max_score = if TRACE { scoring.limit } else { limit };
         if let Some(pad) = dense::guard(&scoring, search, max_score) {
             return self.dense::<N, TRACE, REVERSE>(search, Scoring { limit, ..scoring }, pad, starts, first);
+        }
+        // An expensive substitution may be the only reason a dense search
+        // cannot run. A tied substitution in the cheaper model need not be
+        // an optimal operation under the original prices.
+        if !TRACE && scoring.mismatch > dense::MAX_LAG
+            && let Some((trial, unit)) = scoring.reprice(limit)
+            && let Some(pad) = dense::guard(&trial, search, trial.limit)
+        {
+            // The new extension and limit are in the same units, so the
+            // start interval and the first exact reach are unchanged.
+            if trial.limit == 0 { return search.exact::<REVERSE>(starts); }
+            if let Ok(hit) = self.dense::<N, false, REVERSE>(search, trial, pad, starts, first) {
+                return Ok(hit.map(|mut h| {
+                    h.score *= unit;
+                    h
+                }));
+            }
         }
         // Stay on the same sparse engine. Every predecessor of a retained
         // cell is also in its return cone: shifting by d diagonals costs
