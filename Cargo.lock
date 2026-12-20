@@ -268,7 +268,7 @@ dependencies = [
 [[package]]
 name = "rust-edlib"
 version = "0.12.0"
-source = "git+https://github.com/tmokveld/rust-edlib.git?rev=06b79ae5f90227f4ce43e5f877a1cadc49c2e459#06b79ae5f90227f4ce43e5f877a1cadc49c2e459"
+source = "git+https://github.com/tmokveld/rust-edlib.git?rev=efdc062b97208d39951a1936c6cba67304b6f382#efdc062b97208d39951a1936c6cba67304b6f382"
 
 [[package]]
 name = "serde"

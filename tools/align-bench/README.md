@@ -1,6 +1,6 @@
 # Running the alignment benchmark
 
-The benchmark compares Bitfront, direct calls to [the same rust-edlib revision](https://github.com/tmokveld/rust-edlib/commit/06b79ae5f90227f4ce43e5f877a1cadc49c2e459), and WFA2-lib on identical byte slices. By default it reports **score** and **path** rows separately for global, prefix, suffix and infix alignment. Use `--task score`, `--task path` or `--task both` to select.
+The benchmark compares Bitfront, direct calls to [the same rust-edlib revision](https://github.com/tmokveld/rust-edlib/commit/efdc062b97208d39951a1936c6cba67304b6f382), and WFA2-lib on identical byte slices. By default it reports **score** and **path** rows separately for global, prefix, suffix and infix alignment. Use `--task score`, `--task path` or `--task both` to select.
 
 Score rows request no traceback. Path rows time production and drop of the owned result: Bitfront and rust-edlib both return one optimal target span and coalesced runs (`align_runs` for direct rust-edlib); WFA2 returns a packed SAM CIGAR. The heap comparison uses the same calls. WFA2 reuses one single-threaded `MemoryHigh` aligner per case and task, with heuristics disabled; only path rows use alignment scope. Before timing, each path is replayed against the original query and reported target range, and its edit cost is checked against the unbounded distance. Ties need not choose the same path or span.
 

@@ -78,5 +78,5 @@ programs. The production proofs are written mathematical arguments
 supported by differential testing and independent path replay.
 
 This development branch pins rust-edlib to
-[06b79ae5](https://github.com/tmokveld/rust-edlib/commit/06b79ae5f90227f4ce43e5f877a1cadc49c2e459)
+[efdc062b](https://github.com/tmokveld/rust-edlib/commit/efdc062b97208d39951a1936c6cba67304b6f382)
 for testing both libraries together. There is no change to the public API.
