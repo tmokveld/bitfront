@@ -171,7 +171,7 @@ impl Aligner {
         // Without a grid model the next fixed-end test already settles
         // a single piece with less than one extra opening to spend.
         // A multi-run proof could only rediscover the same miss.
-        if TRACE && model.is_none() && self.second.is_none() && cutoff - required < self.first.open {
+        if model.is_none() && self.second.is_none() && cutoff - required < self.first.open {
             return Continue(());
         }
         let (prefix, suffix) = flanks.unwrap_or_else(|| matching_ends(query, target));
@@ -329,6 +329,29 @@ fn only_deterministic_limits_can_change_traceback() {
     assert!(matches!(declined::<false>(reason), Continue(())));
     assert!(matches!(declined::<true>(CheckpointLimit), Continue(())));
     assert!(matches!(declined::<false>(CheckpointLimit), Continue(())));
+}
+
+#[test]
+fn a_single_affordable_opening_precedes_multiple_group_checks() {
+    use crate::affine::Mode;
+
+    let mut a = Aligner::new(97, 64, 1).unwrap();
+    assert!(Model::new(&a).is_none());
+    let q = [0; 160];
+    let mut t = [255; 352];
+    t[96..256].copy_from_slice(&q);
+    // A single length-192 gap leaves a nonmatching byte. Two gaps
+    // attain the next opening premium. No substitution is affordable.
+    let required = 64 + 192;
+    let d = required + 64;
+    for (q, t) in [(q.as_slice(), t.as_slice()), (t.as_slice(), q.as_slice())] {
+        let search = Search::new(q, t, Mode::Global).unwrap();
+        let mut k = d - 1;
+        assert!(a.adaptive::<false>(&search, &mut k, required, Some((0, 0))).is_continue());
+        assert_eq!(a.score_at_most(q, t, Mode::Global, d - 1), Ok(None));
+        assert_eq!(a.score_at_most(q, t, Mode::Global, d), Ok(Some(d)));
+        assert_eq!(a.align(q, t, Mode::Global).unwrap().score, d);
+    }
 }
 
 #[test]
