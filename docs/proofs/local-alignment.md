@@ -145,6 +145,10 @@ In both cases a better path would have to lose at least $B$. Once the
 score is certified the aligner can emit the candidate's runs directly.
 A short or ambiguous flank leaves the usual search available.
 
+## Experimental results
+
+The [local measurements](measurements.md#cropping-local-and-free-end-searches) separate the window from direct scripts. They report both fixed-price scores and configurable similarity calls.
+
 ## Selected prior work
 
 [Smith and Waterman (1981)](https://doi.org/10.1016/0022-2836(81)90087-5) introduced the local alignment objective. [Gotoh (1982)](https://doi.org/10.1016/0022-2836(82)90398-9) gave an efficient recurrence for affine gap costs. The clipping argument above uses free ends and positive edit penalties; it does not apply to global alignment.

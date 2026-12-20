@@ -525,6 +525,10 @@ For a direct single-piece global trace, the AVX2 strips can store **two residues
 
 A long jump does **not** have this guarantee. A 100-byte gap costs 304, whose residue is only 48. [Traceback](../../src/affine/grid/trace.rs) sums consecutive signed differences in a wider integer until a whole gap explains the cost. [Across a tile boundary](traceback.md#the-same-split-at-a-grid-checkpoint) it retains the gap direction, formula and excess of the gap-ending cost over the best prefix cost. Otherwise it could reopen a gap or switch formulas halfway through. Score-only calls need no traceback history.
 
+## Experimental results
+
+The [paired measurements](measurements.md#paired-public-calls) compare each score certificate, the rolling band, recovery and the order of unit and weighted probes. Separate panels test [expensive substitutions](measurements.md#repricing-and-the-dense-fallback) and [free-end placements](measurements.md#cropping-local-and-free-end-searches).
+
 ## Selected prior work
 
 - [Gotoh (1982)](https://doi.org/10.1016/0022-2836(82)90398-9)

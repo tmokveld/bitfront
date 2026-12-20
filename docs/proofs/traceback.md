@@ -314,6 +314,10 @@ assert hit['cigar'] == '768I32=10D32=768I'
 
 The [unit path tests](../../src/tests/alignment.rs) replay across both checkpoint strides. The [grid tests](../../src/affine/grid/tests.rs) exercise gaps crossing actual tile boundaries in both directions.
 
+## Experimental results
+
+The [history measurements](measurements.md#choosing-how-much-history-to-keep) report the allocation and time effects of trial prices and compact offsets. The [prefix price comparisons](measurements.md#switching-from-reaches-to-prefix-prices) include controls that keep the original history.
+
 ## Selected prior work
 
 [BiWFA, Sections 2.3–2.5](https://doi.org/10.1093/bioinformatics/btad074) derives balanced breakpoints and the opening refund for a single affine formula. [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) addresses wavefront traceback. Bitfront keeps the whole-run formula at a two-piece split, so the two smaller alignments can be recovered without asking either one to choose the formula again.
