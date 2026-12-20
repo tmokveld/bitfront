@@ -22,7 +22,7 @@ fn either_direction_and_partial_last_words() {
                 let expected = (k >= d).then_some(d);
                 let width = 1 + (k - delta) / 2;
                 let mut h = vec![0; 2 * width];
-                assert_eq!(meet(&q, &t, delta, &mut h), expected);
+                assert_eq!(meet(&q, &t, delta, &mut h, false), expected);
                 h.fill(0);
                 assert_eq!(forward(&q, &t, delta, &mut h[..width]), expected);
                 assert_eq!(stripes(&q, &t, k, &mut vec![0; m]), expected);
@@ -80,4 +80,26 @@ fn a_too_narrow_frontier_cannot_reject_a_larger_budget() {
         assert_eq!(ws.indel(&q, &t, d - 1).unwrap(), None);
         assert_eq!(ws.indel(&q, &t, n * 2 + drift).unwrap(), Some(d));
     }
+}
+
+#[test]
+fn dense_ends_only_abandon_a_speculative_meeting() {
+    let q: Vec<_> = (0..1024).map(|i| (i % 251) as u8).collect();
+    let mut t = q.clone();
+    for i in 0..34 {
+        t[4 * i] = 255;
+        t[1023 - 4 * i] = 255;
+    }
+    // A long matching interior can still settle a slow start.
+    assert_eq!(meet(&q, &t, 0, &mut [0; 256], true), Some(136));
+    for i in 0..52 { t[192 + 12 * i] = 255; }
+    // Every 255 requires a deletion and a compensating insertion.
+    // The speculative meeting now gives up even though its full width
+    // admits the optimum. The complete solver must still return it.
+    assert_eq!(meet(&q, &t, 0, &mut [0; 256], true), None);
+    assert_eq!(meet(&q, &t, 0, &mut [0; 256], false), Some(240));
+    let mut ws = Workspace::default();
+    assert_eq!(ws.indel(&q, &t, 2048).unwrap(), Some(240));
+    assert_eq!(ws.indel(&q, &t, 239).unwrap(), None);
+    assert_eq!(ws.indel(&q, &t, 240).unwrap(), Some(240));
 }

@@ -137,6 +137,14 @@ many matches and join the two scripts. Conversely, any affordable script
 can be cut after the required number of gap steps. A speculative miss
 through a smaller budget leaves the original cutoff in force.
 
+For a speculative meeting capped by the cost of the full stripe search,
+the aligner checks progress halfway through the allowed shorter-side gap
+counts. If the two frontiers cover less than one third of the required
+matches, it also checks for missing disjoint words. Dense edits at both
+ends can otherwise hide a long matching interior. If most words are
+absent, the search may hand off early to the stripes. This decision only
+schedules work. A meeting covering the caller's full limit always finishes.
+
 For a full stripe search, adjacent prefix costs differ by exactly one.
 Adding or dropping a byte costs at most one and the parity must change.
 Encode a vertical increase by a set bit in $P$ and a horizontal decrease

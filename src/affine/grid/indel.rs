@@ -52,11 +52,16 @@ fn forward(q: &[u8], t: &[u8], delta: usize, heights: &mut [i64]) -> Option<usiz
 // the two arms must together reach at least |t| - b literal matches.
 // Complementary gap counts put those reaches on the same diagonal.
 // An overlap can be cut back to exactly that many pairs before joining.
-fn meet(q: &[u8], t: &[u8], delta: usize, heights: &mut [i64]) -> Option<usize> {
+fn meet(q: &[u8], t: &[u8], delta: usize, heights: &mut [i64], probe: bool) -> Option<usize> {
     let (front, back) = heights.split_at_mut(heights.len() / 2);
     let (half, odd) = (delta / 2, delta % 2);
     if odd != 0 { advance::<false>(q, t, 0, 0, front); }
     let depth = half + front.len() - 1;
+    // At half the speculative width, abandon only if both arms
+    // together cover less than a third of the required matches and
+    // most disjoint words are missing. Poor progress alone can mean
+    // dense edits at both ends around a long matching interior.
+    let checkpoint = if probe { half + front.len() / 2 } else { usize::MAX };
     for s in 0..=depth {
         advance::<false>(q, t, s + odd, depth + odd, front);
         advance::<true>(q, t, s, depth, back);
@@ -65,6 +70,10 @@ fn meet(q: &[u8], t: &[u8], delta: usize, heights: &mut [i64]) -> Option<usize> 
             let need = (t.len() - b) as i64;
             let reach = front[..=b].iter().zip(back[..=b].iter().rev()).fold(0, |z, (a, b)| z.max(a + b));
             if reach >= need { return Some(2 * s + odd); }
+            if s == checkpoint && reach * 3 < need {
+                let (missing, words) = super::disjoint(t, q);
+                if 2 * missing > words { return None; }
+            }
         }
     }
     None
@@ -134,7 +143,10 @@ impl Workspace {
                 heights[..narrow].fill(0);
                 narrow *= 4;
             }
-            let found = if both { meet(q, t, delta, heights) } else { forward(q, t, delta, heights) };
+            // Only the last, area-limited attempt can hand off early to
+            // stripes. Never accept a speculative failure as a cutoff miss.
+            let probe = !full && size == affordable;
+            let found = if both { meet(q, t, delta, heights, probe) } else { forward(q, t, delta, heights) };
             if full || found.is_some() { return Ok(found); }
             if size == last { break; }
             size = last;
