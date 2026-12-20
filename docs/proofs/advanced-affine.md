@@ -159,6 +159,34 @@ also separate, so three premiums are mandatory.
   before counting affordable interruptions again. When the final bytes
   differ, a final interruption cannot be followed by a match.
 
+## Capping a costly substitution
+
+The cheapest gap of length one costs $c=g(1)$. At a fixed start and
+end, suppose $X>2c$. Replacing $X$ by $2c$ can only lower the optimum.
+In the other direction, replace each mismatch in an optimal cheaper
+path by two opposite one-byte gaps. This consumes exactly the same
+bytes for $2c$ under the original prices. Merging any adjacent runs in
+the same direction cannot increase their cost. The two optima therefore
+agree for **every** pair of endpoints, even with two crossing gap lines.
+For example, with $X=81$ and $g(\ell)=\min(40\ell,120+20\ell)$,
+two opposing gaps cost 80, and the longer gap family eventually wins.
+
+The [reduced search](../../src/affine/compute/reprice.rs) checks the
+one-byte price and its double for overflow. It divides all charges by
+their new greatest common divisor $u$. Every feasible price of the
+reduced model is a multiple of $u$ before division. A limit $K$
+therefore becomes $\lfloor K/u\rfloor$. Restoring the scale of a hit
+cannot overflow because its original price is at most $K$.
+The affordable displacement is unchanged, since the least extension
+price was divided by the same factor. A limit rounded to zero only
+allows literal matches between permitted endpoints.
+
+This transformation applies to scores and locations. Ordering equally
+priced endpoints gives the same answer. An actual mismatch may tie the
+two gaps in the cheaper model, so summaries and paths keep the original
+prices. If the compact solver cannot represent the new prices, or if
+its workspace cannot grow, the original sparse search is still available.
+
 ## When only insertions and deletions matter
 
 Suppose $g(\ell)=s\ell$ throughout the affordable domain and $X\geq 2s$.
@@ -270,10 +298,12 @@ exceeds $B$. Mismatches only add to that price. Equality still matters.
 
 A noisy origin diagonal can hide a cheap shifted alignment. The restart
 decision also considers disjoint eight-byte words in the shorter input.
-When most are present, a longer exact block in any quarter leaves the
-sparse search in charge. This helps distinguish a shift from unrelated
+When most are present, the sparse search also looks for a literal
+24-byte block sampled at the center of each quarter. Finding any
+one of them keeps that search running. This helps distinguish a shift from unrelated
 inputs over a small alphabet. Neither word sampling nor the work
-estimate excludes any alignment.
+estimate excludes any alignment. After a substitution price reduction
+the same samples can select a rolling band over a wide dense wavefront.
 
 Among all affordable ends, minimize price first, then target end,
 then prefer the largest query end. A search on reversed prefixes with

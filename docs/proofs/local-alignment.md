@@ -106,7 +106,7 @@ optimum satisfies the local contract.
 ## When simple local paths are optimal
 
 Consider two unequal strings of the same length $m$. They cannot earn
-$m$ rewards. If dropping one byte on each input leaves literal matching
+$m$ rewards. If clipping one terminal byte from each input leaves matching
 spans of length $m-1$, those spans are optimal. Otherwise any path with
 $m-1$ matches must pay at least $\min(X,g(1))$. A full diagonal with a
 single mismatch therefore wins when $X\leq\min(r,g(1))$. A path with
