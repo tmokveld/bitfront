@@ -251,6 +251,19 @@ impl Aligner {
             }
             if minimum as u128 == ceiling { return Ok(None); }
         }
+        if long.len() / 4 >= short.len() && let Some(w) = self.costs.window(q, t, minimum) {
+            let crop = self.core::<LOCATE, TRACE>(&q[w.query.clone()], &t[w.target.clone()], w.minimum);
+            match crop {
+                Ok(Some(mut hit)) => {
+                    hit.query = w.query.start + hit.query.start..w.query.start + hit.query.end;
+                    hit.target = w.target.start + hit.target.start..w.target.start + hit.target.end;
+                    return Ok(Some(hit));
+                }
+                Ok(None) if minimum == w.minimum => return Ok(None),
+                Err(AffineError::ScoreOverflow) => return Err(AffineError::ScoreOverflow),
+                _ => {}
+            }
+        }
         let minimum = if ceiling <= i32::MAX as u128 {
             minimum.max(self.costs.witness(q, t))
         } else { minimum };

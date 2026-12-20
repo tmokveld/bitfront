@@ -127,6 +127,23 @@ pub(super) fn probe<T: Copy + Default>(
         }
     }
     if minimum == maximum { return Ok(Done(None)); }
+    if n.max(m) / 4 >= n.min(m) && let Some(w) = Scoring::FIXED.window(query, target, minimum) {
+        // A switch on the cropped probe leaves the complete request to
+        // the existing search. Record both starts to translate a hit.
+        fn origin_pair(i: i32, j: i32) -> (i32, i32) { (i, j) }
+        let crop = probe(&query[w.query.clone()], &target[w.target.clone()], w.minimum, None, origin_pair);
+        match crop {
+            Ok(Done(Some(hit))) => {
+                let (x, y) = (w.query.start as i32, w.target.start as i32);
+                return Ok(Done(Some(Hit {
+                    score: hit.score, start: origin(hit.start.0 + x, hit.start.1 + y),
+                    query_end: hit.query_end + x, target_end: hit.target_end + y,
+                })));
+            }
+            Ok(Done(None)) if minimum == w.minimum => return Ok(Done(None)),
+            _ => {}
+        }
+    }
     // |z| <= s and s + |m-n-z| <= limit, since even clipping costs one
     // per diagonal. Intersect before allocating: width is at most 2*min(n,m).
     // Keep threshold ties until we have a witness; the empty hit is known.

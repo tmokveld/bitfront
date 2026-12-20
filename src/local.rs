@@ -34,6 +34,7 @@ mod affine;
 mod simd;
 mod trace;
 mod wavefront;
+mod window;
 pub use affine::{AffineAlignment, AffineError, AffineLocation, Aligner};
 use wavefront::Probe;
 

@@ -342,3 +342,51 @@ fn validate_both_extensions_before_discarding_pieces() {
         assert_eq!(aligner(costs).unwrap_err(), AffineError::InvalidScoring);
     }
 }
+
+#[test]
+fn local_seed_windows_preserve_origins_and_floors() {
+    let costs = [5, 7, 2, 2, 19, 1];
+    let mut a = aligner(costs).unwrap();
+    for m in [23, 24, 35, 36, 83] {
+        let q: Vec<_> = (0..m).map(|i| (i * 37) as u8).collect();
+        let mut near = q.clone();
+        near[m / 2] ^= 255;
+        let mut t = vec![q[0]; m * 4 + 3];
+        for offset in [0, m + 1, 3 * m + 3] {
+            t.fill(q[0]);
+            t[offset..offset + m].copy_from_slice(&near);
+            both(&mut a, &q, &t, costs);
+            super::check(&q, &t, true);
+            super::check(&t, &q, true);
+        }
+        // A stronger second placement far outside the first window must
+        // still compete. Too many hits have the same fallback obligation.
+        t[1..1 + m].copy_from_slice(&near);
+        t[3 * m + 3..].copy_from_slice(&q);
+        t[3 * m + 3 + m / 2] ^= 255;
+        t[m / 3 + 1] ^= 255;
+        both(&mut a, &q, &t, costs);
+    }
+    let mut q = [0; 84];
+    q[35] = 255;
+    let t = [0; 412];
+    both(&mut a, &q, &t, costs);
+    super::check(&q, &t, true);
+}
+
+#[test]
+fn local_window_miss_below_trial_floor_restarts_full_search() {
+    let costs = [5, 7, 2, 2, 19, 1];
+    let mut a = aligner(costs).unwrap();
+    let q: Vec<_> = (0..72).map(|i| i * 3).collect();
+    let mut t = vec![0; 360];
+    t[13..37].copy_from_slice(&q[..24]);
+    for i in 0..q.len() { t[195 + i] = q[i] ^ u8::from(i % 11 == 0); }
+    both(&mut a, &q, &t, costs);
+    super::check(&q, &t, true);
+    // Stale rows from the miss cannot affect the next affordable crop.
+    t[195..267].copy_from_slice(&q);
+    t.insert(229, 255);
+    both(&mut a, &q, &t, costs);
+    super::check(&t, &q, true);
+}

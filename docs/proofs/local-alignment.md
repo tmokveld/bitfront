@@ -68,6 +68,41 @@ Try `--min-score 29`: the first pair misses and the second qualifies. With `--mo
 
 These small examples illustrate the proof. Bitfront tries the [run certificate](../../src/local/affine/hull.rs) for **score-only** calls with configurable local scoring when equal byte pairs are sparse. It counts those pairs before indexing them. With $P$ equal pairs and input lengths $m,n$, enumerating the runs takes $O(m+n+P)$ work: extend only from the first pair of each maximal run. If the scan would cost too much or the rectangle is too large, the exact search continues. The proof does not pick a location or a path among ties.
 
+## Cropping long overhangs
+
+Let the shorter input have length $m$, so a perfect local match earns
+$rm$. Keep the selected span on the longer input and count clipped short
+bytes as deletions. Write $a$ for the number of short bytes that fail
+to match, including those clipped bytes, and $b$ for the number of
+long-only bytes in the span. The loss from $rm$ is at least
+
+$$
+ra+g(b) \;\ge\; \min(r(a+b),g(a+b)).
+$$
+
+The first bound charges each lost reward and combines the long-only gaps
+using subadditivity. For the second, $g(0)=0$ and $g(s)/s$ is nonincreasing
+for positive lengths. Thus $g(b)$ pays at least $b$ times the average
+price at $a+b$, and the other $a$ bytes each pay $r$.
+
+Choose $c$ disjoint seeds from the shorter input. Any path scoring at least
+$rm-\min(rc,g(c))+1$ has $a+b<c$. A missing match can disrupt one seed,
+as can a long-only byte between two of its letters. At least one seed
+remains intact. If that seed occurs at diagonal $k$ (long offset minus
+short offset), then both the start and the end minus $m$ on the longer
+input lie between $k-(c-1)$ and $k+(c-1)$. This includes paths clipping
+short bytes at either end.
+
+The [window search](../../src/local/window.rs) uses the existing
+[seed index](../../src/seed.rs) to find a crop covering every such
+placement. Each hash candidate is checked byte for byte. An incomplete
+scan or an overly wide crop leaves the complete search in charge. A
+qualifying hit on the crop is optimal on the original inputs, since every
+better path would also fit. A miss is conclusive only if the caller
+required at least the trial floor. Otherwise the full search restarts.
+Locations translate both ranges back to the original inputs. Any tied
+optimum satisfies the local contract.
+
 ## Selected prior work
 
 [Smith and Waterman (1981)](https://doi.org/10.1016/0022-2836(81)90087-5) introduced the local alignment objective. [Gotoh (1982)](https://doi.org/10.1016/0022-2836(82)90398-9) gave an efficient recurrence for affine gap costs. The clipping argument above uses free ends and positive edit penalties; it does not apply to global alignment.
