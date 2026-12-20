@@ -1,0 +1,43 @@
+use super::{Gap, Mode, Scoring, Search};
+use crate::affine::tests::oracle::{Costs, check_global};
+
+#[test]
+fn sparse_trial_preserves_cutoffs_ties_and_reused_history() {
+    let q: Vec<_> = (0..97).map(|i| (i % 19) as u8).collect();
+    let mut t = q.clone();
+    t.splice(60..60, [255; 96]);
+    t.splice(27..27, [254; 64]);
+    let costs = Costs { mismatch: 129, gaps: &[(0, 1)] };
+    let mut aligner = costs.aligner();
+    let scoring = Scoring::new(129, [Gap { open: 0, extend: 1 }], usize::MAX);
+    let global = Search::new(&q, &t, Mode::Global).unwrap();
+    assert_eq!(scoring.sparse_trial(&global, usize::MAX), Some(168));
+    assert_eq!(scoring.sparse_trial(&global, 168), None);
+    let free = Search::new(&q, &t, Mode::Prefix).unwrap();
+    assert_eq!(scoring.sparse_trial(&free, usize::MAX), None);
+    // Each absent query symbol needs two extra gap bytes. Four exhaust
+    // the trial. Five require a full retry on a previously used workspace.
+    for n in [4, 5, 1, 8, 2] {
+        let mut missing = q.clone();
+        missing[..n].fill(253);
+        assert_eq!(aligner.score(&missing, &t, Mode::Global), Ok(160 + n * 2));
+        check_global(&mut aligner, &missing, &t, costs);
+        check_global(&mut aligner, &t, &missing, costs);
+    }
+}
+
+#[test]
+fn sparse_trial_accounts_for_the_cheaper_whole_gap() {
+    let mut q = [0; 79];
+    q[27] = 255;
+    let t = [0; 241];
+    for gaps in [&[(0, 3), (19, 1)], &[(19, 1), (0, 3)]] {
+        let costs = Costs { mismatch: 128, gaps };
+        let mut a = costs.aligner();
+        check_global(&mut a, &q, &t, costs);
+        check_global(&mut a, &t, &q, costs);
+    }
+    let huge = Scoring::new(usize::MAX, [Gap { open: 0, extend: usize::MAX }], usize::MAX);
+    let global = Search::new(&q, &t, Mode::Global).unwrap();
+    assert_eq!(huge.sparse_trial(&global, usize::MAX), None);
+}

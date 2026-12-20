@@ -12,6 +12,8 @@ mod band;
 mod dense;
 mod groups;
 mod proof;
+#[cfg(test)]
+mod sparse_tests;
 
 #[derive(Default)]
 pub(super) struct Workspace {
@@ -75,6 +77,26 @@ impl<const N: usize> Scoring<N> {
     fn new(mismatch: usize, gaps: [Gap; N], limit: usize) -> Self {
         let min_extend = gaps.iter().map(|g| g.extend).min().unwrap();
         Self { mismatch, gaps, min_extend, limit }
+    }
+
+    // A large compulsory gap makes an unrestricted history expensive even
+    // with few other edits. Try four substitutions or compensating skips
+    // only when this spends at most one eighth of the available slack.
+    // These prices schedule an attempt. They need not describe a script.
+    fn sparse_trial(&self, search: &Search<'_>, limit: usize) -> Option<usize> {
+        let short = search.query.len().min(search.target.len());
+        let drift = search.delta().unsigned_abs() as usize;
+        if search.goal == Goal::Recover || search.starts.lo != search.starts.hi
+            || search.ends.lo != search.ends.hi || short < 64 || drift < short.div_ceil(2)
+        {
+            return None;
+        }
+        let gap = |n| self.gaps.iter().filter_map(|g| g.cost(n)).min();
+        let required = gap(drift)?;
+        let step = self.mismatch.min(gap(1)?.saturating_add(self.min_extend));
+        let extra = step.saturating_mul(4);
+        if extra > limit.checked_sub(required)? / 8 { return None; }
+        Some(required + extra)
     }
 }
 
@@ -449,7 +471,7 @@ impl Workspace {
     fn run<const N: usize, const TRACE: bool, const REVERSE: bool>(
         &mut self, search: &Search<'_>, scoring: Scoring<N>, cutoff: usize,
     ) -> Result<Option<Hit>, Error> {
-        let Scoring { mismatch, gaps, min_extend, .. } = scoring;
+        let Scoring { min_extend, .. } = scoring;
         let limit = scoring.limit.min(cutoff);
         let starts = search.starts.intersect(search.feasible(limit / min_extend));
         if limit == 0 { return search.exact::<REVERSE>(starts); }
@@ -464,6 +486,24 @@ impl Workspace {
         if let Some(pad) = dense::guard(&scoring, search, max_score) {
             return self.dense::<N, TRACE, REVERSE>(search, Scoring { limit, ..scoring }, pad, starts, first);
         }
+        // Stay on the same sparse engine. Every predecessor of a retained
+        // cell is also in its return cone: shifting by d diagonals costs
+        // at least d extensions, even inside an open gap. Thus a winning
+        // history has the same reaches and ties as at the original limit.
+        if let Some(trial) = scoring.sparse_trial(search, limit)
+            && let Ok(Some(hit)) = self.sparse::<N, TRACE, REVERSE>(
+                search, Scoring { limit: trial, ..scoring }, starts, first,
+            )
+        {
+            return Ok(Some(hit));
+        }
+        self.sparse::<N, TRACE, REVERSE>(search, Scoring { limit, ..scoring }, starts, first)
+    }
+
+    fn sparse<const N: usize, const TRACE: bool, const REVERSE: bool>(
+        &mut self, search: &Search<'_>, scoring: Scoring<N>, starts: Band, first: i32,
+    ) -> Result<Option<Hit>, Error> {
+        let Scoring { mismatch, gaps, min_extend, limit } = scoring;
         let matches = self.scratch.sparse();
         matches.clear();
         for rows in &mut self.gaps[..N] { rows.clear(); }
