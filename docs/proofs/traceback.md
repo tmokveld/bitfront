@@ -117,6 +117,119 @@ width checks.
 the width boundary, large prices, inclusive limits, tied placements
 and reuse after promotion.
 
+## Recovering the same path from prefix prices
+
+For fixed global endpoints, a long sparse search can visit many more
+score and diagonal pairs than there are cells in the input rectangle.
+The [price table](../../src/affine/compute/band.rs) can then replace the
+history of completed reaches. Keeping only a minimum price per cell is
+enough to reproduce the existing [Singletrack walk](../../src/affine/trace.rs).
+The reason depends on **which** cells the walk visits.
+
+Write $D(i,j)$ for the least price from the origin to a pair of prefix
+lengths. Opens are nonnegative, extensions and mismatches strictly
+positive, matches free. The cheaper whole gap is strictly increasing
+and subadditive. These facts hold for either order of the two pieces.
+
+### Prices increase weakly along a diagonal
+
+Take an optimal path to $(i+1,j+1)$ and remove the last byte on each
+side. A final pair simply disappears. For a final gap preceded by the
+opposite gap, shorten both. For a final gap preceded by a pair, drop
+one byte of the gap and unpair the last pair. Put its surviving byte
+at the front of the gap, restoring the old length. None of these
+operations increases the price. Thus $D(i,j)\le D(i+1,j+1)$.
+The argument also works after appending arbitrary bytes to either input.
+
+A binary search can now find the last real point at a requested price
+on a diagonal. This point need not appear in a greedy wavefront. For
+two equal one-byte inputs, for example, an optimum prefix ending at
+$(1,0)$ uses a gap, but greedy extension from the origin already
+reached $(1,1)$.
+
+### Which frontier points matter
+
+Start at the sink. Maintain two facts about the current point $P$ of
+price $s$.
+
+1. An optimal prefix to $P$ followed by the recovered suffix is globally
+   optimal. We can price the two pieces separately without losing any
+   discount.
+2. $P$ is the last real point on its diagonal with prefix price $s$.
+
+Consider the last paid move of an optimum prefix to $P$, from $R$,
+followed by $a$ matches. Advancing $R$ to the last point of its price
+on its diagonal advances both coordinates by some $b\ge0$.
+**We claim $b\le a$.**
+
+For a mismatch, $b>a$ would reach or pass $P$ at a smaller prefix
+price. For a target-only gap, write $P=(i,j)$ and let $c=b-a>0$.
+If $P$ is interior, finish the gap from the advanced point, extending
+the target with arbitrary bytes if needed. This reaches $(i+c,j+c)$
+at cost at most $s$. Diagonal monotonicity sandwiches the price at
+$(i+1,j+1)$ between $s$ and $s$, contradicting maximality. The query
+coordinate $i+c$ already exists, so the only possible boundary case
+is that $j$ ends the target. Stop the gap $c$ bytes early. This reaches
+$(i+c,j)$ strictly more cheaply, even when the gap disappears. The
+remaining query-only suffix can only get cheaper too. This contradicts
+global optimality. A query-only gap is symmetric.
+
+Consequently the advanced predecessor can make the same paid move
+and keep the remaining $a-b$ trailing matches. A cheaper move there
+would contradict the prefix optimum. The advanced predecessor thus
+satisfies both facts at a strictly smaller score.
+
+### Why greedy extension preserves the predecessor tests
+
+Induct on $s$. At zero the maximal point is the initial literal
+extension. At positive $s$ the advanced predecessor is recorded by
+induction. During a gap, a further reach at the same price in the
+same open piece can displace the intended reach. Apply the preceding
+argument to the outstanding extensions of that piece. They cost the
+same per byte from either reach. An overrun beyond the $a$ matches
+would again violate maximality in the interior or save at least one
+extension at the edge. A smaller advance leaves enough identical bytes
+to finish at $P$. The same reasoning at the completed move permits
+greedy matching up to $P$, and maximality forbids passing it. The
+[return bound](#bounding-sparse-history-before-recording-it) retains
+all these states. Thus the completed wavefront records $P$.
+
+Every predecessor accepted by the ordinary walk has the exact minimum
+prefix price at its location. A cheaper prefix would improve the
+current path. Applying the argument above to that particular move
+shows that the wavefront recorded the last representative of that
+price. Conversely any successful test using the table supplies an
+optimal prefix followed by the indicated edit and literal matches.
+Its predecessor satisfies both facts and hence occurs in the original
+history. The two walks therefore accept exactly the same tests at each
+step. The shared order tries a mismatch first, then shorter gaps,
+then piece order and finally target-only before query-only. Both the
+match count and every run agree, even when other optimal paths exist.
+
+### Storage and limits
+
+The switch requires a fixed origin and sink, forward sparse traceback,
+no recursive recovery, at least 32 bytes on each side, aspect ratio
+at most two and at most $2^{20}$ cells including the axes. Each
+one-byte operation costs at most 65,535. With these dimensions even
+the bound $(n+m)\cdot65535$ fits in 32 bits. It opens the entire
+rectangle in the rolling solver. All offers use signed 64-bit prices.
+
+The match buffer stores a saturated copy of each minimum. The caller's
+active limit is strictly below the saturation value. A successful
+trace can therefore ask only for exact, unsaturated prices. Missing
+prices are rejected before interpreting an offset. The table uses
+one signed 16- or 32-bit value per cell plus one row of gap offers.
+The search estimates work by counting visited match-row slots. For $p$
+active gap lines, it tries the table after $\lfloor(n+1)(m+1)/(4p)\rfloor$
+slots. A sparse update considers opening and extending both directions
+per piece. This work estimate affects scheduling only. Reserving the
+rolling row and enlarging the existing match buffer must succeed before
+discarding any rows. If either fails the ordinary sparse recurrence
+continues. One table lookup takes logarithmic time. The
+[tests](../../src/affine/compute/sparse_tests.rs) compare runs with
+the unchanged sparse walk and check the sentinel and shape limits.
+
 ## Cutting a gap without paying twice
 
 Take a mismatch price of 61 and the two-piece gap cost

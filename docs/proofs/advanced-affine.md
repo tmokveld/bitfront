@@ -346,6 +346,39 @@ bitfront distance --affine 6,4,3 -k 10 ACGTAC ACGATGC  # no output, exit status 
 bitfront distance --affine 6,4,3 -k 13 ACGTAC ACGATGC  # 13
 ```
 
+### When to ask the unit question
+
+Each substitution or gap byte costs at least $\min(X,e)$. Suppose
+the first [forecast](#keeping-a-complete-forecast) has found $r$
+matching pairs with $r\min(X,e)\ge H$. An alignment through price $H$
+could afford at most $r$ edits. Bitfront then tries wider shifts before
+asking for a separate unit search. A complete estimate below the
+wavefront threshold and at most
+$2K$ sends the request directly to the weighted solver. Otherwise the
+original unit test remains available.
+
+The factor of two is a scheduling choice. In a quadratic estimate
+of wavefront work, doubling the price quadruples the work. The estimate
+can overcharge an optimal script. Neither the number of paired bytes
+nor the schedule ever establishes a miss. A skipped test leaves that
+decision to the exact weighted search.
+
+### Finishing a bounded trial
+
+At price $s$ the gap extensions permit at most $s/e$ bytes of drift.
+Summing this width over successive scores gives a quadratic work
+estimate proportional to $K^2/e$, before literal match extension.
+Here $n,m$ are the lengths after removing common flanks.
+For small displacement and short score lags, the selector can extend
+an existing rolling trial through $K$ when $K^2\le 2e\min(n,m)$.
+This compares the cone estimate with a linear scan. It does not
+bound the actual running time.
+
+The disjoint-word lower bound still runs first. A complete search
+through $K$ decides the request. A shorter trial can settle a hit,
+but a miss must leave the larger budget available. The change applies
+only when no traceback is needed.
+
 ## A two-sided band for expensive moves
 
 Write $k=j-i$ at cell $(i,j)$. Let $[a,b]$ contain the allowed start
@@ -493,5 +526,24 @@ For a direct single-piece global trace, the AVX2 strips can store **two residues
 A long jump does **not** have this guarantee. A 100-byte gap costs 304, whose residue is only 48. [Traceback](../../src/affine/grid/trace.rs) sums consecutive signed differences in a wider integer until a whole gap explains the cost. [Across a tile boundary](traceback.md#the-same-split-at-a-grid-checkpoint) it retains the gap direction, formula and excess of the gap-ending cost over the best prefix cost. Otherwise it could reopen a gap or switch formulas halfway through. Score-only calls need no traceback history.
 
 ## Selected prior work
+
+- [Gotoh (1982)](https://doi.org/10.1016/0022-2836(82)90398-9)
+  gives the affine dynamic program. The band keeps one vertical and
+  one horizontal offer per line. The whole-run minimum determines the
+  cost of merging gaps, even when the cheaper line changes with length.
+- [Ukkonen (1992)](https://doi.org/10.1016/0304-3975%2892%2990143-4)
+  studies short substrings as filters for approximate matching. Here
+  an absent word rules out a literal match. To charge several openings
+  we also need the drift, the allowance for lost marks and the
+  separation argument. A hash match by itself never certifies a pair.
+- [Myers (1986)](https://doi.org/10.1007/BF01840446) relates an
+  insertion/deletion edit script to a longest common subsequence and
+  gives a diagonal search. [Allison and Dix (1986)](https://doi.org/10.1016/0020-0190%2886%2990091-8)
+  use bit strings for subsequence length. Bitfront's use of the binary
+  boundary requires the gap-price and substitution tests above.
+- [Marco-Sola et al. (2021)](https://doi.org/10.1093/bioinformatics/btaa777)
+  describe score-indexed affine wavefronts. The forecasts in Bitfront
+  estimate which search will be cheaper. Only an actual script, an
+  admissible lower bound or an exact search can settle a threshold.
 
 [Suzuki and Kasahara (2018)](https://doi.org/10.1186/s12859-018-2014-8) derive bounded difference recurrences for SIMD alignment. [Li (2018, Section 2.2)](https://doi.org/10.1093/bioinformatics/bty191) describes the two-piece formulation and its difference recurrence in minimap2. The corner test above uses a continuation credit from the lower-extension formula, even when the other formula is cheaper for a single byte.
