@@ -410,7 +410,8 @@ production run despite the reduction in total time.
 The 240 high-price requests vary the shorter length over 42, 105,
 226, 377 and 514. The main construction compares independent
 eight-symbol strings with a length difference of seven. It includes
-one and two gap formulas, a near-copy, free starts and dense controls.
+one and two gap formulas, a near-copy, a mode with up to three free
+query suffix bytes and dense controls.
 Each pair has summary and alignment requests under four cutoff
 policies. The table ran on 120 requests. Peak live heap fell from
 36,972,032 to 17,969,664 bytes. Fresh allocation events fell from
@@ -460,6 +461,15 @@ remained useful after repricing. The measured version also samples
 longer literal blocks when gap extensions are expensive. The samples
 choose a solver. They cannot reject a score. On the dense controls
 a small reused request still cost 2.024 times the original time.
+
+Run 50609751497 also compares [the earlier band rule](https://github.com/tmokveld/bitfront/commit/7b81412005b84b1ad48167a13a0ed0f7a1c5dc34)
+with [03d212ef]. The extra sampling raised the production reused sums
+by 7.1% on the penalty grid and 7.7% on the dense controls (EPYC
+9V45). One dense location took 4.127 times as long. The isolated
+scalar ratios on EPYC 9V74 were 0.8940 and 0.4197. The latter
+comparison explains keeping the filter on hosts without a SIMD
+grid. The two hosts do not isolate the effect of the instruction
+set. A separate rule for fast grids still needs a paired comparison.
 
 Run these checks from the library root with Rust 1.91.1 or later.
 
