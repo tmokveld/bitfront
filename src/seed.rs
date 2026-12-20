@@ -58,20 +58,31 @@ impl Regions {
     // diagonal it visits. Thus their expanded intervals intersect, and
     // one merged interval covers the whole path, not just its endpoints.
     pub(crate) fn collect<const LEN: usize>(
-        &mut self, query: &[u8], target: &[u8], count: usize, drift: i32, max_span: i32, mut hits_left: usize,
+        &mut self, query: &[u8], target: &[u8], count: usize, drift: i32, max_span: i32, hits_left: usize,
     ) -> Scan<'_> {
+        self.indexed(&Index::<LEN>::new(query, count), target, drift, max_span, hits_left, |_| true)
+    }
+
+    // The index may cover only the mandatory part of the query.
+    // An exact middle can stop the scan only after the caller confirms
+    // that its free flanks are legal at this placement.
+    pub(crate) fn indexed<const LEN: usize>(
+        &mut self, index: &Index<'_, LEN>, target: &[u8], drift: i32, max_span: i32,
+        mut hits_left: usize, mut accept: impl FnMut(usize) -> bool,
+    ) -> Scan<'_> {
+        let query = index.query;
         let delta = target.len() as i32 - query.len() as i32;
         let last = delta.saturating_add(drift);
         let mut len = 0;
         let mut checked_prefix = false;
         let mut exact = None;
-        let complete = Index::<LEN>::new(query, count).scan(target, |_, seed, j| {
+        let complete = index.scan(target, |_, seed, j| {
             let q = seed.start;
             // Occurrences are ordered for each seed. Verify the first
             // prefix once; don't rescan long common prefixes on repeats.
             if q == 0 && !checked_prefix {
                 checked_prefix = true;
-                if target[j + LEN..].starts_with(&query[LEN..]) {
+                if target[j + LEN..].starts_with(&query[LEN..]) && accept(j + query.len()) {
                     exact = Some(j + query.len());
                     return false;
                 }
@@ -215,4 +226,26 @@ impl<'a, const LEN: usize, const KEY: usize, const BUCKETS: usize, const LINKS: 
         }
         true
     }
+}
+
+#[test]
+fn a_declined_exact_middle_keeps_all_its_seed_hits() {
+    let q: Vec<u8> = (0..32).collect();
+    let mut t = [255; 200];
+    for start in [7, 120] { t[start..start + q.len()].copy_from_slice(&q); }
+    let index = Index::<16>::new(&q, 2);
+    let mut regions = Regions::default();
+    let mut attempts = Vec::new();
+    let scan = regions.indexed(&index, &t, 1, 8, 4, |end| {
+        attempts.push(end);
+        false
+    });
+    assert_eq!(attempts, [39]);
+    let Scan::Complete(hits) = scan else { panic!("both copies fit") };
+    assert_eq!(hits.len(), 2);
+    for (hit, k) in hits.iter().zip([7, 120]) {
+        assert_eq!((hit.diagonal(), hit.support()), (k, 2));
+    }
+    assert!(matches!(regions.indexed(&index, &t, 1, 8, 0, |_| false), Scan::Incomplete));
+    assert!(matches!(regions.indexed(&index, &t, 1, 8, 0, |_| true), Scan::Exact(39)));
 }

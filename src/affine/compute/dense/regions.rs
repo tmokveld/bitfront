@@ -2,7 +2,7 @@
 //! interval can rule out scores through the probe budget.
 
 use super::{Band, Error, Goal, History, Hit, Path, Scoring, Search, TRACE_CELLS, Workspace, trace_cells};
-use crate::seed::{Regions, Scan};
+use crate::seed::{Index, Regions, Scan};
 use std::ops::ControlFlow::{self, Break, Continue};
 
 impl Search<'_> {
@@ -76,23 +76,22 @@ impl Workspace {
             };
             let drift = scoring.radius(scan_budget);
             let span = width - 2 * drift;
+            // The first exact middle is a possible zero-cost diagonal.
+            // On a flank mismatch keep scanning for later placements.
+            let mut exact = None;
+            let accept = |end| {
+                let k = end as i32 - size - prefix;
+                exact = if infix { Some(Hit::wavefront(0, middle.len(), end)) }
+                    else { search.extend::<false>(0, k, &mut k.max(0)) };
+                exact.is_some()
+            };
             let scan = if len == 16 {
-                regions.collect::<16>(middle, search.target, count, drift, span, usize::MAX)
+                regions.indexed(&Index::<16>::new(middle, count), search.target, drift, span, usize::MAX, accept)
             } else {
-                regions.collect::<8>(middle, search.target, count, drift, span, usize::MAX)
+                regions.indexed(&Index::<8>::new(middle, count), search.target, drift, span, usize::MAX, accept)
             };
             let candidates = match scan {
-                Scan::Exact(target_end) => {
-                    if infix { return Ok(Break(Some(Hit::wavefront(0, middle.len(), target_end)))); }
-                    // The earliest exact middle is the first possible
-                    // zero-cost diagonal. Check its flanks too. A miss
-                    // interrupted the scan, so it cannot exclude later hits.
-                    let k = target_end as i32 - size - prefix;
-                    if let Some(hit) = search.extend::<false>(0, k, &mut k.max(0)) {
-                        return Ok(Break(Some(hit)));
-                    }
-                    break;
-                }
+                Scan::Exact(_) => return Ok(Break(exact)),
                 Scan::Incomplete => break,
                 Scan::Complete(items) => items,
             };
