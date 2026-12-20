@@ -252,7 +252,11 @@ impl Aligner {
             }
             if minimum as u128 == ceiling { return Ok(None); }
         }
-        if long.len() - short.len() <= 64 && let Some(path) = near::simple(q, t, self.costs) {
+        // Leave sub-word pairs to the usual probe, including its choice
+        // among ties. Two disjoint four-byte flanks cannot fit there.
+        if short.len() >= 8 && long.len() - short.len() <= 64
+            && let Some(path) = near::simple(q, t, self.costs)
+        {
             return path.finish::<TRACE>(q, t, minimum, self.unit);
         }
         if long.len() / 4 >= short.len() && let Some(w) = self.costs.window(q, t, minimum) {
