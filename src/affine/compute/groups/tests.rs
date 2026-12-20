@@ -186,3 +186,25 @@ fn the_shortest_interior_needs_three_disjoint_words() {
         check_global(&mut a, &q, &t, costs);
     }
 }
+
+#[test]
+fn two_flanking_gaps_keep_the_existing_split() {
+    use crate::affine::{compute::{Path, Search}, grid::SIMD};
+
+    if !SIMD { return; }
+    let q: Vec<u8> = (0..128).collect();
+    let t = [&q[..32], &[255; 73], &q[32..96], &[254; 91], &q[96..]].concat();
+    let mut a = SINGLE.aligner();
+    for (q, t) in [(&q, &t), (&t, &q)] {
+        let search = Search::new(q, t, Mode::Global).unwrap();
+        // Either certificate can solve this input. The existing
+        // placement and split avoid building a symbol or word table.
+        let hit = a.separated_script(q, t).unwrap();
+        for k in [hit.score, usize::MAX] {
+            let result = a.solve::<true, false>(&search, k).unwrap().unwrap();
+            assert_eq!(result.score, hit.score);
+            assert!(matches!(result.path, Path::Split { .. }));
+        }
+        assert!(a.solve::<true, false>(&search, hit.score - 1).unwrap().is_none());
+    }
+}
