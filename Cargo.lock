@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "bitfront"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "clap",
  "flate2",
@@ -267,8 +267,9 @@ dependencies = [
 
 [[package]]
 name = "rust-edlib"
-version = "0.12.0"
-source = "git+https://github.com/tmokveld/rust-edlib.git?rev=efdc062b97208d39951a1936c6cba67304b6f382#efdc062b97208d39951a1936c6cba67304b6f382"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "356c042b273483c01ab6488eb5de847ba2cb30f0f80ea07fbf32cfeed8a70632"
 
 [[package]]
 name = "serde"

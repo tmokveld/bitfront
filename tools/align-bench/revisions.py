@@ -19,6 +19,7 @@ RELEASES = {
     "v0.2.0": "b87b1e8162f512f025857a9b1430757475386e9b",
     "v0.3.0": "ff6cafc7842b7d21fd2f2d14b1241920ed20539c",
     "v0.4.0": "47e527d23a7dbab2d4cdc0ad7587a5b264923164",
+    "v0.4.1": "a7b2daac3238d9d27f7c201f9fc2b7d05cf4643e",
 }
 
 
@@ -142,7 +143,7 @@ parasail = []
 previous = {{ package = "bitfront-release", path = "baseline", default-features = false }}
 bitfront = {{ path = {json.dumps(str(ROOT), ensure_ascii=False)}, default-features = false }}
 libloading = "0.9"
-rust-edlib = "0.12.0"
+rust-edlib = "0.13.0"
 
 [build-dependencies]
 cc = "1"

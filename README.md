@@ -12,7 +12,7 @@
 
 Bitfront is a Rust library and command-line tool for exact pairwise sequence alignment and approximate string matching in FASTA, FASTQ and plain text. You choose the scoring model and the result you need. Bitfront [selects an algorithm for each pair](#how-it-works) and can switch algorithms mid-alignment without changing the optimal score.
 
-[CLI](#command-line-alignment-and-search) · [Python](#python) · [Rust](#rust-api) · [C and C++](#c-and-c) · [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) · [Benchmarks on GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
+[CLI](#command-line-alignment-and-search) · [Python](#python) · [Rust](#rust-api) · [C and C++](#c-and-c) · [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) · [Proofs](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/README.md) · [Benchmarks on GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 
 ## Common use cases
 
