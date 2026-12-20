@@ -13,6 +13,28 @@ struct Prices {
     e: usize,
 }
 
+// Skip consecutive equal marker bytes without checking the table for
+// every byte. Each skipped block consists of copies of the first byte.
+fn repeated_prefix(t: &[u8]) -> usize {
+    let mut n = 1;
+    while n + 16 <= t.len() && t[n..n + 16] == [t[0]; 16] { n += 16; }
+    n
+}
+
+// Zero records one unmarked byte. A positive count records that many
+// consecutive marked bytes, all equal to c. Adjacent marked chunks do
+// not imply distinct insertion groups.
+fn marked_chunks<'a>(
+    mut bytes: &'a [u8], flags: &'a [bool; 256],
+) -> impl Iterator<Item = (u8, usize)> + Clone + 'a {
+    std::iter::from_fn(move || {
+        let &c = bytes.first()?;
+        let count = if flags[c as usize] { repeated_prefix(bytes) } else { 0 };
+        bytes = &bytes[count.max(1)..];
+        Some((c, count))
+    })
+}
+
 impl Prices {
     fn gap(&self, len: usize) -> usize {
         if len == 0 { return 0; }
@@ -28,21 +50,22 @@ impl Prices {
     // (at most 'subs' times). Every other marked byte must be inserted.
     // Stop collecting once the premium has reached its maximum. Intervening
     // unmarked bytes can separate two groups even with marks among them.
+    // A chunk can carry count past full, where the premium is constant.
     fn groups(
-        &self, marks: impl Iterator<Item = bool>, separator: usize, discount: usize,
+        &self, marks: impl Iterator<Item = usize>, separator: usize, discount: usize,
     ) -> usize {
         let [a, b] = self.gaps;
         let full = discount + if a.extend == b.extend { 1 } else { a.open.max(b.open).max(1) };
         let (mut paid, mut count, mut between) = (0, 0, 0);
         for marked in marks {
-            if !marked {
+            if marked == 0 {
                 between += 1;
             } else if count < full {
-                count += 1;
+                count += marked;
                 between = 0;
             } else if between > separator {
                 paid += self.premium(count - discount);
-                count = 1;
+                count = marked;
                 between = 0;
             }
         }
@@ -55,7 +78,7 @@ impl Prices {
     // insertion cannot cover more than 'separator' unmarked long bytes:
     // all other unmarked bytes are needed to provide enough matches.
     fn exclude(
-        &self, marks: impl Iterator<Item = bool> + Clone, [m, n]: [usize; 2],
+        &self, marks: impl Iterator<Item = usize> + Clone, [m, n]: [usize; 2],
         ordinary: usize, lost: usize, forced: usize, budget: usize,
     ) -> bool {
         let delta = n - m;
@@ -106,7 +129,8 @@ impl Prices {
             if q.is_empty() || t.is_empty() { break; }
             if q.len() != t.len() {
                 if insert[t[0] as usize] {
-                    let n = t.iter().take_while(|&&c| insert[c as usize]).count();
+                    let mut n = repeated_prefix(t);
+                    n += t[n..].iter().take_while(|&&c| insert[c as usize]).count();
                     cost += self.gap(n);
                     t = &t[n..];
                     continue;
@@ -154,26 +178,30 @@ impl Prices {
 
         let mut debt = count;
         let mut ordinary = 0;
-        for &c in t {
-            let k = c as usize;
-            if !insert[k] {
+        let marks = marked_chunks(t, &insert);
+        for (c, n) in marks.clone() {
+            if n == 0 {
                 ordinary += 1;
+                let k = c as usize;
                 debt[k] = debt[k].saturating_sub(1);
             }
         }
         let (mut lost, mut refund) = (0, 0);
         let mut delete = [false; 256];
+        let mut surplus = false;
         for i in 0..256 {
             if insert[i] {
                 lost += count[i];
             } else if debt[i] > 0 {
+                surplus = true;
                 delete[i] = true;
                 refund += count[i] - debt[i];
             }
         }
         let d = self.witness(q, t, &insert, &delete);
-        let marks = t.iter().map(|&c| insert[c as usize]);
-        let forced = self.forced(q, &delete, refund);
+        let marks = marks.map(|(_, n)| n);
+        // With no short surplus the relaxed row pairs every byte for free.
+        let forced = if surplus { self.forced(q, &delete, refund) } else { 0 };
         if self.exclude(marks, [q.len(), t.len()], ordinary, lost, forced, cutoff.min(d - 1)) {
             return Break((d <= cutoff).then_some(d));
         }
@@ -223,7 +251,7 @@ impl Prices {
         let words = Words::new(q);
         let marks = words.missing_ends(t);
         let ordinary = marks.clone().filter(|&mark| !mark).count();
-        if self.exclude(marks, [q.len(), t.len()], ordinary, lost, 0, budget) {
+        if self.exclude(marks.map(usize::from), [q.len(), t.len()], ordinary, lost, 0, budget) {
             return Break((d <= cutoff).then_some(d));
         }
         Continue(())

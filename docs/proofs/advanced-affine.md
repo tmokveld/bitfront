@@ -86,6 +86,14 @@ also separate, so three premiums are mandatory.
   every other pair as free. Subtract $X$ per possible actual match of
   those symbols. Use the larger of this lower bound and
   $u\max(0,m-N-L)$ for the cost beyond drift and premiums.
+  With no short deficit this minimization is zero. A block of equal
+  marked bytes contributes its length to the current group and cannot
+  contain a separator. Adding a full block can overshoot the mark count
+  at which the premium stops increasing. This costs exactly the same
+  as ignoring the remaining marks in that block. For equal slopes
+  the premium is constant at positive lengths. Unequal integer slopes
+  differ by at least one. By the time the length reaches the larger
+  opening, the line with the lower slope is already minimal.
 - Alternatively mark a position when one of the two overlapping
   eight-byte words ending at that position and its predecessor is
   absent from the short input. A hash collision can hide an absence.

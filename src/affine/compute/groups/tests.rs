@@ -59,7 +59,7 @@ fn tighter_separator_distinguishes_two_nearby_insertions() {
     for i in [144, 2, 0] { t.splice(i..i, [255; 100]); }
     let costs = Costs { mismatch: 2, ..SINGLE };
     let prices = Prices { x: 2, gaps: [Gap { open: 3, extend: 1 }; 2], e: 1 };
-    let marks = t.iter().map(|&c| c == 255);
+    let marks = t.iter().map(|&c| usize::from(c == 255));
     // At price 308 a single opening allows two unmatched bytes.
     // Charging the two certain openings leaves room for just one.
     assert_eq!(prices.groups(marks.clone(), 2, 2), 6);
@@ -93,4 +93,33 @@ fn unsupported_prices_leave_overflow_to_the_solver() {
     assert_eq!(a.insertion_groups(&q, &t, usize::MAX), Continue(()));
     assert_eq!(a.score(&q, &t, Mode::Global), Err(Error::ScoreOverflow));
     assert_eq!(a.score_at_most(&q, &t, Mode::Global, usize::MAX), Ok(None));
+}
+
+#[test]
+fn marked_chunks_preserve_separators_and_premiums() {
+    let prices = Prices {
+        x: 3, e: 1, gaps: [Gap { open: 2, extend: 2 }, Gap { open: 19, extend: 1 }],
+    };
+    let mut insert = [false; 256];
+    insert[0] = true;
+    insert[255] = true;
+    for n in [1, 15, 16, 17, 31, 32, 33, 128] {
+        let mut t = vec![0; n];
+        t.extend_from_slice(&[1, 255, 1, 2]);
+        t.extend(std::iter::repeat_n(255, n));
+        t.extend(std::iter::repeat_n(0, n));
+        t.extend_from_slice(&[2, 1, 255]);
+        let chunks = marked_chunks(&t, &insert);
+        let bytes: Vec<_> = chunks.clone().flat_map(|(b, n)| std::iter::repeat_n(b, n.max(1))).collect();
+        assert_eq!(bytes, t);
+        for separator in 0..=3 {
+            for discount in [0, 1, 16, 17, 31, 128] {
+                let singles = t.iter().map(|&c| usize::from(insert[c as usize]));
+                assert_eq!(
+                    prices.groups(chunks.clone().map(|(_, n)| n), separator, discount),
+                    prices.groups(singles, separator, discount),
+                );
+            }
+        }
+    }
 }
