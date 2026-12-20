@@ -1,6 +1,6 @@
 //! Replace an overcharged substitution for scores and locations only.
 
-use super::{Gap, Scoring, Search};
+use super::{Band, Gap, Scoring, Search};
 use crate::affine::gcd;
 
 impl<const N: usize> Scoring<N> {
@@ -24,15 +24,24 @@ impl<const N: usize> Scoring<N> {
     // h = floor(extend / 2) bytes there are at most h(h+1)/2 positive
     // prices. Try these sparse rows first when the price range spans the
     // dense meeting threshold. The dense guard bounds extend by 32.
-    // Keep free-end scheduling and its placement probes unchanged.
+    // Free clips cost zero and do not add price levels. Allow either
+    // edge to add at most half the trial's drift radius to a row. Wider
+    // edges keep the dense solver's placement and meeting strategies.
     pub(super) fn sparse_prefix(self, search: &Search<'_>, pad: usize) -> Option<Self> {
-        if N != 1 || search.starts.lo != search.starts.hi || search.ends.lo != search.ends.hi {
+        if N != 1 { return None; }
+        let radius = self.min_extend / 2;
+        let through = self.min_extend * radius;
+        let span = |edge: Band| edge.hi.abs_diff(edge.lo) as usize;
+        if through < 4 * pad || span(search.starts).max(span(search.ends)) > radius / 2 {
             return None;
         }
-        let through = self.min_extend * (self.min_extend / 2);
         let limit = through.min(self.limit);
-        let drift = search.starts.lo.abs_diff(search.ends.lo) as usize;
-        (through >= 4 * pad && drift <= limit / self.min_extend).then_some(Self { limit, ..self })
+        // Keep the caller's roots and first reach. Their full-limit band
+        // includes every root that could finish at the reduced price.
+        // Intersect only to decline an unreachable trial, never to rebase
+        // that saved reach or discard a tied endpoint.
+        let roots = search.starts.intersect(search.feasible(limit / self.min_extend));
+        (roots.lo <= roots.hi).then_some(Self { limit, ..self })
     }
 }
 
@@ -40,7 +49,7 @@ impl<const N: usize> Scoring<N> {
 mod tests {
     use super::super::dense;
     use super::*;
-    use crate::affine::{Mode, tests::oracle::{Costs, optimum}};
+    use crate::affine::{Mode, tests::oracle::{Costs, check, optimum}};
 
     #[test]
     fn sparse_prefix_preserves_repriced_hits_misses_and_restarts() {
@@ -66,6 +75,60 @@ mod tests {
                 for k in [d - 1, d, d + 1, prefix - 1, prefix, prefix + 1, usize::MAX] {
                     assert_eq!(aligner.score_at_most(&q, t, Mode::Global, k), Ok((d <= k).then_some(d)));
                     assert_eq!(aligner.locate_at_most(&q, t, Mode::Global, k), Ok((d <= k).then(|| want.clone())));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_prefix_admits_narrow_edges_only_when_they_can_meet() {
+        let scoring = Scoring::new(127, [Gap { open: 3, extend: 26 }], usize::MAX);
+        let (trial, _) = scoring.reprice(1000).unwrap();
+        let policy = |prefix, suffix, drift: usize| {
+            let mode = Mode::EndsFree {
+                query_prefix: 0, target_prefix: prefix, query_suffix: 0, target_suffix: suffix,
+            };
+            let t = vec![1; 41 + drift];
+            let search = Search::new(&[0; 41], &t, mode).unwrap();
+            let pad = dense::guard(&trial, &search, trial.limit).unwrap();
+            let check = |s| trial.sparse_prefix(s, pad).map(|p| p.limit);
+            let limit = check(&search);
+            assert_eq!(limit, check(&search.reversed()));
+            limit
+        };
+        // The cost radius is 13. Both ends can be six diagonals wide
+        // beyond the pinned case. Their separation can be smaller than
+        // the distance between the first two diagonals.
+        assert_eq!(policy(6, 6, 25), Some(338));
+        assert_eq!(policy(6, 6, 26), None);
+        assert_eq!(policy(7, 6, 1), None);
+        assert_eq!(policy(6, 7, 1), None);
+        assert_eq!(policy(1, 2, 1), Some(338));
+    }
+
+    #[test]
+    fn free_sparse_prices_preserve_tied_ends_and_restart_at_the_original_limit() {
+        let q = b"ababababababab";
+        let mut near = q.to_vec();
+        for i in [3, 7, 10] { near[i] = 255; }
+        let far = [254; 14];
+        for scale in [1, 3] {
+            let costs = Costs { mismatch: 191, gaps: &[(3 * scale, 26 * scale)] };
+            let mut aligner = costs.aligner();
+            let boundary = 338 * scale;
+            for (qp, tp, qs, ts) in [(1, 2, 3, 1), (3, 3, 0, 1), (0, 0, 2, 3), (2, 3, 0, 0)] {
+                let mode = Mode::EndsFree {
+                    query_prefix: qp, target_prefix: tp, query_suffix: qs, target_suffix: ts,
+                };
+                for t in [&near[..], &far[..], &near[..]] {
+                    let want = optimum(q, t, mode, costs).unwrap();
+                    let d = want.score;
+                    assert_eq!(d <= boundary, t == near);
+                    for k in [d - 1, d, d + 1, boundary - 1, boundary, boundary + 1, usize::MAX] {
+                        assert_eq!(aligner.score_at_most(q, t, mode, k), Ok((k >= d).then_some(d)));
+                        assert_eq!(aligner.locate_at_most(q, t, mode, k), Ok((k >= d).then(|| want.clone())));
+                    }
+                    check(&mut aligner, q, t, mode, costs);
                 }
             }
         }
