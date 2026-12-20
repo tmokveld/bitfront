@@ -119,8 +119,8 @@ def instrument(src, label):
                'log::add(|c| c.declined=u64::from(result.is_err()));')
     route = 'compute/adaptive.rs'
     start = 'std::time::Instant::now()'
-    after(core, 'let Scoring { mismatch, gaps, min_extend, .. } = scoring;', 'log::add(|c| c.attempts+=1);')
-    after(core, 'let (old, dest) = matches.begin(score, band, UNREACHABLE)?;', 'log::row(dest.len(), |c| &mut c.sparse);')
+    after(core, 'let Scoring { min_extend, .. } = scoring;', 'log::add(|c| c.attempts+=1);')
+    after(core, 'let (old, dest) = matches.begin(score, band, nil)?;', 'log::row(dest.len(), |c| &mut c.sparse);')
     after('compute/dense.rs', 'let (old, dest) = begin(&mut self.matches, score, band, pad, max_cells)?;',
           'log::row(dest.len(), |c| &mut c.forward);')
     after('compute/dense/bidirectional.rs', 'let history = &self.matches.old;',
@@ -135,7 +135,7 @@ def instrument(src, label):
     after('grid/band.rs', 'let (left, right) = model.band(n, m, upper);', 'log::add(|c| c.pilot=c.cells);')
     after('grid.rs', 'let (n, m) = (q.len(), t.len());', 'log::add(|c| c.entered+=1);')
     before(route, 'let (query, target) = (search.query, search.target);', f'let dispatch={start};')
-    after(route, 'self.simple::<TRACE>(search, model, cutoff, prefix, q, t) {', """
+    after(route, 'self.simple::<TRACE>(search, model, cutoff, prefix, q, t)\n        {', """
         log::add(|c| {c.proof+=1; c.before_ns=dispatch.elapsed().as_nanos() as u64;});
     """)
     after('compute/proof.rs', 'if !direct && !locked(model, short, long, k, score) { return Continue(()); }',
@@ -149,14 +149,14 @@ def instrument(src, label):
     before(route, 'if estimate < threshold', """
         log::add(|c| { c.refined=estimate as u64; c.before_ns=dispatch.elapsed().as_nanos() as u64; });
     """)
-    action = 'if let Ok(None) = rust_edlib::distance_at_most(q, t, n.abs_diff(m) + extra) {'
+    action = 'matches!(rust_edlib::distance_at_most(q, t, n.abs_diff(m) + extra), Ok(None))'
     edit(src / route, action, """
         let clock=std::time::Instant::now();
         let rejected=matches!(rust_edlib::distance_at_most(q, t, n.abs_diff(m) + extra), Ok(None));
         crate::affine::meter::add(|c| {
             c.edit=1; c.edit_miss=u64::from(rejected); c.edit_ns=clock.elapsed().as_nanos() as u64;
         });
-        if rejected {
+        rejected
     """)
     before(route, 'let (missing, _) = grid::disjoint(small, big);', f'let hashing={start};')
     after(route, 'let lower = n.abs_diff(m) * extend + missing * model.disruption();', """
