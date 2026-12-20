@@ -283,6 +283,14 @@ pub(crate) fn try_diagonal(length: usize, score: usize, reached: u64) -> bool {
 // strip at five diagonals. A miss never narrows the caller's cutoff.
 pub(crate) const GAP_SLACK: usize = 4;
 
+// A narrow search visits about gap × slack cells before reaching the
+// final diagonal. Here the linear allowance of gap_probe covers fewer
+// than 128 extra edits, while the backend can retry a wider cone and
+// keep proved price bounds on the way to Myers. Pick one probe owner.
+pub(crate) fn backend_gap(short: usize, gap: usize) -> bool {
+    short >= 4096 && gap > 2 * initial_budget(short) && gap > short / 128 && gap <= short / 8
+}
+
 pub(crate) fn skip_checkpoints(n: usize, m: usize) -> bool {
     let gap = n.abs_diff(m);
     gap > 32 && gap >= n.min(m).div_ceil(2)

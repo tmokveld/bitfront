@@ -54,6 +54,9 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
         return rust_edlib::distance(short, long).map_err(Error::from_edlib);
     }
     if gap > 2 * k && gap < short.len() && coordinates_fit(a.len(), b.len()) {
+        if dispatch::backend_gap(short.len(), gap) && let Ok(d) = rust_edlib::distance(short, long) {
+            return Ok(d);
+        }
         if let Some(d) = gap_probe(short, long, gap) {
             return Ok(d);
         }
@@ -237,6 +240,11 @@ pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, E
     if !coordinates_fit(a.len(), b.len()) {
         return rust_edlib::distance_at_most(a, b, k).map_err(Error::from_edlib);
     }
+    if dispatch::backend_gap(a.len().min(b.len()), gap)
+        && let Ok(d) = rust_edlib::distance_at_most(a, b, k)
+    {
+        return Ok(d);
+    }
     let mut diagonal = None;
     // Only the final handoff, never a speculative gap_probe trial.
     bounded(a, b, k, &mut diagonal, &mut Front::new()).finish(k, |d| Ok(Some(d)), |hint| {
@@ -291,6 +299,28 @@ fn bounded<'a>(
 #[cfg(test)]
 mod tests {
     use super::{Probe, bidirectional, dispatch};
+
+    #[test]
+    fn global_gap_search_keeps_the_original_bound_in_both_orders() {
+        let q: Vec<_> = (0..4096).map(|x| (x % 251) as u8).collect();
+        for (gap, delegated) in [(128, false), (129, true), (512, true), (513, false)] {
+            assert_eq!(dispatch::backend_gap(q.len(), gap), delegated);
+            let mut t = q.clone();
+            // The two ends and every inserted byte are absent from q.
+            // The planted script attains this symbol-count lower bound.
+            t[0] = 255;
+            t[q.len() - 1] = 254;
+            t.splice(3072..3072, std::iter::repeat_n(252, gap / 2));
+            t.splice(1024..1024, std::iter::repeat_n(253, gap - gap / 2));
+            let d = gap + 2;
+            for (a, b) in [(&q, &t), (&t, &q)] {
+                assert_eq!(super::distance(a, b), Ok(d));
+                for k in [gap, d - 1, d, d + 1, usize::MAX] {
+                    assert_eq!(super::distance_at_most(a, b, k), Ok((k >= d).then_some(d)));
+                }
+            }
+        }
+    }
 
     #[test]
     fn global_diagonal_after_a_one_sided_match() {
