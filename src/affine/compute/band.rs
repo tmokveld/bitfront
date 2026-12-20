@@ -41,7 +41,8 @@ impl Search<'_> {
         self.fill::<N, BACK>(scoring, limit, row, |_| {})
     }
 
-    // Wait for sparse M history alone to cost half a full table.
+    // Each visited diagonal checks M and both directions of each gap.
+    // Compare that work to one complete rectangle of prefix prices.
     // Fixed endpoints and no enclosing split are required for the
     // equivalence of diagonal lookups during Singletrack recovery.
     pub(super) fn table_budget<const N: usize, T: Offset>(&self, scoring: &Scoring<N>) -> usize {
@@ -55,7 +56,7 @@ impl Search<'_> {
         {
             return 0;
         }
-        area / 2
+        area / (4 * N)
     }
 
     #[inline(never)]
