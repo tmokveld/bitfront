@@ -11,11 +11,6 @@ pub(super) struct Window {
 }
 
 impl Scoring {
-    pub(super) fn gap(self, len: usize) -> u128 {
-        let [a, b] = self.gaps.map(|g| g.open as u128 + g.extend as u128 * len as u128);
-        a.min(b)
-    }
-
     #[inline(never)]
     pub(super) fn window(self, q: &[u8], t: &[u8], minimum: usize) -> Option<Window> {
         let (short, long) = if q.len() < t.len() { (q, t) } else { (t, q) };

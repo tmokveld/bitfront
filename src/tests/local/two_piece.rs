@@ -390,3 +390,61 @@ fn local_window_miss_below_trial_floor_restarts_full_search() {
     both(&mut a, &q, &t, costs);
     super::check(&t, &q, true);
 }
+
+#[test]
+fn anchored_local_insertions_on_both_sides_of_the_crossover() {
+    let costs = [3, 5, 4, 3, 18, 1];
+    let mut a = aligner(costs).unwrap();
+    let q: Vec<_> = (0..144).map(|i| (i * 37) as u8).collect();
+    for n in [6, 7, 8] {
+        let mut t = q.clone();
+        t.splice(72..72, std::iter::repeat_n(255, n));
+        both(&mut a, &q, &t, costs);
+        // A matching decoy near the proposed break need not be the
+        // anchor of a full-length optimum.
+        t.copy_within(64..64 + n, 72);
+        both(&mut a, &q, &t, costs);
+        t.rotate_left(1);
+        both(&mut a, &q, &t, costs);
+    }
+    let mut t = [0; 150];
+    t[72..78].fill(255);
+    both(&mut a, &[0; 144], &t, costs);
+}
+
+#[test]
+fn isolated_local_substitutions_and_literal_shifts() {
+    let q: Vec<_> = (0..180).map(|i| (i * 37) as u8).collect();
+    let mut t = q.clone();
+    for i in [0, 53, 124, 179] { t[i] ^= 255; }
+    for x in [1, 4, 7, 8, 9] {
+        let costs = [5, x, 2, 2, 19, 1];
+        let mut a = aligner(costs).unwrap();
+        both(&mut a, &q, &t, costs);
+        let mut one = q.clone();
+        one[93] ^= 255;
+        both(&mut a, &q, &one, costs);
+        one.copy_from_slice(&q);
+        one.rotate_left(1);
+        both(&mut a, &q, &one, costs);
+        both(&mut a, b"aaaaabbbb", b"aaaabbbbb", costs);
+    }
+}
+
+#[test]
+fn nearly_literal_paths_check_the_unscaled_optimum() {
+    let q = [1; 47];
+    let mut t = q;
+    t[20] = 255;
+    for r in [usize::MAX / 46, usize::MAX / 46 + 1] {
+        let costs = [r, 1, 10, 5, 5, 10];
+        let mut a = aligner(costs).unwrap();
+        if r == usize::MAX / 46 {
+            both(&mut a, &q, &t, costs);
+        } else {
+            assert_eq!(a.score_at_least(&q, &t, usize::MAX), Err(AffineError::ScoreOverflow));
+            assert_eq!(a.locate(&q, &t), Err(AffineError::ScoreOverflow));
+            assert_eq!(a.align(&q, &t), Err(AffineError::ScoreOverflow));
+        }
+    }
+}

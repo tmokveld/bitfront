@@ -103,6 +103,48 @@ required at least the trial floor. Otherwise the full search restarts.
 Locations translate both ranges back to the original inputs. Any tied
 optimum satisfies the local contract.
 
+## When simple local paths are optimal
+
+Consider two unequal strings of the same length $m$. They cannot earn
+$m$ rewards. If dropping one byte on each input leaves literal matching
+spans of length $m-1$, those spans are optimal. Otherwise any path with
+$m-1$ matches must pay at least $\min(X,g(1))$. A full diagonal with a
+single mismatch therefore wins when $X\leq\min(r,g(1))$. A path with
+even fewer matches loses at least one additional reward.
+
+### Forced matches on both sides
+
+For more general [simple paths](../../src/local/affine/near.rs), let the
+lengths be $m,m+d$ and let a candidate lose $B>0$ from the ceiling $rm$.
+A strictly better path misses at most $k=\lfloor(B-1)/r\rfloor$ rewards.
+Its match with zero-based ordinal $x$ therefore uses short position
+$x$ through $x+k$ and long position $x$ through $x+d+k$.
+
+Check disjoint four-byte seeds in an exact flank of the candidate. A
+seed beginning at short position $i$ can match intact only at long
+positions $i-k$ through $i+d+k$. Keep seeds with no other occurrence
+there. Each disrupted seed requires a lost short reward or an insertion
+inside the seed, each costing at least $\min(r,g(1))$. One insertion run
+cannot interrupt two disjoint seeds. If the number of retained seeds
+exceeds $\lfloor(B-1)/\min(r,g(1))\rfloor$, a better path must match at
+least one on the proposed diagonal.
+
+- For an exact prefix and suffix separated by one gap of length $d$,
+  force diagonal zero before the gap and diagonal $d$ after it.
+  Reaching both requires at least $d$ long-only bytes. Their gaps
+  together cost at least $g(d)$, the loss of the proposed path.
+- For equal lengths with isolated mismatches, force diagonal zero before
+  and after each internal mismatch. The intervening equal-length spans
+  differ, so at least one reward is lost and the path must pay for a
+  substitution or two opposing gaps. When $X\leq2g(1)$ this charges at
+  least $r+X$ per interval. The forced matches keep these charges
+  separate. A differing first or last byte outside the anchors costs
+  at least one lost reward on that end, exactly the cost of clipping it.
+
+In both cases a better path would have to lose at least $B$. Once the
+score is certified the aligner can emit the candidate's runs directly.
+A short or ambiguous flank leaves the usual search available.
+
 ## Selected prior work
 
 [Smith and Waterman (1981)](https://doi.org/10.1016/0022-2836(81)90087-5) introduced the local alignment objective. [Gotoh (1982)](https://doi.org/10.1016/0022-2836(82)90398-9) gave an efficient recurrence for affine gap costs. The clipping argument above uses free ends and positive edit penalties; it does not apply to global alignment.

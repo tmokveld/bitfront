@@ -7,6 +7,7 @@ use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod front;
 mod hull;
+mod near;
 mod wide;
 
 /// A failed affine local request. Missing a minimum score is `Ok(None)`.
@@ -250,6 +251,9 @@ impl Aligner {
                 return Ok(Some(AffineAlignment { score, query: i..i + short.len(), target: j..j + short.len(), runs }));
             }
             if minimum as u128 == ceiling { return Ok(None); }
+        }
+        if long.len() - short.len() <= 64 && let Some(path) = near::simple(q, t, self.costs) {
+            return path.finish::<TRACE>(q, t, minimum, self.unit);
         }
         if long.len() / 4 >= short.len() && let Some(w) = self.costs.window(q, t, minimum) {
             let crop = self.core::<LOCATE, TRACE>(&q[w.query.clone()], &t[w.target.clone()], w.minimum);

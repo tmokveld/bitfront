@@ -48,6 +48,11 @@ struct Scoring {
 impl Scoring {
     const FIXED: Self = Self { reward: 2, mismatch: 1, gaps: [Gap { open: 0, extend: 2 }; 2] };
 
+    fn gap(self, len: usize) -> u128 {
+        let [a, b] = self.gaps.map(|g| g.open as u128 + g.extend as u128 * len as u128);
+        a.min(b)
+    }
+
     // Witness a score, not an endpoint. Try one-byte shifts supported by
     // five equal bytes and clip the unexamined tail. Charging adjacent
     // gaps separately can only *underestimate* the score of their union.
