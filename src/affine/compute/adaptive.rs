@@ -167,6 +167,12 @@ impl Aligner {
         if model.is_none() && !linear && query.len().abs_diff(target.len()) < 128 {
             return Continue(());
         }
+        // Without a grid model the next fixed-end test already settles
+        // a single piece with less than one extra opening to spend.
+        // A multi-run proof could only rediscover the same miss.
+        if TRACE && model.is_none() && self.second.is_none() && cutoff - required < self.first.open {
+            return Continue(());
+        }
         let (prefix, suffix) = flanks.unwrap_or_else(|| matching_ends(query, target));
         let q = &query[prefix..query.len() - suffix];
         let t = &target[prefix..target.len() - suffix];
