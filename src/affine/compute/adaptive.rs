@@ -157,8 +157,9 @@ impl Aligner {
     }
 
     pub(super) fn adaptive<const TRACE: bool>(
-        &mut self, search: &Search<'_>, cutoff: usize, required: usize, flanks: Option<(usize, usize)>,
+        &mut self, search: &Search<'_>, upper: &mut usize, required: usize, flanks: Option<(usize, usize)>,
     ) -> Decision {
+        let cutoff = *upper;
         // Equal inputs and the single exact gap have already returned.
         if cutoff == 0 { return Break(Ok(None)); }
         let (query, target) = (search.query, search.target);
@@ -214,7 +215,13 @@ impl Aligner {
             let core = Search { query: q, target: t, ..*search };
             let (bound, matched) = self.forecast::<false>(&core, cap);
             let threshold = if n.min(m) > 256 { cross.max(required + cross / 10) } else { cross };
-            if bound.limit < threshold { return Continue(()); }
+            // Below the threshold (at most cap), even a poor forecast
+            // is a whole script. Restore both matching flanks for free.
+            // This only lowers the cutoff of the chosen exact solver.
+            if bound.limit < threshold {
+                *upper = cutoff.min(bound.limit);
+                return Continue(());
+            }
 
             // A tight cutoff can make the rolling cone much cheaper
             // than a direct fill. Try it for a single piece at no more
@@ -245,7 +252,10 @@ impl Aligner {
             let mut estimate = bound.limit;
             if uncertain {
                 estimate = estimate.min(self.forecast::<true>(&core, cap).0.limit);
-                if estimate < threshold { return Continue(()); }
+                if estimate < threshold {
+                    *upper = cutoff.min(estimate);
+                    return Continue(());
+                }
             }
             if estimate < cap { script = estimate; }
 
@@ -327,4 +337,41 @@ fn insertion_deletion_reduction_has_an_inclusive_crossover() {
         let mut a = costs.aligner();
         assert_eq!(a.indel(q, t, usize::MAX), Continue(()));
     }
+}
+
+#[test]
+fn keep_complete_forecasts_for_the_selected_solver() {
+    use crate::affine::{Gap, Mode};
+
+    if !SIMD { return; }
+    let q: Vec<_> = (0..768).map(|i| (i % 251) as u8).collect();
+    let mut t = q.clone();
+    let mut one = Aligner::new(3, 5, 1).unwrap();
+    for i in [0, 127, 306, 612, 767] { t[i] = 254; }
+    let search = Search::new(&q, &t, Mode::Global).unwrap();
+    for k in [14, 15, usize::MAX] {
+        let mut upper = k;
+        assert!(one.adaptive::<false>(&search, &mut upper, 0, None).is_continue());
+        assert_eq!(upper, k.min(15));
+    }
+
+    // Only the wide forecast finds both intervening runs. This also
+    // checks that the cheaper piece may change with the run length.
+    let mut two = Aligner::two_piece(2, Gap { open: 5, extend: 2 }, Gap { open: 17, extend: 1 }).unwrap();
+    t.clone_from(&q);
+    t[0] = 254;
+    t[767] = 254;
+    for i in [576, 192] { t.splice(i..i, [255; 128]); }
+    let search = Search::new(&t, &q, Mode::Global).unwrap();
+    let d = 2 * (128 + 17) + 4;
+    assert_eq!(two.forecast::<false>(&search, 512).0.limit, 512);
+    for k in [d - 1, d, usize::MAX] {
+        let mut upper = k;
+        assert!(two.adaptive::<true>(&search, &mut upper, 256 + 17, None).is_continue());
+        assert_eq!(upper, k.min(d));
+    }
+    let path = two.align(&t, &q, Mode::Global).unwrap();
+    assert_eq!(path.score, d);
+    assert_eq!(two.align_at_most(&t, &q, Mode::Global, d).unwrap(), Some(path));
+    assert_eq!(two.align_at_most(&t, &q, Mode::Global, d - 1).unwrap(), None);
 }

@@ -336,7 +336,7 @@ impl Aligner {
     }
 
     fn solve<const TRACE: bool, const REVERSE: bool>(
-        &mut self, search: &Search<'_>, cutoff: usize,
+        &mut self, search: &Search<'_>, mut cutoff: usize,
     ) -> Result<Option<Hit>, Error> {
         let (query, target) = (search.query, search.target);
         // At the first legal diagonal no other zero-cost end can rank
@@ -370,8 +370,10 @@ impl Aligner {
             flanks = Some((prefix, suffix));
         }
         if !REVERSE && search.starts.lo == 0 && search.starts.hi == 0 && search.ends.lo == search.ends.hi {
+            // A complete global forecast can tighten the working cutoff.
+            // Keep the original scoring limit for representation guards.
             if search.goal != Goal::Recover
-                && let Break(hit) = self.adaptive::<TRACE>(search, cutoff, required, flanks)
+                && let Break(hit) = self.adaptive::<TRACE>(search, &mut cutoff, required, flanks)
             {
                 return hit;
             }
