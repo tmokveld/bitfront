@@ -242,6 +242,44 @@ bitfront distance --affine 6,4,3 -k 10 ACGTAC ACGATGC  # no output, exit status 
 bitfront distance --affine 6,4,3 -k 13 ACGTAC ACGATGC  # 13
 ```
 
+## Free query flanks on a long target
+
+Suppose both target overhangs are free. Write $n,m$ for the query and
+target lengths. With query prefix and suffix allowances $p,s$, every
+alignment consumes the query interval $[p,n-s)$ whenever it is nonempty.
+Choose $c$ disjoint seeds of length $L$ there. For each gap formula
+$(o,e)$ and mismatch price $X$, define the common charge
+
+$$
+u=\min\bigl(X,\min_{(o,e)}(\lfloor o/2\rfloor+e),\min_{(o,e)} Le\bigr).
+$$
+
+A mismatch, a target-only gap or a query-only gap touching one seed
+pays at least $u$. A query-only gap touching $r\ge2$ seeds consumes at
+least $2+(r-2)L$ bytes. The opening and two extensions pay for the
+outer seeds, and each interior seed costs at least $Le$. So a path
+priced below $cu$ leaves an intact seed. A gap between seeds can
+leave both intact.
+
+The [regional search](../../src/affine/compute/dense/regions.rs)
+indexes this mandatory middle. If a seed starts at middle offset $i$
+and target offset $j$, its original diagonal is $j-i-p$. Every other
+diagonal on the path differs by at most the affordable number of gap
+bytes, since combining all gap lengths gives a lower bound on their
+total cost. Expand literal seed hits by that radius and merge overlaps.
+Every affordable path lies inside a single merged interval. If an
+interval has hits for only $h$ distinct seeds, the path must pay
+at least $(c-h)u$.
+
+A matching middle alone does not settle the result. Free flanks can
+only be skipped at an input edge. The search checks legal starts and
+ends on the original inputs. Smaller end diagonals win ties, first by
+target end and then by decreasing query end. Recovery keeps the same
+choice between retaining a history and pinning the endpoint as the
+unrestricted search with optional query flanks. A scan interrupted by
+repeats or excess work cannot rule out other placements. A miss below
+the requested bound also falls back to the complete search.
+
 ## A two-sided band for expensive moves
 
 Write $k=j-i$ at cell $(i,j)$. Let $[a,b]$ contain the allowed start

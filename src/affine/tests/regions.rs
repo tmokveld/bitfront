@@ -67,6 +67,16 @@ fn distant_seed_preserves_pinned_recovery_ties() {
             assert_eq!(a.align_at_most(&q, &t, Mode::Infix, k).unwrap().as_ref(), Some(&path));
             assert_eq!(a.summary_at_most(&q, &t, Mode::Infix, k).unwrap().as_ref(), Some(&summary));
         }
+        // With optional query flanks the original search always pinned
+        // recovery here, even when only one region had any support.
+        let mode = Mode::EndsFree {
+            query_prefix: 1, target_prefix: t.len(), query_suffix: 1, target_suffix: t.len(),
+        };
+        let free = a.align(&q, &t, mode).unwrap();
+        assert_eq!((free.score, &free.target), (64, &(2..144)));
+        assert_eq!(free.cigar(CigarFormat::Extended).to_string(), "16=2X8=2I116=");
+        assert_eq!(a.align_at_most(&q, &t, mode, 64).unwrap().as_ref(), Some(&free));
+        assert_eq!(a.locate(&q, &t, mode).unwrap().target, 10..144);
     }
 }
 
@@ -122,5 +132,43 @@ fn separated_and_overlapping_seed_clusters_match_complete_gap_dp() {
         t.insert(3 + 32, b'Z');
         t.insert(258 + 16, b'Z');
         check(&mut costs.aligner(), &q, &t, Mode::Infix, costs);
+    }
+}
+
+#[test]
+fn exact_middle_requires_both_flanks_on_the_same_diagonal() {
+    let q: Vec<u8> = (0..48).collect();
+    let mut t = [255; 320];
+    let mode = Mode::EndsFree {
+        query_prefix: 5, target_prefix: t.len(), query_suffix: 2, target_suffix: t.len(),
+    };
+    // The first exact middle cannot use both free allowances from
+    // inside the target. A later copy reaches the target end instead.
+    t[18..59].copy_from_slice(&q[5..46]);
+    t[274..].copy_from_slice(&q[..46]);
+    let mut a = DUAL.aligner();
+    check(&mut a, &q, &t, mode, DUAL);
+    t[300] = 254;
+    check(&mut a, &q, &t, mode, DUAL);
+}
+
+#[test]
+fn asymmetric_query_flanks_keep_both_outermost_seed_diagonals() {
+    let q: Vec<u8> = (0..48).collect();
+    let mut t = [255; 320];
+    let mode = Mode::EndsFree {
+        query_prefix: 3, target_prefix: t.len(), query_suffix: 7, target_suffix: t.len(),
+    };
+    t[..45].copy_from_slice(&q[3..]);
+    t[279..].copy_from_slice(&q[..41]);
+    t[19] = 254;
+    t[301] = 254;
+    for costs in [WGS, CROSS] {
+        let mut a = costs.aligner();
+        check(&mut a, &q, &t, mode, costs);
+        // Another disrupted seed makes the last feasible diagonal win.
+        t[4] = 253;
+        check(&mut a, &q, &t, mode, costs);
+        t[4] = q[7];
     }
 }

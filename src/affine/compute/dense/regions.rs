@@ -1,9 +1,21 @@
-//! Exact infix probes. Only a complete scan and a miss in every eligible
+//! Exact free-end probes. Only a complete scan and a miss in every eligible
 //! interval can rule out scores through the probe budget.
 
 use super::{Band, Error, Goal, History, Hit, Path, Scoring, Search, TRACE_CELLS, Workspace, trace_cells};
 use crate::seed::{Regions, Scan};
 use std::ops::ControlFlow::{self, Break, Continue};
+
+impl Search<'_> {
+    // With both target ends free, every qualifying path consumes the
+    // query between its two free allowances. On a comparable rectangle
+    // leave non-infix searches to the usual grid or wavefront.
+    pub(super) fn regional(&self) -> bool {
+        let n = self.query.len() as i32;
+        self.seedable() || (self.delta() > n && self.delta() >= 256
+            && self.starts.hi == self.target.len() as i32 && self.ends.lo == -n
+            && self.spans().0 >= 32)
+    }
+}
 
 impl<const N: usize> Scoring<N> {
     // One query-only gap touching r >= 2 disjoint seeds consumes at least
@@ -23,17 +35,25 @@ impl Workspace {
     pub(super) fn seeded<const N: usize, const TRACE: bool>(
         &mut self, search: &Search<'_>, scoring: Scoring<N>, pad: usize,
     ) -> Result<ControlFlow<Option<Hit>>, Error> {
-        let delta = search.delta();
-        let width = (delta / 2).min(512);
+        // A seed diagonal in the mandatory middle is shifted right by
+        // the free query prefix. Its [0, delta] interval translates to
+        // exactly the intersection of legal start and end diagonals.
+        let prefix = -search.starts.lo;
+        let size = search.spans().0;
+        let middle = &search.query[prefix as usize..(prefix + size) as usize];
+        let delta = search.target.len() as i32 - size;
+        let width = (search.delta() / 2).min(512);
         let mut regions = Regions::default();
         let mut through = 0;
-        // The enclosing-band search stopped at the first failed pass.
-        // Remember that choice across both seed lengths for traceback ties.
-        let mut enclosed = true;
+        // Only strict infix used an enclosing band. Remember its first
+        // failed pass across both seed lengths for traceback ties. Other
+        // free-end searches keep the full-width recovery choice.
+        let infix = middle.len() == search.query.len();
+        let mut enclosed = infix;
         // Probe one word per eight target bytes first. Denser seeds can
         // certify a larger budget if the cheaper scan falls short.
         for len in [16, 8] {
-            let count = (search.query.len() / len).min(u64::BITS as usize);
+            let count = (middle.len() / len).min(u64::BITS as usize);
             let price = scoring.seed_price(len);
             let mut ceiling = count * price - 1;
             if 2 * scoring.radius(ceiling) > width {
@@ -57,13 +77,21 @@ impl Workspace {
             let drift = scoring.radius(scan_budget);
             let span = width - 2 * drift;
             let scan = if len == 16 {
-                regions.collect::<16>(search.query, search.target, count, drift, span, usize::MAX)
+                regions.collect::<16>(middle, search.target, count, drift, span, usize::MAX)
             } else {
-                regions.collect::<8>(search.query, search.target, count, drift, span, usize::MAX)
+                regions.collect::<8>(middle, search.target, count, drift, span, usize::MAX)
             };
             let candidates = match scan {
                 Scan::Exact(target_end) => {
-                    return Ok(Break(Some(Hit::wavefront(0, search.query.len(), target_end))));
+                    if infix { return Ok(Break(Some(Hit::wavefront(0, middle.len(), target_end)))); }
+                    // The earliest exact middle is the first possible
+                    // zero-cost diagonal. Check its flanks too. A miss
+                    // interrupted the scan, so it cannot exclude later hits.
+                    let k = target_end as i32 - size - prefix;
+                    if let Some(hit) = search.extend::<false>(0, k, &mut k.max(0)) {
+                        return Ok(Break(Some(hit)));
+                    }
+                    break;
                 }
                 Scan::Incomplete => break,
                 Scan::Complete(items) => items,
@@ -82,14 +110,14 @@ impl Workspace {
             let mut best: Option<(Hit, Band)> = None;
             let mut replay = false;
             for &region in candidates {
-                // Intervals are disjoint and every query end is fixed. An
-                // earlier interval wins ties, a later one must do better.
+                // Disjoint intervals rank ends by increasing diagonal:
+                // least target end, then greatest query end.
                 let limit = best.as_ref().map_or(budget, |(hit, clip)| {
-                    hit.score - usize::from(search.goal == Goal::Score || region.diagonal() > clip.hi)
+                    hit.score - usize::from(search.goal == Goal::Score || region.diagonal() - prefix > clip.hi)
                 });
                 if region.missing(count) * price > limit { continue; }
                 let Some((lo, hi)) = region.clip(scoring.radius(limit), delta) else { continue };
-                let clip = Band { lo, hi };
+                let clip = Band { lo: lo - prefix, hi: hi - prefix };
                 let trial = Scoring { limit, ..scoring };
                 if let Some(hit) = self.region::<N, TRACE>(search, trial, pad, clip)? {
                     if hit.score == 0 { return Ok(Break(Some(hit))); }

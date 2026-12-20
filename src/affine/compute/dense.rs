@@ -530,10 +530,14 @@ impl Workspace {
         let anchored = !REVERSE && search.starts.lo == search.starts.hi;
         let global = anchored && search.ends.lo == search.ends.hi;
         let recovering = search.goal == Goal::Recover;
-        if !REVERSE && search.seedable()
-            && let std::ops::ControlFlow::Break(result) = self.seeded::<N, TRACE>(search, scoring, pad)?
-        {
-            return Ok(result);
+        if (!REVERSE || search.goal == Goal::Score) && search.regional() {
+            // The seed index scans the original bytes. Score alone is
+            // invariant under changing which of the free edges goes first.
+            let forward = REVERSE.then(|| search.reversed());
+            let probe = forward.as_ref().unwrap_or(search);
+            if let std::ops::ControlFlow::Break(result) = self.seeded::<N, TRACE>(probe, scoring, pad)? {
+                return Ok(result);
+            }
         }
         // With many free starts a location search may otherwise carry a
         // full-width row even on very similar inputs. Limit both dimensions
