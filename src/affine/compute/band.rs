@@ -111,6 +111,31 @@ impl Trial {
         Self { remaining: search.query.len().min(search.target.len()), budget: None }
     }
 
+    // A cheaper mismatch can bring all lags into the dense ring but
+    // remove the sparse solver's opportunity to switch to a priced band.
+    // At price s a dense cone can visit about s² / extend cells. When
+    // that covers the rectangle and few disjoint words survive, price
+    // it directly. Word counts predict work only.
+    pub(super) fn repriced<const N: usize, const BACK: bool>(
+        grid: &mut grid::Workspace, search: &Search<'_>, scoring: Scoring<N>,
+    ) -> ControlFlow<Option<Hit>> {
+        let (q, t) = (search.query, search.target);
+        let (a, b) = if q.len() <= t.len() { (q, t) } else { (t, q) };
+        let area = a.len().saturating_mul(b.len());
+        // After dense::guard, each step is at most 64. The area cap
+        // bounds both dimensions as well as the rolling grid work.
+        if a.len() < 96 || b.len() > 2 * a.len() || area > 8 << 20
+            || scoring.limit.saturating_mul(scoring.limit) < area * scoring.min_extend
+            || search.starts.hi - search.starts.lo > a.len() as i32 / 2
+        {
+            return Continue(());
+        }
+        let (missing, total) = grid::disjoint(a, b);
+        if 4 * missing < 3 * total { return Continue(()); }
+        let mut trial = Self { remaining: 0, budget: Some(scoring.limit) };
+        trial.free_band::<N, BACK>(grid, search, scoring, scoring.limit)
+    }
+
     // Count actual visits once, independently of retired rows. Include
     // a fixed charge per row for merging sparse score streams.
     pub(super) fn due(&mut self, band: Band) -> bool {

@@ -188,3 +188,29 @@ fn common_short_words_can_hide_unrelated_binary_inputs() {
     assert!(trial.budget.is_some());
     assert!(trial.remaining > 0);
 }
+
+#[test]
+fn repriced_dense_lags_can_keep_the_rolling_band() {
+    let q: Vec<_> = (0..121u8).collect();
+    let t: Vec<_> = (0..128u8).map(|b| 255 - b).collect();
+    let mode = ends([3, 4, 1, 2]);
+    let costs = Costs { mismatch: 193, gaps: &[(11, 3), (0, 7)] };
+    let original = Scoring::new(193, [Gap { open: 11, extend: 3 }, Gap { open: 0, extend: 7 }], 4096);
+    let mut grid = grid::Workspace::default();
+    for (q, t) in [(&q, &t), (&t, &q)] {
+        let search = Search::new(q, t, mode).unwrap();
+        let best = optimum(q, t, mode, costs).unwrap();
+        for k in [best.score - 1, best.score, best.score + 1] {
+            let (trial, unit) = original.reprice(k).unwrap();
+            assert_eq!(unit, 1);
+            let Break(hit) = Trial::repriced::<2, false>(&mut grid, &search, trial) else { panic!() };
+            let expected = (k >= best.score).then_some((best.score, best.query.end, best.target.end));
+            assert_eq!(hit.map(end), expected);
+        }
+        let short = original.reprice(31).unwrap().0;
+        assert!(Trial::repriced::<2, false>(&mut grid, &search, short).is_continue());
+        let similar = Search::new(q, q, mode).unwrap();
+        let high = original.reprice(4096).unwrap().0;
+        assert!(Trial::repriced::<2, false>(&mut grid, &similar, high).is_continue());
+    }
+}

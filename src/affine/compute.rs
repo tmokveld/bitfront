@@ -512,7 +512,12 @@ impl Workspace {
             // The new extension and limit are in the same units, so the
             // start interval and the first exact reach are unchanged.
             if trial.limit == 0 { return search.exact::<REVERSE>(starts); }
-            if let Ok(hit) = self.dense::<N, false, REVERSE>(search, trial, pad, starts, first) {
+            let result = match band::Trial::repriced::<N, REVERSE>(&mut self.grid, search, trial) {
+                Break(hit) => Ok(hit),
+                std::ops::ControlFlow::Continue(()) =>
+                    self.dense::<N, false, REVERSE>(search, trial, pad, starts, first),
+            };
+            if let Ok(hit) = result {
                 return Ok(hit.map(|mut h| {
                     h.score *= unit;
                     h
