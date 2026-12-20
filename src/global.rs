@@ -160,6 +160,15 @@ fn gap_probe(short: &[u8], long: &[u8], gap: usize) -> Option<usize> {
     }
 }
 
+// A long exact island reached from just one end can make the first
+// density sample optimistic. At a later checkpoint, the fronts have
+// already visited order score² diagonals. Charge at most one linear
+// classification to that work, and keep even a failed probe for Myers.
+fn paid_scan(length: usize, score: usize) -> bool {
+    length >= 1024 && score >= dispatch::DENSITY_CHECK as usize
+        && (score as u64).pow(2) >= length as u64
+}
+
 fn bidirectional<'a>(a: &'a [u8], b: &'a [u8], first: usize, diagonal: &mut Option<GlobalProbe<'a>>) -> Probe<usize> {
     let (mut f, mut r) = (Front::new(), Front::new());
     let (mut left, mut right) = (0, 0);
@@ -182,7 +191,9 @@ fn bidirectional<'a>(a: &'a [u8], b: &'a [u8], first: usize, diagonal: &mut Opti
         if score == checkpoint {
             checkpoint *= 2;
             let reached = f.furthest() as u64 + r.furthest() as u64;
-            if end == 0 && dispatch::try_diagonal(upper, score, reached) {
+            if end == 0 && diagonal.is_none()
+                && (dispatch::try_diagonal(upper, score, reached) || paid_scan(upper, score))
+            {
                 if let Some(d) = diagonal.insert(GlobalProbe::new(a, b)).diagonal_score() {
                     return Probe::Hit(d);
                 }
@@ -257,7 +268,9 @@ fn bounded<'a>(
             return Probe::Hit(score as usize);
         }
         if score == checkpoint {
-            if score == dispatch::EARLY_CHECK && n == m {
+            if n == m && diagonal.is_none() && (score == dispatch::EARLY_CHECK
+                || (score <= limit / 2 && paid_scan(a.len(), score as usize)))
+            {
                 let probe = GlobalProbe::new(a, b);
                 if let Some(d) = probe.diagonal_score() {
                     return if d <= k { Probe::Hit(d) } else { Probe::Exhausted { through: k } };
@@ -278,6 +291,34 @@ fn bounded<'a>(
 #[cfg(test)]
 mod tests {
     use super::{Probe, bidirectional, dispatch};
+
+    #[test]
+    fn global_diagonal_after_a_one_sided_match() {
+        let q = [0; 16384];
+        let mut t = q;
+        t[..320].fill(255);
+        t[q.len() - 1] = 255;
+        for (a, b) in [(&q, &t), (&t, &q)] {
+            let mut proof = None;
+            let first = dispatch::initial_budget(a.len());
+            assert!(matches!(bidirectional(a, b, first, &mut proof), Probe::Hit(321)));
+            assert_eq!(proof.and_then(|p| p.diagonal_score()), Some(321));
+            for k in [320, 321, 384, usize::MAX] {
+                assert_eq!(super::distance_at_most(a, b, k), Ok((k >= 321).then_some(321)));
+            }
+        }
+        // A last conflicting byte invalidates the proof. Moving a zero
+        // around the middle costs two gaps, just like substituting twice.
+        let mut a = q;
+        a[q.len() - 1] = 255;
+        t[q.len() - 1] = 0;
+        let mut proof = None;
+        let result = bidirectional(&a, &t, dispatch::initial_budget(q.len()), &mut proof);
+        assert!(proof.is_some_and(|p| p.diagonal_score().is_none()));
+        assert!(matches!(result, Probe::Hit(321)));
+        assert_eq!(super::distance_at_most(&a, &t, 320), Ok(None));
+        assert_eq!(super::distance(&a, &t), Ok(321));
+    }
 
     #[test]
     fn global_fronts_survive_one_interior_substitution() {
