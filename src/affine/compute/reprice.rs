@@ -1,6 +1,6 @@
 //! Replace an overcharged substitution for scores and locations only.
 
-use super::{Gap, Scoring};
+use super::{Gap, Scoring, Search};
 use crate::affine::gcd;
 
 impl<const N: usize> Scoring<N> {
@@ -18,12 +18,58 @@ impl<const N: usize> Scoring<N> {
         let gaps = self.gaps.map(|g| Gap { open: g.open / unit, extend: g.extend / unit });
         Some((Self::new(price / unit, gaps, limit / unit), unit))
     }
+
+    // Count each repriced mismatch as two one-byte gaps. With one family
+    // b paid gap bytes cost b * extend plus 1..=b openings. Through
+    // h = floor(extend / 2) bytes there are at most h(h+1)/2 positive
+    // prices. Try these sparse rows first when the price range spans the
+    // dense meeting threshold. The dense guard bounds extend by 32.
+    // Keep free-end scheduling and its placement probes unchanged.
+    pub(super) fn sparse_prefix(self, search: &Search<'_>, pad: usize) -> Option<Self> {
+        if N != 1 || search.starts.lo != search.starts.hi || search.ends.lo != search.ends.hi {
+            return None;
+        }
+        let through = self.min_extend * (self.min_extend / 2);
+        let limit = through.min(self.limit);
+        let drift = search.starts.lo.abs_diff(search.ends.lo) as usize;
+        (through >= 4 * pad && drift <= limit / self.min_extend).then_some(Self { limit, ..self })
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::dense;
     use super::*;
     use crate::affine::{Mode, tests::oracle::{Costs, optimum}};
+
+    #[test]
+    fn sparse_prefix_preserves_repriced_hits_misses_and_restarts() {
+        let q: Vec<_> = (0..11).collect();
+        let mut nearby = q.clone();
+        for i in [0, 5, 10] { nearby[i] = 255; }
+        for unit in [1, 3] {
+            let model = Scoring::new(157, [Gap { open: unit, extend: 24 * unit }], usize::MAX);
+            let (trial, scale) = model.reprice(500 * unit).unwrap();
+            assert_eq!(scale, unit);
+            let costs = Costs { mismatch: 157, gaps: &[(unit, 24 * unit)] };
+            let mut aligner = costs.aligner();
+            // Alternate a sparse hit and a miss requiring wider score rows.
+            for t in [&nearby[..], &[255; 11], &nearby[..]] {
+                let search = Search::new(&q, t, Mode::Global).unwrap();
+                let pad = dense::guard(&trial, &search, trial.limit).unwrap();
+                let prefix = trial.sparse_prefix(&search, pad).unwrap().limit * unit;
+                let free = Search::new(&q, t, Mode::Prefix).unwrap();
+                assert!(trial.sparse_prefix(&free, pad).is_none());
+                let want = optimum(&q, t, Mode::Global, costs).unwrap();
+                let d = want.score;
+                assert_eq!(d <= prefix, t == nearby);
+                for k in [d - 1, d, d + 1, prefix - 1, prefix, prefix + 1, usize::MAX] {
+                    assert_eq!(aligner.score_at_most(&q, t, Mode::Global, k), Ok((d <= k).then_some(d)));
+                    assert_eq!(aligner.locate_at_most(&q, t, Mode::Global, k), Ok((d <= k).then(|| want.clone())));
+                }
+            }
+        }
+    }
 
     #[test]
     fn only_strictly_dominated_substitutions_change_the_score_unit() {

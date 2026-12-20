@@ -523,8 +523,16 @@ impl Workspace {
             if trial.limit == 0 { return search.exact::<REVERSE>(starts); }
             let result = match band::Trial::repriced::<N, REVERSE>(&mut self.grid, search, trial) {
                 Break(hit) => Ok(hit),
-                std::ops::ControlFlow::Continue(()) =>
-                    self.dense::<N, false, REVERSE>(search, trial, pad, starts, first),
+                std::ops::ControlFlow::Continue(()) => {
+                    if let Some(probe) = trial.sparse_prefix(search, pad)
+                        && let Ok(hit) = self.sparse::<N, false, REVERSE>(search, probe, starts, first)
+                        && (hit.is_some() || probe.limit == trial.limit)
+                    {
+                        Ok(hit)
+                    } else {
+                        self.dense::<N, false, REVERSE>(search, trial, pad, starts, first)
+                    }
+                }
             };
             if let Ok(hit) = result {
                 return Ok(hit.map(|mut h| {
