@@ -22,8 +22,7 @@ impl<const N: usize> Scoring<N> {
     // Count each repriced mismatch as two one-byte gaps. With one family
     // b paid gap bytes cost b * extend plus 1..=b openings. Through
     // h = floor(extend / 2) bytes there are at most h(h+1)/2 positive
-    // prices. Try these sparse rows first when the price range spans the
-    // dense meeting threshold. The dense guard bounds extend by 32.
+    // prices. The dense guard bounds extend by 32.
     // Free clips cost zero and do not add price levels. Limit the extra
     // row width to half the trial radius. With several possible roots
     // or ends, also reserve half the radius for edits beyond the
@@ -34,7 +33,15 @@ impl<const N: usize> Scoring<N> {
         let through = self.min_extend * radius;
         let span = |edge: Band| edge.hi.abs_diff(edge.lo) as usize;
         let width = span(search.starts).max(span(search.ends));
-        if through < 4 * pad || width > radius / 2 { return None; }
+        if width == 0 {
+            // For fixed ends compare with the dense meeting threshold.
+            if through < 4 * pad { return None; }
+        } else if radius < 8 || width > radius / 2 {
+            // At radius eight and above, at most 9/32 of the positive
+            // prices are reachable. Before clipping to the caller's
+            // limit the horizon spans two full dense lags (16 * 8 >= 2 * 64).
+            return None;
+        }
         let limit = through.min(self.limit);
         let steps = limit / self.min_extend;
         let drift = if width == 0 { steps } else { steps.min(radius / 2) };
@@ -110,6 +117,27 @@ mod tests {
         assert_eq!(policy(7, 6, 1), None);
         assert_eq!(policy(6, 7, 1), None);
         assert_eq!(policy(1, 2, 1), Some(338));
+    }
+
+    #[test]
+    fn narrow_free_edges_can_use_sparse_prices_below_the_meeting_threshold() {
+        let mode = Mode::EndsFree {
+            query_prefix: 1, target_prefix: 2, query_suffix: 3, target_suffix: 1,
+        };
+        let q = b"abcdefghijklmnopqrstuvwx";
+        let t = b"ab!defghijkl?no!qrstuvwx";
+        for e in [15, 16, 17] {
+            let scoring = Scoring::new(83, [Gap { open: 1, extend: e }], usize::MAX);
+            let (trial, _) = scoring.reprice(500).unwrap();
+            let search = Search::new(q, t, mode).unwrap();
+            let pad = dense::guard(&trial, &search, trial.limit).unwrap();
+            assert!(e * (e / 2) < 4 * pad);
+            assert_eq!(trial.sparse_prefix(&search, pad).is_some(), e >= 16);
+            let fixed = Search::new(q, t, Mode::Global).unwrap();
+            assert!(trial.sparse_prefix(&fixed, pad).is_none());
+            let costs = Costs { mismatch: 83, gaps: &[(1, e)] };
+            check(&mut costs.aligner(), q, t, mode, costs);
+        }
     }
 
     #[test]
