@@ -272,7 +272,16 @@ impl Aligner {
             // Short shifts can fool both estimates. A bounded weighted
             // search may finish cheaply, including history if required.
             // Never expose a failed trial as a miss above its own ceiling.
-            let trial = trial_limit(n.max(m));
+            let initial = trial_limit(n.max(m));
+            // On a long pair a bounded cone can cost less than one linear
+            // scan. Keep the disjoint-word rejection before allocating it.
+            let trial = if !TRACE && cutoff > initial && n.abs_diff(m) < 128
+                && cutoff.saturating_mul(cutoff) <= 2 * n.min(m) * extend
+                && self.mismatch <= dense::MAX_LAG && self.first.open + self.first.extend < dense::MAX_LAG
+                && self.second.is_none_or(|s| s.gap.open + s.gap.extend < dense::MAX_LAG)
+            {
+                cutoff
+            } else { initial };
             if uncertain && n.min(m) >= 512 && required <= trial {
                 let (small, big) = if n < m { (q, t) } else { (t, q) };
                 let (missing, _) = grid::disjoint(small, big);
@@ -409,4 +418,19 @@ fn a_shift_can_be_cheaper_to_price_than_to_screen() {
         assert_eq!(upper, k.min(16));
         assert_eq!(a.score_at_most(&q, &t, Mode::Global, k), Ok((k >= 16).then_some(16)));
     }
+}
+
+#[test]
+fn a_dense_trial_can_cover_a_long_failed_request() {
+    use crate::affine::Mode;
+
+    // Every disjoint word of the query occurs in the target. The
+    // target's private bytes nevertheless force more than 512 edits.
+    let q = vec![0; 1 << 17];
+    let t: Vec<_> = (0..q.len()).map(|i| u8::from(i % 24 < 16)).collect();
+    let mut a = Aligner::new(3, 5, 1).unwrap();
+    let k = 512;
+    assert_eq!(k * k, 2 * q.len());
+    assert_eq!(grid::disjoint(&q, &t).0, 0);
+    assert_eq!(a.score_at_most(&q, &t, Mode::Global, k), Ok(None));
 }
