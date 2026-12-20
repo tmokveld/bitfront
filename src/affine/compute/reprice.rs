@@ -24,9 +24,9 @@ impl<const N: usize> Scoring<N> {
     // h = floor(extend / 2) bytes there are at most h(h+1)/2 positive
     // prices. The dense guard bounds extend by 32.
     // Free clips cost zero and do not add price levels. Limit the extra
-    // row width to half the trial radius. With several possible roots
-    // or ends, also reserve half the radius for edits beyond the
-    // compulsory drift. Otherwise a wide trial often has to restart.
+    // row width to half the trial radius. For each root reserve half
+    // that nominal radius for edits beyond its nearest end. Apply the
+    // same estimate in reverse, since location can need both searches.
     pub(super) fn sparse_prefix(self, search: &Search<'_>, pad: usize) -> Option<Self> {
         if N != 1 { return None; }
         let radius = self.min_extend / 2;
@@ -36,20 +36,22 @@ impl<const N: usize> Scoring<N> {
         if width == 0 {
             // For fixed ends compare with the dense meeting threshold.
             if through < 4 * pad { return None; }
-        } else if radius < 8 || width > radius / 2 {
+        } else {
             // At radius eight and above, at most 9/32 of the positive
             // prices are reachable. Before clipping to the caller's
             // limit the horizon spans two full dense lags (16 * 8 >= 2 * 64).
-            return None;
+            // The largest nearest-edge displacement in either direction
+            // occurs at a pair of corresponding interval endpoints.
+            let left = search.starts.lo.abs_diff(search.ends.lo) as usize;
+            let right = search.starts.hi.abs_diff(search.ends.hi) as usize;
+            if radius < 8 || width.max(left).max(right) > radius / 2 { return None; }
         }
         let limit = through.min(self.limit);
-        let steps = limit / self.min_extend;
-        let drift = if width == 0 { steps } else { steps.min(radius / 2) };
         // Keep the caller's roots and first reach. Their full-limit band
         // includes every root that could finish at the reduced price.
         // Intersect only to decide whether to try, never to rebase
         // that saved reach or discard a tied endpoint.
-        let roots = search.starts.intersect(search.feasible(drift));
+        let roots = search.starts.intersect(search.feasible(limit / self.min_extend));
         (roots.lo <= roots.hi).then_some(Self { limit, ..self })
     }
 }
@@ -105,12 +107,18 @@ mod tests {
             assert_eq!(limit, check(&search.reversed()));
             limit
         };
-        // The cost radius is 13. Both ends can be six diagonals wide
-        // beyond the pinned case. Their separation can be smaller than
-        // the distance between the first two diagonals.
+        // The cost radius is 13. With six free diagonals on either
+        // edge, a difference of 12 gives [0, 6] and [6, 12]. Each
+        // outer tip is six steps from its nearest opposite diagonal.
+        // At 13 the tips need seven steps although the gap is only one.
         assert_eq!(policy(0, 0, 13), Some(338));
         assert_eq!(policy(0, 0, 14), None);
-        assert_eq!(policy(6, 6, 18), Some(338));
+        assert_eq!(policy(6, 6, 12), Some(338));
+        assert_eq!(policy(6, 6, 13), None);
+        assert_eq!(policy(6, 1, 7), Some(338));
+        assert_eq!(policy(6, 1, 8), None);
+        assert_eq!(policy(1, 6, 8), None);
+        assert_eq!(policy(6, 6, 18), None);
         assert_eq!(policy(6, 6, 19), None);
         assert_eq!(policy(6, 6, 25), None);
         assert_eq!(policy(6, 6, 26), None);
