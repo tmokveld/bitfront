@@ -98,6 +98,53 @@ also separate, so three premiums are mandatory.
   before counting affordable interruptions again. When the final bytes
   differ, a final interruption cannot be followed by a match.
 
+## When only insertions and deletions matter
+
+Suppose $g(\ell)=s\ell$ throughout the affordable domain and $X\geq 2s$.
+The [gap-family test](#when-one-gap-formula-suffices) above can establish
+the first condition even if another line wins eventually. Replace every
+unequal pair by two opposite one-byte gaps at no extra cost. Conversely
+any insertion/deletion script is a legal weighted script at no greater
+price than $s$ times its number of gap bytes. For a global cost query,
+[divide the cutoff](../../src/affine/compute/adaptive.rs) by $s$, rounding
+down, and multiply any returned hit by $s$. This argument preserves the
+price. It need not preserve the choice of traceback.
+
+The [specialized search](../../src/affine/grid/indel.rs) writes $a,b$ for
+the counts of unpaired bytes in the longer and shorter inputs. After $h$
+matches the position is $(a+h,b+h)$. At fixed $a,b$, a height can always
+be shortened. Removing one byte from each prefix loses at most one match
+from an increasing chain, since the two removed ends cannot have different
+partners in the same chain. Take the larger predecessor height from
+$(a-1,b)$ or $(a,b-1)$ and extend its literal matches. A longer reach
+would need a longer predecessor or a match where extension stopped.
+A virtual reach past the boundary can be clipped to the real diagonal.
+
+For lengths $m+d,m$ the endpoint requires $a=d+b$. Through a cutoff $k$,
+$b\leq\lfloor(k-d)/2\rfloor$. Restrict both counts accordingly and test
+the budgets $d,d+2,\dots$ in order. A two-sided search splits the candidate
+gap count in half and checks complementary counts on both arms. If the
+heights sum to at least $m-b$, trim the overlap to obtain exactly that
+many matches and join the two scripts. Conversely, any affordable script
+can be cut after the required number of gap steps. A speculative miss
+through a smaller budget leaves the original cutoff in force.
+
+For a full stripe search, adjacent prefix costs differ by exactly one.
+Adding or dropping a byte costs at most one and the parity must change.
+Encode a vertical increase by a set bit in $P$ and a horizontal decrease
+by $h=1$. For equality mask $E$ the local recurrence across a word is
+
+$$
+S=P+(P\mathbin{\&}E)+h \pmod{2^{64}},
+\qquad P'=(P\mathbin{\&}\neg E)\mathbin{|}S.
+$$
+
+The carry after each bit is the corresponding bit of
+$P\mathbin{\&}(E\mathbin{|}\neg S)$. It propagates the outgoing horizontal
+decrease. For a final block of width $w$, read bit $w-1$ and count only
+the low $w$ vertical bits. At the right edge the price changes by twice
+that count minus $w$. Each remaining row can lower it by at most one.
+
 ## Rejecting an affine cutoff with unit edits
 
 Let $L$ be the ordinary Levenshtein distance and $D=g(d)$ the price forced by the length difference. Then the optimal global affine cost $W$ satisfies

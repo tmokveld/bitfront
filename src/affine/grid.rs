@@ -7,6 +7,7 @@ use std::collections::TryReserveError;
 
 mod band;
 mod free;
+mod indel;
 mod kernel;
 mod missing;
 pub(super) use missing::{Words, disjoint, skip_index};

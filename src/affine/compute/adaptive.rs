@@ -130,6 +130,32 @@ impl Aligner {
         }
     }
 
+    // A zero-opening family must win throughout the affordable length
+    // domain. Every substitution can then become two opposite unit gaps.
+    // No script or preferred free endpoint is transferred by this reduction.
+    fn indel(&mut self, q: &[u8], t: &[u8], cutoff: usize) -> ControlFlow<Option<usize>> {
+        let (q, t) = if q.len() > t.len() { (q, t) } else { (t, q) };
+        let slope = if let Some(second) = self.second {
+            let r = second.reduction;
+            if r.gap.open != 0 { return Continue(()); }
+            let cost = |n| self.first.cost(n).into_iter().chain(second.gap.cost(n)).min();
+            if r.through(cutoff, q.len(), q.len() - t.len(), cost) < cutoff {
+                return Continue(());
+            }
+            r.gap.extend * r.unit
+        } else {
+            if self.first.open != 0 { return Continue(()); }
+            self.first.extend
+        };
+        if self.mismatch / 2 < slope { return Continue(()); }
+        let limit = (cutoff / slope).min(q.len() + t.len());
+        if limit < q.len() - t.len() { return Break(None); }
+        match self.workspace.grid.indel(q, t, limit) {
+            Ok(hit) => Break(hit.map(|score| score * slope)),
+            Err(_) => Continue(()),
+        }
+    }
+
     pub(super) fn adaptive<const TRACE: bool>(
         &mut self, search: &Search<'_>, cutoff: usize, required: usize, flanks: Option<(usize, usize)>,
     ) -> Decision {
@@ -137,7 +163,8 @@ impl Aligner {
         if cutoff == 0 { return Break(Ok(None)); }
         let (query, target) = (search.query, search.target);
         let model = if SIMD && query.len() + target.len() <= MAX_SPAN { Model::new(self) } else { None };
-        if model.is_none() && (TRACE || query.len().abs_diff(target.len()) < 128) {
+        let linear = !TRACE && (self.first.open == 0 || self.second.is_some_and(|s| s.gap.open == 0));
+        if model.is_none() && !linear && (TRACE || query.len().abs_diff(target.len()) < 128) {
             return Continue(());
         }
         let (prefix, suffix) = flanks.unwrap_or_else(|| matching_ends(query, target));
@@ -154,6 +181,9 @@ impl Aligner {
         if !TRACE && n.abs_diff(m) >= 128.max(n.min(m) / 2) && n.min(m) >= 64
             && let Break(hit) = self.insertion_groups(q, t, cutoff)
         {
+            return Break(Ok(hit.map(|score| Hit::wavefront(score, query.len(), target.len()))));
+        }
+        if linear && let Break(hit) = self.indel(q, t, cutoff) {
             return Break(Ok(hit.map(|score| Hit::wavefront(score, query.len(), target.len()))));
         }
         let Some(model) = model else { return Continue(()); };
@@ -254,4 +284,31 @@ fn only_deterministic_limits_can_change_traceback() {
     assert!(matches!(declined::<false>(reason), Continue(())));
     assert!(matches!(declined::<true>(CheckpointLimit), Continue(())));
     assert!(matches!(declined::<false>(CheckpointLimit), Continue(())));
+}
+
+#[test]
+fn insertion_deletion_reduction_has_an_inclusive_crossover() {
+    use crate::affine::{Mode, tests::oracle::{Costs, check_global}};
+
+    let (q, t) = (b"abc", b"xyz");
+    for gaps in [&[(0, 3), (4, 1)], &[(4, 1), (0, 3)]] {
+        let costs = Costs { mismatch: 6, gaps };
+        let mut a = costs.aligner();
+        // At length two the two pieces tie. A cheaper length-three
+        // gap costs seven and needs another seven to undo its drift.
+        assert_eq!(a.indel(&q[..2], &t[..2], usize::MAX), Break(Some(12)));
+        assert_eq!(a.indel(q, t, 13), Break(None));
+        assert_eq!(a.indel(q, t, 14), Continue(()));
+        assert_eq!(a.score(q, t, Mode::Global), Ok(14));
+        check_global(&mut a, q, t, costs);
+    }
+    for costs in [
+        Costs { mismatch: 5, gaps: &[(0, 3)] },
+        Costs { mismatch: 6, gaps: &[(1, 3)] },
+        Costs { mismatch: 6, gaps: &[(0, 3), (1, 1)] },
+        Costs { mismatch: usize::MAX, gaps: &[(0, usize::MAX / 2 + 1)] },
+    ] {
+        let mut a = costs.aligner();
+        assert_eq!(a.indel(q, t, usize::MAX), Continue(()));
+    }
 }
