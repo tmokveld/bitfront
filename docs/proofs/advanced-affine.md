@@ -34,6 +34,59 @@ bitfront distance --affine 6,6,2 AAAAAAAAAAAAAAAAAAA CCCCCCCCCCCCCCCCCCC        
 
 With free ends, overhangs can absorb some displacement. Bitfront's [reduction](../../src/affine/mod.rs) accounts for the permitted start and end diagonals. A trial below the requested budget must still retry with both formulas if it misses and the remaining budget could afford a long gap.
 
+## When only one gap can fit
+
+For fixed endpoints let $d$ be the absolute length difference.
+A path containing both gap directions pays at least $g(1)+g(d+1)$.
+Indeed, combining all the runs in each direction can only reduce the
+cost, and even one byte in the shorter direction requires $d+1$
+bytes in the other.
+
+If all gaps have one direction and $d \ge 2$, combine them into
+two positive runs of lengths $r$ and $d-r$. On positive lengths
+$g$ is the minimum of affine functions, hence concave. Its discrete
+increments cannot increase. Moving a byte from the shorter run
+to the longer one cannot raise the sum, so
+
+$$
+g(r)+g(d-r) \ge g(1)+g(d-1).
+$$
+
+For $d=0$ or $1$, two positive runs in the same direction are impossible.
+Consequently the price of any path with at least two gaps is at least
+
+$$
+L =
+\begin{cases}
+g(1)+g(d+1) & d < 2,\\
+g(1)+g(d-1) & d \ge 2.
+\end{cases}
+$$
+
+For example, with $g(l)=100+l$ for $l>0$, $d=3$ and a mismatch
+price of 10, one gap costs 103 and two cost at least 203. Below 203
+we need only test one gap with up to nine substitutions. At 203 a
+split gap can tie and must remain eligible.
+
+[`sparse_placement`](../../src/affine/compute/proof.rs) uses this
+strict boundary when a large opening or extension would otherwise
+require sparse history. For $d=0$ only the diagonal remains. Otherwise
+a single gap has a fixed length and a movable position. At each allowed
+substitution count, keep the furthest reach before opening the gap and
+the furthest after opening it. A path on the shifted diagonal either
+spends another substitution there or enters it from the unshifted
+diagonal. Taking the later position and extending through literal
+matches covers both possibilities. A substitution predecessor wins a
+tie, as in ordinary recovery. The winning split records the prices
+on its two sides and charges the gap once.
+
+For cutoff $K$ examine prices through $\min(K,L-1)$. If the rival
+price overflows the score type, every representable cutoff is strictly
+smaller. A hit settles the optimum. A failed scan rules out the request
+only when the entire cutoff was covered. Otherwise the complete search
+remains necessary, including at equality. Free ends can absorb drift
+and do not use this fixed-end argument.
+
 ## Charging separate openings
 
 Suppose the short input has length $m$, the long one $m+d$, with $d>0$.

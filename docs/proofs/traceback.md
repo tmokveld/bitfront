@@ -49,6 +49,74 @@ The meeting cell need not be the furthest one in the replayed row. Consider an e
 
 In either case the predecessor cannot cost less than $s-1$, or this path would improve the known score. For the same reason a paid substitution cannot actually be a free match. Thus [undoing one edit](../../src/alignment.rs) and its trailing matches returns another exact-cost cell. At an axis only the remaining gap is possible. This is why replay can start inside an overlap without storing the original path to that point.
 
+## Bounding sparse history before recording it
+
+Consider a fixed-end global alignment. Let $D$ be the signed final
+displacement, $g$ the cheaper cost of a whole gap and $e$ the smallest
+extension price. A script must pay at least $g(|D|)$. When the prices
+are large, many score levels are unreachable. The
+[sparse search](../../src/affine/compute.rs) processes reachable scores
+in order and can first try a small budget above this compulsory cost.
+
+Suppose a trial has ceiling $B$. At score $s$ keep only diagonals $z$
+satisfying
+
+$$
+s + e |D-z| \le B.
+$$
+
+This test must preserve the predecessor history as well as the optimum.
+A transition from $(s',z')$ costs at least $e |z-z'|$, even if the gap
+is already open. By the triangle inequality,
+
+$$
+s' + e |D-z'| \le s + e |D-z| \le B.
+$$
+
+So every predecessor of a retained state is itself inside the bound.
+Free matching extensions keep the same price and diagonal. Induction
+in score order gives the same reaches and the same ties in the
+retained cells as a full sparse pass. A successful trial therefore
+has enough history for ordinary recovery.
+
+For example, take $g(l)=100+l$ for $l>0$, a displacement of 1,000
+and mismatch price 70. The compulsory cost is 1,100. A trial allowing
+four more substitutions has ceiling 1,380. At cost 1,300 a diagonal
+901 is too far from the sink. Diagonal 920 is still eligible, even
+though opening a *new* gap there would be too expensive. The gap
+might already be open.
+
+The allowance of four times the smaller of a mismatch and $g(1)+e$
+is a scheduling choice. It need not describe a feasible script.
+The implementation tries it only on substantial fixed displacement
+when it consumes at most one eighth of the remaining budget. A miss
+or failed allocation restarts at the original limit. A subproblem
+with an already certified recovery price skips this trial.
+
+### A large score can have a small offset
+
+A completed sparse match row stores the furthest **target coordinate**.
+Every real value lies between zero and the target length inclusive.
+A missing predecessor uses $-2$ so that even an increment leaves a
+negative value. A candidate step is computed in a wider integer,
+checked against the diagonal's last legal vertex and extended before
+the completed offset is stored. A temporary step past the right edge
+therefore never needs to fit in the narrow cell.
+
+With target length at most 32,767, a signed 16-bit cell represents
+the full completed row, including absence. A target of length 32,768
+requires wider cells. Score labels, query coordinates, gap states and
+row indices keep their own widths. The [storage selector](../../src/affine/compute/dense/offsets.rs)
+can promote an existing workspace permanently, so alternating large
+and small requests need not alternate allocations. This halves the
+bytes per compact match offset. It does not halve the whole workspace.
+Dense kernels have different temporary values and retain their own
+width checks.
+
+[Regression tests](../../src/affine/compute/sparse_tests.rs) cover
+the width boundary, large prices, inclusive limits, tied placements
+and reuse after promotion.
+
 ## Cutting a gap without paying twice
 
 Take a mismatch price of 61 and the two-piece gap cost
