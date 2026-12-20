@@ -238,7 +238,9 @@ impl Alignment {
 /// keep a bounded number of rows; traceback may retain a quadratic number of
 /// offsets in the score before switching to splits. Large, relatively prime
 /// penalties use sparse score events to avoid allocating by penalty value.
-/// Traceback then retains all reached match rows.
+/// Sparse traceback usually retains the reached match rows. On a small
+/// global rectangle with many score events it can instead keep one
+/// prefix price per cell and look up predecessor reaches by diagonal.
 ///
 /// For heavier searches with small penalties a SIMD grid can visit the
 /// full rectangle. Global alignment can also price a narrow corridor first

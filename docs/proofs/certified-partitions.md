@@ -94,6 +94,45 @@ For a repeated seed, Bitfront can keep the interval from the first to the last p
 
 The small strings above illustrate the proof. The [partition search](../../src/partition.rs) runs on long inputs and can retry with larger pieces. An incomplete [witness scan](../../src/witness.rs) cannot establish absence. If the partition fails, Bitfront can continue the wavefront. At handoff, rust-edlib can try an [adaptive corridor](exact-corridors.md) before falling back to ordinary Myers with the original cutoff.
 
+## When to build a witness index
+
+A certificate that discards most cuts can still cost more to build
+than the remaining search. Let $N$ be the longer length, $s$ the
+current score depth and $r$ the observed reach. If progress continued
+at the same rate, the final distance would be about $sN/r$. Squaring
+this estimate and comparing it with $cN$ units of preparation gives
+
+$$
+r^2 < (s^2/c) N .
+$$
+
+[`sampled_score`](../../src/partition.rs) uses integer division on the
+right. At depth 512 it uses $c=32$. An earlier switch uses $c=64$
+because an early sample can underestimate later progress. The
+multiplication test also works at $r=0$. The local wavefront's
+coordinate check bounds the sum of the two reaches below $2^{32}$,
+so the square fits in `u64`. Depth is at most 512 in this test.
+The estimate is a scheduling rule. It supplies no lower bound on
+the optimal score.
+
+Over a binary alphabet, a literal word of eight bytes takes only
+$2^8$ values. A single-word index can return many candidate positions.
+For scores, Bitfront may ask rust-edlib to try its overlapping
+[witness pairs](https://github.com/tmokveld/rust-edlib/blob/e7b7631a9865f691e6a609ea9eb7bb510857f5ed/docs/proofs/partitions.md) instead. The shorter length must be at least 65,536,
+the longer at most $2^{20}$, the length difference at most the
+shorter length divided by eight, and the remaining allowance above
+that difference at least 2,048. The shorter input must pass the
+repetition screen and show exactly two byte values in its first 128
+positions. The rest can contain any bytes. These checks choose a
+complete score solver. A false prediction can waste time but never
+rules out a placement.
+
+The explicit probe can reuse a classification. An exact score or an
+exhausted inclusive cutoff settles the request. An error leaves the
+ordinary partition attempt available. Alignment requests retain
+their original reconstruction policy. See [the measurements](measurements.md#sharing-the-global-score-search)
+and [the search schedule](algorithm-selection.md#which-solver-should-try-the-displaced-diagonals).
+
 ## Check the scores
 
 ```sh

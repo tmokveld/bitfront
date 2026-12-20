@@ -79,6 +79,74 @@ The [decision to switch](../../src/dispatch.rs) needs no such proof. It can sugg
 
 The same distinction applies to [proposed partitions](certified-partitions.md) and [narrow corridors](exact-corridors.md): when a proof fails, Bitfront retains the original cutoff. Tied optimal paths can differ between algorithms.
 
+## Which solver should try the displaced diagonals?
+
+For a global score let $m$ be the shorter length after trimming common
+ends and $D$ the absolute difference of the lengths. Every path needs
+at least $D$ edits. With an inclusive cutoff $k\ge D$, write $w=k-D$.
+At score $s$ a diagonal $j$ (target minus query) can still contribute
+only if
+
+$$
+|j|\le s,\qquad |D-j|\le k-s .
+$$
+
+The lower endpoint is at least $D-(k-s)=s-w$ and the upper endpoint
+at most $s$. Thus at most $w+1$ diagonals survive at any score.
+For $m=16{,}384$, $D=768$ and $k=776$, even a deep trial needs only
+nine such positions at once. This bound counts positions. Equal
+runs can add substantial work to a position.
+
+Both [Bitfront](../../src/global.rs) and [rust-edlib](https://github.com/tmokveld/rust-edlib/blob/e7b7631a9865f691e6a609ea9eb7bb510857f5ed/docs/proofs/narrow-wavefront.md)
+can try a narrow wavefront. Repeating an inconclusive trial in the
+other library would also repeat its match extensions. [The dispatch rules](../../src/dispatch.rs)
+choose one owner when $m\ge4096$ and
+$\max(128,\lfloor m/128\rfloor)< D\le\lfloor m/8\rfloor$.
+
+- After the gap-only test, an unrestricted score can go directly to
+  rust-edlib. Its first probe can widen or restart in a Myers band.
+- For a bounded request with $0<w\le8$, one narrow backend
+  trial suffices to cover the budget. For $8<w\le\lceil m/64\rceil$ Bitfront
+  keeps a single local pass. Its width is comparable to the number
+  of words in one full Myers column. Above that range Bitfront
+  allows the backend to choose the search.
+- A cutoff below $D$ fails immediately. At $D$ a subsequence suffices.
+  A cutoff covering the longer length permits an unrestricted search.
+  The checks precede the subtraction or delegation as appropriate.
+
+The width estimate cannot reject a score. A successful backend call
+returns either the exact answer or an inclusive cutoff miss. An error
+in this optional call leaves the original path available. The
+conditions apply to literal global scores. Locations, affine
+penalties and path reconstruction have different dispatch rules.
+
+### When an early density estimate was optimistic
+
+Suppose a wavefront reaches a long matching prefix at its first
+checkpoint, while most of the remaining bytes differ. A linear
+diagonal scan might now be cheaper than continuing the search.
+The two ends need not describe compatible paths. Bitfront uses their
+progress only as an estimate. At a later checkpoint $s\ge64$,
+`paid_scan` permits a previously untried classification on equal
+lengths $n\ge1024$ once $s^2\ge n$. In a bounded search this extra
+opportunity also requires $2s\le k$. The comparison estimates the
+cost of a scan relative to unpruned wavefront work. It makes no
+assumption that every diagonal has been visited.
+
+`GlobalProbe` keeps the classification, including an inconclusive
+result. A proved diagonal score can finish the search. Otherwise a
+later handoff can skip both that test and the backend's standalone
+wavefront. The caller retains its cutoff. The handoff does not
+transfer cell values between a wavefront and a Myers column.
+The [partition schedule](certified-partitions.md#when-to-build-a-witness-index)
+can also use this object. The coordinate check
+$m+n<2^{31}-1$ for lengths $m,n$ in a local front bounds checkpoint
+depths. Squaring a depth in `u64` therefore fits.
+
+See [the measured handoffs](measurements.md#sharing-the-global-score-search)
+and the tests `bounded_displacement_has_one_probe_owner` and
+`global_diagonal_after_a_one_sided_match` in [global.rs](../../src/global.rs).
+
 ## Compare the measurements
 
 The [benchmark panel](../../tools/align-bench/README.md#default-panel) uses four seeded `A/C/G` queries instead of the all-`A` illustration, reusing each query across all four placements. In the [GitHub Actions benchmark results](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml), compare the `placement-` rows of the Levenshtein table within one run. Compare score with score and path with path. The table reports whole calls, not a trace of the decisions above.

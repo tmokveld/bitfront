@@ -87,6 +87,43 @@ only when the entire cutoff was covered. Otherwise the complete search
 remains necessary, including at equality. Free ends can absorb drift
 and do not use this fixed-end argument.
 
+### Testing the only affordable opening first
+
+For a single gap formula and $d>0$, write $R=a+ed$ for the
+mandatory price. A script with $r$ gap runs and $z$ gap bytes in the
+direction opposing the displacement uses $d+2z$ gap bytes in all.
+Before charging any substitutions, it costs
+
+$$
+ra+e(d+2z)=R+(r-1)a+2ez.
+$$
+
+Hence if $R\le K$ and $K-R<a$, every affordable path has exactly
+one gap of length $d$ and at most $\lfloor(K-R)/X\rfloor$
+substitutions. Subtracting $R$ after the affordability check avoids
+forming $R+a$ in the score type. The strict inequality matters.
+With $g(l)=64+l$ and $d=192$, two separated runs can attain 320.
+A cutoff of 319 excludes them, while 320 must allow them. A zero
+opening never passes this test.
+
+When the SIMD grid is unavailable, the
+[fixed-end scheduler](../../src/affine/compute/adaptive.rs) already
+passes small displacements below 128 bytes to the next solver for
+this positive-opening formula. At larger displacements the inequality
+lets it skip a scan for multiple separated runs. This applies to scores
+and locations as well as traceback. The
+[two-diagonal search](../../src/affine/compute/proof.rs) examines the
+permitted substitutions using constant extra space.
+It settles a miss only after covering the permitted range. If a
+cutoff-dependent traceback shortcut could change the choice between
+tied gap positions by avoiding a split, the
+[caller](../../src/affine/compute.rs) retains ordinary recovery.
+
+[Flouri et al. (2011)](https://doi.org/10.1145/2147805.2147879)
+study matching with a single gap. Here the price bound justifies
+restricting a general affine search to that case. See also the
+[unequal-length argument](affine-proofs.md#unequal-lengths).
+
 ## Charging separate openings
 
 Suppose the short input has length $m$, the long one $m+d$, with $d>0$.
@@ -237,6 +274,55 @@ priced endpoints gives the same answer. An actual mismatch may tie the
 two gaps in the cheaper model, so summaries and paths keep the original
 prices. If the compact solver cannot represent the new prices, or if
 its workspace cannot grow, the original sparse search is still available.
+
+### Sparse scores before a dense ring
+
+[Score-indexed wavefronts](https://doi.org/10.1093/bioinformatics/btaa777)
+can leave many early prices empty. Suppose the mismatch price exceeds
+the dense solver’s lag limit of 64 and repricing makes the ring
+feasible. For a single active gap formula, write $A$ and $E$
+for the opening and extension charges after division by $U$. Each
+mismatch now costs $2(A+E)$. Count it as two one-byte gaps, each with
+its own opening. Keep adjacent openings separate in this count so
+the price stays unchanged.
+
+If a path prefix has $b>0$ paid gap bytes under this convention, its
+price is $bE+rA$ for some $1\le r\le b$. This includes a prefix ending
+inside a gap, whose opening has already been charged. Through price
+$B=Eh$ for $h=\lfloor E/2\rfloor$, at most $h$ bytes can be paid for.
+The number of distinct positive prices is therefore at most
+
+$$
+\sum_{b=1}^{h} b = h(h+1)/2.
+$$
+
+The [dense representation](../../src/affine/compute/dense.rs) requires
+padding $P=\max(2(A+E),A+E+1)\le64$. Thus $E\le32$ and the
+[sparse prefix](../../src/affine/compute/reprice.rs) has at most 136
+reachable positive price levels. Each level can still span several
+diagonals and extend long matches.
+
+The [scheduler](../../src/affine/compute.rs) first offers the repriced
+request to the [two-sided band](#a-two-sided-band-for-expensive-moves).
+If it declines, the sparse trial requires fixed endpoints,
+$B\ge4P$ and enough trial budget to pay at least $E$ per diagonal
+of displacement. Comparing $B$ with $4P$ estimates work on the same
+scale as the dense meeting search. For example, $A=3$
+and $E=22$ give $P=50$ and $B=242$, with at most 66 positive levels.
+The trial can save the cost of setting up padded rings on an early
+hit. A failed trial can add work and leave capacity in the workspace.
+
+Let $C$ be the inclusive limit in reduced units. The sparse search
+runs through $\min(C,B)$. A hit is optimal because all cheaper
+prices were in scope. A miss settles the request only when $C\le B$.
+On a miss with $C>B$, the dense search starts over with limit $C$.
+A failed sparse reservation also leaves that search available.
+The caller restores the same scale $U$ on a hit from either solver.
+The fixed endpoints cannot change, and no traceback uses the cheaper
+mismatch.
+
+The [paired measurements](measurements.md#high-extension-prices-and-a-single-affordable-opening)
+cover this trial and the [single-opening guard](#testing-the-only-affordable-opening-first).
 
 ## When only insertions and deletions matter
 

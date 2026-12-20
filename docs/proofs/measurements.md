@@ -478,3 +478,235 @@ cargo test --locked --release --lib -- \
   affine::compute::sparse_tests:: affine::tests::regions:: \
   repriced_ local::window:: unique_seeds_certify_a_gap
 ```
+
+## Sharing the global score search
+
+Which solver should first explore the [displaced diagonals](algorithm-selection.md#which-solver-should-try-the-displaced-diagonals)?
+A direct call lets rust-edlib use its own narrow trial. After Bitfront
+has explored a prefix of the search, the existing `GlobalProbe`
+handoff can supply bounds while suppressing the automatic trial.
+The [binary partition rule](certified-partitions.md#when-to-build-a-witness-index)
+also changes the cost of choosing between the two solvers.
+
+Run 50615368496 measured 2,974 fresh global score calls per build on
+EPYC 9V45 runners in two rounds with the order reversed. The earlier
+routing code is [e12c8a17](https://github.com/tmokveld/bitfront/commit/e12c8a17cfee1a4740c7058b351acfbb732b5075)
+and the later code is [d5fb5454](https://github.com/tmokveld/bitfront/commit/d5fb5454694bb7710412bafd88d4293777117b4d).
+Both use the same weighted algorithms. Each was built with the earlier
+rust-edlib [dc5d2e9b] and the later [06b79ae5](https://github.com/tmokveld/rust-edlib/commit/06b79ae5f90227f4ce43e5f877a1cadc49c2e459)
+in separate executables. The first two ratios change only the routing,
+once with each backend. The third changes only the backend with the
+later routing. All three are ratios of sums. The remaining columns
+describe routing changes with the later backend, in production.
+
+| Requests | Routing, earlier backend | Routing, later backend | Backend, later routing | Faster / slower | Median | P95 | Worst |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original 448 | 0.9124 | 0.7935 | 0.8979 | 342 / 106 | 0.9871 | 1.054 | 1.309 |
+| Structural 48 | 0.6133 | 0.1889 | 0.3116 | 42 / 6 | 0.5906 | 1.063 | 1.375 |
+| Split gaps 504 | 0.9520 | 0.4423 | 0.4593 | 413 / 91 | 0.8569 | 1.272 | 2.887 |
+| Refusal controls 208 | 0.5549 | 0.3691 | 0.6678 | 128 / 80 | 0.9950 | 1.020 | 1.053 |
+| Skewed lengths 1,190 | 1.0090 | 0.9877 | 0.9788 | 426 / 764 | 1.0070 | 1.105 | 1.466 |
+| Extension controls 576 | 0.8189 | 0.4420 | 0.5355 | 329 / 247 | 0.9915 | 1.297 | 1.490 |
+
+The earlier backend made some direct calls expensive. One structural
+miss took 71.98 times as long with the later routing. On the scalar
+control the split sum rose to 1.136 with the earlier backend and fell
+to 0.4805 with the later one. Routing and backend changes interact.
+Even with the later backend, the production split panel's worst loose
+request at lengths 67,584 and 65,536 added about 11.4 ms. Its panel
+peak rose from 294,912 to 299,520 live heap bytes.
+
+There were 780 direct displacement calls on each build with both
+changes. In production 672 entered a rust-edlib wavefront. It found
+220 scores and 22 misses. The other 430 continued with a different
+solver. The remaining 108 direct calls used AVX-512F Myers. In the
+scalar control all 780 entered the wavefront. No direct request also
+ran an outer Bitfront wavefront. This checks which solver did the work
+independently of clock measurements.
+
+A separate panel illustrates a limitation. For lengths 45,270 and
+44,677, distance 743 and cutoff 6,327, the earlier Bitfront front
+finished in about 0.73 ms. The later delegation took about 6.43 ms.
+After 5,377 wavefront reaches the broad Myers search processed
+4,129,854 words. The earlier backend took almost the same time with
+that routing. Peak heap rose from 20,480 to 1,453,920 bytes. A large
+cutoff alone does not predict this result. On the other 294 loose
+direct calls in the routing experiment, 280 improved and the sum
+fell to 0.2677 of the earlier routing.
+
+The following tests check ownership of the first trial and the
+conditions for the later diagonal scan.
+
+```sh
+cargo test --locked --release --lib -- \
+  bounded_displacement_has_one_probe_owner global_diagonal_after_a_one_sided_match
+```
+
+## High extension prices and a single affordable opening
+
+### Avoiding a redundant scan
+
+When the next fixed-end solver can already enforce
+[one affordable opening](advanced-affine.md#testing-the-only-affordable-opening-first),
+scanning for several gap groups can rediscover a cheap rejection.
+Run 50617767476 changed only this ordering, comparing
+[d5fb5454](https://github.com/tmokveld/bitfront/commit/d5fb5454694bb7710412bafd88d4293777117b4d)
+with [71d42260](https://github.com/tmokveld/bitfront/commit/71d4226048d309471a636b116c6411d1330102c7).
+Both used the later global backend. The production job ran on Xeon
+6975P-C, the scalar job on Xeon 6973P-C. Each used two rounds.
+
+For example, take lengths 4,506 and 1,229, mismatch cost 7 and gap
+price $13+2k$. The mandatory run costs 6,567. The limit 6,579 permits
+one substitution and no second opening. The optimum of 6,580 narrowly
+misses. Without the SIMD grid, checking the two possible diagonals
+first cut the reused time from 9.108 to 0.040 µs. The original
+implementation also settled it quickly. Production already avoided the scan.
+Neither ordering needed heap storage on this call.
+
+On all 212 separate weighted controls the fresh and reused sums
+changed to 0.9931 and 0.9941 of the previous schedule in production
+and to 1.019 and 1.035 without the SIMD grid. On 480 opening-price
+requests the scalar ratios were 0.9229 and 0.9253. A win on one
+miss does not predict the total time of a mixed workload.
+
+### A sparse start for a repriced search
+
+Run 50618055986 compared the first integration with
+[3407ba8a](https://github.com/tmokveld/bitfront/commit/3407ba8a708ffa0fddb88a181e844e22a51be02d),
+changing only the [sparse start](advanced-affine.md#sparse-scores-before-a-dense-ring).
+This version also uses the later global backend. Consider lengths
+1,025 and 1,026 and mismatch cost 91 with gap charges $1+24k$ and
+$99+25k$. Only the first charge matters for positive lengths.
+Capping a substitution at 50 makes a dense ring representable.
+With extension 24 the first 288 prices include at most 78 reachable
+positive levels. The example has optimum 224. Four requests include
+exact scoring, a tight hit, a tight miss and a loose cutoff.
+
+| Build | Sum of four fresh calls, µs | Sum of four reused calls, µs | Maximum live heap, bytes |
+| --- | ---: | ---: | ---: |
+| Production, EPYC 9V74 | 501.76 → 26.12 | 411.74 → 21.66 | 68,424 → 2,752 |
+| Scalar, EPYC 7763 | 1,589.82 → 24.78 | 1,481.85 → 20.11 | 68,424 → 2,752 |
+
+An additional 864 calls use lengths 67, 283 or 911 on the query side,
+one extra target byte and two alphabet sizes. They vary the gap
+price, the number of shared blocks and endpoint allowances. These
+controls were added after identifying the regression. They include
+scores and locations. Each build used two rounds.
+
+| Build | Fresh wins / losses | Fresh median | Fresh sum | Reused wins / losses | Reused median | Reused sum | Worst reused |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Production | 409 / 455 | 1.001 | 0.9706 | 416 / 448 | 1.001 | 0.9661 | 1.488 |
+| Scalar | 303 / 561 | 1.010 | 0.9914 | 243 / 621 | 1.013 | 0.9935 | 1.548 |
+
+Of 32 production attempts, 12 found a score and 20 exhausted the
+trial's entire requested limit. An inner miss can still trigger
+another search at a larger limit. The scalar build made 56 attempts.
+The 24 hits and eight conclusive misses all saved time on fresh
+calls. The 24 restarts all cost time, up to 1.051 times the dense
+version. Their peak heap rose from 86,728 to 90,632 bytes because
+the workspace can retain both representations.
+
+One limitation remains visible against [the earlier Bitfront revision](https://github.com/tmokveld/bitfront/commit/b534d7ee0d1f33a418c6022d48b22a94aa4e7d8b). With
+lengths 283 and 284, substitution cost 127, gap price $3+26k$, free
+prefix allowances 1 and 2 and suffix allowances 3 and 1, the optimum
+is 194. At 292, the reused score cost 169.35 µs versus 5.11 µs in
+production and 608.88 µs versus 4.29 µs without the SIMD grid.
+The new sparse start is restricted to fixed endpoints. Extending it
+to free ends would require checking every legal root and preserving
+endpoint order under the partial limit.
+
+The following tests cover the inclusive boundary and score scaling
+across a restart.
+
+```sh
+cargo test --locked --release --lib -- \
+  a_single_affordable_opening_precedes_multiple_group_checks \
+  sparse_prefix_preserves_repriced_hits_misses_and_restarts
+```
+
+## Combining the two libraries
+
+Run 50618306979 compared all four combinations of two Bitfront and
+two rust-edlib revisions. Each group ran in one job with two rounds,
+one in each order. Different jobs can use different CPUs. The
+registry version of rust-edlib in the original package corresponds
+to [dc5d2e9b]. For these comparisons each build used a separate
+source checkout and the recorded feature set.
+
+| Arm | Bitfront | rust-edlib |
+| --- | --- | --- |
+| A | [b534d7ee](https://github.com/tmokveld/bitfront/commit/b534d7ee0d1f33a418c6022d48b22a94aa4e7d8b) | dc5d2e9b |
+| B | b534d7ee | [06b79ae5](https://github.com/tmokveld/rust-edlib/commit/06b79ae5f90227f4ce43e5f877a1cadc49c2e459) |
+| C | [8ca84ad7](https://github.com/tmokveld/bitfront/commit/8ca84ad722ab6f335b92b317d7885808bf7ac4de) | dc5d2e9b |
+| D | 8ca84ad7 | 06b79ae5 |
+
+### Global Levenshtein scores
+
+These are ratios of summed times on an EPYC 7763 with AVX2.
+Changing the backend alone (B/A) had little effect on these sums.
+Changing it after Bitfront's dispatch changes (D/C) reduced the
+structural sum to 0.3030. On this class of inputs, moving the
+decision earlier allowed the narrow backend to do useful work.
+
+| Requests | B/A | C/A | D/C | D/B | D/A | D/A wins / losses / ties | D/A median | D/A worst |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original 448 | 0.9959 | 0.8498 | 0.8941 | 0.7629 | 0.7598 | 175 / 272 / 1 | 1.005 | 1.524 |
+| Challenges within the 448 | 0.9930 | 0.9766 | 1.0020 | 0.9853 | 0.9784 | 49 / 67 / 0 | 1.002 | 1.277 |
+| Structural 48 | 1.0000 | 0.7195 | 0.3030 | 0.2180 | 0.2180 | 42 / 6 / 0 | 0.653 | 1.376 |
+
+The original panel took 1,021 → 776 ms in sum. Most individual
+requests slowed down. The long traversals now build many separate
+partition profiles. Total allocation events rose from 60,914 to
+73,897, while the largest live allocation total stayed at 2,129,920
+bytes. The separate 45,270 × 44,677 loose request described above
+took 0.891 → 11.830 ms on this host, a factor of 13.28. A future
+comparison should vary the allowed price independently of the
+displacement near one gap byte per 64 input bytes.
+
+### Weighted scores and recovery
+
+The displacement, insertion/deletion and recovery groups ran on Xeon
+8573C hosts. The long group ran on an EPYC 9V45. Each line compares
+D with A within one job. A group includes the same requests in both
+workspace states. The last column gives the largest live heap total
+across fresh calls in each build. It excludes the input and the stack.
+
+| Group | Calls | Fresh wins / losses | Median | Sum | Worst | Reused wins / losses | Median | Sum | Worst | Peak bytes A → D |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Displacement | 216 | 216 / 0 | 0.004058 | 0.002332 | 0.1948 | 216 / 0 | 0.004203 | 0.002341 | 0.1875 | 4,001,099 → 0 |
+| Insertion/deletion | 256 | 241 / 15 | 0.3417 | 0.2906 | 1.266 | 240 / 16 | 0.3803 | 0.2955 | 1.395 | 43,840 → 16,384 |
+| Long | 128 | 80 / 48 | 0.9874 | 0.1001 | 1.442 | 77 / 51 | 0.9786 | 0.09458 | 1.425 | 32,500,000 → 106,864 |
+| Weighted recovery | 199 | 92 / 107 | 1.001 | 0.2089 | 1.179 | 106 / 93 | 0.9979 | 0.2130 | 1.273 | 19,087,712 → 697,830 |
+
+On fresh calls the C/A ratios were 0.002369 for displacement, 0.2885
+for insertion/deletion and 0.2089 for recovery. These gains persisted
+with the older backend. Insertion/deletion allocation counts fell from
+8,908 to 394, although an individual call required up to 15,848
+additional bytes. For recovery the count fell from 4,313 to 4,002.
+Several expensive paths accounted for most of the time saved. More
+than half of fresh path calls became slightly slower.
+
+On long weighted scores the two changes saved much of the same work.
+The B/A ratio was 0.1479 and C/A was 0.09849. Both reduced the peak
+to 106,864 bytes, and combining the changes gave D/C of 1.017.
+Separate dense two-piece controls took 15.6% longer in sum with fresh
+workspaces and 2% longer with reuse. Their peak fell from 1,345,120
+to 755,296 bytes.
+
+### Free ends and local similarity
+
+On an EPYC 7763 the 384 free-end requests took 0.01961 of the fresh
+sum and 0.01905 of the reused sum. The 40 expensive band requests
+accounted for 6.089 of the 6.150 seconds saved across fresh calls.
+All 40 improved. The 80 semiglobal controls took 1.003 and 1.008
+times as long. The full set had 189 wins and 195 losses when fresh,
+173 wins and 211 losses with reuse. Median ratios were 1.001 and
+1.004 and the worst cases cost 1.432 and 1.437 times as much.
+Peak live heap fell from 35,946,496 to 1,275,872 bytes. Fresh
+allocation counts increased from 10,733 to 10,822.
+
+The 160 regional similarity requests on this host took 0.5775 of
+the fresh sum and 0.5755 with reuse. Their peak stayed at 571,912
+bytes. A separate local group included 144 fresh and 80 reused
+requests, with summed ratios of 0.4815 and 0.5381. These groups
+have different mixtures of score, location and path calls.
