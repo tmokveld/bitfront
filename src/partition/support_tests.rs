@@ -302,3 +302,18 @@ fn collision_exhaustion_and_failed_proof_restart_instead_of_missing() {
         if let Some(path) = path { replay(Anchor::Global, &q, &t, &path, d); }
     }
 }
+
+#[test]
+fn full_sample_needs_less_headroom_than_a_first_projection() {
+    let q = bytes_without_ff();
+    let mut t = q.clone();
+    t[0] = 255;
+    *t.last_mut().unwrap() = 255;
+    let at = |depth, width| {
+        sampled_score(&q, &t, MIN_SLACK, depth, true, || width)
+    };
+    // Identical projected price. Only the mature sample pays for a cut.
+    assert_eq!(at(256, 10_000), None);
+    assert_eq!(at(512, 20_000), Some(2));
+    assert_eq!(at(512, 24_576), None);
+}

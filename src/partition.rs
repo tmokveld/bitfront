@@ -184,13 +184,16 @@ fn solve(q: &[u8], t: &[u8], limit: usize, mut cuts: Option<&mut Vec<(Cut, usize
 
 // Sample once, at depth 512 or an earlier handoff. Noisy ends and rotations
 // can look expensive at 64 but finish before 512. Compare projected squared
-// distance (depth * length / reach)^2 to 64 linear scans.
+// distance (depth * length / reach)^2 to a linear preparation cost.
+// At the full checkpoint, 32 diagonals per input byte can already
+// fund the index. Earlier density estimates need more headroom.
 pub(crate) fn sampled_score(
     q: &[u8], t: &[u8], limit: usize, depth: usize, switching: bool, reach: impl FnOnce() -> u64,
 ) -> Option<usize> {
     const CHECK: usize = 512;
     if depth > CHECK || (depth < CHECK && !switching) || limit < MIN_SLACK { return None; }
-    if reach().pow(2) >= (depth * depth / 64) as u64 * q.len().max(t.len()) as u64 { return None; }
+    let scans = if depth == CHECK { 32 } else { 64 };
+    if reach().pow(2) >= (depth * depth / scans) as u64 * q.len().max(t.len()) as u64 { return None; }
     score(q, t, limit)
 }
 
