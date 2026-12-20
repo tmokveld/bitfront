@@ -8,6 +8,7 @@ use crate::wavefront::{UNREACHABLE, coordinates_fit, matching_ends, matching_wor
 use std::ops::{ControlFlow::Break, Range};
 
 mod adaptive;
+mod band;
 mod dense;
 mod groups;
 mod proof;
@@ -478,6 +479,7 @@ impl Workspace {
         let mut open = [0; N];
         let mut extend = [0; N];
         let openings = gaps.map(|g| g.cost(1));
+        let mut trial = band::Trial::new(search);
         loop {
             let substitution_event = Event::next(matches, &mut sub, Some(mismatch), limit);
             let opening_events: [_; N] = std::array::from_fn(|i| {
@@ -518,6 +520,11 @@ impl Workspace {
                     }
                 }
                 matches.seal(UNREACHABLE);
+                if !TRACE && trial.due(band)
+                    && let Break(hit) = trial.free_band::<N, REVERSE>(&mut self.grid, search, scoring, limit)
+                {
+                    return Ok(hit);
+                }
             }
             for (i, cursor) in extend.iter_mut().enumerate() {
                 *cursor -= self.gaps[i].retire(*cursor);

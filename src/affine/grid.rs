@@ -173,6 +173,12 @@ pub(super) fn direct_shape(n: usize, m: usize) -> Option<(usize, usize)> {
 }
 
 impl Workspace {
+    // The scalar band and tile suffix bounds are never live together.
+    pub(super) fn offers(&mut self, len: usize) -> Result<&mut [[i64; 3]], Decline> {
+        grow(&mut self.bounds, 3 * len)?;
+        Ok(self.bounds[..3 * len].as_chunks_mut::<3>().0)
+    }
+
     // Avoid pinning the storage of an unusually large call across a batch.
     pub(super) fn release(&mut self) {
         if self.saved.capacity() > RETAIN / size_of::<Edge>() { self.saved = Vec::new(); }

@@ -173,6 +173,35 @@ bitfront distance --affine 6,4,3 -k 10 ACGTAC ACGATGC  # no output, exit status 
 bitfront distance --affine 6,4,3 -k 13 ACGTAC ACGATGC  # 13
 ```
 
+## A two-sided band for expensive moves
+
+Write $k=j-i$ at cell $(i,j)$. Let $[a,b]$ contain the allowed start
+diagonals and $[c,d]$ the allowed end diagonals. Pair the common length
+from the origin and pay for any suffix that cannot be free. This is a
+complete legal script, so its cost can tighten the caller's cutoff.
+Call the resulting budget $B$ and put $h=\lfloor B/e\rfloor$.
+
+The number of gap bytes on a path through $k$ is at least the sum of
+its distances to both intervals. This sum is at least $2k-b-d$ and at
+least $a+c-2k$. Every affordable path therefore stays inside
+
+$$
+a+c-h\leq 2k\leq b+d+h.
+$$
+
+The [rolling band](../../src/affine/compute/band.rs) may widen these
+bounds to include the corners. At each cell it keeps the cheapest
+prefix price and a vertical offer for each gap formula. Horizontal
+offers move along the current row. An offer extends its own line or
+opens from the current best prefix. Reopening a gap or switching
+lines cannot improve on pricing the whole merged run. If no gap is
+affordable, test the diagonals in the intersection directly.
+
+Among all affordable ends, minimize price first, then target end,
+then prefer the largest query end. A search on reversed prefixes with
+that endpoint fixed recovers the preferred start in the original
+orientation. No traceback decisions are inferred from the band.
+
 ## How one corner can rule out an entire edge
 
 A large grid is filled in rectangular tiles. Consider the bottom edge of a tile ending at cell $(i,j)$, with query bytes counted downwards and target bytes to the right. A path can leave this row at any earlier column $k$ on the edge. Looking only at the best cost at the corner can overcharge a competitor.

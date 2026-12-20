@@ -1,0 +1,178 @@
+//! High penalties can produce many distinct sparse scores. A rolling
+//! band prices complete paths in one pass when both dense engines decline.
+//! Preserve the endpoint order on both forward and reversed searches.
+
+use super::{Band, Hit, Scoring, Search, span};
+use crate::affine::grid;
+use std::cmp::Reverse;
+use std::ops::ControlFlow::{self, Break, Continue};
+
+const FAR: i64 = i64::MAX / 2;
+
+impl Search<'_> {
+    // When no gap is affordable a feasible start and end must share
+    // their diagonal. Visit them in the same order as a wavefront.
+    fn ungapped<const BACK: bool>(&self, mismatch: usize, limit: usize) -> Option<Hit> {
+        let band = self.starts.intersect(self.ends);
+        let mut best: Option<Hit> = None;
+        for k in band.lo..=band.hi {
+            let j = self.last(k);
+            let i = j - k;
+            let q = span::<BACK>(self.query, (-k).max(0) as usize..i as usize);
+            let t = span::<BACK>(self.target, k.max(0) as usize..j as usize);
+            let price = mismatch * q.iter().zip(t).filter(|(a, b)| a != b).count();
+            if price <= limit && best.as_ref().is_none_or(|h| h.score > price) {
+                best = Some(Hit::wavefront(price, i as usize, j as usize));
+                if price == 0 { break; }
+            }
+        }
+        best
+    }
+
+    fn clipped<const N: usize, const BACK: bool>(
+        &self, scoring: Scoring<N>, limit: usize, row: &mut [[i64; 3]],
+    ) -> Option<Hit> {
+        let (q, t) = (self.query, self.target);
+        let (n, m) = (q.len(), t.len());
+        let (qp, tp) = ((-self.starts.lo) as usize, self.starts.hi as usize);
+        let (qs, ts) = ((self.ends.hi - self.delta()) as usize, (self.delta() - self.ends.lo) as usize);
+        let [a, b] = [scoring.gaps[0], scoring.gaps[N - 1]];
+        let (o, e) = (a.open as i64, a.extend as i64);
+        let (u, f) = (b.open as i64, b.extend as i64);
+        let gap = |l: usize| if l == 0 { 0 } else { (o + e * l as i64).min(u + f * l as i64) };
+
+        // A path via diagonal k must pay for the drift both from the
+        // start interval and to the end interval. In units of the smaller
+        // extension, 2k lies between the sums of the lower/upper ends
+        // minus/plus the budget. Widen to include both grid corners.
+        let h = (limit / scoring.min_extend).min(n + m);
+        let lo = ((h + qp + n + ts).saturating_sub(m) / 2).max(n.saturating_sub(m));
+        let hi = ((h + tp + m + qs).saturating_sub(n) / 2).max(m.saturating_sub(n));
+        for (j, cell) in row[..=hi.min(m)].iter_mut().enumerate() {
+            let price = gap(j.saturating_sub(tp));
+            *cell = [price, price + o, price + u];
+        }
+        let mut best = (if qs == n && hi >= m { row[m][0] } else { FAR }, m, Reverse(0));
+
+        for i in 1..=n {
+            let x = q[if BACK { n - i } else { i - 1 }];
+            let start = i.saturating_sub(lo).max(1);
+            let stop = (i + hi).min(m);
+            let mut diagonal = row[start - 1][0];
+            let mut left = if i <= lo { gap(i.saturating_sub(qp)) } else { FAR };
+            row[0][0] = left;
+            let (mut first, mut second) = (left + o, left + u);
+            // The right boundary can advance one column per row. Never
+            // seed that column with stale offers from a previous search.
+            if i + hi <= m { row[stop] = [FAR; 3]; }
+            for (j, cell) in (start..=stop).zip(&mut row[start..=stop]) {
+                let y = t[if BACK { m - j } else { j - 1 }];
+                let pair = diagonal + if x == y { 0 } else { scoring.mismatch as i64 };
+                diagonal = cell[0];
+                let down = cell[1] + e;
+                let other = cell[2] + f;
+                first += e;
+                second += f;
+                left = pair.min(down).min(first);
+                if N == 2 { left = left.min(other).min(second); }
+                first = first.min(left + o);
+                second = second.min(left + u);
+                *cell = [left, down.min(left + o), other.min(left + u)];
+            }
+            if stop == m && i >= n - qs {
+                best = best.min((left, m, Reverse(i)));
+            }
+        }
+        for (j, cell) in row.iter().enumerate().skip((m - ts).max(n.saturating_sub(lo))) {
+            best = best.min((cell[0], j, Reverse(n)));
+        }
+        let (score, j, Reverse(i)) = best;
+        (score <= limit as i64).then(|| Hit::wavefront(score as usize, i, j))
+    }
+}
+
+// A shift can make a cheap search look expensive on the diagonal.
+// Pay for a linear screen only after comparable sparse work. If the
+// screen suggests a rolling band, give the sparse solver a further
+// allowance proportional to the projected work of that band.
+pub(super) struct Trial {
+    remaining: usize,
+    budget: Option<usize>,
+}
+
+impl Trial {
+    pub(super) fn new(search: &Search<'_>) -> Self {
+        Self { remaining: search.query.len().min(search.target.len()), budget: None }
+    }
+
+    // Count actual visits once, independently of retired rows. Include
+    // a fixed charge per row for merging sparse score streams.
+    pub(super) fn due(&mut self, band: Band) -> bool {
+        if self.remaining == 0 { return false; }
+        self.remaining = self.remaining.saturating_sub(band.hi.abs_diff(band.lo) as usize + 8);
+        self.remaining == 0
+    }
+
+    fn screen<const N: usize, const BACK: bool>(
+        &mut self, search: &Search<'_>, scoring: Scoring<N>, cutoff: usize,
+    ) -> Option<usize> {
+        let (q, t) = (search.query, search.target);
+        let (n, m) = (q.len(), t.len());
+        let common = n.min(m);
+        if common < 96 || n.max(m) > 2 * common || n.saturating_mul(m) > 8 << 20
+            || search.starts.hi - search.starts.lo > common as i32 / 2
+        {
+            return None;
+        }
+        let mut step = scoring.mismatch;
+        for g in scoring.gaps { step = step.max(g.open.saturating_add(g.extend)); }
+        // Bound script prices and additions to FAR, including opening
+        // an offer just beyond the last byte on either axis.
+        if step <= 128 || step > (FAR as usize / 2) / (n + m + 2) { return None; }
+        let gap = |l| scoring.gaps.iter().map(|g| g.open + g.extend * l).min().unwrap();
+        let (a, b) = (span::<BACK>(q, 0..common), span::<BACK>(t, 0..common));
+        let errors = a.iter().zip(b).filter(|(x, y)| x != y).count();
+        let tail = 0i32.clamp(search.ends.lo, search.ends.hi).unsigned_abs() as usize;
+        // Pair the common diagonal and pay only the unavoidable suffix.
+        // The complete script can tighten the price, never fix an end.
+        let bound = errors * scoring.mismatch + if tail == 0 { 0 } else { gap(tail) };
+        let limit = cutoff.min(bound);
+        let allowance = if limit < gap(1) {
+            let band = search.starts.intersect(search.ends);
+            n * (band.hi - band.lo + 1).max(0) as usize / 32
+        } else {
+            if limit / gap(1) < 8 || errors < 16 { return None; }
+            // When the diagonal is noisy but most disjoint words still
+            // occur, shifts can leave the sparse search much cheaper.
+            if errors > common / 8 {
+                let (short, long) = if n < m { (q, t) } else { (t, q) };
+                let (missing, total) = grid::disjoint(short, long);
+                if 4 * missing <= total { return None; }
+            }
+            let left = (search.starts.hi - search.starts.lo) as usize;
+            let right = (search.ends.hi - search.ends.lo) as usize;
+            let drift = (limit / scoring.min_extend).min(n + m);
+            // A clipped scalar cell is cheaper than a sparse visit,
+            // but switching too early penalizes nearly completed shifts.
+            n * (drift + (left + right) / 2 + 1).min(m) / 3
+        };
+        self.remaining = allowance.saturating_sub(common);
+        self.budget = Some(limit);
+        (self.remaining == 0).then_some(limit)
+    }
+
+    pub(super) fn free_band<const N: usize, const BACK: bool>(
+        &mut self, grid: &mut grid::Workspace, search: &Search<'_>, scoring: Scoring<N>, cutoff: usize,
+    ) -> ControlFlow<Option<Hit>> {
+        let Some(limit) = self.budget.or_else(|| self.screen::<N, BACK>(search, scoring, cutoff))
+            else { return Continue(()) };
+        if scoring.gaps.iter().all(|g| g.open + g.extend > limit) {
+            return Break(search.ungapped::<BACK>(scoring.mismatch, limit));
+        }
+        let Ok(row) = grid.offers(search.target.len() + 1) else { return Continue(()) };
+        Break(search.clipped::<N, BACK>(scoring, limit, row))
+    }
+}
+
+#[cfg(test)]
+mod tests;
