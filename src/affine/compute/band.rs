@@ -106,6 +106,16 @@ pub(super) struct Trial {
     budget: Option<usize>,
 }
 
+// A dense short-word table can conceal unrelated low-alphabet inputs.
+// A surviving 24-byte block instead suggests a low-cost displacement.
+fn long_match(short: &[u8], long: &[u8]) -> bool {
+    debug_assert!(short.len() >= 96);
+    short.chunks_exact(short.len() / 4).any(|part| {
+        let at = (part.len() - 24) / 2;
+        memchr::memmem::find(long, &part[at..at + 24]).is_some()
+    })
+}
+
 impl Trial {
     pub(super) fn new(search: &Search<'_>) -> Self {
         Self { remaining: search.query.len().min(search.target.len()), budget: None }
@@ -124,14 +134,21 @@ impl Trial {
         let area = a.len().saturating_mul(b.len());
         // After dense::guard, each step is at most 64. The area cap
         // bounds both dimensions as well as the rolling grid work.
-        if a.len() < 96 || b.len() > 2 * a.len() || area > 8 << 20
+        if a.len() < 32 || b.len() > 2 * a.len() || area > 8 << 20
             || scoring.limit.saturating_mul(scoring.limit) < area * scoring.min_extend
             || search.starts.hi - search.starts.lo > a.len() as i32 / 2
         {
             return Continue(());
         }
         let (missing, total) = grid::disjoint(a, b);
-        if 4 * missing < 3 * total { return Continue(()); }
+        // Use at least four independent eight-byte words. When even the
+        // cheapest extension consumes multiple score layers per diagonal,
+        // test longer samples before committing to a broad dense cone.
+        if 4 * missing < 3 * total
+            && (scoring.min_extend == 1 || a.len() < 96 || long_match(a, b))
+        {
+            return Continue(());
+        }
         let mut trial = Self { remaining: 0, budget: Some(scoring.limit) };
         trial.free_band::<N, BACK>(grid, search, scoring, scoring.limit)
     }
@@ -180,13 +197,7 @@ impl Trial {
                 let (short, long) = if n < m { (q, t) } else { (t, q) };
                 let (missing, total) = grid::disjoint(short, long);
                 if 4 * missing <= total {
-                    // Even unrelated binary inputs can contain nearly
-                    // every eight-byte word. Check a longer literal at
-                    // the center of each quarter. common >= 96.
-                    for part in short.chunks_exact(common / 4) {
-                        let at = (part.len() - 24) / 2;
-                        if memchr::memmem::find(long, &part[at..at + 24]).is_some() { return None; }
-                    }
+                    if long_match(short, long) { return None; }
                     // No sampled long block survived. Short-word
                     // saturation can warrant an earlier restart.
                     divisor = 5;

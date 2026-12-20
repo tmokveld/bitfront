@@ -214,3 +214,27 @@ fn repriced_dense_lags_can_keep_the_rolling_band() {
         assert!(Trial::repriced::<2, false>(&mut grid, &similar, high).is_continue());
     }
 }
+
+#[test]
+fn repriced_samples_change_only_the_choice_of_solver() {
+    let mut grid = grid::Workspace::default();
+    for n in [31, 32, 95, 96, 257] {
+        let q = vec![0u8; n];
+        let mut t = vec![255; n + 5];
+        let mode = Mode::Global;
+        let prices = Scoring::new(14, [Gap { open: 11, extend: 3 }, Gap { open: 0, extend: 7 }], 4096);
+        for shared in [false, true] {
+            // Every short word occurs in a single 8-byte stretch.
+            if shared { t[2..10].fill(0); }
+            let search = Search::new(&q, &t, mode).unwrap();
+            let result = Trial::repriced::<2, false>(&mut grid, &search, prices);
+            let minimum = if shared { 96 } else { 32 };
+            assert_eq!(result.is_break(), n >= minimum);
+            if let Break(hit) = result {
+                let costs = Costs { mismatch: 193, gaps: &[(11, 3), (0, 7)] };
+                let want = optimum(&q, &t, mode, costs).unwrap();
+                assert_eq!(end(hit.unwrap()), (want.score, n, n + 5));
+            }
+        }
+    }
+}
