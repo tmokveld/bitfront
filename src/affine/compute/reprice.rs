@@ -24,23 +24,25 @@ impl<const N: usize> Scoring<N> {
     // h = floor(extend / 2) bytes there are at most h(h+1)/2 positive
     // prices. Try these sparse rows first when the price range spans the
     // dense meeting threshold. The dense guard bounds extend by 32.
-    // Free clips cost zero and do not add price levels. Allow either
-    // edge to add at most half the trial's drift radius to a row. Wider
-    // edges keep the dense solver's placement and meeting strategies.
+    // Free clips cost zero and do not add price levels. Limit the extra
+    // row width to half the trial radius. With several possible roots
+    // or ends, also reserve half the radius for edits beyond the
+    // compulsory drift. Otherwise a wide trial often has to restart.
     pub(super) fn sparse_prefix(self, search: &Search<'_>, pad: usize) -> Option<Self> {
         if N != 1 { return None; }
         let radius = self.min_extend / 2;
         let through = self.min_extend * radius;
         let span = |edge: Band| edge.hi.abs_diff(edge.lo) as usize;
-        if through < 4 * pad || span(search.starts).max(span(search.ends)) > radius / 2 {
-            return None;
-        }
+        let width = span(search.starts).max(span(search.ends));
+        if through < 4 * pad || width > radius / 2 { return None; }
         let limit = through.min(self.limit);
+        let steps = limit / self.min_extend;
+        let drift = if width == 0 { steps } else { steps.min(radius / 2) };
         // Keep the caller's roots and first reach. Their full-limit band
         // includes every root that could finish at the reduced price.
-        // Intersect only to decline an unreachable trial, never to rebase
+        // Intersect only to decide whether to try, never to rebase
         // that saved reach or discard a tied endpoint.
-        let roots = search.starts.intersect(search.feasible(limit / self.min_extend));
+        let roots = search.starts.intersect(search.feasible(drift));
         (roots.lo <= roots.hi).then_some(Self { limit, ..self })
     }
 }
@@ -81,7 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn sparse_prefix_admits_narrow_edges_only_when_they_can_meet() {
+    fn sparse_prefix_reserves_room_beyond_the_nearest_free_edges() {
         let scoring = Scoring::new(127, [Gap { open: 3, extend: 26 }], usize::MAX);
         let (trial, _) = scoring.reprice(1000).unwrap();
         let policy = |prefix, suffix, drift: usize| {
@@ -99,7 +101,11 @@ mod tests {
         // The cost radius is 13. Both ends can be six diagonals wide
         // beyond the pinned case. Their separation can be smaller than
         // the distance between the first two diagonals.
-        assert_eq!(policy(6, 6, 25), Some(338));
+        assert_eq!(policy(0, 0, 13), Some(338));
+        assert_eq!(policy(0, 0, 14), None);
+        assert_eq!(policy(6, 6, 18), Some(338));
+        assert_eq!(policy(6, 6, 19), None);
+        assert_eq!(policy(6, 6, 25), None);
         assert_eq!(policy(6, 6, 26), None);
         assert_eq!(policy(7, 6, 1), None);
         assert_eq!(policy(6, 7, 1), None);
