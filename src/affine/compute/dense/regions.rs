@@ -6,14 +6,14 @@ use crate::seed::{Index, Regions, Scan};
 use std::ops::ControlFlow::{self, Break, Continue};
 
 impl Search<'_> {
-    // With both target ends free, every qualifying path consumes the
-    // query between its two free allowances. On a comparable rectangle
-    // leave non-infix searches to the usual grid or wavefront.
+    // All legal paths consume the middle between the free query flanks.
+    // Scan a long target only if at least half its excess length can be
+    // searched in either direction from a free root.
     pub(super) fn regional(&self) -> bool {
         let n = self.query.len() as i32;
+        let common = self.starts.intersect(self.ends);
         self.seedable() || (self.delta() > n && self.delta() >= 256
-            && self.starts.hi == self.target.len() as i32 && self.ends.lo == -n
-            && self.spans().0 >= 32)
+            && common.hi - common.lo >= self.delta() / 2 && self.spans().0 >= 32)
     }
 }
 
@@ -37,18 +37,19 @@ impl Workspace {
     ) -> Result<ControlFlow<Option<Hit>>, Error> {
         // A seed diagonal in the mandatory middle is shifted right by
         // the free query prefix. Its [0, delta] interval translates to
-        // exactly the intersection of legal start and end diagonals.
+        // the possible common roots before restricting target overhangs.
         let prefix = -search.starts.lo;
         let size = search.spans().0;
         let middle = &search.query[prefix as usize..(prefix + size) as usize];
         let delta = search.target.len() as i32 - size;
-        let width = (search.delta() / 2).min(512);
+        let common = search.starts.intersect(search.ends);
+        let width = (search.delta().min(common.hi - common.lo) / 2).min(512);
         let mut regions = Regions::default();
         let mut through = 0;
         // Only strict infix used an enclosing band. Remember its first
         // failed pass across both seed lengths for traceback ties. Other
         // free-end searches keep the full-width recovery choice.
-        let infix = middle.len() == search.query.len();
+        let infix = search.is_infix();
         let mut enclosed = infix;
         // Probe one word per eight target bytes first. Denser seeds can
         // certify a larger budget if the cheaper scan falls short.
@@ -81,6 +82,7 @@ impl Workspace {
             let mut exact = None;
             let accept = |end| {
                 let k = end as i32 - size - prefix;
+                if !common.contains(k) { return false; }
                 exact = if infix { Some(Hit::wavefront(0, middle.len(), end)) }
                     else { search.extend::<false>(0, k, &mut k.max(0)) };
                 exact.is_some()
@@ -117,6 +119,9 @@ impl Workspace {
                 if region.missing(count) * price > limit { continue; }
                 let Some((lo, hi)) = region.clip(scoring.radius(limit), delta) else { continue };
                 let clip = Band { lo: lo - prefix, hi: hi - prefix };
+                // The clip must meet both overlapping endpoint intervals.
+                // Three pairwise intersecting intervals have a common point.
+                if clip.lo > common.hi || clip.hi < common.lo { continue; }
                 let trial = Scoring { limit, ..scoring };
                 if let Some(hit) = self.region::<N, TRACE>(search, trial, pad, clip)? {
                     if hit.score == 0 { return Ok(Break(Some(hit))); }

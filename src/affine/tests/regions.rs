@@ -172,3 +172,40 @@ fn asymmetric_query_flanks_keep_both_outermost_seed_diagonals() {
         t[4] = q[7];
     }
 }
+
+#[test]
+fn partial_target_limits_can_require_a_gap_around_an_exact_query() {
+    let mut q: Vec<u8> = (0..48).collect();
+    let mut t = [255; 320];
+    // Starts and ends share diagonals 64 through 200. A literal query
+    // on diagonal 63 needs a final target-only byte. Reversal instead
+    // needs an initial one. The expanded seed interval admits both.
+    t[63..111].copy_from_slice(&q);
+    for (a, b) in [(200, 208), (208, 200)] {
+        for (p, s) in [(0, 0), (5, 3)] {
+            let mode = Mode::EndsFree {
+                query_prefix: p, target_prefix: a, query_suffix: s, target_suffix: b,
+            };
+            let mut aligner = CROSS.aligner();
+            assert_eq!(aligner.score(&q, &t, mode), Ok(CROSS.gap(1)));
+            check(&mut aligner, &q, &t, mode, CROSS);
+        }
+        q.reverse();
+        t.reverse();
+    }
+}
+
+#[test]
+fn a_cheaper_copy_outside_the_endpoint_cone_cannot_win() {
+    let q: Vec<u8> = (0..48).collect();
+    let mut t = [255; 320];
+    let mode = Mode::EndsFree {
+        query_prefix: 7, target_prefix: 217, query_suffix: 5, target_suffix: 203,
+    };
+    t[4..52].copy_from_slice(&q);
+    t[165..213].copy_from_slice(&q);
+    t[189] ^= 1;
+    let mut a = DUAL.aligner();
+    assert_eq!(a.locate(&q, &t, mode).unwrap().target, 165..213);
+    check(&mut a, &q, &t, mode, DUAL);
+}
