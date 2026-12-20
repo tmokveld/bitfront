@@ -240,7 +240,7 @@ pub fn distance_at_most(a: &[u8], b: &[u8], k: usize) -> Result<Option<usize>, E
     if !coordinates_fit(a.len(), b.len()) {
         return rust_edlib::distance_at_most(a, b, k).map_err(Error::from_edlib);
     }
-    if dispatch::backend_gap(a.len().min(b.len()), gap)
+    if dispatch::backend_cutoff(a.len().min(b.len()), gap, k)
         && let Ok(d) = rust_edlib::distance_at_most(a, b, k)
     {
         return Ok(d);
@@ -317,6 +317,29 @@ mod tests {
                 assert_eq!(super::distance(a, b), Ok(d));
                 for k in [gap, d - 1, d, d + 1, usize::MAX] {
                     assert_eq!(super::distance_at_most(a, b, k), Ok((k >= d).then_some(d)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_displacement_has_one_probe_owner() {
+        for n in [4096, 4097] {
+            let gap = 257;
+            let through = usize::div_ceil(n, 64);
+            let q: Vec<u8> = (0..n).map(|i| (i % 127) as u8).collect();
+            for (extra, backend) in [(8, true), (9, false), (through, false), (through + 1, true)] {
+                let d = gap + extra;
+                assert_eq!(dispatch::backend_cutoff(n, gap, d), backend);
+                let mut t = q.clone();
+                // Each 255 costs one edit. A planted script attains that many.
+                t[..extra - 1].fill(255);
+                t[n - 1] = 255;
+                t.splice(n / 2..n / 2, std::iter::repeat_n(255, gap));
+                for (a, b) in [(&q, &t), (&t, &q)] {
+                    for k in d - 1..=d + 1 {
+                        assert_eq!(super::distance_at_most(a, b, k), Ok((d <= k).then_some(d)));
+                    }
                 }
             }
         }

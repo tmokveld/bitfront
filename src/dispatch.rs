@@ -291,6 +291,16 @@ pub(crate) fn backend_gap(short: usize, gap: usize) -> bool {
     short >= 4096 && gap > 2 * initial_budget(short) && gap > short / 128 && gap <= short / 8
 }
 
+// A known cutoff can make even a large displacement cheap. The local
+// front prices one reach per active diagonal, while a packed scan needs
+// about short/64 words per displaced layer. Keep a single local pass
+// when it fits those word costs. For a very narrow allowance the backend
+// can complete its first small stack probe without any widening.
+pub(crate) fn backend_cutoff(short: usize, gap: usize, k: usize) -> bool {
+    let slack = k - gap;
+    backend_gap(short, gap) && (slack <= 2 * GAP_SLACK || slack > short.div_ceil(64))
+}
+
 pub(crate) fn skip_checkpoints(n: usize, m: usize) -> bool {
     let gap = n.abs_diff(m);
     gap > 32 && gap >= n.min(m).div_ceil(2)
