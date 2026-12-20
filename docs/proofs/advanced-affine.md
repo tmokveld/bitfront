@@ -101,17 +101,17 @@ and subadditive by the same properties of the two gap lines after
 subtracting their common slope $e$. Charge $ed$ for mandatory drift.
 Each short-only gap of length $\ell$ costs at least $g(\ell)+e\ell$
 including the extra insertion bytes needed to compensate it. In particular
-every short byte that fails to match costs at least $u=\min(X,2e)$ beyond
+every short byte that fails to match costs at least $v=\min(X,2e)$ beyond
 drift and insertion premiums.
 
 Mark positions in the long input so at most $L$ marked positions can match.
 Let $N$ count the unmarked positions. Starting from the certain premium
 $P(d)$, set $S=B-ed-P(d)$. A negative remainder excludes the budget.
-Otherwise at least $m-\lfloor S/u\rfloor$ short bytes must match.
+Otherwise at least $m-\lfloor S/v\rfloor$ short bytes must match.
 No insertion can span more than
 
 $$
-N+L+\lfloor S/u\rfloor-m
+N+L+\lfloor S/v\rfloor-m
 $$
 
 unmarked positions, since all remaining matches must fit outside it.
@@ -138,7 +138,7 @@ also separate, so three premiums are mandatory.
   minimization charges a mismatch or a compensating deletion, treating
   every other pair as free. Subtract $X$ per possible actual match of
   those symbols. Use the larger of this lower bound and
-  $u\max(0,m-N-L)$ for the cost beyond drift and premiums.
+  $v\max(0,m-N-L)$ for the cost beyond drift and premiums.
   With no short deficit this minimization is zero. A block of equal
   marked bytes contributes its length to the current group and cannot
   contain a separator. Adding a full block can overshoot the mark count
@@ -242,44 +242,6 @@ bitfront distance --affine 6,4,3 -k 10 ACGTAC ACGATGC  # no output, exit status 
 bitfront distance --affine 6,4,3 -k 13 ACGTAC ACGATGC  # 13
 ```
 
-## Free query flanks on a long target
-
-Suppose both target overhangs are free. Write $n,m$ for the query and
-target lengths. With query prefix and suffix allowances $p,s$, every
-alignment consumes the query interval $[p,n-s)$ whenever it is nonempty.
-Choose $c$ disjoint seeds of length $L$ there. For each gap formula
-$(o,e)$ and mismatch price $X$, define the common charge
-
-$$
-u=\min\bigl(X,\min_{(o,e)}(\lfloor o/2\rfloor+e),\min_{(o,e)} Le\bigr).
-$$
-
-A mismatch, a target-only gap or a query-only gap touching one seed
-pays at least $u$. A query-only gap touching $r\ge2$ seeds consumes at
-least $2+(r-2)L$ bytes. The opening and two extensions pay for the
-outer seeds, and each interior seed costs at least $Le$. So a path
-priced below $cu$ leaves an intact seed. A gap between seeds can
-leave both intact.
-
-The [regional search](../../src/affine/compute/dense/regions.rs)
-indexes this mandatory middle. If a seed starts at middle offset $i$
-and target offset $j$, its original diagonal is $j-i-p$. Every other
-diagonal on the path differs by at most the affordable number of gap
-bytes, since combining all gap lengths gives a lower bound on their
-total cost. Expand literal seed hits by that radius and merge overlaps.
-Every affordable path lies inside a single merged interval. If an
-interval has hits for only $h$ distinct seeds, the path must pay
-at least $(c-h)u$.
-
-A matching middle alone does not settle the result. Free flanks can
-only be skipped at an input edge. The search checks legal starts and
-ends on the original inputs. Smaller end diagonals win ties, first by
-target end and then by decreasing query end. Recovery keeps the same
-choice between retaining a history and pinning the endpoint as the
-unrestricted search with optional query flanks. A scan interrupted by
-repeats or excess work cannot rule out other placements. A miss below
-the requested bound also falls back to the complete search.
-
 ## A two-sided band for expensive moves
 
 Write $k=j-i$ at cell $(i,j)$. Let $[a,b]$ contain the allowed start
@@ -317,6 +279,59 @@ Among all affordable ends, minimize price first, then target end,
 then prefer the largest query end. A search on reversed prefixes with
 that endpoint fixed recovers the preferred start in the original
 orientation. No traceback decisions are inferred from the band.
+
+## Seeding the compulsory part of a free-end query
+
+Suppose the permitted free query prefix and suffix have lengths $p$
+and $q$. Every legal alignment must consume the middle after removing
+those two flanks, even when it also consumes part of a flank. A seed
+at offset $i$ of this middle is at query position $p+i$. Thus a match
+at target position $j$ suggests **original** diagonal $j-i-p$. A
+forgotten shift by $p$ can lose the optimum at either boundary.
+
+Consider disjoint seeds of length $w$. For a gap formula $a+b l$ a
+query-only gap touching $r\ge 2$ seeds must consume at least
+$2+(r-2)w$ bytes. Allocate half its opening and one extension to each
+outer seed, and $w$ extensions to each interior seed. A shorter gap
+touching one seed can pay at least that seed's charge. An insertion
+strictly inside a seed disrupts just that seed. A mismatch affects one.
+Consequently a safe price per disrupted seed is
+
+$$
+c = \min\left(X,\min_{(a,b)}\{\lfloor a/2\rfloor+b, wb\}\right).
+$$
+
+This works across a crossover because it holds separately for every
+whole-run formula. With $h$ seeds and budget $B<hc$, at least one
+literal seed survives. More generally if an interval misses $r$
+required seed rows then its price is at least $rc$. The scan records
+distinct seed rows, even if a word occurs many times.
+
+Expand the hit intervals by the affordable diagonal drift. A change of
+$t$ diagonals needs at least $g(t)$ in gap costs for $t>0$, even when
+several runs achieve it. For any candidate through the budget, its
+surviving seed and both endpoints are therefore covered by a common
+expanded interval $C$. Let $S$ and $E$ be the allowed start and end
+diagonal intervals. When $S$ and $E$ overlap, $C$ must meet $S\cap E$.
+Indeed the three intervals intersect pairwise, so their largest left
+endpoint is at most their smallest right endpoint. Recheck this after
+tightening the budget. The start and end themselves may still differ.
+
+For example, suppose $S=[-4,20]$ and $E=[12,30]$. A seed interval
+$[4,10]$ cannot reach a legal end. An interval $[8,15]$ can, even if
+the path starts at 9 and ends at 14. A literal copy of the entire
+middle at diagonal 14 settles a zero-cost placement only if the
+remaining required flanks also match. A failed flank check preserves
+the literal hits and allows later occurrences.
+
+The [regional search](../../src/affine/compute/dense/regions.rs)
+requires a complete scan and a conclusive decision for every eligible
+region to certify a miss. An interrupted scan, including excessive
+duplicate hits, leaves the full search available. A miss at a small
+trial budget covers only that budget. For locations, equally priced
+regions remain eligible whenever they could improve the preferred end.
+Recovery retains the existing choice between full history and recovery
+at a fixed endpoint, since the two can choose different tied starts.
 
 ## How one corner can rule out an entire edge
 
