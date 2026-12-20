@@ -159,13 +159,64 @@ also separate, so three premiums are mandatory.
   before counting affordable interruptions again. When the final bytes
   differ, a final interruption cannot be followed by a match.
 
+### When the gap positions are forced
+
+A price certificate alone cannot select a traceback. After the simpler
+one- and two-gap tests, [structural recovery](../../src/affine/compute/groups/recovery.rs)
+tries a script that matches all $m$ short bytes around $r$ long-only
+runs, with $2\le r\le 4$. Use the full inputs because trimming a matching
+flank can hide a tied position for a gap. Let $b>0$ be the least opening
+of a line with slope $e$. We require every proposed run to pay the maximum
+premium $b$, for a total $C=ed+rb$.
+
+Consider **all** paths costing at most $C$, including ties. Since
+$P(d)=b$, at most $S=(r-1)b$ remains after drift and one premium.
+
+- If every proposed gap byte is absent from the short input, the other
+  $m$ long bytes are unmarked. Require more than $\lfloor S/v\rfloor$
+  unmarked bytes between consecutive gaps, and a premium of $b$
+  for each gap even after removing up to $\lfloor S/X\rfloor$ bytes.
+  The [separator bound](#charging-separate-openings) then forces $r$
+  distinct premiums. They exhaust the budget, so all short bytes
+  match. The $d$ absent bytes have to be exactly the inserted bytes.
+- For shared symbols use the [overlapping words](#where-the-marks-come-from)
+  with the conservative allowance $L=8\lfloor rb/t\rfloor$. Discount
+  $L+\lfloor S/X\rfloor+1$ marks per group. Require the resulting
+  premiums to sum to $rb$. Each completed group charges $b$, and the
+  last group charges between zero and $b$. Thus exactly $r$ groups
+  charge $b$. No insertion touches two charged groups.
+
+The extra discounted byte rules out splitting a charged group across
+multiple insertions. For total run length $h$, two or more runs pay
+**more** than $P(h-1)$. If a run pays $b$, each other run adds a positive
+premium. Otherwise every winning line has positive integer slope after
+subtracting $e$. Shortening any run by one byte then saves at least one
+unit of premium. Combine the shortened runs to obtain the bound.
+The discount guarantees $P(h-1)=b$ for any charged group that could
+split. The only possible optima therefore use exactly $r$ insertions,
+with every short byte matched.
+
+To locate those insertions in the shared-symbol case, take $r+1$
+disjoint words from each intervening match block. At most $r$ words
+can be interrupted by insertions. Require every word to occur at just
+the proposed displacement among diagonals $0$ through $d$. An intact
+word forces each internal diagonal. Together with $0$ and $d$ these
+are $r+1$ distinct diagonals in order, so they fix all $r$ gap lengths.
+
+A later start would have to match the first unequal pair where the
+greedy extension stopped. An earlier start, even by many positions,
+would pair the preceding short byte with the last proposed gap byte.
+The forced diagonals on either side prevent a neighboring gap from
+intervening. Check that these bytes differ whenever such a move is
+possible. If any test fails, retain the ordinary traceback.
+
 ## Capping a costly substitution
 
-The cheapest gap of length one costs $c=g(1)$. At a fixed start and
-end, suppose $X>2c$. Replacing $X$ by $2c$ can only lower the optimum.
+The cheapest gap of length one costs $u=g(1)$. At a fixed start and
+end, suppose $X>2u$. Replacing $X$ by $2u$ can only lower the optimum.
 In the other direction, replace each mismatch in an optimal cheaper
 path by two opposite one-byte gaps. This consumes exactly the same
-bytes for $2c$ under the original prices. Merging any adjacent runs in
+bytes for $2u$ under the original prices. Merging any adjacent runs in
 the same direction cannot increase their cost. The two optima therefore
 agree for **every** pair of endpoints, even with two crossing gap lines.
 For example, with $X=81$ and $g(\ell)=\min(40\ell,120+20\ell)$,
@@ -173,9 +224,9 @@ two opposing gaps cost 80, and the longer gap family eventually wins.
 
 The [reduced search](../../src/affine/compute/reprice.rs) checks the
 one-byte price and its double for overflow. It divides all charges by
-their new greatest common divisor $u$. Every feasible price of the
-reduced model is a multiple of $u$ before division. A limit $K$
-therefore becomes $\lfloor K/u\rfloor$. Restoring the scale of a hit
+their new greatest common divisor $U$. Every feasible price of the
+reduced model is a multiple of $U$ before division. A limit $K$
+therefore becomes $\lfloor K/U\rfloor$. Restoring the scale of a hit
 cannot overflow because its original price is at most $K$.
 The affordable displacement is unchanged, since the least extension
 price was divided by the same factor. A limit rounded to zero only
@@ -242,6 +293,31 @@ decrease. For a final block of width $w$, read bit $w-1$ and count only
 the low $w$ vertical bits. At the right edge the price changes by twice
 that count minus $w$. Each remaining row can lower it by at most one.
 
+## Keeping a complete forecast
+
+For fixed global endpoints, the [solver selector](../../src/affine/compute/adaptive.rs)
+prices a [greedy script](../../src/affine/compute/dense.rs). It can
+charge a substitution, skip a run to resume matching, or pair a tail
+and pay the remaining length difference. Joining adjacent runs in the
+same direction can only lower the price. Restoring the common prefix
+and suffix costs nothing.
+
+Let $H$ be the price at which the estimate is clipped. The threshold
+for choosing the wavefront never exceeds $H$. A forecast strictly
+below that threshold is therefore a complete script of price at most
+$B$, the returned estimate. The same holds for the wider second pass.
+With optimum $D$ and caller cutoff $K$,
+
+$$
+D \le B \quad\Longrightarrow\quad
+(D\le K) \iff (D\le \min(K,B)).
+$$
+
+Bitfront passes the smaller cutoff to the selected exact solver. Every
+optimal path still fits, including ties. The original scoring limit
+continues to control whether a traceback representation is safe.
+A clipped estimate alone cannot narrow the search.
+
 ## Rejecting an affine cutoff with unit edits
 
 Let $L$ be the ordinary Levenshtein distance and $D=g(d)$ the price forced by the length difference. Then the optimal global affine cost $W$ satisfies
@@ -300,8 +376,8 @@ A noisy origin diagonal can hide a cheap shifted alignment. The restart
 decision also considers disjoint eight-byte words in the shorter input.
 When most are present, the sparse search also looks for a literal
 24-byte block sampled at the center of each quarter. Finding any
-one of them keeps that search running. This helps distinguish a shift from unrelated
-inputs over a small alphabet. Neither word sampling nor the work
+one of them keeps that search running. This helps distinguish a shift
+from unrelated inputs over a small alphabet. Neither word sampling nor the work
 estimate excludes any alignment. After a substitution price reduction
 the same samples can select a rolling band over a wide dense wavefront.
 
