@@ -211,7 +211,16 @@ prefix price and a vertical offer for each gap formula. Horizontal
 offers move along the current row. An offer extends its own line or
 opens from the current best prefix. Reopening a gap or switching
 lines cannot improve on pricing the whole merged run. If no gap is
-affordable, test the diagonals in the intersection directly.
+affordable, test the diagonals in the intersection directly. A
+diagonal can stop after any complete chunk whose accumulated price
+exceeds $B$. Mismatches only add to that price. Equality still matters.
+
+A noisy origin diagonal can hide a cheap shifted alignment. The restart
+decision also considers disjoint eight-byte words in the shorter input.
+When most are present, a longer exact block in any quarter leaves the
+sparse search in charge. This helps distinguish a shift from unrelated
+inputs over a small alphabet. Neither word sampling nor the work
+estimate excludes any alignment.
 
 Among all affordable ends, minimize price first, then target end,
 then prefer the largest query end. A search on reversed prefixes with

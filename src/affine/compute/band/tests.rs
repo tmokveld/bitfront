@@ -113,3 +113,78 @@ fn sparse_work_can_defer_the_restart_but_cannot_change_its_price() {
         assert!(!trial.due(row));
     }
 }
+
+#[test]
+fn pure_diagonals_can_stop_at_a_chunk_boundary() {
+    let q: Vec<_> = (0..130).collect();
+    let mut t = vec![255; 2];
+    t.extend_from_slice(&q);
+    t.push(255);
+    for i in [0, 63, 64, 129] { t[i + 2] = 255; }
+    let mode = ends([2, 4, 2, 3]);
+    let costs = Costs { mismatch: 2, gaps: &[(0, 257), (129, 217)] };
+    let expected = optimum(&q, &t, mode, costs).unwrap();
+    assert_eq!(expected.score, 8);
+    let qr: Vec<_> = q.iter().rev().copied().collect();
+    let tr: Vec<_> = t.iter().rev().copied().collect();
+    let f = Search::new(&q, &t, mode).unwrap();
+    let b = Search::new(&qr, &tr, mode).unwrap();
+    for k in [7, 8, 9] {
+        let want = (k >= 8).then_some((8, expected.query.end, expected.target.end));
+        assert_eq!(f.ungapped::<false>(2, k).map(end), want);
+        assert_eq!(b.ungapped::<true>(2, k).map(end), want);
+    }
+}
+
+#[test]
+fn shifted_literals_keep_the_sparse_solver() {
+    let gaps = [Gap { open: 23, extend: 18 }, Gap { open: 1, extend: 22 }];
+    // The full diagonal looks noisy after one insertion. A 24-byte
+    // sample still occurs on the other side. Prices were independently
+    // computed by scalar affine DP over the permitted roots.
+    for (mut state, n, alphabet, score) in [
+        (0xc00aa8660b5b1a00u64, 1312, 4, 541),
+        (0x1fe04423b57ffade, 1681, 16, 645),
+    ] {
+        let mut draw = |n| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 36) as usize % n
+        };
+        let q: Vec<_> = (0..n).map(|_| draw(alphabet) as u8).collect();
+        let mut t = q.clone();
+        for _ in 0..1 + draw(10) { t[draw(n)] ^= 1; }
+        let drift = draw(16) + 1;
+        let at = 1 + draw(n - 1);
+        t.splice(at..at, (0..drift).map(|_| draw(alphabet) as u8));
+        let mode = ends([draw(4), draw(4), draw(7), draw(7)]);
+        let search = Search::new(&q, &t, mode).unwrap();
+        let mut trial = Trial::new(&search);
+        let scoring = Scoring::new(1034, gaps, 2 * score);
+        assert_eq!(trial.screen::<2, false>(&search, scoring, 2 * score), None);
+        assert_eq!(trial.budget, None);
+        let mut a = crate::affine::Aligner::two_piece(1034, gaps[0], gaps[1]).unwrap();
+        for k in [score - 1, score, 2 * score] {
+            assert_eq!(a.score_at_most(&q, &t, mode, k), Ok((score <= k).then_some(score)));
+        }
+    }
+}
+
+#[test]
+fn common_short_words_can_hide_unrelated_binary_inputs() {
+    let mut state = 0x7847f19cda0129b3u64;
+    let mut bit = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (state >> 63) as u8
+    };
+    let q: Vec<_> = (0..1024).map(|_| bit()).collect();
+    let t: Vec<_> = (0..1024).map(|_| bit()).collect();
+    let (missing, words) = grid::disjoint(&q, &t);
+    assert!(4 * missing <= words);
+    let gaps = [Gap { open: 12, extend: 2 }, Gap { open: 0, extend: 4 }];
+    let search = Search::new(&q, &t, ends([3, 4, 2, 7])).unwrap();
+    let mut trial = Trial::new(&search);
+    let scoring = Scoring::new(131, gaps, usize::MAX);
+    assert_eq!(trial.screen::<2, false>(&search, scoring, usize::MAX), None);
+    assert!(trial.budget.is_some());
+    assert!(trial.remaining > 0);
+}

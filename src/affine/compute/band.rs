@@ -20,7 +20,13 @@ impl Search<'_> {
             let i = j - k;
             let q = span::<BACK>(self.query, (-k).max(0) as usize..i as usize);
             let t = span::<BACK>(self.target, k.max(0) as usize..j as usize);
-            let price = mismatch * q.iter().zip(t).filter(|(a, b)| a != b).count();
+            // Mismatch costs never decrease. Reject a diagonal
+            // as soon as a complete chunk has spent too much.
+            let mut price = 0;
+            for (a, b) in q.chunks(64).zip(t.chunks(64)) {
+                price += mismatch * a.iter().zip(b).filter(|(a, b)| a != b).count();
+                if price > limit { break; }
+            }
             if price <= limit && best.as_ref().is_none_or(|h| h.score > price) {
                 best = Some(Hit::wavefront(price, i as usize, j as usize));
                 if price == 0 { break; }
@@ -144,23 +150,36 @@ impl Trial {
             if limit / gap(1) < 8 || errors < 16 { return None; }
             // When the diagonal is noisy but most disjoint words still
             // occur, shifts can leave the sparse search much cheaper.
+            let mut divisor = 3;
             if errors > common / 8 {
                 let (short, long) = if n < m { (q, t) } else { (t, q) };
                 let (missing, total) = grid::disjoint(short, long);
-                if 4 * missing <= total { return None; }
+                if 4 * missing <= total {
+                    // Even unrelated binary inputs can contain nearly
+                    // every eight-byte word. Check a longer literal at
+                    // the center of each quarter. common >= 96.
+                    for part in short.chunks_exact(common / 4) {
+                        let at = (part.len() - 24) / 2;
+                        if memchr::memmem::find(long, &part[at..at + 24]).is_some() { return None; }
+                    }
+                    // No sampled long block survived. Short-word
+                    // saturation can warrant an earlier restart.
+                    divisor = 5;
+                }
             }
             let left = (search.starts.hi - search.starts.lo) as usize;
             let right = (search.ends.hi - search.ends.lo) as usize;
             let drift = (limit / scoring.min_extend).min(n + m);
             // A clipped scalar cell is cheaper than a sparse visit,
             // but switching too early penalizes nearly completed shifts.
-            n * (drift + (left + right) / 2 + 1).min(m) / 3
+            n * (drift + (left + right) / 2 + 1).min(m) / divisor
         };
         self.remaining = allowance.saturating_sub(common);
         self.budget = Some(limit);
         (self.remaining == 0).then_some(limit)
     }
 
+    #[inline(never)]
     pub(super) fn free_band<const N: usize, const BACK: bool>(
         &mut self, grid: &mut grid::Workspace, search: &Search<'_>, scoring: Scoring<N>, cutoff: usize,
     ) -> ControlFlow<Option<Hit>> {
