@@ -22,6 +22,11 @@ pub(super) struct Workspace {
     scratch: dense::Scratch,
 }
 
+enum SparseRows<'a> {
+    Compact(&'a mut Rows<i16>),
+    Wide(&'a mut Rows<i32>),
+}
+
 pub(super) enum TraceRows<'a> {
     Compact(&'a Rows<i16>),
     Wide(&'a Rows<i32>),
@@ -503,17 +508,31 @@ impl Workspace {
     fn sparse<const N: usize, const TRACE: bool, const REVERSE: bool>(
         &mut self, search: &Search<'_>, scoring: Scoring<N>, starts: Band, first: i32,
     ) -> Result<Option<Hit>, Error> {
+        match self.scratch.sparse(search.target.len()) {
+            SparseRows::Compact(m) => Self::sparse_rows::<N, TRACE, REVERSE, _>(
+                m, &mut self.gaps, &mut self.grid, search, scoring, starts, first,
+            ),
+            SparseRows::Wide(m) => Self::sparse_rows::<N, TRACE, REVERSE, _>(
+                m, &mut self.gaps, &mut self.grid, search, scoring, starts, first,
+            ),
+        }
+    }
+
+    fn sparse_rows<const N: usize, const TRACE: bool, const REVERSE: bool, T: dense::Offset>(
+        matches: &mut Rows<T>, gap_rows: &mut [Rows<Indels>; 2], grid: &mut super::grid::Workspace,
+        search: &Search<'_>, scoring: Scoring<N>, starts: Band, first: i32,
+    ) -> Result<Option<Hit>, Error> {
         let Scoring { mismatch, gaps, min_extend, limit } = scoring;
-        let matches = self.scratch.sparse();
+        let nil = T::store(UNREACHABLE);
         matches.clear();
-        for rows in &mut self.gaps[..N] { rows.clear(); }
-        let (_, initial) = matches.begin(0, starts, UNREACHABLE)?;
-        initial[0] = first;
+        for rows in &mut gap_rows[..N] { rows.clear(); }
+        let (_, initial) = matches.begin(0, starts, nil)?;
+        initial[0] = T::store(first);
         for (k, h) in (starts.lo + 1..=starts.hi).zip(&mut initial[1..]) {
-            *h = k.max(0);
-            if let Some(hit) = search.extend::<REVERSE>(0, k, h) {
-                return Ok(Some(hit));
-            }
+            let mut reach = k.max(0);
+            let hit = search.extend::<REVERSE>(0, k, &mut reach);
+            *h = T::store(reach);
+            if hit.is_some() { return Ok(hit); }
         }
         let mut sub = 0;
         let mut open = [0; N];
@@ -526,7 +545,7 @@ impl Workspace {
                 Event::next(matches, &mut open[i], openings[i], limit)
             });
             let extension_events: [_; N] = std::array::from_fn(|i| {
-                Event::next(&self.gaps[i], &mut extend[i], Some(gaps[i].extend), limit)
+                Event::next(&gap_rows[i], &mut extend[i], Some(gaps[i].extend), limit)
             });
             let next = substitution_event.into_iter()
                 .chain(opening_events.into_iter().flatten())
@@ -540,34 +559,33 @@ impl Workspace {
             for i in 0..N {
                 let from_m = Event::consume(opening_events[i], score, &mut open[i]);
                 let from_gap = Event::consume(extension_events[i], score, &mut extend[i]);
-                indels[i] = Self::advance_gap(search, matches, &mut self.gaps[i], score, feasible, from_m, from_gap)?;
+                indels[i] = Self::advance_gap(search, matches, &mut gap_rows[i], score, feasible, from_m, from_gap)?;
                 band = band.union(indels[i].band);
             }
             let band = band.intersect(feasible);
             if band.lo <= band.hi {
-                let inputs: [_; N] = std::array::from_fn(|i| self.gaps[i].view(indels[i]));
-                let (old, dest) = matches.begin(score, band, UNREACHABLE)?;
+                let inputs: [_; N] = std::array::from_fn(|i| gap_rows[i].view(indels[i]));
+                let (old, dest) = matches.begin(score, band, nil)?;
                 let previous = substitution.view(old);
                 for (k, h) in (band.lo..=band.hi).zip(dest) {
-                    let mut best = bounded(previous.get(k, UNREACHABLE) + 1, search.last(k));
+                    let mut best = bounded(previous.get(k, nil).into() + 1, search.last(k));
                     for row in inputs {
                         let gap = row.get(k, EMPTY);
                         best = best.max(gap.insert).max(gap.delete);
                     }
-                    *h = best;
-                    if best >= 0 && let Some(hit) = search.extend::<REVERSE>(score, k, h) {
-                        return Ok(Some(hit));
-                    }
+                    let hit = if best >= 0 { search.extend::<REVERSE>(score, k, &mut best) } else { None };
+                    *h = T::store(best);
+                    if hit.is_some() { return Ok(hit); }
                 }
-                matches.seal(UNREACHABLE);
+                matches.seal(nil);
                 if !TRACE && trial.due(band)
-                    && let Break(hit) = trial.free_band::<N, REVERSE>(&mut self.grid, search, scoring, limit)
+                    && let Break(hit) = trial.free_band::<N, REVERSE>(grid, search, scoring, limit)
                 {
                     return Ok(hit);
                 }
             }
             for (i, cursor) in extend.iter_mut().enumerate() {
-                *cursor -= self.gaps[i].retire(*cursor);
+                *cursor -= gap_rows[i].retire(*cursor);
             }
             if !TRACE {
                 let count = matches.retire(open.iter().copied().fold(sub, usize::min));
@@ -579,8 +597,8 @@ impl Workspace {
         }
     }
 
-    fn advance_gap(
-        search: &Search<'_>, matches: &Rows<i32>, rows: &mut Rows<Indels>, score: usize, feasible: Band,
+    fn advance_gap<T: dense::Offset>(
+        search: &Search<'_>, matches: &Rows<T>, rows: &mut Rows<Indels>, score: usize, feasible: Band,
         from_m: Level, from_gap: Level,
     ) -> Result<Level, Error> {
         let source = from_m.band.union(from_gap.band);
@@ -588,6 +606,7 @@ impl Workspace {
         if band.lo > band.hi {
             return Ok(Level::EMPTY);
         }
+        let nil = T::store(UNREACHABLE);
         let open = matches.view(from_m);
         let (old, dest) = rows.begin(score, band, EMPTY)?;
         let extend = from_gap.view(old);
@@ -595,9 +614,9 @@ impl Workspace {
             let last = search.last(k);
             // Insert consumes only query, delete only target. Discard moves
             // leaving the rectangle before choosing the furthest valid move.
-            let insert = bounded(open.get(k + 1, UNREACHABLE), last)
+            let insert = bounded(open.get(k + 1, nil).into(), last)
                 .max(bounded(extend.get(k + 1, EMPTY).insert, last));
-            let delete = bounded(open.get(k - 1, UNREACHABLE) + 1, last)
+            let delete = bounded(open.get(k - 1, nil).into() + 1, last)
                 .max(bounded(extend.get(k - 1, EMPTY).delete + 1, last));
             *cell = Indels { insert, delete };
         }

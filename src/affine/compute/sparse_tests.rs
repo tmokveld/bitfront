@@ -41,3 +41,40 @@ fn sparse_trial_accounts_for_the_cheaper_whole_gap() {
     let global = Search::new(&q, &t, Mode::Global).unwrap();
     assert_eq!(huge.sparse_trial(&global, usize::MAX), None);
 }
+
+#[test]
+fn sparse_storage_widens_after_the_last_representable_target() {
+    use super::{TraceRows, Workspace};
+    let mut work = Workspace::default();
+    let max = i16::MAX as usize;
+    // The last substitution would advance one past the stored target.
+    // Reject it before narrowing. An extra query byte then opens a gap.
+    for (n, compact) in [(max - 1, true), (max, true), (max + 1, false), (max, false)] {
+        let q = vec![0; n + 1];
+        let t = vec![0; n];
+        let s = Search::new(&q, &t, Mode::Global).unwrap();
+        let prices = Scoring::new(129, [Gap { open: 258, extend: 1 }], usize::MAX);
+        assert!(work.run::<1, true, false>(&s, prices, 258).unwrap().is_none());
+        let hit = work.run::<1, true, false>(&s, prices, 259).unwrap().unwrap();
+        assert_eq!(hit.score, 259);
+        assert_eq!(matches!(work.history(), TraceRows::Compact(_)), compact);
+    }
+}
+
+#[test]
+fn sparse_trace_keeps_wide_prices_separate_from_offsets() {
+    let x = i16::MAX as usize + 2;
+    let costs = Costs { mismatch: x, gaps: &[(x + 1, x - 1)] };
+    let mut a = costs.aligner();
+    for n in [32767, 32768, 32766] {
+        let q = vec![0; n];
+        let mut t = q.clone();
+        t[0] = 255;
+        t[n - 1] = 1;
+        let path = a.align(&q, &t, Mode::Global).unwrap();
+        assert_eq!(path.score, 2 * x);
+        assert_eq!(a.summary(&q, &t, Mode::Global).unwrap().matches, n - 2);
+        assert_eq!(a.align_at_most(&q, &t, Mode::Global, 2 * x), Ok(Some(path)));
+        assert_eq!(a.align_at_most(&q, &t, Mode::Global, 2 * x - 1), Ok(None));
+    }
+}

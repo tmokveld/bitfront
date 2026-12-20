@@ -9,8 +9,8 @@ mod bidirectional;
 mod offsets;
 mod regions;
 
-use offsets::{Offset, Storage};
-pub(super) use offsets::Scratch;
+use offsets::Storage;
+pub(super) use offsets::{Offset, Scratch};
 
 // `recent` has one bit per predecessor lag. A gap opening also needs
 // one diagonal of padding for its shifted read. Longer lags use sparse

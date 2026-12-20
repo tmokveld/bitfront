@@ -1,10 +1,10 @@
 //! Dispatch once per search, not per row. Band arithmetic, guards, indices,
 //! match extension and total costs keep their original widths.
 
-use super::{Band, Bound, Buffers, Error, Hit, Rows, Scoring, Search, Workspace, bidirectional};
-use crate::affine::compute::TraceRows;
+use super::{Band, Bound, Buffers, Error, Hit, Scoring, Search, Workspace, bidirectional};
+use crate::affine::compute::{SparseRows, TraceRows};
 
-pub(super) trait Offset: Copy + Default + Ord + Into<i32> + std::ops::Add<Output = Self> {
+pub(in crate::affine::compute) trait Offset: Copy + Default + Ord + Into<i32> + std::ops::Add<Output = Self> {
     const NIL: Self;
     const ONE: Self;
     const MAX: Self;
@@ -64,12 +64,17 @@ impl Scratch {
         &mut self.0
     }
 
-    pub(in crate::affine::compute) fn sparse(&mut self) -> &mut Rows<i32> {
-        if matches!(self.0, Storage::Compact(_)) {
+    // Sparse rows store completed target reaches only. A move beyond
+    // the edge is computed and rejected in i32 before narrowing. Neither
+    // the query length nor a sparse event price is stored in these cells.
+    pub(in crate::affine::compute) fn sparse(&mut self, target_len: usize) -> SparseRows<'_> {
+        if target_len > i16::MAX as usize && matches!(self.0, Storage::Compact(_)) {
             self.0 = Storage::Wide(Buffers::default());
         }
-        let Storage::Wide(b) = &mut self.0 else { unreachable!() };
-        &mut b.matches
+        match &mut self.0 {
+            Storage::Compact(b) => SparseRows::Compact(&mut b.matches),
+            Storage::Wide(b) => SparseRows::Wide(&mut b.matches),
+        }
     }
 
     pub(super) fn meet<const N: usize, const TRACE: bool, const ORIGINS: bool>(
