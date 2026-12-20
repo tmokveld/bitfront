@@ -9,6 +9,7 @@ use std::ops::{ControlFlow::Break, Range};
 
 mod adaptive;
 mod dense;
+mod groups;
 mod proof;
 
 #[derive(Default)]

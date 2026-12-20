@@ -136,17 +136,27 @@ impl Aligner {
         // Equal inputs and the single exact gap have already returned.
         if cutoff == 0 { return Break(Ok(None)); }
         let (query, target) = (search.query, search.target);
-        if !SIMD || query.len() + target.len() > MAX_SPAN {
+        let model = if SIMD && query.len() + target.len() <= MAX_SPAN { Model::new(self) } else { None };
+        if model.is_none() && (TRACE || query.len().abs_diff(target.len()) < 128) {
             return Continue(());
         }
-        let Some(model) = Model::new(self) else { return Continue(()); };
         let (prefix, suffix) = flanks.unwrap_or_else(|| matching_ends(query, target));
         let q = &query[prefix..query.len() - suffix];
         let t = &target[prefix..target.len() - suffix];
         let (n, m) = (q.len(), t.len());
-        if let Break(hit) = self.simple::<TRACE>(search, model, cutoff, prefix, q, t) {
+        if let Some(model) = model
+            && let Break(hit) = self.simple::<TRACE>(search, model, cutoff, prefix, q, t)
+        {
             return Break(Ok(hit));
         }
+        // A linear probe is for large displacements only. Both endpoints
+        // are fixed. A price certificate cannot supply a traceback.
+        if !TRACE && n.abs_diff(m) >= 128.max(n.min(m) / 2) && n.min(m) >= 64
+            && let Break(hit) = self.insertion_groups(q, t, cutoff)
+        {
+            return Break(Ok(hit.map(|score| Hit::wavefront(score, query.len(), target.len()))));
+        }
+        let Some(model) = model else { return Continue(()); };
 
         let extend = model.extend();
         let cross = crossover::<TRACE>(self, search, n, m, model);

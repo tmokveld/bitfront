@@ -34,6 +34,70 @@ bitfront distance --affine 6,6,2 AAAAAAAAAAAAAAAAAAA CCCCCCCCCCCCCCCCCCC        
 
 With free ends, overhangs can absorb some displacement. Bitfront's [reduction](../../src/affine/mod.rs) accounts for the permitted start and end diagonals. A trial below the requested budget must still retry with both formulas if it misses and the remaining budget could afford a long gap.
 
+## Charging separate openings
+
+Suppose the short input has length $m$, the long one $m+d$, with $d>0$.
+Call a long-only gap an insertion. The [group test](../../src/affine/compute/groups.rs)
+first produces a real script of price at most $C$. To return its score or
+reject cutoff $K$, the test must exclude every script through $B=\min(K,C-1)$.
+A failed test leaves the full search available.
+
+After paying $e$ per inserted byte, an insertion of length $\ell$ still
+costs the premium $P(\ell)=g(\ell)-e\ell$. This premium is nondecreasing
+and subadditive by the same properties of the two gap lines after
+subtracting their common slope $e$. Charge $ed$ for mandatory drift.
+Each short-only gap of length $\ell$ costs at least $g(\ell)+e\ell$
+including the extra insertion bytes needed to compensate it. In particular
+every short byte that fails to match costs at least $u=\min(X,2e)$ beyond
+drift and insertion premiums.
+
+Mark positions in the long input so at most $L$ marked positions can match.
+Let $N$ count the unmarked positions. Starting from the certain premium
+$P(d)$, set $S=B-ed-P(d)$. A negative remainder excludes the budget.
+Otherwise at least $m-\lfloor S/u\rfloor$ short bytes must match.
+No insertion can span more than
+
+$$
+N+L+\lfloor S/u\rfloor-m
+$$
+
+unmarked positions, since all remaining matches must fit outside it.
+Groups of marks separated by more than this many unmarked positions
+therefore require disjoint sets of insertions. A group of $r$ marks
+has at least $\max(0,r-L-\lfloor S/X\rfloor)$ inserted bytes.
+Charge their combined premium by subadditivity. We may discard marks,
+including after a group's premium reaches its ceiling. If this sum of
+premiums exceeds $P(d)$, it tightens the separator for a second pass.
+Use the larger charge from the two passes. Adding them could count an
+opening twice.
+
+For example, insert three runs of 100 private bytes into 144 other bytes,
+at positions 0, 2 and 144. At $X=2$ and $g(\ell)=3+\ell$ the script
+costs 309. Through 308 the first separator is two. The last run forces a
+second opening, reducing the separator to one. Now the first two runs
+also separate, so three premiums are mandatory.
+
+### Where the marks come from
+
+- Mark every occurrence of selected long symbols. Their total count in
+  the short input bounds $L$, even for symbols shared by both inputs.
+  For short symbols in deficit on the long side, a separate rolling
+  minimization charges a mismatch or a compensating deletion, treating
+  every other pair as free. Subtract $X$ per possible actual match of
+  those symbols. Use the larger of this lower bound and
+  $u\max(0,m-N-L)$ for the cost beyond drift and premiums.
+- Alternatively mark a position when one of the two overlapping
+  eight-byte words ending at that position and its predecessor is
+  absent from the short input. A hash collision can hide an absence.
+  Nine consecutive matched bytes always have both words present.
+  Thus only eight matches after each interruption could be marked.
+  Every mismatch or gap run costs at least
+  $t=\min(X,2e,P(1))$ beyond drift. Skip this test if $t=0$.
+  For $c=\lfloor(B-ed)/t\rfloor>0$, some insertion covers at least
+  $\lceil d/c\rceil$ bytes. Charge $P(\lceil d/c\rceil)-t$ extra
+  before counting affordable interruptions again. When the final bytes
+  differ, a final interruption cannot be followed by a match.
+
 ## Rejecting an affine cutoff with unit edits
 
 Let $L$ be the ordinary Levenshtein distance and $D=g(d)$ the price forced by the length difference. Then the optimal global affine cost $W$ satisfies

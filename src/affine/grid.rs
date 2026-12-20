@@ -9,7 +9,7 @@ mod band;
 mod free;
 mod kernel;
 mod missing;
-pub(super) use missing::{disjoint, skip_index};
+pub(super) use missing::{Words, disjoint, skip_index};
 mod trace;
 
 #[cfg(test)]

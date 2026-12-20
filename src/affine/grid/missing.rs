@@ -13,9 +13,32 @@ fn slot(bytes: &[u8]) -> (usize, u64) {
     (index / 64, 1 << (index % 64))
 }
 
-struct Words([u64; BITS / 64]);
+pub(in crate::affine) struct Words([u64; BITS / 64]);
 
 impl Words {
+    pub(in crate::affine) fn new(bytes: &[u8]) -> Self {
+        let mut seen = Self([0; BITS / 64]);
+        seen.insert_all(bytes);
+        seen
+    }
+
+    // Test both overlapping words of each (WORD + 1)-byte window.
+    // Either absence proves the whole window absent. The first WORD
+    // positions have no such window ending there and remain unmarked.
+    pub(in crate::affine) fn missing_ends<'a>(&'a self, bytes: &'a [u8]) -> impl Iterator<Item = bool> + Clone + 'a {
+        let mut words = bytes.windows(WORD);
+        let mut previous = words.next().is_some_and(|w| self.absent(w));
+        let marks = words.map(move |w| {
+            let absent = self.absent(w);
+            let marked = previous || absent;
+            previous = absent;
+            marked
+        });
+        std::iter::repeat_n(false, WORD.min(bytes.len())).chain(marks)
+    }
+
+    pub(in crate::affine) const LAG: usize = WORD;
+
     fn insert_all(&mut self, bytes: &[u8]) {
         for w in bytes.windows(WORD) {
             let (i, bit) = slot(w);
@@ -45,8 +68,7 @@ pub(in crate::affine) fn skip_index(a: &[u8], b: &[u8], unit: usize, cutoff: usi
 // A legal free-end path must consume all of a. Each missing disjoint
 // word requires at least one edit of its own, anywhere in the rectangle.
 pub(in crate::affine) fn disjoint(a: &[u8], b: &[u8]) -> (usize, usize) {
-    let mut seen = Words([0; BITS / 64]);
-    seen.insert_all(b);
+    let seen = Words::new(b);
     let (words, _) = a.as_chunks::<WORD>();
     let missing = words.iter().filter(|&w| seen.absent(w)).count();
     (missing, words.len())
