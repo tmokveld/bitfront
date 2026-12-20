@@ -304,7 +304,7 @@ diagonals and extend long matches.
 
 The [scheduler](../../src/affine/compute.rs) first offers the repriced
 request to the [two-sided band](#a-two-sided-band-for-expensive-moves).
-If it declines, the sparse trial requires fixed endpoints,
+If it declines, a trial with two fixed endpoints requires
 $B\ge4P$ and enough trial budget to pay at least $E$ per diagonal
 of displacement. Comparing $B$ with $4P$ estimates work on the same
 scale as the dense meeting search. For example, $A=3$
@@ -318,8 +318,73 @@ prices were in scope. A miss settles the request only when $C\le B$.
 On a miss with $C>B$, the dense search starts over with limit $C$.
 A failed sparse reservation also leaves that search available.
 The caller restores the same scale $U$ on a hit from either solver.
-The fixed endpoints cannot change, and no traceback uses the cheaper
-mismatch.
+Traceback retains the original mismatch charge.
+
+#### Several free starts and ends
+
+Let $S$ and $T$ be the inclusive start and end diagonal intervals, with
+diagonal equal to target position minus query position. Free clipping
+selects a root or an end at zero cost. It adds no positive price to the
+count above. There can still be more diagonals in each row. After
+paying for $b$ bytes a path can be at most $b$ diagonals from its start,
+so a row contains at most $\max S-\min S+2b+1$ diagonals.
+
+With a free edge, the scheduler estimates how many prices can be
+skipped. It requires $h\ge8$, so $B\ge128$ spans at least twice the
+largest possible dense padding. The fraction of positive prices that
+could be reached through $B$ is bounded by
+
+$$
+\frac{h(h+1)}{2Eh}=\frac{h+1}{2E}\le\frac{h+1}{4h}\le\frac9{32}.
+$$
+
+At a smaller positive limit $L$, put $b=\lfloor L/E\rfloor$.
+For $b>0$ the same fraction is at most $(b+1)/(2E)$ because $L\ge bE$.
+For $b=0$ there is no positive reachable price. This bound concerns
+occupied levels. It gives no bound on time spent matching bytes.
+
+For $S=[a,b]$ and $T=[c,d]$, the largest distance from a point of
+$S$ to its nearest point in $T$ is $\max(0,c-a,b-d)$. Inside $T$ the
+distance vanishes. Outside it, the distance grows towards one of the
+two extremes of $S$. Taking the maximum over both directions gives
+the Hausdorff distance $\max(|a-c|,|b-d|)$. The scheduler requires
+
+$$
+\max(b-a,d-c,|a-c|,|b-d|)\le\lfloor h/2\rfloor.
+$$
+
+This bounds the extra row width. From each root, at least half the
+nominal radius remains after the smallest necessary displacement,
+in either orientation. For example, $[0,6]$ and $[7,13]$ are one
+diagonal apart at their closest points. The first start and the last
+end each need seven steps. At $h=13$ the scheduler declines this
+trial. The code uses unsigned absolute differences on checked signed
+coordinates.
+
+This is a work estimate. Affordable displacement alone need not buy
+a gap opening or the other edits needed to complete a path. The
+actual trial must also afford the minimum displacement. With two
+singleton intervals the fixed-end price and drift tests apply.
+
+Write $L=\min(B,C)$. Any path through price $L$ begins in
+$S\cap(T+[-\lfloor L/E\rfloor,\lfloor L/E\rfloor])$. The analogous
+intersection for $C$ contains this entire set. The implementation
+keeps that larger interval and the exact reach already computed for
+its first diagonal. The scheduling intersection never replaces the
+roots. Reusing the first reach after changing the first diagonal could
+associate a matched prefix with a different start.
+
+At price $s$ a completion must be within $\lfloor(L-s)/E\rfloor$
+diagonals of $T$, including inside an open gap. Thus the return bound
+keeps every optimal path within the trial limit. At a fixed price
+the [sparse rows](../../src/affine/compute.rs) visit diagonals in
+ascending order, selecting the smallest target end and then the
+largest query end. With that end pinned, reversal maps a diagonal
+$k$ to $\Delta-k$, where $\Delta$ is the pinned length difference.
+The same order therefore selects the largest original start diagonal.
+Only a request for the score alone may reverse the whole search. The
+[tests](../../src/affine/compute/reprice.rs) check both orientations,
+ties, rescaling and scratch reuse across a restart.
 
 The [paired measurements](measurements.md#high-extension-prices-and-a-single-affordable-opening)
 cover this trial and the [single-opening guard](#testing-the-only-affordable-opening-first).

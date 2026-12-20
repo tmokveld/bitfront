@@ -534,6 +534,19 @@ cutoff alone does not predict this result. On the other 294 loose
 direct calls in the routing experiment, 280 improved and the sum
 fell to 0.2677 of the earlier routing.
 
+A later local comparison on an Apple M5 Pro held Bitfront fixed at
+[123f7706](https://github.com/tmokveld/bitfront/commit/123f7706305409cd08cc94ee9cdf9f9214c21166)
+and changed only the backend from [06b79ae5](https://github.com/tmokveld/rust-edlib/commit/06b79ae5f90227f4ce43e5f877a1cadc49c2e459)
+to [efdc062b](https://github.com/tmokveld/rust-edlib/commit/efdc062b97208d39951a1936c6cba67304b6f382).
+At the same 6,327 cutoff, 4,054,178 Myers word updates gave way to
+two bounded trials with 136,686 total reaches. The result stayed 743.
+Time fell from 3,882 to 148 µs. The four heap requests with peak live
+storage of 1,486,560 bytes were unnecessary. The stack buffer remains.
+Across 480 further calls the ratio of sums was 0.776. Of 98 additional
+attempts, 50 restarted. A failed trial before a dense suffix took up
+to 1.302 times the previous call time. The earlier x86 measurements
+above use different hosts and software.
+
 The following tests check ownership of the first trial and the
 conditions for the later diagonal scan.
 
@@ -611,9 +624,9 @@ lengths 283 and 284, substitution cost 127, gap price $3+26k$, free
 prefix allowances 1 and 2 and suffix allowances 3 and 1, the optimum
 is 194. At 292, the reused score cost 169.35 µs versus 5.11 µs in
 production and 608.88 µs versus 4.29 µs without the SIMD grid.
-The new sparse start is restricted to fixed endpoints. Extending it
-to free ends would require checking every legal root and preserving
-endpoint order under the partial limit.
+That revision restricted the sparse start to fixed endpoints. The
+[later comparison](#narrow-free-edges-on-apple-silicon) checks the
+extension to free ends.
 
 The following tests cover the inclusive boundary and score scaling
 across a restart.
@@ -621,8 +634,99 @@ across a restart.
 ```sh
 cargo test --locked --release --lib -- \
   a_single_affordable_opening_precedes_multiple_group_checks \
-  sparse_prefix_preserves_repriced_hits_misses_and_restarts
+  sparse_prefix_preserves_repriced_hits_misses_and_restarts \
+  sparse_prefix_reserves_room_beyond_the_nearest_free_edges \
+  narrow_free_edges_can_use_sparse_prices_below_the_meeting_threshold \
+  free_sparse_prices_preserve_tied_ends_and_restart_at_the_original_limit
 ```
+
+## Narrow free edges on Apple silicon
+
+These comparisons use a local Apple M5 Pro and Rust 1.91.1. Each
+request contributes the median of two seven-batch medians with the
+arm order reversed in the second round. The
+[control](https://github.com/tmokveld/bitfront/commit/123f7706305409cd08cc94ee9cdf9f9214c21166)
+uses the fixed-end sparse start above. The
+[first extension](https://github.com/tmokveld/bitfront/commit/fc4c1cabed7abc337295e07aeeaa9ef7635f1899)
+let narrow intervals try the same sparse prefix whenever the closest
+pair of diagonals could meet. On 1,152 additional requests, 144 with
+a long inserted run tried that search and restarted. One fresh locate
+miss took 39.5% longer. The ratio of summed times on the drift group
+was 1.061 fresh and 1.062 with reuse.
+
+A [second version](https://github.com/tmokveld/bitfront/commit/08c7ef2c3435f55d1687d30bb95b2743459c6c64)
+reserved half the nominal displacement radius and used the number
+of reachable prices to schedule extensions down to 16. On a separate
+set of 864 requests this reduced the short-gap sum to 0.310 fresh and
+0.304 with reuse. For an internal block of six bytes the fresh and
+reused sums rose to 1.098 and 1.086. Some starts remained much farther
+from a legal end than the closest pair suggested. The
+[two-sided test](advanced-affine.md#several-free-starts-and-ends)
+therefore budgets the nearest completion from both extremes.
+
+The [implementation](https://github.com/tmokveld/bitfront/commit/62f9c3e2c117b57dc7bf33bdbfe5b219ba9594c5)
+keeps the same starting row, endpoint order and full-price fallback.
+The estimates apply to the repriced one-family score and location
+searches. Neither two active families nor traceback takes this route.
+
+For the 283 by 284 pair above, the endpoints allow free prefixes of
+one and two bytes and free suffixes of three and one. Both the
+previous scheduler and the two-sided estimate returned the following
+scores at the indicated limits. Times are in µs on the M5 Pro.
+
+| Mismatch | Gap price for length k | Limit | Score | Fresh before → after | Reused before → after | Peak live bytes before → after |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 83 | 1 + 17k | 185 | 123 | 24.68 → 1.98 | 19.77 → 1.38 | 39,220 → 2,688 |
+| 127 | 3 + 26k | 292 | 194 | 58.77 → 2.45 | 49.79 → 1.75 | 89,892 → 3,584 |
+
+The sparse searches through 136 and 292 both settled the request.
+Fresh allocations fell from 222 to 19 and from 346 to 20 respectively.
+All four reused calls required zero further allocations. These are
+specific low-cost alignments. Large reductions on these two examples
+do not imply a comparable reduction across the rest of the panel.
+
+| Inputs | Requests | Fresh ratio of sums | Reused ratio of sums |
+| --- | ---: | ---: | ---: |
+| Earlier extension controls | 864 | 0.9912 | 0.9926 |
+| Varying edges and prices | 1,152 | 0.9990 | 1.001 |
+| Nearby inputs from the preceding set | 384 | 0.5666 | 0.5703 |
+| Long inserted runs from that set | 384 | 0.9994 | 0.9995 |
+| Further controls | 864 | 1.020 | 1.021 |
+| Short gaps from the further controls | 288 | 0.3144 | 0.3109 |
+
+The two-sided test removed the extra attempts on long inserted runs
+and on the six-byte blocks. It retained 198 conclusive calls among
+nearby inputs and 240 among the short gaps. A matching prefix followed
+by an unrelated suffix remains costly. In the further controls 240 such
+requests restarted and one request needed 58,624 more live heap bytes.
+
+The initial comparison showed appreciable variation on the further
+controls. With the same binaries, a separate three-round repeat gave
+ratios of 0.9946 fresh and 0.9964 reused on those 864 requests. On
+the six-byte blocks the repeat gave 0.9985 and 0.9959. The reused
+extension-26 call still fell from 49.80 to 1.70 µs. Thus the measured
+saving on this call repeated. The overall timing of the broader
+workload was close to the control in both comparisons.
+
+The 912-byte maximum input across the three sets excludes a change
+from the rust-edlib retry, which needs at least 193 complete 64-byte
+words. This separates the source of the dispatch changes even though
+the integrated comparison also updates the dependency.
+
+With the SIMD grid, optional backend features and compiler
+vectorization disabled, the extension-26 call fell from 677.44 to
+2.17 µs fresh and from 674.00 to 1.50 µs with reuse. The scalar
+ratios of sums for the earlier 864 controls were 0.9934 fresh and
+0.9939 reused. For the 864 further controls they were 0.9962 and
+0.9965. Disabling the default features alone would still enable
+the explicit SIMD dependency features.
+
+An independent dynamic program using the original prices checked
+13,188 requests with narrow free intervals. Tests compared locations
+and replayed 4,638 paths. An additional run forced 399 growth failures
+on paid sparse rows in this set. Scores and paths agreed after the
+fallback. These exercises test the Rust implementation and its
+resource handling.
 
 ## Combining the two libraries
 

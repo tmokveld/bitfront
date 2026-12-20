@@ -8,7 +8,8 @@
   by a bounded wavefront in rust-edlib. The two libraries coordinate
   which search handles a displacement. A handoff after a Bitfront
   probe can reuse a certified price without repeating the initial
-  wavefront.
+  wavefront. For a loose upper limit, rust-edlib can retry within
+  its existing stack storage before allocating a wide Myers band.
 - For affine and two-piece scoring, a script with several separated
   gaps can establish an upper bound. A lower bound charges the
   mandatory length difference, a premium per necessary gap group and
@@ -25,7 +26,11 @@
 ### Endpoints, local alignment and traceback
 
 - Expensive gap extensions can narrow a free-end search from both
-  ends. Other requests can limit candidate regions by finding exact
+  ends. When few prices are reachable and the allowed start and end
+  intervals are narrow, scores and locations can try sparse rows
+  before allocating a dense history. Every affordable start remains
+  eligible. A partial miss leaves the full search available.
+- Other requests can limit candidate regions by finding exact
   words in the part of the query that every path must consume.
 - Local searches can crop long overhangs using a minimum similarity.
   Some isolated substitutions and gaps admit direct recovery.
@@ -48,7 +53,9 @@ baseline. On 448 global Levenshtein score requests the new versions
 took 76% of the summed time on an EPYC 7763, although 272 requests
 were slower. On the 48 structural requests they took 22%. One
 additional loose cutoff sent a request through a wide Myers band
-and cost 13.28 times as long.
+and cost 13.28 times as long in that trial. In a separate local
+comparison on an Apple M5 Pro, the revised retry reduced that call
+from 3.89 ms to 151 µs without a heap allocation.
 
 On a Xeon 8573C the 216 large affine and two-piece displacement
 requests all improved. The new versions used about 0.23% of the
@@ -57,10 +64,13 @@ separated insertions. On 199 weighted recovery requests maximum
 live heap fell from 19,087,712 to 697,830 bytes. Savings were
 concentrated in a few expensive calls.
 
-High extension prices can still make a repriced search expensive.
-A [bounded sparse start](docs/proofs/advanced-affine.md#sparse-scores-before-a-dense-ring)
-helps some fixed-end calls. A restart can retain both sets of
-buffers. Prices with free endpoints remain an important limitation.
+On the same local machine, the [sparse start for narrow free ends](docs/proofs/measurements.md#narrow-free-edges-on-apple-silicon)
+reduced one reused score at extension price 26 from 49.79 to 1.75 µs.
+Across 1,152 requests with varying edges and prices the reused time
+sum changed by less than 1%. A further set of controls took about 2%
+longer in the initial comparison and finished within 1% of the
+control in a three-round repeat. A restart can retain both sparse
+and dense buffers.
 
 ### Relationship to Rattle and AnTT
 
