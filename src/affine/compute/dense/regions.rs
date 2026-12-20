@@ -55,6 +55,10 @@ impl Workspace {
         // certify a larger budget if the cheaper scan falls short.
         for len in [16, 8] {
             let count = (middle.len() / len).min(u64::BITS as usize);
+            // Repeats can merge thousands of hits into a single region.
+            // Budget four copies of every seed as in the local window.
+            // Keep the original infix pass for its traceback choices.
+            let hits = if infix { usize::MAX } else { 4 * count };
             let price = scoring.seed_price(len);
             let mut ceiling = count * price - 1;
             if 2 * scoring.radius(ceiling) > width {
@@ -88,9 +92,9 @@ impl Workspace {
                 exact.is_some()
             };
             let scan = if len == 16 {
-                regions.indexed(&Index::<16>::new(middle, count), search.target, drift, span, usize::MAX, accept)
+                regions.indexed(&Index::<16>::new(middle, count), search.target, drift, span, hits, accept)
             } else {
-                regions.indexed(&Index::<8>::new(middle, count), search.target, drift, span, usize::MAX, accept)
+                regions.indexed(&Index::<8>::new(middle, count), search.target, drift, span, hits, accept)
             };
             let candidates = match scan {
                 Scan::Exact(_) => return Ok(Break(exact)),

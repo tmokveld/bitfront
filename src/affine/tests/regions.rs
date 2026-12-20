@@ -209,3 +209,29 @@ fn a_cheaper_copy_outside_the_endpoint_cone_cannot_win() {
     assert_eq!(a.locate(&q, &t, mode).unwrap().target, 165..213);
     check(&mut a, &q, &t, mode, DUAL);
 }
+
+#[test]
+fn repeated_middle_hits_cannot_hide_a_late_winner() {
+    let q: Vec<u8> = (0..96).collect();
+    let mut t = [255; 960];
+    let mode = Mode::EndsFree {
+        query_prefix: 8, target_prefix: t.len(), query_suffix: 8, target_suffix: t.len(),
+    };
+    // Five copies exceed the seed hit allowance. Their flanks all fail.
+    for j in 0..5 {
+        let start = 16 + 128 * j;
+        t[start..start + 80].copy_from_slice(&q[8..88]);
+    }
+    t[801..897].copy_from_slice(&q);
+    let mut a = WGS.aligner();
+    for score in [0, WGS.mismatch] {
+        t[840] ^= u8::from(score != 0);
+        let k = score + 1;
+        let hit = Location { score, query: 0..q.len(), target: 801..897 };
+        assert_eq!(a.locate_at_most(&q, &t, mode, k), Ok(Some(hit)));
+        let path = a.align(&q, &t, mode).unwrap();
+        assert_eq!(a.align_at_most(&q, &t, mode, k).unwrap().as_ref(), Some(&path));
+        assert_eq!(replay(&q, &t, mode, WGS, &path).score, score);
+        if score > 0 { assert_eq!(a.score_at_most(&q, &t, mode, score - 1), Ok(None)); }
+    }
+}
