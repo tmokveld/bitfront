@@ -228,9 +228,9 @@ impl Aligner {
             // than half the projected work. Never use its hit to choose
             // a traceback: wider budgets must produce the same ties.
             let unit = extend.min(self.mismatch);
-            if self.second.is_none() && cutoff < cross && grid::direct_shape(n, m).is_some()
-                && 2 * cutoff * cutoff <= cross * cross
-            {
+            let direct = self.second.is_none() && cutoff < cross && grid::direct_shape(n, m).is_some()
+                && 2 * cutoff * cutoff <= cross * cross;
+            if direct {
                 let prices = Scoring::new(self.mismatch, [self.first], cutoff);
                 if dense::guard(&prices, search, cutoff).is_some()
                     && let Ok(hit) = self.workspace.run::<1, false, false>(search, prices, cutoff)
@@ -238,24 +238,34 @@ impl Aligner {
                 {
                     return Break(Ok(hit));
                 }
-            } else if cutoff <= cross.min(256) && cutoff - required < 2 * (n.min(m) - matched) * unit {
-                // Beyond mandatory drift each extra unit edit costs at
-                // least min(X, e). Keeping the witnessed pairs and
-                // deleting/inserting every other byte caps unit cost.
-                let extra = (cutoff - required) / unit;
-                if let Ok(None) = rust_edlib::distance_at_most(q, t, n.abs_diff(m) + extra) {
-                    return Break(Ok(None));
-                }
             }
-
+            // Beyond mandatory drift each extra unit edit costs at
+            // least min(X, e). Keeping the witnessed pairs and
+            // deleting/inserting every other byte caps unit cost.
+            let excluded = || {
+                if direct || cutoff > cross.min(256) || cutoff - required >= 2 * (n.min(m) - matched) * unit {
+                    return false;
+                }
+                let extra = (cutoff - required) / unit;
+                matches!(rust_edlib::distance_at_most(q, t, n.abs_diff(m) + extra), Ok(None))
+            };
+            // When exact pairs already cover as many bytes as the cap
+            // could pay to edit, try a wider shift before a unit search.
+            let defer = matched * unit >= cap;
+            if !defer && excluded() { return Break(Ok(None)); }
             let uncertain = !bound.likely_tight && n.min(m) >= 24;
             let mut estimate = bound.limit;
             if uncertain {
                 estimate = estimate.min(self.forecast::<true>(&core, cap).0.limit);
-                if estimate < threshold {
-                    *upper = cutoff.min(estimate);
-                    return Continue(());
-                }
+            }
+            // Keep the screen on poor forecasts. Our quadratic work estimate
+            // grows fourfold when the price doubles.
+            if defer && (estimate >= threshold || cutoff < estimate.div_ceil(2)) && excluded() {
+                return Break(Ok(None));
+            }
+            if estimate < threshold {
+                *upper = cutoff.min(estimate);
+                return Continue(());
             }
             if estimate < cap { script = estimate; }
 
@@ -374,4 +384,29 @@ fn keep_complete_forecasts_for_the_selected_solver() {
     assert_eq!(path.score, d);
     assert_eq!(two.align_at_most(&t, &q, Mode::Global, d).unwrap(), Some(path));
     assert_eq!(two.align_at_most(&t, &q, Mode::Global, d - 1).unwrap(), None);
+}
+
+#[test]
+fn a_shift_can_be_cheaper_to_price_than_to_screen() {
+    use crate::affine::Mode;
+
+    if !SIMD { return; }
+    let q: Vec<_> = (0..32768).map(|i| (i % 251) as u8).collect();
+    let mut t = q.clone();
+    for i in [0, 501, 1827, 21026, 32767] { t[i] = 255; }
+    t.splice(16384..16384, [254; 8]);
+
+    // The eight shifted bytes and five substitutions are absent
+    // from q. Even unit edits need 13 operations. A single gap and
+    // five substitutions attain the affine lower bound 11 + 5.
+    let mut a = Aligner::new(1, 3, 1).unwrap();
+    let search = Search::new(&q, &t, Mode::Global).unwrap();
+    assert_eq!(a.forecast::<false>(&search, 64).0.limit, 64);
+    assert_eq!(a.forecast::<true>(&search, 64).0.limit, 16);
+    for k in [15, 16, 17, usize::MAX] {
+        let mut upper = k;
+        assert!(a.adaptive::<false>(&search, &mut upper, 11, None).is_continue());
+        assert_eq!(upper, k.min(16));
+        assert_eq!(a.score_at_most(&q, &t, Mode::Global, k), Ok((k >= 16).then_some(16)));
+    }
 }
