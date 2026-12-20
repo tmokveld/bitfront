@@ -41,7 +41,7 @@ flate2 = { version = "1", optional = true }
 memchr = "2"
 owo-colors = { version = "4.4", optional = true }
 rayon = "1.11"
-rust-edlib = { version = "0.12.0", features = ["neon", "avx2", "avx512"] }
+rust-edlib = { version = "0.12.0", git = "https://github.com/tmokveld/rust-edlib.git", rev = "06b79ae5f90227f4ce43e5f877a1cadc49c2e459", features = ["neon", "avx2", "avx512"] }
 serde_json = { version = "1", optional = true }
 wide = "1.8.0"
 

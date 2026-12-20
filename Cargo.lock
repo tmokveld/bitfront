@@ -268,8 +268,7 @@ dependencies = [
 [[package]]
 name = "rust-edlib"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "268d7aaa2f2a934e269f9de7a906601a8db6fedc20e271ef2fa96e144c069aa1"
+source = "git+https://github.com/tmokveld/rust-edlib.git?rev=06b79ae5f90227f4ce43e5f877a1cadc49c2e459#06b79ae5f90227f4ce43e5f877a1cadc49c2e459"
 
 [[package]]
 name = "serde"
