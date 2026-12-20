@@ -48,7 +48,7 @@ pub(super) struct Hit {
 
 impl Hit {
     fn wavefront(score: usize, query_end: usize, target_end: usize) -> Self {
-        Self { score, path: Path::Wavefront { query_end, target_end, reduced: false } }
+        Self { score, path: Path::Wavefront { query_end, target_end, reduced: false, prices: false } }
     }
 }
 
@@ -60,7 +60,7 @@ pub(super) enum Path {
     Substitutions { start: usize },
     // Only a leaf can depend on a reduced history. Keep its units with
     // the hit, not as mutable state that the next search must reset.
-    Wavefront { query_end: usize, target_end: usize, reduced: bool },
+    Wavefront { query_end: usize, target_end: usize, reduced: bool, prices: bool },
     // Only the left child inherits free starts. The right child ends at
     // the selected endpoint; neither pays for the whole gap between them.
     Split {
@@ -581,6 +581,9 @@ impl Workspace {
         let mut extend = [0; N];
         let openings = gaps.map(|g| g.cost(1));
         let mut trial = band::Trial::new(search);
+        let mut remaining = if TRACE && !REVERSE {
+            search.table_budget::<N, T>(&scoring)
+        } else { 0 };
         loop {
             let substitution_event = Event::next(matches, &mut sub, Some(mismatch), limit);
             let opening_events: [_; N] = std::array::from_fn(|i| {
@@ -620,6 +623,12 @@ impl Workspace {
                     if hit.is_some() { return Ok(hit); }
                 }
                 matches.seal(nil);
+                if TRACE && remaining != 0 {
+                    remaining = remaining.saturating_sub(band.hi.abs_diff(band.lo) as usize + 1);
+                    if remaining == 0 && let Break(result) = search.table(grid, matches, scoring) {
+                        return Ok(result);
+                    }
+                }
                 if !TRACE && trial.due(band)
                     && let Break(hit) = trial.free_band::<N, REVERSE>(grid, search, scoring, limit)
                 {

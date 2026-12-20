@@ -83,6 +83,22 @@ impl<T: Copy + Eq> Rows<T> {
         self.levels.clear();
     }
 
+    // A completed price table may replace the match history. Keep the
+    // original rows intact on reservation failure so their search can resume.
+    pub fn table(&mut self, len: usize, zero: T) -> Result<&mut [T], Error> {
+        if len > self.cells.len() {
+            self.cells.try_reserve_exact(len - self.cells.len())?;
+            self.cells.resize(len, zero);
+        }
+        self.clear();
+        Ok(&mut self.cells[..len])
+    }
+
+    pub fn prices(&self) -> &[T] {
+        debug_assert!(self.levels.is_empty());
+        &self.cells
+    }
+
     pub fn len(&self) -> usize {
         self.levels.len()
     }

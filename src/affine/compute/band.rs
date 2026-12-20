@@ -2,7 +2,7 @@
 //! band prices complete paths in one pass when both dense engines decline.
 //! Preserve the endpoint order on both forward and reversed searches.
 
-use super::{Band, Hit, Scoring, Search, span};
+use super::{Band, Goal, Hit, Path, Rows, Scoring, Search, dense::Offset, span};
 use crate::affine::grid;
 use std::cmp::Reverse;
 use std::ops::ControlFlow::{self, Break, Continue};
@@ -38,6 +38,52 @@ impl Search<'_> {
     fn clipped<const N: usize, const BACK: bool>(
         &self, scoring: Scoring<N>, limit: usize, row: &mut [[i64; 3]],
     ) -> Option<Hit> {
+        self.fill::<N, BACK>(scoring, limit, row, |_| {})
+    }
+
+    // Wait for sparse M history alone to cost half a full table.
+    // Fixed endpoints and no enclosing split are required for the
+    // equivalence of diagonal lookups during Singletrack recovery.
+    pub(super) fn table_budget<const N: usize, T: Offset>(&self, scoring: &Scoring<N>) -> usize {
+        let (n, m) = (self.query.len(), self.target.len());
+        let area = (n + 1).saturating_mul(m + 1);
+        if self.goal == Goal::Recover || self.starts.lo != 0 || self.starts.hi != 0
+            || self.ends.lo != self.delta() || self.ends.hi != self.delta()
+            || n.min(m) < 32 || area > 1 << 20 || n.max(m) > 2 * n.min(m)
+            || scoring.limit >= T::MAX.into() as usize || scoring.mismatch > 65535
+            || scoring.gaps.iter().any(|g| g.cost(1).is_none_or(|p| p > 65535))
+        {
+            return 0;
+        }
+        area / 2
+    }
+
+    #[inline(never)]
+    pub(super) fn table<const N: usize, T: Offset>(
+        &self, grid: &mut grid::Workspace, rows: &mut Rows<T>, scoring: Scoring<N>,
+    ) -> ControlFlow<Option<Hit>> {
+        let (n, m) = (self.query.len(), self.target.len());
+        let Ok(row) = grid.offers(m + 1) else { return Continue(()) };
+        let Ok(cells) = rows.table((n + 1) * (m + 1), T::store(0)) else { return Continue(()) };
+        // Open the entire rectangle. Under the size and price guards,
+        // even one separate edit per byte fits comfortably below FAR.
+        let mut positions = cells.iter_mut();
+        let cap = i64::from(T::MAX.into());
+        let limit = (n + m) * 65535;
+        let hit = self.fill::<N, false>(scoring, limit, row, |price| {
+            *positions.next().unwrap() = T::store(price.min(cap) as i32);
+        }).unwrap();
+        debug_assert!(positions.next().is_none());
+        Break((hit.score <= scoring.limit).then_some(Hit {
+            score: hit.score, path: Path::Wavefront {
+                query_end: n, target_end: m, reduced: false, prices: true,
+            },
+        }))
+    }
+
+    fn fill<const N: usize, const BACK: bool>(
+        &self, scoring: Scoring<N>, limit: usize, row: &mut [[i64; 3]], mut record: impl FnMut(i64),
+    ) -> Option<Hit> {
         let (q, t) = (self.query, self.target);
         let (n, m) = (q.len(), t.len());
         let (qp, tp) = ((-self.starts.lo) as usize, self.starts.hi as usize);
@@ -56,6 +102,7 @@ impl Search<'_> {
         let hi = ((h + tp + m + qs).saturating_sub(n) / 2).max(m.saturating_sub(n));
         for (j, cell) in row[..=hi.min(m)].iter_mut().enumerate() {
             let price = gap(j.saturating_sub(tp));
+            record(price);
             *cell = [price, price + o, price + u];
         }
         let mut best = (if qs == n && hi >= m { row[m][0] } else { FAR }, m, Reverse(0));
@@ -67,6 +114,7 @@ impl Search<'_> {
             let mut diagonal = row[start - 1][0];
             let mut left = if i <= lo { gap(i.saturating_sub(qp)) } else { FAR };
             row[0][0] = left;
+            record(left);
             let (mut first, mut second) = (left + o, left + u);
             // The right boundary can advance one column per row. Never
             // seed that column with stale offers from a previous search.
@@ -81,6 +129,7 @@ impl Search<'_> {
                 second += f;
                 left = pair.min(down).min(first);
                 if N == 2 { left = left.min(other).min(second); }
+                record(left);
                 first = first.min(left + o);
                 second = second.min(left + u);
                 *cell = [left, down.min(left + o), other.min(left + u)];

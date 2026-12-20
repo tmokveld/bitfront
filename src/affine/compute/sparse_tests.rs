@@ -2,6 +2,62 @@ use super::{Gap, Mode, Scoring, Search};
 use crate::affine::tests::oracle::{Costs, check_global};
 
 #[test]
+fn global_price_tables_keep_singletrack_predecessors() {
+    use super::{Goal, Path};
+    use crate::affine::tests::oracle::global_score;
+    // Recover disables the optional table. Compare the entire sequence
+    // of emitted runs against the original search in the same workspace.
+    let q: Vec<_> = (0..67).map(|i| [0, 0, 1, 255][(i * 13 + i / 7) % 4]).collect();
+    let mut changed = q.clone();
+    changed[1..57].fill(254);
+    let mut tables = 0;
+    for (x, pieces) in [(31, [(3, 41), (71, 24)]), (88, [(71, 24), (3, 41)]),
+                        (129, [(0, 65), (88, 3)]), (99, [(5, 3), (81, 1)])] {
+        let costs = Costs { mismatch: x, gaps: &pieces };
+        let mut a = costs.aligner();
+        assert_eq!(a.unit, 1);
+        let gaps = pieces.map(|(open, extend)| Gap { open, extend });
+        for v in [&changed[..], &[255; 61], &[254; 84], &q[3..]] {
+            for (u, w) in [(&q[..], v), (v, &q[..])] {
+                let d = global_score(u, w, costs);
+                let s = Search::new(u, w, Mode::Global).unwrap();
+                let scoring = Scoring::new(x, gaps, d + 700);
+                assert!(s.table_budget::<2, i16>(&scoring) > 0);
+                let old = Search { goal: Goal::Recover, ..s };
+                let hit = a.workspace.run::<2, true, false>(&old, scoring, d).unwrap().unwrap();
+                let mut expected = Vec::new();
+                let summary = a.trace(u, w, hit, Some(&mut expected)).unwrap();
+                assert_eq!(summary.score, d);
+                assert!(a.workspace.run::<2, true, false>(&s, scoring, d - 1).unwrap().is_none());
+                for k in [d, d + 700] {
+                    let h = a.workspace.run::<2, true, false>(&s, scoring, k).unwrap().unwrap();
+                    tables += usize::from(matches!(h.path, Path::Wavefront { prices: true, .. }));
+                    let mut runs = Vec::new();
+                    assert_eq!(a.trace(u, w, h, Some(&mut runs)).unwrap(), summary);
+                    assert_eq!(runs, expected);
+                }
+            }
+        }
+    }
+    assert!(tables > 0);
+}
+
+#[test]
+fn global_price_tables_require_the_whole_rectangle_and_a_spare_sentinel() {
+    let q = [1; 64];
+    let gap = Gap { open: 65, extend: 1 };
+    let eligible = |n, m, mode, x, k| {
+        let search = Search::new(&q[..n], &q[..m], mode).unwrap();
+        search.table_budget::<1, i16>(&Scoring::new(x, [gap], k)) != 0
+    };
+    assert!(eligible(32, 64, Mode::Global, 65535, 32766));
+    assert!(!eligible(32, 64, Mode::Prefix, 65535, 32766));
+    assert!(!eligible(31, 64, Mode::Global, 65535, 32766));
+    assert!(!eligible(32, 64, Mode::Global, 65536, 32766));
+    assert!(!eligible(32, 64, Mode::Global, 65535, 32767));
+}
+
+#[test]
 fn sparse_trial_preserves_cutoffs_ties_and_reused_history() {
     let q: Vec<_> = (0..97).map(|i| (i % 19) as u8).collect();
     let mut t = q.clone();

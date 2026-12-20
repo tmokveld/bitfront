@@ -70,7 +70,7 @@ impl Aligner {
             Ok::<_, Error>(())
         };
         let score = hit.score;
-        let (query_end, target_end, reduced) = match hit.path {
+        let (query_end, target_end, reduced, prices) = match hit.path {
             Path::Separated(gaps) => {
                 let (n, m) = (query.len(), target.len());
                 if record {
@@ -108,7 +108,7 @@ impl Aligner {
                 let matches = query.len() - score / self.mismatch;
                 return Ok(Summary { score, query: 0..query.len(), target: start..start + query.len(), matches });
             }
-            Path::Wavefront { query_end, target_end, reduced } => (query_end, target_end, reduced),
+            Path::Wavefront { query_end, target_end, reduced, prices } => (query_end, target_end, reduced, prices),
             Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly => unreachable!("leaf traceback requires an endpoint"),
         };
         let trace = if let Some(second) = self.second.filter(|_| reduced) {
@@ -119,22 +119,50 @@ impl Aligner {
         };
         let (q, t) = (&query[..query_end], &target[..target_end]);
         let (start_q, start_t, matches) = match self.workspace.history() {
-            TraceRows::Compact(rows) => trace.walk(rows, i16::MIN, q, t, emit)?,
-            TraceRows::Wide(rows) => trace.walk(rows, i32::MIN, q, t, emit)?,
+            TraceRows::Compact(rows) => trace.walk(rows, i16::MIN, prices, q, t, emit)?,
+            TraceRows::Wide(rows) => trace.walk(rows, i32::MIN, prices, q, t, emit)?,
         };
         Ok(Summary { score, query: start_q..query_end, target: start_t..target_end, matches })
     }
 }
 
+// Removing the final byte of each prefix cannot increase its optimal
+// price. Thus prices on a diagonal are sorted. Only an exact price is
+// a possible predecessor of the optimal cell being traced.
+fn table_reach<T: Copy + Into<i32>>(table: &[T], n: usize, m: usize, score: usize, k: i32) -> i32 {
+    if k < -(n as i32) || k > m as i32 { return -1; }
+    let (i, j) = ((-k).max(0) as usize, k.max(0) as usize);
+    let first = i * (m + 1) + j;
+    let price = |d: usize| table[first + d * (m + 2)].into() as usize;
+    let (mut lo, mut hi) = (0, (n - i).min(m - j) + 1);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if price(mid) <= score { lo = mid + 1; } else { hi = mid; }
+    }
+    if lo == 0 || price(lo - 1) != score { -1 } else { (j + lo - 1) as i32 }
+}
+
 impl Traceback {
     fn walk<T: Copy + Eq + Into<i32>>(
-        mut self, history: &Rows<T>, nil: T, query: &[u8], target: &[u8],
+        self, history: &Rows<T>, nil: T, prices: bool, query: &[u8], target: &[u8],
+        emit: impl FnMut(Op, usize) -> Result<(), Error>,
+    ) -> Result<(usize, usize, usize), Error> {
+        if prices {
+            let table = history.prices();
+            self.walk_with(query, target, |s, k| table_reach(table, query.len(), target.len(), s, k), emit)
+        } else {
+            self.walk_with(query, target, |s, k| history.at(s).get(k, nil).into(), emit)
+        }
+    }
+
+    fn walk_with(
+        mut self, query: &[u8], target: &[u8], reach: impl Fn(usize, i32) -> i32,
         mut emit: impl FnMut(Op, usize) -> Result<(), Error>,
     ) -> Result<(usize, usize, usize), Error> {
         let (mut q, mut t) = (query.len(), target.len());
         let mut matches = 0;
         while self.remaining != 0 {
-            let step = self.predecessor(history, nil, &query[..q], &target[..t]);
+            let step = self.predecessor(&reach, &query[..q], &target[..t]);
             emit(Op::Match, step.matches)?;
             emit(step.op, step.len)?;
             matches += step.matches;
@@ -149,8 +177,8 @@ impl Traceback {
         Ok((q - first, t - first, matches + first))
     }
 
-    fn predecessor<T: Copy + Eq + Into<i32>>(
-        &self, history: &Rows<T>, nil: T, query: &[u8], target: &[u8],
+    fn predecessor(
+        &self, reach: &impl Fn(usize, i32) -> i32, query: &[u8], target: &[u8],
     ) -> Step {
         let (q, t) = (query.len(), target.len());
         let k = t as i32 - q as i32;
@@ -171,7 +199,7 @@ impl Traceback {
         // An earlier M cell is fully extended, so if both inputs have a
         // byte left at that cell, those bytes differ.
         if let Some(previous_score) = self.remaining.checked_sub(self.mismatch)
-            && let Some(matches) = suffix(history.at(previous_score).get(k, nil).into(), 1)
+            && let Some(matches) = suffix(reach(previous_score, k), 1)
         {
             return Step { op: Op::Mismatch, len: 1, matches, previous_score };
         }
@@ -184,11 +212,10 @@ impl Traceback {
                     continue;
                 };
                 affordable = true;
-                let row = history.at(previous_score);
-                if len <= t && let Some(matches) = suffix(row.get(k - len as i32, nil).into(), len) {
+                if len <= t && let Some(matches) = suffix(reach(previous_score, k - len as i32), len) {
                     return Step { op: Op::Delete, len, matches, previous_score };
                 }
-                if len <= q && let Some(matches) = suffix(row.get(k + len as i32, nil).into(), 0) {
+                if len <= q && let Some(matches) = suffix(reach(previous_score, k + len as i32), 0) {
                     return Step { op: Op::Insert, len, matches, previous_score };
                 }
             }
