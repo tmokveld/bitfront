@@ -426,11 +426,13 @@ pub(super) fn search<const N: usize, const TRACE: bool, const ORIGINS: bool, T: 
         {
             return Ok(Some(hit(s)));
         }
+        // Only project during traceback. Score-only searches already
+        // orient broad free ends by the longer mandatory span.
         // Once 2s reaches the incumbent, fewer than half a lag of
         // further rounds remain. Skip the projection, never the joins.
         // Rising s and falling best.cost make retirement permanent.
         if radius >= separation - radius && f.furthest >= search.target.len() as i32 - r.furthest
-            && (2 * s >= best.cost || f.query_bound() >= search.query.len() as i32 - r.query_bound())
+            && (!TRACE || 2 * s >= best.cost || f.query_bound() >= search.query.len() as i32 - r.query_bound())
         {
             for (i, &gap) in gaps.iter().enumerate() {
                 if gap.open != 0 && s >= gap.open + gap.extend {

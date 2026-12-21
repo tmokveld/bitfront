@@ -275,7 +275,7 @@ The **first** affine overlap need not win. If the larger half costs $s$, an ordi
 
 ### Rejecting disjoint projections
 
-A long query-only gap can leave both searches at the same target
+During traceback a long query-only gap can leave both searches at the same target
 position for hundreds of successive prices. Their target reaches
 already overlap. They may still be far apart in the query.
 
@@ -305,7 +305,8 @@ inspecting only the newest row would be unsound. If the query bounds
 sum to less than $m$ the search skips all joins for this price. Equality still requires
 testing the original diagonals, directions, formulas and lags in order.
 
-Retire the projection when $2s$ reaches the incumbent cost $C$,
+Score-only searches always use the original target test and joins.
+During traceback, retire the projection when $2s$ reaches the incumbent cost $C$,
 initially the inclusive limit plus one. Any later tested round $t$
 satisfies $2t<C+P$, so $2(t-s)<P$. With so few rounds left the search
 can go straight to the original joins. Since $s$ increases and $C$

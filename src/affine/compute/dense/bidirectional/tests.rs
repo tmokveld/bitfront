@@ -98,6 +98,10 @@ fn exact_price_holes_and_free_roots_match_complete_gap_dp() {
                             &mut rings, &input, &scoring, Bound::new(k), None, k,
                         ).unwrap();
                         assert_eq!(hit.map(|h| h.score), (k >= d).then_some(d));
+                        let trace = search::<2, true, true, _>(
+                            &mut rings, &input, &scoring, Bound::new(k), None, k,
+                        ).unwrap();
+                        assert_eq!(trace.map(|h| h.score), (k >= d).then_some(d));
                     }
                 }
             }
