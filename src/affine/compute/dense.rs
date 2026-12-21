@@ -229,6 +229,13 @@ pub(super) struct Bound {
     pub(super) limit: usize,
     // A dispatch hint only. Never use it to discard a diagonal or a score.
     pub(super) likely_tight: bool,
+    // The priced script puts a long gap across its midpoint. This only
+    // schedules origin tracking. The meeting must still find the split.
+    mid_gap: bool,
+}
+
+impl Bound {
+    fn new(limit: usize) -> Self { Self { limit, likely_tight: false, mid_gap: false } }
 }
 
 impl Search<'_> {
@@ -268,6 +275,7 @@ impl Search<'_> {
         let (mut q, mut t) = (&self.query[first..], &self.target[first..]);
         let mut cost = 0;
         let mut unsupported = 0;
+        let mut long_gap = 0..0;
         let mut retries = if WIDE && self.query.len() >= 512 { 8 } else { 0 };
         let window = (self.query.len() / 4).clamp(64, 2048);
         while q.len().min(t.len()) >= 8 && cost < limit {
@@ -319,7 +327,9 @@ impl Search<'_> {
                     let end = (d + 8 + 6).min(long.len());
                     if let Some(i) = long[d - 8..end].windows(6).position(|w| w == &short[..6]) {
                         let len = d - 8 + i;
+                        let start = cost;
                         cost += gap(len);
+                        long_gap = start..cost;
                         *long = &long[len..];
                         continue;
                     }
@@ -352,6 +362,9 @@ impl Search<'_> {
             cost += mismatch;
         }
         let supported = cost - unsupported;
+        // A tight caller can stop the loop on the last edit. The
+        // conservative tail charge below would hide that exact fit.
+        let exact_tail = cost == limit && long_gap.contains(&(limit / 2)) && q == t;
         if cost < limit && self.ends.lo == self.ends.hi {
             // With fewer than eight pairs left, count actual unequal
             // bytes. The last paid gap can go before or after this tail.
@@ -367,12 +380,13 @@ impl Search<'_> {
         let k = self.delta() + q.len() as i32 - t.len() as i32;
         let tail = k.abs_diff(k.clamp(self.ends.lo, self.ends.hi)) as usize;
         if tail != 0 { cost += gap(tail); }
+        let mid_gap = exact_tail || (cost <= limit && long_gap.contains(&(cost / 2)));
         let limit = cost.min(limit);
         // Forward pruning is competitive only with little slack. Require
         // lookahead to support at least 7/8 of the budget, and don't trust
         // substitutions when two opposing gaps would cost less.
         let likely_tight = supported >= limit - limit / 8 && mismatch <= 2 * gap(1);
-        (Bound { limit, likely_tight }, matched)
+        (Bound { limit, likely_tight, mid_gap }, matched)
     }
 
     // A mismatch in the first word advances by at most seven bytes after
@@ -459,7 +473,7 @@ impl Workspace {
         if width > TRACE_CELLS / rows {
             // Even the trial history is too large. Restrict both rolling
             // fronts instead, keeping the original free starts for the child.
-            let bound = Bound { limit: scoring.limit, likely_tight: false };
+            let bound = Bound::new(scoring.limit);
             return self.scratch.meet::<N, true, true>(search, &scoring, bound, None, drift + margin);
         }
         let clip = Band {
@@ -564,7 +578,7 @@ impl Workspace {
         {
             search.script_bound::<N, false>(first as usize, &scoring).0
         } else {
-            Bound { limit, likely_tight: false }
+            Bound::new(limit)
         };
         let mut limit = bound.limit;
         if !TRACE && limit >= 64.max(4 * pad) {
@@ -600,9 +614,9 @@ impl Workspace {
                 return self.free_trace(search, Scoring { limit, ..scoring }, pad);
             }
             let root = global.then_some(first);
-            // A large mandatory length change often puts the midpoint
-            // in a gap. Otherwise defer the two origin streams per piece.
-            let hit = if delta * min_extend >= limit.div_ceil(2) {
+            // Carry origins on the first pass when the trial crosses a
+            // long gap at half price or drift alone costs at least half.
+            let hit = if bound.mid_gap || delta * min_extend >= limit.div_ceil(2) {
                 self.scratch.meet::<N, true, true>(search, &scoring, bound, root, limit)
             } else {
                 self.scratch.meet::<N, true, false>(search, &scoring, bound, root, limit)
@@ -615,7 +629,7 @@ impl Workspace {
                 if matches!(hit.path, Path::Split { .. }) { return Ok(Some(hit)); }
                 // Only a gap won, and its origins were deferred. Recover
                 // them with the now exact bound, reusing the same rings.
-                let exact = Bound { limit, likely_tight: true };
+                let exact = Bound { limit, likely_tight: true, mid_gap: false };
                 return self.scratch.meet::<N, true, true>(search, &scoring, exact, root, limit);
             }
         }

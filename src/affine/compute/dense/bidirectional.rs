@@ -120,6 +120,19 @@ impl<T: Offset> Strip<T> {
         false
     }
 
+    // At diagonal k the query reach is h-k. Subtract the first
+    // diagonal of each block from its greatest target reach. This
+    // overestimates by at most 31 on live blocks. A negative sentinel
+    // can only loosen the bound. Saturate its subtraction in wide rows.
+    fn query_bound(&self) -> i32 {
+        let mut peak = 0;
+        for (i, block) in self.cells[..self.stride].chunks(32).enumerate() {
+            let h: i32 = block.iter().copied().max().unwrap().into();
+            peak = peak.max(h.saturating_sub(self.lo + (32 * i) as i32));
+        }
+        peak
+    }
+
     fn origin(&self, row: usize, k: i32) -> usize {
         self.cells[(2 + row) * self.stride + (k - self.lo) as usize].into() as usize
     }
@@ -129,6 +142,7 @@ struct Front<'a, const N: usize, T> {
     matches: Window<'a, T>,
     gaps: [Window<'a, T>; N],
     furthest: i32,
+    query_peak: Option<i32>,
 }
 
 impl<'a, const N: usize, T: Offset> Front<'a, N, T> {
@@ -176,7 +190,7 @@ impl<'a, const N: usize, T: Offset> Front<'a, N, T> {
         Ok(Some(Self {
             matches: Window { old: matches, next: &mut ring.next },
             gaps: windows,
-            furthest,
+            furthest, query_peak: None,
         }))
     }
 
@@ -212,6 +226,19 @@ impl<'a, const N: usize, T: Offset> Front<'a, N, T> {
         } else {
             Ok(search.extend_row::<REVERSE, T>(score, lo, dest, Some(&mut self.furthest)).is_some())
         }
+    }
+
+    // Start only when the target peaks can touch. This gate stays
+    // open, so visit the retained M strips once and each new one once.
+    // A gap is bounded by M at its own price, even if a newer price
+    // has no live cell on that diagonal.
+    fn query_bound(&mut self) -> i32 {
+        let old = self.query_peak.unwrap_or_else(|| {
+            self.matches.old.iter().map(Strip::query_bound).max().unwrap()
+        });
+        let peak = old.max(self.matches.next.query_bound());
+        self.query_peak = Some(peak);
+        peak
     }
 
     fn sweep<const REVERSE: bool>(
@@ -296,7 +323,7 @@ pub(super) fn free_score<const N: usize, const REVERSE: bool, T: Offset>(
     };
 
     with_budget(problem, scoring, pad, |limit| {
-        let bound = Bound { limit, likely_tight: false };
+        let bound = Bound::new(limit);
         search::<N, false, false, T>(rings, problem, scoring, bound, None, limit)
     })
 }
@@ -399,7 +426,9 @@ pub(super) fn search<const N: usize, const TRACE: bool, const ORIGINS: bool, T: 
         {
             return Ok(Some(hit(s)));
         }
-        if radius >= separation - radius && f.furthest >= search.target.len() as i32 - r.furthest {
+        if radius >= separation - radius && f.furthest >= search.target.len() as i32 - r.furthest
+            && f.query_bound() >= search.query.len() as i32 - r.query_bound()
+        {
             for (i, &gap) in gaps.iter().enumerate() {
                 if gap.open != 0 && s >= gap.open + gap.extend {
                     f.gaps[i].join::<ORIGINS>(&r.gaps[i], search, s, Some(gap), &mut best);
@@ -417,3 +446,6 @@ pub(super) fn search<const N: usize, const TRACE: bool, const ORIGINS: bool, T: 
         result
     }))
 }
+
+#[cfg(test)]
+mod tests;

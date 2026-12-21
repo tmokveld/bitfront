@@ -273,11 +273,61 @@ At an ordinary cut, replacing either side by a cheaper path would improve the wh
 
 The **first** affine overlap need not win. If the larger half costs $s$, an ordinary candidate costs at least $2s-P$. A gap candidate costs at least $2s-b-a\geq2s-P$ after the refund. The [bidirectional search](../../src/affine/compute/dense/bidirectional.rs) can stop looking for a cheaper split when this lower bound reaches the best complete cost.
 
+### Rejecting disjoint projections
+
+A long query-only gap can leave both searches at the same target
+position for hundreds of successive prices. Their target reaches
+already overlap. They may still be far apart in the query.
+
+A forward reach at target position $h$ on diagonal $k$ has consumed
+$h-k$ query bytes. A reverse reach at $h'$ must be on
+$k'=n-m-k$, where $m$ and $n$ are the query and target lengths.
+Every meeting, including a paid gap, requires $h+h' \ge n$. Thus
+
+$$
+(h-k)+(h'-k') = h+h'-(n-m) \ge m.
+$$
+
+Within a block of 32 diagonals starting at $l$, subtract $l$ from
+the largest target reach to bound every query reach in the block.
+A short final block obeys the same inequality. At a fixed price and
+diagonal, $M$ dominates both gap directions of every formula. The
+maximum block bound across the retained $M$ rows therefore covers
+every candidate. A stale maximum can only delay rejection. Negative
+sentinels cannot win the full overlap test since a live target reach
+is at most $n$.
+
+The radius and both running target maxima never decrease. When they
+first permit a meeting, the search scans the retained $M$ rows,
+including the pending row. From then on each new row is included
+before testing. Exact prices can have holes, so inspecting only the
+newest row would be unsound. If the query bounds sum to less than $m$
+the search skips all joins for this price. Equality still requires
+testing the original diagonals, directions, formulas and lags in order.
+
 ### Recovering the whole run
 
 For an ordinary overlap, shorten one side along the diagonal as above. For a gap overlap, keep the forward reach and append the reverse half of the gap there. Moving the join forward by $t$ diagonal positions shortens both inputs of the remaining reverse subproblem by $t$. Its cost cannot rise. If the reverse gap would run past the end, shorten it to fit: the remaining suffix then lies on an axis and can only get shorter. The saved extension cost would strictly improve the candidate, so this cannot happen at a winning split.
 
 Bitfront records the cost just **before** each half opened. For example, if the forward state costs $s_f$ and its opening followed a prefix of cost $A$, the gap consumed $(s_f-A-a)/b$ bytes on that side. The two origins identify the whole run. A score alone does not supply these origins.
+
+A trial script can suggest that its midpoint lies inside a long gap.
+In that case the search tracks origins immediately. When the last edit
+exhausts the budget, an equal remaining suffix still completes the
+trial. A wrong prediction changes the amount of work. Origins travel
+alongside the same maxima, with openings winning ties. A deferred gap
+winner still gets an exact-price second pass.
+
+**Why tightening preserves the cut.** Let $D(k)$ be the minimum
+extension price times the distance from diagonal $k$ to the allowed
+end diagonals. A paid step from $k$ to $j$ of price $p$ satisfies
+$D(k) \le p+D(j)$. Thus every predecessor of a cell retained by the
+return bound is also retained. At a winning pair of prices $f,r$,
+the reverse half must pay at least $D(k)$ even after refunding a
+shared opening, since each gap byte still pays its extension. Hence
+$f+D(k)$ fits the optimum, and the symmetric inequality holds on the
+other side. All winning pairs and their predecessors survive tightening
+to that optimum. The same ordered comparison selects the same split.
 
 [Reconstruction](../../src/affine/trace.rs) removes that run, solves the two remaining spans with ordinary endpoints and inserts the gap once. A cheaper solution to either span would give a cheaper complete alignment. Joining adjacent runs of the same kind cannot raise the price. The reconstructed path therefore attains the optimum, though another optimal path can put the gap elsewhere.
 
