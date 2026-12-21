@@ -221,8 +221,8 @@ impl Aligner {
         let Some(index) = memmem::find(&long[1..drift + len - 1], &short[..len]) else {
             // Rule out opposing runs and three co-directed runs as well.
             // With two runs and a change we cannot improve on one and a change.
-            let price = required + self.mismatch;
-            if two < price && price <= cutoff && price <= unit + gap(drift + 1)
+            if let Some(price) = required.checked_add(self.mismatch)
+                && two < price && price <= cutoff && price <= unit + gap(drift + 1)
                 && (drift == 2 || price <= 2 * unit + gap(drift - 2))
                 && let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, 1)
             {
@@ -236,7 +236,7 @@ impl Aligner {
         let score = left + right;
         // At most three cheaper substitutions were possible and were
         // ruled out above, or we need an independent displacement proof.
-        let direct = score == two && two - required <= 4 * self.mismatch;
+        let direct = score == two && two - required <= self.mismatch.saturating_mul(4);
         if !direct && !locked(model, short, long, k, score) { return Continue(()); }
         if score > cutoff { return Break(None); }
         if !TRACE { return Break(Some(Hit::wavefront(score, search.query.len(), search.target.len()))); }

@@ -122,11 +122,14 @@ impl Aligner {
         })))
     }
 
-    fn forecast<const WIDE: bool>(&self, search: &Search<'_>, cap: usize) -> (Bound, usize) {
+    // The forecast prices an entire script without checked arithmetic.
+    // Use the grid's bounded price: any clipped substitution can be
+    // realized for less by opposite gaps under the original prices.
+    fn forecast<const WIDE: bool>(&self, search: &Search<'_>, model: Model, cap: usize) -> (Bound, usize) {
         if let Some(s) = self.second {
-            search.script_bound::<2, WIDE>(0, &Scoring::new(self.mismatch, [self.first, s.gap], cap))
+            search.script_bound::<2, WIDE>(0, &Scoring::new(model.mismatch(), [self.first, s.gap], cap))
         } else {
-            search.script_bound::<1, WIDE>(0, &Scoring::new(self.mismatch, [self.first], cap))
+            search.script_bound::<1, WIDE>(0, &Scoring::new(model.mismatch(), [self.first], cap))
         }
     }
 
@@ -213,7 +216,7 @@ impl Aligner {
             // estimate cannot be used as a feasible price.
             let cap = (2 * cross).max(required + cross / 8);
             let core = Search { query: q, target: t, ..*search };
-            let (bound, matched) = self.forecast::<false>(&core, cap);
+            let (bound, matched) = self.forecast::<false>(&core, model, cap);
             let threshold = if n.min(m) > 256 { cross.max(required + cross / 10) } else { cross };
             // Below the threshold (at most cap), even a poor forecast
             // is a whole script. Restore both matching flanks for free.
@@ -256,7 +259,7 @@ impl Aligner {
             let uncertain = !bound.likely_tight && n.min(m) >= 24;
             let mut estimate = bound.limit;
             if uncertain {
-                estimate = estimate.min(self.forecast::<true>(&core, cap).0.limit);
+                estimate = estimate.min(self.forecast::<true>(&core, model, cap).0.limit);
             }
             // Keep the screen on poor forecasts. Our quadratic work estimate
             // grows fourfold when the price doubles.
@@ -406,7 +409,8 @@ fn keep_complete_forecasts_for_the_selected_solver() {
     for i in [576, 192] { t.splice(i..i, [255; 128]); }
     let search = Search::new(&t, &q, Mode::Global).unwrap();
     let d = 2 * (128 + 17) + 4;
-    assert_eq!(two.forecast::<false>(&search, 512).0.limit, 512);
+    let model = Model::new(&two).unwrap();
+    assert_eq!(two.forecast::<false>(&search, model, 512).0.limit, 512);
     for k in [d - 1, d, usize::MAX] {
         let mut upper = k;
         assert!(two.adaptive::<true>(&search, &mut upper, 256 + 17, None).is_continue());
@@ -433,8 +437,9 @@ fn a_shift_can_be_cheaper_to_price_than_to_screen() {
     // five substitutions attain the affine lower bound 11 + 5.
     let mut a = Aligner::new(1, 3, 1).unwrap();
     let search = Search::new(&q, &t, Mode::Global).unwrap();
-    assert_eq!(a.forecast::<false>(&search, 64).0.limit, 64);
-    assert_eq!(a.forecast::<true>(&search, 64).0.limit, 16);
+    let model = Model::new(&a).unwrap();
+    assert_eq!(a.forecast::<false>(&search, model, 64).0.limit, 64);
+    assert_eq!(a.forecast::<true>(&search, model, 64).0.limit, 16);
     for k in [15, 16, 17, usize::MAX] {
         let mut upper = k;
         assert!(a.adaptive::<false>(&search, &mut upper, 11, None).is_continue());

@@ -24,8 +24,8 @@ const TILE: usize = 256;
 const MAX_EDGES: usize = (64 << 20) / size_of::<Edge>();
 const RETAIN: usize = 2 << 20;
 
-// Bounds all scalar arithmetic, including script pricing on 32-bit targets.
-// The largest charge per byte is 127 in normalized units.
+// Bounds grid arithmetic, including script pricing on 32-bit targets.
+// The grid charges at most 127 normalized units per byte.
 pub(super) const MAX_SPAN: usize = 2_000_000;
 
 pub(super) const SIMD: bool = cfg!(any(
@@ -74,8 +74,15 @@ impl Model {
         if first.extend > second.extend {
             std::mem::swap(&mut first, &mut second);
         }
-        Some(Self { first, second, mismatch: a.mismatch.try_into().ok()? })
+        // Two opposing one-byte gaps preserve both endpoints and cost
+        // at most 2u (merging adjacent runs only helps). Even after
+        // clipping, a mismatch above 127 strictly loses, so traceback
+        // cannot select it, including with free ends.
+        let mismatch = a.mismatch.try_into().unwrap_or(i8::MAX);
+        Some(Self { first, second, mismatch })
     }
+
+    pub(super) fn mismatch(self) -> usize { self.mismatch as usize }
 
     fn dual(self) -> bool { self.first != self.second }
 

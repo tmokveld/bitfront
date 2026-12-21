@@ -88,8 +88,8 @@ fn sparse_scores_cross_the_word_limit_without_losing_tied_ends() {
 fn replacing_substitutions_by_opposing_gaps_preserves_optimal_placements() {
     // A mismatch at twice the one-byte gap cost can always be replaced
     // by two opposite gaps (coalescing only helps). Raising its cost to
-    // MAX forces sparse events instead of dense rows without changing the
-    // optimum for *any* pair of endpoints. The runs need not agree.
+    // MAX rules out dense wavefront rows but still permits the grid.
+    // The optimum at every endpoint is unchanged. The runs need not agree.
     let gaps = &[(2, 2), (9, 1)];
     let dense = Costs { mismatch: 8, gaps };
     let sparse = Costs { mismatch: usize::MAX, gaps };

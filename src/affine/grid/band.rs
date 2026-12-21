@@ -32,8 +32,8 @@ fn height<const SAVE: bool>(n: usize, m: usize, width: usize) -> usize {
 impl Model {
     // Choose a single gap to account for the length difference. Start
     // with the gap at the left edge, then slide it one letter at a time.
-    // Only one paired letter changes at each step. This is an attainable
-    // price even when several smaller gaps would be better.
+    // Only one paired letter changes at each step. This is an upper
+    // bound: replace any clipped mismatch by cheaper opposing gaps.
     fn one_gap(self, q: &[u8], t: &[u8]) -> i64 {
         let (a, b) = if q.len() <= t.len() { (q, t) } else { (t, q) };
         let drift = b.len() - a.len();

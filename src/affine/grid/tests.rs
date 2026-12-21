@@ -38,6 +38,7 @@ const TARIFFS: &[Costs<'_>] = &[
     Costs { mismatch: 12, gaps: &[(48, 4), (8, 6)] },
     Costs { mismatch: 127, gaps: &[(0, 63), (63, 1)] },
     Costs { mismatch: 127, gaps: &[(125, 1), (0, 1)] },
+    Costs { mismatch: 128, gaps: &[(0, 1)] },
 ];
 
 #[test]
@@ -55,10 +56,53 @@ fn binary_pairs_and_byte_limits() {
             }
         }
     }
-    for costs in [Costs { mismatch: 128, gaps: &[(0, 1)] },
-        Costs { mismatch: 127, gaps: &[(0, 63), (64, 1)] }]
-    {
+    for costs in [
+        Costs { mismatch: 127, gaps: &[(0, 63), (64, 1)] },
+        Costs { mismatch: 128, gaps: &[(63, 1)] },
+        Costs { mismatch: 128, gaps: &[(0, 1), (127, 1)] },
+        Costs { mismatch: usize::MAX, gaps: &[(usize::MAX, 1), (0, 1)] },
+    ] {
         assert!(Model::new(&costs.aligner()).is_none());
+    }
+}
+
+#[test]
+fn clipped_mismatches_still_lose_to_opposing_gaps() {
+    // The two starts sum to 127. At 126 the diagonal really ties;
+    // clipping a dearer mismatch to 126 would invent an optimal run.
+    let mut ws = Workspace::default();
+    for scale in [1, usize::MAX / 128] {
+        for mismatch in [125, 126, 127, 128] {
+            let costs = Costs {
+                mismatch: mismatch * scale, gaps: &[(0, 63 * scale), (63 * scale, scale)],
+            };
+            let mut a = costs.aligner();
+            assert_eq!((a.unit, a.mismatch), (scale, mismatch));
+            compare(&mut ws, b"a", b"b", costs, mismatch.min(126) * scale);
+            check(&mut a, b"a", b"b", Global, costs);
+            // Two length-two gaps cost 130 units, too much at the large scale.
+            check(&mut a, b"aa", b"bb", Global, costs);
+        }
+    }
+}
+
+#[test]
+fn large_mismatches_do_not_wrap_shortcuts_or_forecasts() {
+    let q = b"0123456789abcdef";
+    let mut ws = Workspace::default();
+    for costs in [
+        Costs { mismatch: u32::MAX as usize, gaps: &[(5, 1)] },
+        Costs { mismatch: usize::MAX / 2 + 1, gaps: &[(5, 1)] },
+        Costs { mismatch: usize::MAX, gaps: &[(4, 3), (24, 2)] },
+    ] {
+        let mut a = costs.aligner();
+        // Repeated charges, then two bytes of drift with and without
+        // a split placement of the mandatory gap.
+        for t in [&[255; 16][..], &[255; 18], b"_0123456789abcdef_"] {
+            compare(&mut ws, q, t, costs, optimum(q, t, Global, costs).unwrap().score);
+            check(&mut a, q, t, Global, costs);
+            check(&mut a, t, q, Global, costs);
+        }
     }
 }
 
@@ -294,7 +338,9 @@ fn free_axes_and_competing_endpoints() {
     let words: Vec<_> = (2..16u32).map(|k| {
         (0..k.ilog2()).map(|bit| if k >> bit & 1 == 0 { 0 } else { 255 }).collect::<Vec<_>>()
     }).collect();
-    for costs in [TARIFFS[0], TARIFFS[2], TARIFFS[5], TARIFFS[6]] {
+    for costs in [
+        TARIFFS[0], TARIFFS[2], TARIFFS[5], TARIFFS[6], Costs { mismatch: usize::MAX, ..TARIFFS[6] },
+    ] {
         let a = costs.aligner();
         let model = Model::new(&a).unwrap();
         for q in &words {
@@ -359,7 +405,9 @@ fn free_end_checkpoints_and_reverse_locations() {
     // Two opposing gaps beat every pairing. Skip 37 target bytes on
     // each side to win both tie breaks in locate.
     let mode = EndsFree { query_prefix: 37, query_suffix: 37, target_prefix: 37, target_suffix: 37 };
-    exercise(TARIFFS[2], mode, 1057, Location { query: 0..1057, target: 37..1020, score: 2052 });
+    for costs in [TARIFFS[2], Costs { mismatch: usize::MAX, ..TARIFFS[2] }] {
+        exercise(costs, mode, 1057, Location { query: 0..1057, target: 37..1020, score: 2052 });
+    }
 }
 
 #[test]
@@ -379,20 +427,21 @@ fn certified_edges_with_a_shift_and_an_open_gap() {
     t[0] ^= 128;
     for b in t[1692..].iter_mut().step_by(5) { *b ^= 128; }
 
-    let costs = TARIFFS[4];
-    let k = global_score(&q, &t, costs);
-    let model = Model::new(&costs.aligner()).unwrap();
     let mut ws = Workspace::default();
-    for (q, t) in [(&q, &t), (&t, &q)] {
-        assert_eq!(ws.compute::<false>(model, q, t, k - 1, usize::MAX), Ok(None));
-        assert_eq!(ws.compute::<false>(model, q, t, k, usize::MAX), Ok(Some(k)));
-        assert!(ws.bounds.iter().any(|&cost| cost > 0));
-        assert_eq!(ws.compute::<true>(model, q, t, k + 1, k), Ok(Some(k)));
-        let mut runs = Vec::new();
-        let region = super::Region::Global { prefix: 0, suffix: 0 };
-        let summary = ws.trace(model, region, q, t, k, Some(&mut runs)).unwrap();
-        runs.reverse();
-        let path = Alignment { score: k, query: 0..q.len(), target: 0..t.len(), runs };
-        assert_eq!(replay(q, t, Global, costs, &path), summary);
+    for costs in [TARIFFS[4], Costs { mismatch: 128, ..TARIFFS[4] }] {
+        let k = global_score(&q, &t, costs);
+        let model = Model::new(&costs.aligner()).unwrap();
+        for (q, t) in [(&q, &t), (&t, &q)] {
+            assert_eq!(ws.compute::<false>(model, q, t, k - 1, usize::MAX), Ok(None));
+            assert_eq!(ws.compute::<false>(model, q, t, k, usize::MAX), Ok(Some(k)));
+            assert!(ws.bounds.iter().any(|&cost| cost > 0));
+            assert_eq!(ws.compute::<true>(model, q, t, k + 1, k), Ok(Some(k)));
+            let mut runs = Vec::new();
+            let region = super::Region::Global { prefix: 0, suffix: 0 };
+            let summary = ws.trace(model, region, q, t, k, Some(&mut runs)).unwrap();
+            runs.reverse();
+            let path = Alignment { score: k, query: 0..q.len(), target: 0..t.len(), runs };
+            assert_eq!(replay(q, t, Global, costs, &path), summary);
+        }
     }
 }
