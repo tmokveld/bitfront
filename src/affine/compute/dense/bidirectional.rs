@@ -228,8 +228,8 @@ impl<'a, const N: usize, T: Offset> Front<'a, N, T> {
         }
     }
 
-    // Start only when the target peaks can touch. This gate stays
-    // open, so visit the retained M strips once and each new one once.
+    // Between the first possible target overlap and retirement, visit
+    // the retained M strips once and each new one once.
     // A gap is bounded by M at its own price, even if a newer price
     // has no live cell on that diagonal.
     fn query_bound(&mut self) -> i32 {
@@ -426,8 +426,11 @@ pub(super) fn search<const N: usize, const TRACE: bool, const ORIGINS: bool, T: 
         {
             return Ok(Some(hit(s)));
         }
+        // Once 2s reaches the incumbent, fewer than half a lag of
+        // further rounds remain. Skip the projection, never the joins.
+        // Rising s and falling best.cost make retirement permanent.
         if radius >= separation - radius && f.furthest >= search.target.len() as i32 - r.furthest
-            && f.query_bound() >= search.query.len() as i32 - r.query_bound()
+            && (2 * s >= best.cost || f.query_bound() >= search.query.len() as i32 - r.query_bound())
         {
             for (i, &gap) in gaps.iter().enumerate() {
                 if gap.open != 0 && s >= gap.open + gap.extend {

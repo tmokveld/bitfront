@@ -298,12 +298,18 @@ sentinels cannot win the full overlap test since a live target reach
 is at most $n$.
 
 The radius and both running target maxima never decrease. When they
-first permit a meeting, the search scans the retained $M$ rows,
-including the pending row. From then on each new row is included
-before testing. Exact prices can have holes, so inspecting only the
-newest row would be unsound. If the query bounds sum to less than $m$
-the search skips all joins for this price. Equality still requires
+first permit a meeting and the projection is still active, scan the
+retained $M$ rows including the pending row. Include each new row
+until the projection retires. Exact prices can have holes, so
+inspecting only the newest row would be unsound. If the query bounds
+sum to less than $m$ the search skips all joins for this price. Equality still requires
 testing the original diagonals, directions, formulas and lags in order.
+
+Retire the projection when $2s$ reaches the incumbent cost $C$,
+initially the inclusive limit plus one. Any later tested round $t$
+satisfies $2t<C+P$, so $2(t-s)<P$. With so few rounds left the search
+can go straight to the original joins. Since $s$ increases and $C$
+can only decrease, a skipped projection update is never needed later.
 
 ### Recovering the whole run
 
