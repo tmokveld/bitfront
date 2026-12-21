@@ -51,7 +51,11 @@ fn crossover<const TRACE: bool>(a: &Aligner, search: &Search<'_>, n: usize, m: u
         if lanes == 32 && n.min(m) >= 2 * lanes {
             if !TRACE {
                 area = area.min(work as u64);
-            } else if model.packed() && history().is_some_and(|bytes| bytes >= work / 2) {
+            } else if 2 * model.gap(1) as usize + model.mismatch() < 16
+                && history().is_some_and(|bytes| bytes >= work / 2)
+            {
+                // Keep the measured crossover for these prices even
+                // though more expensive schemes can now pack history.
                 // Don't pull work already affordable as a wavefront
                 // trial into the grid just for wider lanes. That leaves
                 // both histories live across otherwise sparse batches.

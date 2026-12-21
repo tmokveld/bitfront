@@ -87,11 +87,10 @@ impl Model {
     fn dual(self) -> bool { self.first != self.second }
 
     // For a single-piece direct trace on two 32-byte strips, keep
-    // two lanes per byte. Adjacent differences are in [-u,u]; a
-    // diagonal difference is in [-2u,X]. Neither interval can contain
-    // two values congruent modulo 16. Use the normalized prices.
-    pub(super) fn packed(self) -> bool {
-        W == 32 && !self.dual() && 2 * i16::from(self.first.start) + i16::from(self.mismatch) < 16
+    // two lanes per byte. Adjacent differences are in [-u,u] and
+    // global diagonal increases in [0,2u]. Reserve 15 for losing pairs.
+    fn packed(self) -> bool {
+        W == 32 && !self.dual() && self.first.start <= 7
     }
 
     pub(super) fn gap(self, n: usize) -> i64 {

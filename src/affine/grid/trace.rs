@@ -136,10 +136,13 @@ impl Workspace {
                 let block = self.refill(model, q, m, i, j, &mut borders);
                 (i - block.incoming[0].len(), j - block.width, block)
             };
+            // Packed diagonal increases never exceed 14. A losing
+            // mismatch must not wrap to a possible step (e.g. 16 to 0).
+            let mismatch = if block.shift == 4 { model.mismatch.min(15) } else { model.mismatch };
             while i > row && j > col {
                 let (y, x) = (i - row, j - col);
                 let same = q[i - 1] == t[j - 1];
-                let price = if same { 0 } else { model.mismatch };
+                let price = if same { 0 } else { mismatch };
                 if carry.is_none() && block.at(y, x).wrapping_sub(block.at(y - 1, x - 1)) == price << block.shift {
                     i -= 1;
                     j -= 1;

@@ -139,19 +139,21 @@ fn wrapped_direct_history_across_strips_and_price_limits() {
     t.splice(47..47, [253; 23]);
     t.drain(164..175);
 
-    // 2u + X = 15, then 16. Return to the compact representation
-    // after using the same storage for ordinary byte histories.
-    for (index, costs) in [
-        Costs { mismatch: 3, gaps: &[(5, 1)] },
-        Costs { mismatch: 4, gaps: &[(5, 1)] },
-        Costs { mismatch: 1, gaps: &[(7, 1)] },
-        Costs { mismatch: 2, gaps: &[(5, 1)] },
-    ].into_iter().enumerate() {
+    // Include a tie at 2u, losing prices that would alias a possible
+    // step, and a return to packed storage after a byte history.
+    for (mismatch, open) in [(4, 5), (3, 5), (14, 6), (15, 6), (16, 6), (17, 6), (128, 6), (1, 7), (2, 5)] {
+        let costs = Costs { mismatch, gaps: &[(open, 1)] };
         let mut a = costs.aligner();
         for (q, t) in [(&q, &t), (&t, &q)] {
             let score = global_score(q, t, costs);
+            let packed = super::W == 32 && open < 7;
+            assert_eq!(Model::new(&a).unwrap().packed(), packed);
+            let vectors = super::kernel::vectors(q.len(), t.len());
+            let needed = if packed { vectors.div_ceil(2) } else { vectors };
+            let retained = ws.history.len();
             compare(&mut ws, q, t, costs, score);
-            if index == 0 && super::W == 32 {
+            assert_eq!(ws.history.len(), retained.max(needed));
+            if packed && retained == 0 {
                 assert!(ws.history.capacity() * super::W < q.len() * t.len());
             }
             check_global(&mut a, q, t, costs);
@@ -161,6 +163,15 @@ fn wrapped_direct_history_across_strips_and_price_limits() {
             assert_eq!(a.summary_at_most(q, t, Global, loose), Ok(Some(summary)));
             assert_eq!(a.align_at_most(q, t, Global, loose), Ok(Some(path)));
         }
+    }
+}
+
+#[test]
+fn losing_mismatch_cannot_wrap_to_a_diagonal_tie() {
+    // H(1,2) = H(0,1) = 1, but (1,2) ends in a gap.
+    let mut ws = Workspace::default();
+    for mismatch in [16, 32, 64] {
+        compare(&mut ws, &[0], &[0, 1], Costs { mismatch, gaps: &[(0, 1)] }, 1);
     }
 }
 
