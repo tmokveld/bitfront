@@ -273,7 +273,7 @@ The [1,000 bp comparison](../../docs/benchmarks.md#local-affine-alignment) uses 
 
 The optional `seqan3` and `ssw` features need a C++23 compiler. Build [Parasail](#parasail-simd-comparison) and check out [lWFA](#local-wavefront-comparison) as below, then run on each host with Rust 1.99.1. Set `SEQAN3_INCLUDE_DIR` or `SSW_SRC_DIR` to use other source locations.
 
-Build on the CPU you will measure. On x86-64, `-C target-cpu=native` enables Bitfront's striped affine score kernel when the build CPU supports AVX-512BW. A generic x86-64 build uses the portable search instead.
+Build on the CPU you will measure. On x86-64, `-C target-cpu=native` enables Bitfront's striped affine score kernel when the build CPU supports AVX2 or AVX-512BW. A generic x86-64 build uses the portable search instead.
 
 ```sh
 dir=tools/align-bench/target

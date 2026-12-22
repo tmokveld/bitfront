@@ -10,7 +10,7 @@ use wide::{i8x32, i16x32, i32x16};
 
 #[cfg(any(
     all(target_arch = "aarch64", target_feature = "neon"),
-    all(target_arch = "x86_64", target_feature = "avx512bw"),
+    all(target_arch = "x86_64", target_feature = "avx2"),
 ))]
 mod striped;
 
@@ -489,7 +489,7 @@ fn solve<T: Lane, const LOCATE: bool, const N: usize>(
     // medium inputs the striped profile is small enough to scan it all.
     #[cfg(any(
         all(target_arch = "aarch64", target_feature = "neon"),
-        all(target_arch = "x86_64", target_feature = "avx512bw"),
+        all(target_arch = "x86_64", target_feature = "avx2"),
     ))]
     if !LOCATE && N == 1 && (256..=4096).contains(&n) && maximum <= u16::MAX as usize
         && floor <= maximum / 3
