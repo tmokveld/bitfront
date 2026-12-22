@@ -487,12 +487,16 @@ fn solve<T: Lane, const LOCATE: bool, const N: usize>(
     }
     // A weak trial leaves most of the matrix in the exact band. For
     // medium inputs the striped profile is small enough to scan it all.
+    // On NEON that takes byte lanes or a weak trial across all rows. Word
+    // lanes can lose to strips that prune around a hit the trial missed.
     #[cfg(any(
         all(target_arch = "aarch64", target_feature = "neon"),
         all(target_arch = "x86_64", target_feature = "avx2"),
     ))]
     if !LOCATE && N == 1 && (256..=4096).contains(&n) && maximum <= u16::MAX as usize
         && floor <= maximum / 3
+        && (cfg!(target_arch = "x86_64") || n.div_ceil(64) * costs.gaps[0].extend <= i8::MAX as usize
+            || trial.is_some_and(|(_, window)| window.len() == m))
         && let Some(score) = striped::score(rows, cols, costs, floor, history)?
     {
         return Ok((score >= minimum).then(|| Hit { score: score as i32, ..Hit::default() }));

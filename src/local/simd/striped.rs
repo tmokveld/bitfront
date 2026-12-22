@@ -3,6 +3,7 @@
 //! local to one lane; defer the rest until the next row consumes H.
 
 use super::{Block, Error, Scoring, prepare_blocks};
+use crate::affine::Gap;
 use wide::{i8x64, i16x32, u64x8};
 
 pub(super) fn score(
@@ -62,17 +63,16 @@ fn widen(bytes: &[Block], words: &mut [Block], n: usize) {
 }
 
 macro_rules! striped {
-    ($name:ident, $lane:ty, $vector:ty, $width:literal) => {
+    ($name:ident, $rows:ident, $lane:ty, $vector:ty, $width:literal) => {
         /// Scan `rows`, optionally from a narrower state and its best score.
         /// Return the number of rows consumed and the best score. Rows are
-        /// left over only if the next one might saturate.
+        /// left over only if the next ones might saturate.
         fn $name(
             rows: &[u8], cols: &[u8], costs: Scoring, index: &[u8; 256], symbols: &[u8], blocks: &mut [Block],
             resume: Option<(&[Block], usize)>,
         ) -> (usize, usize) {
             type V = $vector;
             type T = $lane;
-            const BITS: u32 = T::BITS;
             let zero = V::splat(T::MIN);
             let stride = cols.len().div_ceil($width);
             // H and the vertical gap alternate in the first two planes.
@@ -96,53 +96,19 @@ macro_rules! striped {
                 }
             }
 
-            let gap = costs.gaps[0];
-            let first = V::splat((gap.open + gap.extend) as T);
-            let extend = V::splat(gap.extend as T);
-            let span = V::splat((stride * gap.extend) as T);
-            let tail = V::splat(((stride - 1) * gap.extend) as T);
-            let shift = |v: V| if cfg!(target_arch = "x86_64") && BITS == 8 {
-                // Rotating 64 single bytes goes through the stack or scalar
-                // registers. Carry between 64-bit words instead.
-                let words = u64x8::from_ne_bytes(v.to_ne_bytes());
-                let below = u64x8::from_array(std::array::from_fn(|i| if i == 0 { 1 << (BITS - 1) } else { words.as_array()[i - 1] >> (64 - BITS) }));
-                V::from_ne_bytes((words << BITS | below).to_ne_bytes())
-            } else {
-                V::from_array(std::array::from_fn(|i| if i == 0 { T::MIN } else { v.as_array()[i - 1] }))
-            };
-            // Only a match raises the maximum, by one reward per row.
-            let ceiling = V::splat(T::MAX - costs.reward as T);
-            let mut incoming = zero;
-            let mut corner = shift(V::from_ne_bytes(cells[stride - 1][0]));
+            // Only a match raises the maximum, by one reward per row. Words
+            // hold every score. Bytes need a check after each batch, which
+            // keeps its cost down for at most 16 points of their range.
+            let narrow = T::BITS == 8;
+            let batch = if narrow { (16 / costs.reward).max(1) } else { rows.len().max(1) };
             let mut row = 0;
-            for &b in rows {
-                let start = index[b as usize] as usize * stride;
-                let mut diagonal = corner;
-                let mut horizontal = zero;
-                for ([h, e], &sub) in cells.iter_mut().zip(&profile[start..start + stride]) {
-                    let paired = diagonal.saturating_add(V::from_ne_bytes(sub));
-                    best = best.max(paired);
-                    diagonal = V::from_ne_bytes(*h).max(incoming);
-                    incoming = incoming.saturating_sub(extend);
-                    let vertical = V::from_ne_bytes(*e);
-                    *h = paired.max(vertical).max(horizontal).to_ne_bytes();
-                    let open = paired.saturating_sub(first);
-                    *e = vertical.saturating_sub(extend).max(open).to_ne_bytes();
-                    horizontal = horizontal.saturating_sub(extend).max(open);
-                }
-                // Each shift crosses one lane boundary. A gap that survives
-                // another full lane pays `span`. Stop at the fixed point.
-                incoming = shift(horizontal);
-                for _ in 1..$width - 1 {
-                    let cross = shift(incoming.saturating_sub(span));
-                    if !cross.simd_gt(incoming).any() { break; }
-                    incoming = incoming.max(cross);
-                }
-                let last = V::from_ne_bytes(cells[stride - 1][0]);
-                corner = shift(last.max(incoming.saturating_sub(tail)));
-                row += 1;
-                if BITS == 8 && best.simd_gt(ceiling).any() {
+            let mut incoming = zero;
+            for batch in rows.chunks(batch) {
+                $rows(batch, cells, profile, index, costs.gaps[0], &mut best, &mut incoming);
+                row += batch.len();
+                if narrow && best.simd_gt(V::splat(T::MAX - (batch.len() * costs.reward) as T)).any() {
                     // Apply the deferred gaps before handing over H.
+                    let extend = V::splat(costs.gaps[0].extend as T);
                     for [h, _] in cells {
                         *h = V::from_ne_bytes(*h).max(incoming).to_ne_bytes();
                         incoming = incoming.saturating_sub(extend);
@@ -152,16 +118,72 @@ macro_rules! striped {
             }
             (row, (i32::from(best.reduce_max()) - i32::from(T::MIN)) as usize)
         }
+
+        // Kept out of line. With sixteen state registers on NEON the inner
+        // loop has none to spare for its surroundings. The order of its
+        // statements matters too: Neoverse N2 lost at least 4% to others.
+        #[inline(never)]
+        fn $rows(
+            rows: &[u8], cells: &mut [[Block; 2]], profile: &[Block], index: &[u8; 256], gap: Gap,
+            best: &mut $vector, deferred: &mut $vector,
+        ) {
+            type V = $vector;
+            type T = $lane;
+            const BITS: u32 = T::BITS;
+            let zero = V::splat(T::MIN);
+            let stride = cells.len();
+            let first = V::splat((gap.open + gap.extend) as T);
+            let extend = V::splat(gap.extend as T);
+            let span = V::splat((stride * gap.extend) as T);
+            let tail = V::splat(((stride - 1) * gap.extend) as T);
+            let shift = |v: V| if cfg!(target_arch = "x86_64") && BITS == 8 {
+                // Rotating 64 single bytes goes through the stack. Carry
+                // between 64-bit words instead. Permute before shifting, or
+                // the last word can take a detour through a scalar register.
+                let words = u64x8::from_ne_bytes(v.to_ne_bytes());
+                let below = u64x8::from_array(std::array::from_fn(|i| if i == 0 { 1 << 63 } else { words.as_array()[i - 1] }));
+                V::from_ne_bytes((words << BITS | below >> (64 - BITS)).to_ne_bytes())
+            } else {
+                V::from_array(std::array::from_fn(|i| if i == 0 { T::MIN } else { v.as_array()[i - 1] }))
+            };
+            let (mut top, mut incoming) = (*best, *deferred);
+            for &b in rows {
+                let start = index[b as usize] as usize * stride;
+                let last = V::from_ne_bytes(cells[stride - 1][0]);
+                let mut diagonal = shift(last.max(incoming.saturating_sub(tail)));
+                let mut horizontal = zero;
+                for ([h, e], &sub) in cells.iter_mut().zip(&profile[start..start + stride]) {
+                    let paired = diagonal.saturating_add(V::from_ne_bytes(sub));
+                    let (above, vertical) = (V::from_ne_bytes(*h), V::from_ne_bytes(*e));
+                    let open = paired.saturating_sub(first);
+                    *h = paired.max(vertical).max(horizontal).to_ne_bytes();
+                    *e = vertical.saturating_sub(extend).max(open).to_ne_bytes();
+                    horizontal = horizontal.saturating_sub(extend).max(open);
+                    top = top.max(paired);
+                    diagonal = above.max(incoming);
+                    incoming = incoming.saturating_sub(extend);
+                }
+                // Each shift crosses one lane boundary. A gap that survives
+                // another full lane pays `span`. Stop at the fixed point.
+                incoming = shift(horizontal);
+                for _ in 1..$width - 1 {
+                    let cross = shift(incoming.saturating_sub(span));
+                    if !cross.simd_gt(incoming).any() { break; }
+                    incoming = incoming.max(cross);
+                }
+            }
+            (*best, *deferred) = (top, incoming);
+        }
     };
 }
 
-striped!(bytes, i8, i8x64, 64);
-striped!(words, i16, i16x32, 32);
+striped!(bytes, byte_rows, i8, i8x64, 64);
+striped!(words, word_rows, i16, i16x32, 32);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{affine::Gap, tests::local::oracle::affine_score};
+    use crate::tests::local::oracle::affine_score;
 
     fn scoring([reward, mismatch, open, extend]: [usize; 4]) -> Scoring {
         Scoring { reward, mismatch, gaps: [Gap { open, extend }; 2] }
@@ -215,18 +237,18 @@ mod tests {
 
     #[test]
     fn promotion_keeps_every_open_gap_at_every_row() {
-        // Two matching runs around one gap, in both directions. Bytes run
-        // out at match number `last`. With a first run of that length the
-        // optimum's only open gap is the one being handed over.
+        // Two matching runs around one gap, in both directions. The first
+        // uses up the byte range. Shift it through a whole batch of rows, so
+        // that one handover lands on its last row, where the optimum's only
+        // open gap has just started.
         let mut storage = vec![];
         for costs in [[2, 2, 6, 1], [3, 2, 0, 1], [7, 4, 9, 2]] {
-            let last = 255 / costs[0];
-            for run in [15, last - 1, last, last + 1] {
-                for gap in [1, 40, 65] {
+            for run in [15, 255 / costs[0]] {
+                for (gap, lead) in (0..16).map(|i| ([1, 65][i % 2], i / 2)) {
                     let a: Vec<_> = (0..run).map(|i| 1 + (i * i % 3) as u8).collect();
-                    let b: Vec<_> = (0..130).map(|i| 1 + (i * 5 % 7 % 3) as u8).collect();
-                    let long = [&[0; 9][..], &a, &vec![4; gap], &b, &[0; 5]].concat();
-                    let short = [&[5; 20][..], &a, &b, &[5; 31]].concat();
+                    let b: Vec<_> = (0..50).map(|i| 1 + (i * 5 % 7 % 3) as u8).collect();
+                    let long = [&vec![0; lead][..], &a, &vec![4; gap], &b, &[0; 5]].concat();
+                    let short = [&vec![5; lead][..], &a, &b, &[5; 31]].concat();
                     check(&long, &short, costs, &mut storage);
                     check(&short, &long, costs, &mut storage);
                 }
