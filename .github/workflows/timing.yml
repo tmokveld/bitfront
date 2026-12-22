@@ -1,0 +1,60 @@
+name: Timing
+
+# Time any branch against any earlier revision on GitHub's machines:
+#   gh workflow run timing.yml --ref my-branch -f base=main -f only="local score"
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Commit, branch or tag to compare with (empty for the newest release)
+        default: ''
+      only:
+        description: Time only rows containing this text, such as "local score"
+        default: ''
+      pairs:
+        description: Pairs per input
+        default: '12'
+      launches:
+        description: Processes for each of the two builds per CPU
+        default: '2'
+
+permissions:
+  contents: read
+
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub picks the x86 processor, so ask for several machines.
+        machine: [x86-1, x86-2, x86-3, arm-1]
+    runs-on: ${{ startsWith(matrix.machine, 'arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - name: Time both revisions
+        shell: bash
+        env:
+          BASE: ${{ inputs.base }}
+          ONLY: ${{ inputs.only }}
+          PAIRS: ${{ inputs.pairs }}
+          LAUNCHES: ${{ inputs.launches }}
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          mkdir results
+          levels=(--cpu native)
+          if [[ $MACHINE == x86* ]]; then levels=(--cpu x86-64 --cpu x86-64-v3 --cpu x86-64-v4); fi
+          # Only the default checkout has local branches; the others are remote.
+          if [[ -n $BASE ]] && ! git rev-parse -q --verify --end-of-options "$BASE^{commit}" > /dev/null; then BASE="origin/$BASE"; fi
+          python3 tools/align-bench/timing.py ${BASE:+"--base=$BASE"} "--only=$ONLY" "--pairs=$PAIRS" "--launches=$LAUNCHES" "${levels[@]}" \
+            | tee "results/$MACHINE.md"
+          cat "results/$MACHINE.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: timing-${{ matrix.machine }}
+          path: results/

@@ -3,7 +3,7 @@
 use crate::{
     Mode, Score, Task, affine, case_pairs, validated_aligner,
     timing::{Pair, Samples, median, samples},
-    workload::{Case, RATES},
+    workload::{Case, RATE_PAIRS, RATES},
 };
 use std::{hint::black_box, io::{self, Write}};
 
@@ -48,7 +48,7 @@ pub fn run_rates() -> io::Result<()> {
         };
         for mode in [Mode::Global, Mode::Prefix, Mode::Suffix, Mode::Infix] {
             let flank = if mode == Mode::Global { 0 } else { 3 * LENGTH };
-            let pairs = case_pairs(&Case::seeded(mode, LENGTH, rate, flank, None), 4);
+            let pairs = case_pairs(&Case::seeded(mode, LENGTH, rate, flank, None), RATE_PAIRS);
             for task in [Task::Score, Task::Path] {
                 let rows = levenshtein(mode, task, &pairs);
                 for (engine, row) in ["Bitfront", "rust-edlib", "WFA2"].into_iter().zip(rows) {

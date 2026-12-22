@@ -21,6 +21,7 @@ RELEASES = {
     "v0.4.0": "47e527d23a7dbab2d4cdc0ad7587a5b264923164",
     "v0.4.1": "a7b2daac3238d9d27f7c201f9fc2b7d05cf4643e",
     "v0.5.0": "97e900322fd3c6abd56c5b4fafd41d9f602d7b6d",
+    "v0.6.0": "2d6e254e8d44b7292ee08e27b1079537a49220c1",
 }
 
 
@@ -42,6 +43,21 @@ def previous_release():
     if tag not in RELEASES:
         raise SystemExit(f"Previous release {tag} is not pinned; verify its commit and add it to RELEASES")
     return tag
+
+
+def check_pins():
+    """Fail as soon as a release is tagged, not at the version bump after it."""
+    tags = subprocess.check_output(["git", "-C", ROOT, "tag", "--list", "v*"], text=True).splitlines()
+    wrong = []
+    for tag in tags:
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+            continue
+        commit = subprocess.check_output(["git", "-C", ROOT, "rev-parse", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
+        if RELEASES.get(tag) != commit:
+            wrong.append(f'    "{tag}": "{commit}",')
+    if wrong:
+        raise SystemExit("After checking these commits, set them in RELEASES in revisions.py:\n" + "\n".join(wrong))
+    print(f"{len(tags)} tags checked against RELEASES")
 
 
 # The plotter and regression report compare exactly the same work, including
@@ -160,7 +176,10 @@ def main():
     parser.add_argument("--baseline", choices=[*RELEASES, "previous"], default="v0.1.0",
                         help="verified tag or the last stable release before Cargo.toml's version (default: %(default)s)")
     parser.add_argument("--smoke", action="store_true", help="fewer pairs and lengths, shorter rounds")
+    parser.add_argument("--check-pins", action="store_true", help="only check that every release tag is pinned to its commit")
     args = parser.parse_args()
+    if args.check_pins:
+        return check_pins()
     baseline = previous_release() if args.baseline == "previous" else args.baseline
     with tempfile.TemporaryDirectory(prefix="bitfront-revisions-") as tmp:
         directory = Path(tmp)

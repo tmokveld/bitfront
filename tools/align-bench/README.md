@@ -139,6 +139,24 @@ Run one without the rest of the panel:
 sh tools/align-bench/run.sh --case mixed-below   # also: mixed-at, sparse-loose
 ```
 
+## Compare any two revisions
+
+[timing.py](timing.py) times the working tree against any commit, branch or tag with the 0.5 API or newer. It covers global, prefix, infix, affine, two-piece and local calls on 150 to 5,000 bp pairs, and needs only Rust and Python 3.11 or newer.
+
+```sh
+python3 tools/align-bench/timing.py                                   # against the newest release tag
+python3 tools/align-bench/timing.py --base main --only "local score"  # some rows, against main
+python3 tools/align-bench/timing.py --check 30 --seed 7               # compare answers on random pairs
+```
+
+The compiler can lay out the same source differently when only the crate name changes. Identical code then differs by up to about 9%. The script therefore builds each comparison twice with the names exchanged, and marks a change only when both builds agree. Use `--base HEAD` on a clean tree to see the remaining noise. Don't time under Rosetta or while other work is running.
+
+The [Timing workflow](../../.github/workflows/timing.yml) runs it for any branch on three x86-64 machines and one Arm machine. On x86-64 it builds for the baseline CPU, AVX2 and, where the processor has it, AVX-512. GitHub chooses the processor, so compare rows within one report.
+
+```sh
+gh workflow run timing.yml --ref my-branch -f base=main -f only="local score"
+```
+
 ## Edit-rate plots
 
 CI produces separate score and traceback plots for all four Levenshtein modes and for global affine and two-piece affine alignment. To reproduce those plots with Python 3 and Pillow 9.1 or newer:
@@ -152,7 +170,7 @@ RUSTFLAGS="-C target-cpu=native" cargo bench --locked --manifest-path tools/alig
 python3 tools/align-bench/plot_rates.py "$out/rates.csv" "$out"
 ```
 
-Append `-- --smoke` before the redirect for just 0%, 1%, 10% and 100% edits. The full sweep uses the [local rate panel](#local-csv-panels)'s 20 rates and four seeded 1,000 bp templates. Prefix, suffix and infix use 3,000 additional target bases at the free ends. All calls are unbounded. The runner checks scores and replays paths before timing. It rotates engine order over nine calibrated rounds and writes the median and each round in ns/pair. This is separate from the Criterion tables.
+Append `-- --smoke` before the redirect for just 0%, 1%, 10% and 100% edits. The full sweep uses the [local rate panel](#local-csv-panels)'s 20 rates and 48 seeded 1,000 bp templates. Prefix, suffix and infix use 3,000 additional target bases at the free ends. All calls are unbounded. The runner checks scores and replays paths before timing. It rotates engine order over nine calibrated rounds and writes the median and each round in ns/pair. This is separate from the Criterion tables.
 
 Levenshtein compares Bitfront, rust-edlib and WFA2 High. Both [global affine models](#affine-searches) compare Bitfront, KSW2 and BiWFA with WFA2 High for score or Singletrack for traceback. To omit KSW2, skip the fetch and use `--features rust-wfa2/native`. The 0% control stays in the CSV but has no position on the logarithmic axis. Each CI alignment plot artifact also includes the [local affine plots](#local-affine-on-arm64-and-avx-512) and `runner.txt`.
 
@@ -269,7 +287,7 @@ python3 tools/align-bench/plot_local.py local.csv tools/align-bench/target/local
 
 ### Local affine on ARM64 and AVX-512
 
-The [1,000 bp comparison](../../docs/benchmarks.md#local-affine-alignment) uses the same four pairs at each rate on both hosts. CI labels its plots with `--platform ubuntu-24.04` or `--platform ubuntu-24.04-arm`. The `arm64` and `avx512` labels below are for the Apple M5 Pro and AMD EPYC 9654P respectively. The log axis starts at 0.1%; the CSV also includes exact pairs. Parasail shows the fastest of its three kernels for each task and rate. lBiWFA has no score-only operation.
+The [1,000 bp comparison](../../docs/benchmarks.md#local-affine-alignment) uses the same pairs at each rate on both hosts (48 in current runs, four in the recorded results below). CI labels its plots with `--platform ubuntu-24.04` or `--platform ubuntu-24.04-arm`. The `arm64` and `avx512` labels below are for the Apple M5 Pro and AMD EPYC 9654P respectively. The log axis starts at 0.1%; the CSV also includes exact pairs. Parasail shows the fastest of its three kernels for each task and rate. lBiWFA has no score-only operation.
 
 The optional `seqan3` and `ssw` features need a C++23 compiler. Build [Parasail](#parasail-simd-comparison) and check out [lWFA](#local-wavefront-comparison) as below, then run on each host with Rust 1.99.1. Set `SEQAN3_INCLUDE_DIR` or `SSW_SRC_DIR` to use other source locations.
 

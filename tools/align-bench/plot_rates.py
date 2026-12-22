@@ -47,7 +47,7 @@ def main(source, directory, platform):
     directory.mkdir(parents=True, exist_ok=True)
     for (model, mode), (name, scoring) in PANELS.items():
         target = "1,000" if mode == "global" else "4,000"
-        details = [(scoring, MUTED), (PLATFORMS[platform] if platform else "4 pairs per rate", INK),
+        details = [(scoring, MUTED), (PLATFORMS[platform] if platform else "48 pairs per rate", INK),
                    (f"{target} bp target   ·   9 rounds", MUTED)]
         for task, suffix, label in (("score", "score", "Score only"), ("align", "path", "Traceback")):
             if model == "levenshtein":

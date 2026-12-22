@@ -1,5 +1,5 @@
 use crate::{Mode as Template, Task as Comparison, heap, native::decode_run, options::Options,
-    timing::{Measurement, Samples, median, samples}, workload::{Case, Scenario}};
+    timing::{Measurement, Samples, median, samples}, workload::{Case, RATE_PAIRS, Scenario}};
 use bitfront::{Op, affine::{Aligner, Gap, Mode}};
 use rust_wfa2::aligner::{AlignmentScope, AlignmentStatus, Heuristics, MemoryModel, WFAligner};
 use std::{hint::black_box, io::{self, Write}};
@@ -22,6 +22,10 @@ struct Pair {
 }
 
 fn pairs(template: Template, length: usize, rate: u32, flank: usize) -> [Pair; 4] {
+    seeded(template, length, rate, flank)
+}
+
+fn seeded<const N: usize>(template: Template, length: usize, rate: u32, flank: usize) -> [Pair; N] {
     let case = Case::seeded(template, length, rate, flank, None);
     std::array::from_fn(|i| {
         let (query, target) = case.pair(i);
@@ -254,7 +258,7 @@ fn measure<const N: usize>(
 
 // Keep one set of inputs for both tasks and both gap models.
 pub(super) fn global_timings(bp: usize, rate: u32) -> impl Fn(Comparison, bool) -> [(&'static str, Samples); GLOBAL.len()] {
-    let inputs = pairs(Template::Global, bp, rate, 0);
+    let inputs: [Pair; RATE_PAIRS] = seeded(Template::Global, bp, rate, 0);
     move |task, two_piece| {
         let Measurement::Time(rows) = measure(GLOBAL, Mode::Global, task, two_piece, None, &inputs) else { unreachable!() };
         std::array::from_fn(|i| (GLOBAL[i].name(task), rows[i]))

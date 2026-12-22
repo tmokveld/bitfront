@@ -1,5 +1,6 @@
 use crate::{heap, path::check_edits, timing::{Samples, median, samples}, write_bounds};
 use bitfront::{Op, affine::Gap, local};
+use crate::workload::RATE_PAIRS;
 use std::{
     env, hash::{DefaultHasher, Hash, Hasher}, hint::black_box, io::{self, Write},
     process::Stdio, str::Lines, time::Instant,
@@ -185,7 +186,8 @@ impl Report<'_> {
         let mut penalty = (usize::MAX, 0);
         #[cfg(feature = "parasail")]
         let matrix = self.matrix.as_ref();
-        let pairs: [_; 4] = std::array::from_fn(|i| {
+        let count = if work.panel == "rate" { RATE_PAIRS } else { 4 };
+        let pairs: Vec<_> = (0..count).map(|i| {
             let (q, t) = work.pair(i);
             let score = match &mut reference {
                 Some(a) => a.score(&q, &t).unwrap(),
@@ -218,7 +220,7 @@ impl Report<'_> {
                 penalty = (penalty.0.min(cost), penalty.1.max(cost));
             }
             pair
-        });
+        }).collect();
         drop(reference);
         let make = |task| {
             let pairs = &pairs;
