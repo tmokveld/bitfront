@@ -82,3 +82,19 @@ add_test(NAME abi_v1 COMMAND "${CMAKE_COMMAND}"
     "-Dprogram=$<TARGET_FILE:abi_v1>" "-Dbaseline=${baseline}"
     "-Dcandidate=$<TARGET_FILE_DIR:bitfront::bitfront>/${runtime}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/replace.cmake")
+
+# An SDK built with BITFRONT_HWCAPS has a second library. Replace the frozen
+# client's copy with it too, and check that the loader picks it by itself.
+set(v3 "${sdk}/lib/glibc-hwcaps/x86-64-v3/${runtime}")
+if(EXISTS "${v3}")
+    add_test(NAME abi_v1_avx2 COMMAND "${CMAKE_COMMAND}"
+        "-Dprogram=$<TARGET_FILE:abi_v1>" "-Dbaseline=${baseline}" "-Dcandidate=${v3}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/replace.cmake")
+    set_tests_properties(abi_v1 abi_v1_avx2 PROPERTIES RESOURCE_LOCK abi_v1)
+    file(STRINGS /proc/cpuinfo avx2 REGEX "^flags.* avx2 " LIMIT_COUNT 1)
+    if(avx2)
+        add_test(NAME loader_picks_avx2 COMMAND "${CMAKE_COMMAND}" -E env LD_DEBUG=libs $<TARGET_FILE:c_shared>)
+        set_tests_properties(loader_picks_avx2 PROPERTIES
+            PASS_REGULAR_EXPRESSION "calling init: [^\n]*/glibc-hwcaps/x86-64-v3/libbitfront")
+    endif()
+endif()

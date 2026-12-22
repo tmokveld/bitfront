@@ -13,6 +13,8 @@ Download `SHA256SUMS` and **one** `bitfront-c-<version>-<target>.tar.gz` from th
 | macOS Apple silicon | `aarch64-apple-darwin` | `lib/libbitfront.1.dylib` |
 | Windows x64, MSVC | `x86_64-pc-windows-msvc` | `bin/bitfront_1.dll` |
 
+The Linux x86-64 SDK also has an AVX2 build in `lib/glibc-hwcaps/x86-64-v3/`. With glibc 2.33 or newer, the loader uses it on processors that support it, provided you deploy that directory beside `libbitfront.so.1`. Without it, or on older systems, programs use the baseline library. The static libraries and the Windows DLL are baseline builds. To make faster ones, build the SDK from source with `RUSTFLAGS="-C target-cpu=x86-64-v3"`.
+
 On Linux or macOS, substitute the downloaded name below. Keep the symlinks when extracting. This example uses only files from the archive:
 
 ```sh
@@ -159,6 +161,8 @@ ctest --test-dir bitfront-c/target/consumers -C Release --output-on-failure
 ```
 
 For the consumer configure step add `-DBITFRONT_BASELINE_PREFIX=/path/to/previous/sdk` to test binary replacement and `-DBITFRONT_SANITIZE=ON` for ASan and UBSan with a supported Clang or GCC toolchain. To reproduce the ABI 1 release test, point the baseline at the extracted [v0.2.0 SDK](https://github.com/tmokveld/bitfront/releases/tag/v0.2.0) for the same target, not a second copy of the new build. `ctest --test-dir bitfront-c/target/consumers -C Release -V -R abi_v1` shows both library paths.
+
+On x86-64 Linux add `-DBITFRONT_HWCAPS=ON` to the SDK configure step to include the AVX2 build, as the released SDK does.
 
 A standalone `cargo build --locked --release --manifest-path bitfront-c/Cargo.toml` produces raw library files; use the CMake install for the matching loader names, import library and metadata.
 

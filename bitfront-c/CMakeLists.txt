@@ -83,6 +83,19 @@ else()
     install(FILES "${shared_link}" DESTINATION lib)
 endif()
 
+option(BITFRONT_HWCAPS "Also install an AVX2 build that glibc 2.33 or newer selects by itself" OFF)
+if(BITFRONT_HWCAPS)
+    if(NOT host STREQUAL "x86_64-unknown-linux-gnu")
+        message(FATAL_ERROR "BITFRONT_HWCAPS requires x86_64-unknown-linux-gnu, not ${host}")
+    endif()
+    set(v3_dir "${CMAKE_CURRENT_BINARY_DIR}/cargo-v3")
+    set(v3_command COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=$ENV{RUSTFLAGS} -Ctarget-cpu=x86-64-v3"
+        "${CARGO}" build --locked --release --lib --target "${host}" --target-dir "${v3_dir}")
+    # The loader looks here first on a capable processor and ignores it on others.
+    install(PROGRAMS "${v3_dir}/${host}/release/lib${crate}.so"
+        DESTINATION lib/glibc-hwcaps/x86-64-v3 RENAME "${shared_name}")
+endif()
+
 # Cargo owns incremental rebuilds, including changes in the parent Rust crate.
 # Ask the same rustc invocation that produces the archive for its link flags.
 add_custom_target(bitfront ALL
@@ -92,6 +105,7 @@ add_custom_target(bitfront ALL
         "-Dshared_path=${shared_path}" "-Dstatic_name=${static_name}" "-Dsoname=${soname}"
         "-DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ConfigurePackage.cmake"
+    ${v3_command}
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     VERBATIM)
 

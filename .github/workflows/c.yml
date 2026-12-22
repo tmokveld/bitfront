@@ -50,12 +50,14 @@ jobs:
       - name: Install SDK and run native consumers
         run: |
           install_sdk() {
-            cmake -S "$1" -B "$2-build" -DCMAKE_BUILD_TYPE=Release \
+            cmake -S "$1" -B "$2-build" -DCMAKE_BUILD_TYPE=Release "${@:3}" \
               -DCMAKE_INSTALL_PREFIX:PATH="$GITHUB_WORKSPACE/$2"
             cmake --build "$2-build" --config Release
             cmake --install "$2-build" --config Release
           }
-          install_sdk bitfront-c sdk
+          hwcaps=OFF
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" == Linux-X64 ]]; then hwcaps=ON; fi
+          install_sdk bitfront-c sdk -DBITFRONT_HWCAPS="$hwcaps"
           args=()
           # Compare with the base on PRs. On main and manual rehearsals link
           # against the actual ABI 1 release, then swap only the library.
@@ -101,6 +103,14 @@ jobs:
           ./search | grep -Fx 'record=0 pattern=0 score=1 target=[2,9) cigar=3=1D3='
           cc -std=c99 sdk/share/bitfront/examples/alignment.c @static.rsp -o static-example
           test "$(./static-example)" = 'score=1 target=[2,9) cigar=3=1D3='
+      - name: Fall back to the baseline library on a processor without AVX2
+        if: matrix.runner == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          qemu-x86_64 -cpu Nehalem -E LD_DEBUG=libs ./alignment > out.txt 2> loader.txt
+          test "$(cat out.txt)" = 'score=1 target=[2,9) cigar=3=1D3='
+          grep -F "calling init: $PWD/sdk/lib/libbitfront.so.1" loader.txt
       - name: Set up Go
         if: matrix.runner == 'ubuntu-22.04' || runner.os == 'macOS'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
