@@ -138,6 +138,10 @@ jobs:
             BITFRONT_EXPECT=v3
           fi
           python -m unittest discover -s bitfront-py/tests
+      - name: Time both builds in the wheel
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          { grep -m1 'model name' /proc/cpuinfo; echo; python bitfront-py/time_builds.py; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fall back on a processor without AVX2
         if: runner.os == 'Linux' && runner.arch == 'X64'
         env:
