@@ -140,6 +140,7 @@ jobs:
           python -m unittest discover -s bitfront-py/tests
       - name: Time both builds in the wheel
         if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux' && runner.arch == 'X64'
+        shell: bash # Fail when a command before the pipe fails.
         run: |
           { grep -m1 'model name' /proc/cpuinfo; echo; python bitfront-py/time_builds.py; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fall back on a processor without AVX2
