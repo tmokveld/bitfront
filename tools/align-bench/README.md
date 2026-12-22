@@ -4,7 +4,7 @@ The benchmark compares Bitfront, direct calls to [rust-edlib 0.13.0](https://cra
 
 Score rows request no traceback. Path rows time production and drop of the owned result: Bitfront and rust-edlib both return one optimal target span and coalesced runs (`align_runs` for direct rust-edlib); WFA2 returns a packed SAM CIGAR. The heap comparison uses the same calls. WFA2 reuses one single-threaded `MemoryHigh` aligner per case and task, with heuristics disabled; only path rows use alignment scope. Before timing, each path is replayed against the original query and reported target range, and its edit cost is checked against the unbounded distance. Ties need not choose the same path or span.
 
-[Download the CI reports and plots](../../docs/benchmarks.md) to inspect a commit without running the benchmarks yourself. The [workflow](../../.github/workflows/benchmark.yml) builds WFA2-lib with a C/C++ toolchain, Make, CMake 3.16 or newer, and `libclang`. Bitfront itself does not need these tools.
+[Download the CI reports and plots](../../docs/benchmarks.md) from a weekly, release or manual run to see results without running the benchmarks yourself. The [workflow](../../.github/workflows/benchmark.yml) builds WFA2-lib with a C/C++ toolchain, Make, CMake 3.16 or newer, and `libclang`. Bitfront itself does not need these tools.
 
 For a same-process comparison with the [previous release](../../docs/benchmarks.md#previous-release-dashboard), [v0.2.0 or v0.1.0](../../docs/benchmarks.md#compare-with-bitfront-v020), or measurements of [CLI and Python streams](../../docs/benchmarks.md#cli-and-python-streams), use the standalone drivers. Neither builds WFA2-lib.
 
@@ -84,7 +84,7 @@ By default, Criterion takes 30 samples per engine and workload. One iteration al
 
 The script writes the timing table to stdout first, followed by a **Score memory** table, a **Path memory** table, or both, according to `--task`. Criterion’s progress and confidence intervals go to stderr. Estimates and samples are saved under `tools/align-bench/target/criterion` by default (`CRITERION_HOME` overrides this). Path group IDs end in `-path`; their direct rust-edlib series is `rust-edlib-runs`, distinct from older unit-path measurements. Score IDs are unchanged. For timing only, with native Criterion filters, run `cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --bench align -- --help`.
 
-CI runs this portable build and the native affine comparison on separate runners. Each `compare` job logs its own CPU and compiler and publishes its table in the job summary. Download `alignment-tables` for `levenshtein.md`, the Criterion data under `criterion/` and `affine.md`. Compare engines within a table, not across runners.
+Weekly, release and manual CI runs measure this portable build and the native affine comparison on separate runners. Each `compare` job logs its own CPU and compiler and publishes its table in the job summary. Download `alignment-tables` for `levenshtein.md`, the Criterion data under `criterion/` and `affine.md`. Compare engines within a table, not across runners.
 
 Memory is measured in a separate process on macOS and glibc Linux; the timing process never loads allocation hooks. **Peak B** is the most live heap for one engine across the same seeded pairs, not a sum or a median. It counts allocator-usable bytes (including size-class rounding) for Rust and native C allocations. WFA2 starts with a fresh aligner per row; its construction, retained buffers and owned results all count. Each result is dropped before the next pair. **Returned B** is the largest amount freed by dropping a path result, already included in peak; the two maxima can come from different pairs. On a cutoff miss, work can use heap without returning any. A zero peak means no heap allocation, not zero memory: stack, input buffers, allocator metadata and process RSS are not measured.
 
@@ -158,7 +158,7 @@ Levenshtein compares Bitfront, rust-edlib and WFA2 High. Both [global affine mod
 
 ## Search plots
 
-CI runs the Sassy and Sassy2 comparisons on Linux x86-64 and ARM64. Each `search-plots-*` artifact contains `sassy-time.png`, `sassy-heap.png`, `sassy2-time.png`, `sassy2-heap.png`, `search.csv` and `runner.txt`. To reproduce them on macOS or glibc Linux, use the native build dependencies above, Python 3, curl and Pillow 9.1 or newer:
+Weekly, release and manual CI runs include the Sassy and Sassy2 comparisons on Linux x86-64 and ARM64. Each `search-plots-*` artifact contains `sassy-time.png`, `sassy-heap.png`, `sassy2-time.png`, `sassy2-heap.png`, `search.csv` and `runner.txt`. To reproduce them on macOS or glibc Linux, use the native build dependencies above, Python 3, curl and Pillow 9.1 or newer:
 
 ```sh
 out=tools/align-bench/target/search

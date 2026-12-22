@@ -149,7 +149,7 @@ and the tests `bounded_displacement_has_one_probe_owner` and
 
 ## Compare the measurements
 
-The [benchmark panel](../../tools/align-bench/README.md#default-panel) uses four seeded `A/C/G` queries instead of the all-`A` illustration, reusing each query across all four placements. In the [GitHub Actions benchmark results](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml), compare the `placement-` rows of the Levenshtein table within one run. Compare score with score and path with path. The table reports whole calls, not a trace of the decisions above.
+The [benchmark panel](../../tools/align-bench/README.md#default-panel) uses four seeded `A/C/G` queries instead of the all-`A` illustration, reusing each query across all four placements. In the [GitHub Actions benchmark results](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml), open a weekly, release or manual run and compare the `placement-` rows of the Levenshtein table within it. Compare score with score and path with path. The table reports whole calls, not a trace of the decisions above.
 
 To measure just these score cases from the repository root with the benchmark dependencies installed:
 

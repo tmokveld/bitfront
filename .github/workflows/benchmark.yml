@@ -4,6 +4,12 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  # Pushes and pull requests run only the tests and previous-release comparison.
+  # The other jobs, mostly library comparisons, run weekly, on releases and manually.
+  schedule:
+    - cron: '41 4 * * 1'
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -88,6 +94,7 @@ jobs:
           if-no-files-found: error
 
   compare:
+    if: github.event_name != 'push' && github.event_name != 'pull_request'
     # Different code generation requires separate builds. Keep every engine
     # in a table on one runner, without the other table compiling beside it.
     strategy:
@@ -137,6 +144,7 @@ jobs:
           if-no-files-found: error
 
   tables:
+    if: github.event_name != 'push' && github.event_name != 'pull_request'
     needs: compare
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -148,6 +156,7 @@ jobs:
           delete-merged: true
 
   search:
+    if: github.event_name != 'push' && github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -195,6 +204,7 @@ jobs:
           if-no-files-found: error
 
   plots:
+    if: github.event_name != 'push' && github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:

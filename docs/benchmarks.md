@@ -4,7 +4,7 @@ We aim to cover a wide range of workloads, but no benchmark suite can capture ev
 
 Before choosing a library, benchmark it on your own data and hardware. Compare the same operation across libraries: computing a score alone can give a different performance ranking than reconstructing an alignment path.
 
-Open [Alignment benchmark in GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml) and select the run for the commit you want to compare. The run summary shows the timing and heap tables. Download the plots and raw measurements under **Artifacts**.
+Open [Alignment benchmark in GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml) and select a run. Every run includes the previous-release dashboard. For library tables and plots, choose a weekly, release or manual run. The run summary shows the timing and heap tables. Download the plots and raw measurements under **Artifacts**.
 
 | Artifact | Contents |
 |---|---|
@@ -17,7 +17,7 @@ Open [Alignment benchmark in GitHub Actions](https://github.com/tmokveld/bitfron
 | `search-plots-ubuntu-24.04` | Sassy and Sassy2 timing and peak heap plots, `search.csv` and runner details for Linux x86-64 |
 | `search-plots-ubuntu-24.04-arm` | The same search plots and measurements on Linux ARM64 |
 
-Pull requests and pushes to `main` or `master` include the previous-release dashboard. To also compare against v0.1.0 and v0.2.0, select **Run workflow** in [Alignment benchmark](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml).
+Pull requests and pushes to `main` or `master` run only the tests and previous-release dashboard. The `alignment-*` and `search-plots-*` artifacts come from weekly runs of the default branch, published releases and manual runs. To measure another branch or tag, or to also compare against v0.1.0 and v0.2.0, select **Run workflow** in [Alignment benchmark](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml).
 
 Compare libraries **within the same job**. The portable Levenshtein table and native affine table run in parallel on separate x86-64 runners. Each job measures all engines in its table and writes its own summary. The `tables` job combines their files into `alignment-tables`. GitHub can assign different CPUs even within one workflow run. For a different baseline, [compare Levenshtein scores with another commit](../tools/align-bench/README.md#compare-with-a-previous-bitfront-commit).
 
