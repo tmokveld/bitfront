@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "bitfront"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "clap",
  "flate2",
