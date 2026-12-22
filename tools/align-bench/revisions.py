@@ -143,7 +143,7 @@ parasail = []
 previous = {{ package = "bitfront-release", path = "baseline", default-features = false }}
 bitfront = {{ path = {json.dumps(str(ROOT), ensure_ascii=False)}, default-features = false }}
 libloading = "0.9"
-rust-edlib = "0.13.0"
+rust-edlib = "0.13.1"
 
 [build-dependencies]
 cc = "1"
