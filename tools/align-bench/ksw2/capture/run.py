@@ -36,7 +36,8 @@ PRESETS = {"sr": "sr", "hifi": "map-hifi", "hq": "lr:hq", "ont": "map-ont"}
 MODES = ("baseline", "map_only", "calls")
 
 
-def build(work):
+def export(work):
+    """Unpack the pinned sources and return this host's make command."""
     git = ["git", "-C", UPSTREAM]
     head = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
     if head != COMMIT:
@@ -60,6 +61,12 @@ def build(work):
         raise SystemExit(f"Unsupported CPU: {machine}")
     cflags = f"-O3 -Wall {flags}"
     make = ["make", "-s", "-j4", cpu, f"CC={cc}", f"CFLAGS={cflags}", "minimap2"]
+    compiler = subprocess.check_output([*shlex.split(cc), "--version"], text=True).splitlines()[0]
+    return make, dict(commit=COMMIT, arch=machine, compiler=compiler, make_flags=f"{cpu} CFLAGS={cflags}")
+
+
+def build(work):
+    make, info = export(work)
     subprocess.run(make, cwd=work, check=True)
     (work / "minimap2").rename(work / "baseline")
 
@@ -75,8 +82,7 @@ def build(work):
     (work / "libminimap2.a").unlink()
     subprocess.run(make, cwd=work, check=True)
     (work / "minimap2").rename(work / "calls")
-    compiler = subprocess.check_output([*shlex.split(cc), "--version"], text=True).splitlines()[0]
-    return dict(commit=COMMIT, arch=machine, compiler=compiler, make_flags=f"{cpu} CFLAGS={cflags}")
+    return info
 
 
 def invoke(work, mode, args, trace=None):

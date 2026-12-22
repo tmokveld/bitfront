@@ -1,0 +1,20 @@
+[package]
+name = "bitfront-minimap2-fill"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+name = "bf_fill"
+path = "lib.rs"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+bitfront = { path = "../../../../..", default-features = false }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

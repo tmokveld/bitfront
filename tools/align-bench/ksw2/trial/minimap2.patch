@@ -1,0 +1,28 @@
+--- a/align.c
++++ b/align.c
+@@ -6,4 +6,5 @@
+ #include "mmpriv.h"
+ #include "ksw2.h"
++#include "fill.h"
+ 
+ #define MM_MAX_QLEN_FLANK 100
+@@ -354,4 +355,5 @@
+ 		if (!(opt->flag & MM_F_SPLICE_OLD)) ksw_flag |= KSW_EZ_SPLICE_CMPLX;
+ 		ksw_exts2_sse(km, qlen, qseq, tlen, tseq, 5, mat, opt->q, opt->e, opt->q2, opt->noncan, zdrop, end_bonus, opt->junc_bonus, opt->junc_pen, ksw_flag, junc, ez);
++	} else if (mm_fill(km, opt, qlen, qseq, tlen, tseq, mat, w, zdrop, end_bonus, ksw_flag, ez)) { // solved
+ 	} else if (opt->q == opt->q2 && opt->e == opt->e2) { // affine gap
+ 		ksw_extz2_sse(km, qlen, qseq, tlen, tseq, 5, mat, opt->q, opt->e, w, zdrop, end_bonus, ksw_flag, ez);
+--- a/main.c
++++ b/main.c
+@@ -7,4 +7,5 @@
+ #include "mmpriv.h"
+ #include "ketopt.h"
++#include "fill.h"
+ 
+ #ifdef __linux__
+@@ -493,4 +494,5 @@
+ 		if (!(opt.flag & MM_F_FRAG_MODE)) {
+ 			for (i = o.ind + 1; i < argc; ++i) {
++				mm_fill_next();
+ 				ret = mm_map_file(mi, argv[i], &opt, n_threads);
+ 				if (ret < 0) break;

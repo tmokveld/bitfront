@@ -23,6 +23,23 @@ python3 tools/align-bench/ksw2/analyze.py "$out"
 
 Omit the lengths for the full grid. For actual mapper calls, put a matched `ref.fa`, `reads.fa` and optional `mates.fa` in `tools/align-bench/target/ksw-data/LABEL/`, with `LABEL` one of `sr`, `hifi`, `hq`, `ont`. Run `python3 tools/align-bench/ksw2/run.py replay "$out" LABEL`, then rerun the analysis. This builds a separate instrumented mapper, checks its output against stock and replays the actual kernel inputs. The driver needs Git, Python 3, GNU Make, zlib headers and the WFA2 build prerequisites. Use an AArch64 or SSE4.1+ x86-64 host with macOS or glibc Linux. Build on the measurement host; these binaries target its CPU.
 
+#### Gap fills inside minimap2
+
+[trial/run.py](ksw2/trial/run.py) maps real reads against a whole genome with a patched minimap2 v2.31. A small [Rust shim](ksw2/trial/fill/lib.rs) replaces first-pass gap fills. KSW2 keeps end extensions, Z-drop retries and calls that are banded, spliced or contain ambiguous bases. The patch is an experiment, not a supported backend.
+
+```sh
+t=tools/align-bench/ksw2/trial/run.py
+python3 tools/align-bench/ksw2/run.py fetch
+python3 "$t" build GRCh38.fa   # also writes a 6 GB index
+for label in hifi hq; do
+  python3 "$t" sample "$label" # HG002 HiFi or GM19038 R10
+  python3 "$t" compare "$label"
+  python3 "$t" time "$label"
+done
+```
+
+`compare` solves every fill with both libraries, replays the paths and stops on a score mismatch. It then counts the reads whose PAF records differ from stock. Equal scores can still have different paths. `time` maps eight blocks of reads on one thread and switches solver between blocks in one process: `ksw`, `equal` (a byte comparison before KSW2) and `bitfront`. Use `equal` to see how much of a gain needs no aligner at all. The unpatched mapper runs separately as a control. Sampling needs samtools with HTTPS and curl. Leave 24 GB of memory free for `compare`. Test the shim with `cargo test --manifest-path tools/align-bench/ksw2/trial/fill/Cargo.toml`.
+
 #### Individual affine requests
 
 After the KSW2 build above, [paired.py](ksw2/paired.py) reuses the same inputs, engine wrappers, sampling code and heap probe. It needs the Git object for v0.3.0 (`ff6cafc7842b7d21fd2f2d14b1241920ed20539c`). Each output directory must be new. Run from the repository root.
