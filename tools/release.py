@@ -215,7 +215,8 @@ def push(yes):
     if outgoing:
         git("push", "--quiet", "origin", f"{head}:refs/heads/main")
     ci(head)
-    print(f"Version {version()} is ready to tag")
+    name = f"v{version()}"
+    print(f"{name} is already tagged" if git("tag", "--list", name) else f"{name} is ready to tag")
 
 
 def tag(path, yes):
