@@ -1,7 +1,8 @@
 name: Release
 
 on:
-  # A manual run rehearses the builds without creating a release or publishing.
+  # A manual run builds and checks every file without creating a release. A tag from tools/release.py
+  # also drafts the release with the notes in the tag. Publishing that draft uploads the packages.
   workflow_dispatch:
   push:
     tags: ['v*']
@@ -13,7 +14,7 @@ permissions:
 
 jobs:
   check:
-    if: github.event_name != 'release' || !github.event.release.prerelease
+    if: github.event_name != 'release'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.package.outputs.version }}
@@ -21,6 +22,12 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Require release notes in the tag
+        if: github.event_name == 'push'
+        run: |
+          # The checkout holds the tagged commit but not the tag's message.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          python3 tools/release.py notes
       - name: Match the library, Python bindings, C SDK and release tag
         id: package
         shell: bash
@@ -136,64 +143,63 @@ jobs:
             -DCMAKE_PREFIX_PATH:PATH="$GITHUB_WORKSPACE/$sdk"
           cmake --build sdk-tests --config Release
           ctest --test-dir sdk-tests -C Release --output-on-failure
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
 
+  wheels:
+    if: github.event_name != 'release'
+    needs: check
+    uses: ./.github/workflows/wheels.yml
+    with:
+      all: true
+
   assemble:
-    needs: [check, build]
+    needs: [build, wheels]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          pattern: binary-*
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{binary,python}-*'
           path: dist
           merge-multiple: true
-      - name: Check the asset set and generate SHA-256 checksums
-        working-directory: dist
-        env:
-          VERSION: ${{ needs.check.outputs.version }}
+      - name: Require every file and list their checksums
         run: |
-          sha256sum bitfront-aarch64-apple-darwin bitfront-aarch64-unknown-linux-gnu \
-            bitfront-x86_64-unknown-linux-gnu bitfront-x86_64-pc-windows-msvc.exe \
-            bitfront-x86_64-v3-unknown-linux-gnu bitfront-x86_64-v3-pc-windows-msvc.exe \
-            "bitfront-c-$VERSION-aarch64-apple-darwin.tar.gz" \
-            "bitfront-c-$VERSION-aarch64-unknown-linux-gnu.tar.gz" \
-            "bitfront-c-$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
-            "bitfront-c-$VERSION-x86_64-pc-windows-msvc.tar.gz" > SHA256SUMS
-          sha256sum --check SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          python3 tools/release.py sums dist
+          python3 tools/release.py verify dist --python pypi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:
           name: release-candidate
           path: dist/
           if-no-files-found: error
-      - name: Draft the GitHub release for review
+      - name: Draft the GitHub release for sign-off
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTES: |
-            Download the executable for your platform and verify it against `SHA256SUMS`.
-            The `x86_64-v3` files are faster but need a processor with AVX2 (most since 2013-2015)
-            and crash on older ones. The `x86_64` files run on any 64-bit Intel or AMD processor.
-            On Linux and macOS, make it executable with `chmod +x`.
-            For C or C++, verify and extract `bitfront-c-<version>-<target>.tar.gz`.
-            Pass the extracted directory to CMake as `CMAKE_PREFIX_PATH`.
-            Install the CLI with `cargo install bitfront`, add the Rust library with `cargo add bitfront`,
-            or install the Python bindings with `python -m pip install bitfront`.
         run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          python3 tools/release.py notes > notes.md
+          # A rerun replaces the draft instead of adding a second one.
+          if [[ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release delete "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --yes
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "Bitfront $GITHUB_REF_NAME" --generate-notes --notes "$NOTES" \
-            dist/bitfront-* dist/SHA256SUMS
+            --title "Bitfront $GITHUB_REF_NAME" --notes-file notes.md dist/*
+          # Take the same steps as the uploads, while a failure can still be fixed.
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir release
+          python3 tools/release.py verify release --python drafted
 
   publish:
-    # Publishing the reviewed draft, not pushing a tag, is the irreversible step.
+    # Publishing the reviewed draft is the only crates.io trigger. crates.io trusts this file name and environment.
     if: github.event_name == 'release' && !github.event.release.prerelease
-    needs: check
     runs-on: ubuntu-24.04
     environment: crates-io
     permissions:
@@ -203,6 +209,12 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Fetch and verify the files that were tested before the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir release
+          python3 tools/release.py verify release
       - name: Authenticate with crates.io
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
@@ -210,3 +222,19 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked
+
+  installed:
+    name: Install from crates.io
+    needs: publish
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install the released CLI and run it
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # The index can lag behind the upload.
+          for delay in 0 15 30 60 120 240; do
+            sleep "$delay"
+            if cargo install --locked --root installed "bitfront@$version"; then break; fi
+          done
+          test "$(installed/bin/bitfront --version)" = "bitfront $version"
+          test "$(installed/bin/bitfront distance ACGTAC ACGATAC)" = 1

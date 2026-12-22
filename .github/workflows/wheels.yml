@@ -1,0 +1,139 @@
+name: Wheels
+
+# Called by the Python workflow for changes and by the Release workflow before it drafts a release.
+on:
+  workflow_call:
+    inputs:
+      all:
+        description: Build and keep the files for every platform
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.91.1
+  MATURIN_VERSION: 1.16.0
+
+jobs:
+  sdist:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Match the bindings and library
+        id: package
+        shell: bash
+        run: |
+          metadata=$(cargo metadata --locked --manifest-path bitfront-py/Cargo.toml --format-version 1)
+          version=$(jq -er '.packages[] | select(.name == "bitfront") | .version' <<< "$metadata")
+          bindings=$(jq -er '.packages[] | select(.name == "bitfront-py") | .version' <<< "$metadata")
+          if [[ "$bindings" != "$version" ]]; then
+            echo "bitfront-py $bindings does not match bitfront $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build, install and test the source distribution
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          python -m pip install "maturin==$MATURIN_VERSION" "mypy==2.4.1"
+          cargo test --locked --manifest-path bitfront-py/Cargo.toml --lib
+          maturin sdist --manifest-path bitfront-py/Cargo.toml --out dist
+          python -m pip install "dist/bitfront-$VERSION.tar.gz"
+          python -m unittest discover -s bitfront-py/tests
+          python -m mypy.stubtest bitfront
+      - name: Replay the same streaming cases through the installed package and CLI
+        run: |
+          cargo build --release --locked --bin bitfront
+          (cd target/release && python ../../tools/align-bench/streams.py --cli ./bitfront --smoke) > streams.csv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.all
+        with:
+          name: python-sdist
+          path: dist/bitfront-${{ steps.package.outputs.version }}.tar.gz
+          if-no-files-found: error
+
+  wheels:
+    needs: sdist
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: >-
+          ${{ fromJSON(inputs.all && '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-2022"]'
+            || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Build the stable ABI wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          working-directory: bitfront-py
+          rust-toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+          maturin-version: v${{ env.MATURIN_VERSION }}
+          manylinux: '2_28'
+          args: >-
+            --release --locked --compatibility pypi --out ../${{ runner.arch == 'X64' && 'baseline' || 'dist' }}
+            --interpreter ${{ runner.os == 'Linux' && 'python3.11' || 'python' }}
+      - name: Build it again for AVX2
+        if: runner.arch == 'X64'
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          working-directory: bitfront-py
+          rust-toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+          maturin-version: v${{ env.MATURIN_VERSION }}
+          manylinux: '2_28'
+          args: >-
+            --release --locked --compatibility pypi --out ../v3
+            --interpreter ${{ runner.os == 'Linux' && 'python3.11' || 'python' }}
+        env:
+          RUSTFLAGS: -Ctarget-cpu=x86-64-v3
+      - name: Put both builds in one wheel
+        if: runner.arch == 'X64'
+        shell: bash
+        run: python bitfront-py/merge_wheels.py baseline/*.whl v3/*.whl dist
+      - name: Install and test the wheel on its native platform
+        shell: bash
+        env:
+          VERSION: ${{ needs.sdist.outputs.version }}
+        run: |
+          python -m pip install --no-index dist/bitfront-"$VERSION"-cp311-abi3-*.whl
+          export BITFRONT_EXPECT=baseline
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            BITFRONT_BASELINE=1 python -m unittest discover -s bitfront-py/tests
+            BITFRONT_EXPECT=v3
+          fi
+          python -m unittest discover -s bitfront-py/tests
+      - name: Time both builds in the wheel
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux' && runner.arch == 'X64'
+        shell: bash # Fail when a command before the pipe fails.
+        run: |
+          { grep -m1 'model name' /proc/cpuinfo; echo; python bitfront-py/time_builds.py; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Fall back on a processor without AVX2
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          BITFRONT_EXPECT: baseline
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          cd bitfront-py/tests
+          qemu-x86_64 -cpu Nehalem "$(python -c 'import sys; print(sys.executable)')" -m unittest -v test_build test_alignment
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.all
+        with:
+          name: python-${{ matrix.runner }}
+          path: dist/bitfront-${{ needs.sdist.outputs.version }}-cp311-abi3-*.whl
+          if-no-files-found: error

@@ -23,7 +23,7 @@ Compare libraries **within the same job**. The portable Levenshtein table and na
 
 ## Previous-release dashboard
 
-Start with the two native comparisons in the Actions summary. Each compares the working tree with the newest stable tag **below the package version** on the same runner. For 0.6.0 the previous tag is v0.5.0. These are release comparisons, not changes since the last commit. The two versions use matching batch APIs. The panel also checks prefix scoring and traceback with 1,000 bp templates against 4,000 bp targets at 7.5%, 10%, 15% and 20% planted edits.
+Start with the two native comparisons in the Actions summary. Each compares the working tree with the newest stable tag **below the package version** on the same runner. These are release comparisons, not changes since the last commit. The two versions use matching batch APIs. The panel also checks prefix scoring and traceback with 1,000 bp templates against 4,000 bp targets at 7.5%, 10%, 15% and 20% planted edits.
 
 - **Time:** the median must increase by at least 15% and 500 ns, exceed the old median by more than three times the larger median absolute deviation, and be slower in at least seven of nine paired rounds.
 - **Peak live heap:** the increase must reach both 20% and 16 KiB. Only the absolute threshold applies from zero.

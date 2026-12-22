@@ -46,11 +46,15 @@ def previous_release():
 
 
 def check_pins():
-    """Fail as soon as a release is tagged, not at the version bump after it."""
+    """Require a pin for every release except the current version, which tools/release.py pins at the next bump."""
+    import tomllib
+
+    with (ROOT / "Cargo.toml").open("rb") as manifest:
+        current = "v" + tomllib.load(manifest)["package"]["version"]
     tags = subprocess.check_output(["git", "-C", ROOT, "tag", "--list", "v*"], text=True).splitlines()
     wrong = []
     for tag in tags:
-        if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or (tag == current and tag not in RELEASES):
             continue
         commit = subprocess.check_output(["git", "-C", ROOT, "rev-parse", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
         if RELEASES.get(tag) != commit:
