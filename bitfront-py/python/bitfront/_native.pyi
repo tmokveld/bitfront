@@ -8,6 +8,10 @@ __all__ = [
     "local_locate", "local_score", "local_score_iter", "locate",
 ]
 __version__: str
+_AVX2: bool
+
+def _runs_v3() -> bool: ...
+
 _Sequence: TypeAlias = bytes | str
 _Pairs: TypeAlias = Iterable[Iterable[_Sequence]]
 _Span: TypeAlias = tuple[int, int]

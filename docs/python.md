@@ -2,6 +2,8 @@
 
 Install with `python -m pip install bitfront` or `uv add bitfront` on standard CPython 3.11 or newer. To build from a checkout, run `python -m pip install ./bitfront-py` from the repository root with Rust 1.91.1 or newer.
 
+The x86-64 wheels hold two builds and use the AVX2 one when the processor supports it. Set `BITFRONT_BASELINE=1` before starting Python to use the other. Scores are the same, but the choice among tied alignments can differ. A build from source targets the oldest processors unless you set `RUSTFLAGS="-C target-cpu=native"`.
+
 Use `bytes` for arbitrary data, including NULs, or ASCII `str`. You can mix the two. Encode other text yourself: coordinates count **bytes**, not Unicode characters. Pairwise alignment compares bytes literally, including case. Ranges are zero-based and exclude the end.
 
 ## Stream independent pairs

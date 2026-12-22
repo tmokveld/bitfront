@@ -188,9 +188,24 @@ impl Alignment {
     }
 }
 
+/// Whether this processor and operating system can run the wheel's AVX2 build.
+#[pyfunction]
+fn _runs_v3() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("bmi1") && is_x86_feature_detected!("bmi2")
+        && is_x86_feature_detected!("lzcnt") && is_x86_feature_detected!("movbe")
+        && is_x86_feature_detected!("f16c");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    // Unlike `add`, `setattr` keeps these private names out of `__all__`.
+    m.setattr("_AVX2", cfg!(target_feature = "avx2"))?;
+    m.setattr("_runs_v3", wrap_pyfunction!(_runs_v3, m)?)?;
     m.add_class::<Location>()?;
     m.add_class::<Alignment>()?;
     m.add_class::<AlignmentStats>()?;
