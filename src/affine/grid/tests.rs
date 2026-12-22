@@ -473,7 +473,8 @@ fn restricted_strips_keep_the_full_script() {
     };
     let (mut full, mut thin) = (Workspace::default(), Workspace::default());
     let (mut used, mut total) = (0, 0);
-    for round in 0..6000 {
+    // The scalar comparison is slow without optimization.
+    for round in 0..if cfg!(debug_assertions) { 600 } else { 6000 } {
         let costs = TARIFFS[round % TARIFFS.len()];
         let a = costs.aligner();
         let model = Model::new(&a).unwrap();
