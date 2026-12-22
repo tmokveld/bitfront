@@ -51,7 +51,7 @@ impl Model {
 
     // If the shorter axis uses k gap bytes, the other needs k + drift.
     // Combining all runs in each direction can only make them cheaper.
-    fn band(self, n: usize, m: usize, upper: i64) -> (usize, usize) {
+    pub(super) fn band(self, n: usize, m: usize, upper: i64) -> (usize, usize) {
         let drift = n.abs_diff(m);
         let (mut lo, mut hi) = (0, n.min(m) + 1);
         while hi - lo > 1 {

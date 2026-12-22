@@ -2,6 +2,7 @@
 //! diagonal step with the pair price. For gaps sum the individual signed
 //! differences in wide arithmetic. No predecessor or gap planes are needed.
 
+use super::corridor::Band;
 use super::{Edge, History, Model, PAD, Region, TILE, W, Workspace, direct, fill, kernel};
 use crate::affine::{Error, Summary};
 use crate::alignment::push_run;
@@ -19,9 +20,10 @@ struct Carry {
 
 type Borders = [[i8; TILE + 1]; 2];
 
-struct Block<'a> {
+struct Block<'a, const BAND: bool> {
     model: Model,
     history: &'a [History],
+    band: Band,
     width: usize,
     shift: u32,
     starts: [usize; 2],
@@ -29,7 +31,7 @@ struct Block<'a> {
     borders: &'a Borders,
 }
 
-impl Block<'_> {
+impl<const BAND: bool> Block<'_, BAND> {
     fn at(&self, i: usize, j: usize) -> i8 {
         if i == 0 || j == 0 {
             if self.incoming[0].is_empty() {
@@ -38,6 +40,7 @@ impl Block<'_> {
             }
             return self.borders[usize::from(i == 0)][i + j];
         }
+        if BAND { return self.band.residue(self.history, i, j); }
         let lane = (i - 1) % W;
         let strip = (i - 1) / W;
         let index = strip * (self.width + PAD) + lane + j - 1;
@@ -54,10 +57,14 @@ impl Block<'_> {
         let model = self.model;
         let pieces = [model.first, model.second];
         let mut last = [self.at(i, j); 2];
+        // Stop at the edge of a restricted fill. No optimum leaves it.
+        let rooms = if BAND {
+            [j.min(self.band.left + j - i.min(self.band.left + j)), i.min(self.band.right + i - j.min(self.band.right + i))]
+        } else { [j, i] };
         let mut diff = [carry.map_or(0, |c| c.excess); 2];
         for n in 1..=i.max(j) {
             for axis in 0..2 {
-                let room = [j, i][axis];
+                let room = rooms[axis];
                 if n > room || carry.is_some_and(|c| c.axis != axis) { continue; }
                 let prev = if axis == 0 { self.at(i, j - n) } else { self.at(i - n, j) };
                 diff[axis] += i64::from(last[axis].wrapping_sub(prev) >> self.shift);
@@ -87,9 +94,9 @@ impl Block<'_> {
 impl Workspace {
     // Each visited tile is refilled once, and only up to the current
     // endpoint. The incoming edge strides still use the original height.
-    fn refill<'a>(
+    fn refill<'a, const BAND: bool>(
         &'a mut self, model: Model, q: &[u8], m: usize, i: usize, j: usize, borders: &'a mut Borders,
-    ) -> Block<'a> {
+    ) -> Block<'a, BAND> {
         let row = (i - 1) / self.height * self.height;
         let col = (j - 1) / TILE * TILE;
         let (height, width) = (i - row, j - col);
@@ -106,17 +113,27 @@ impl Workspace {
         top[..width].copy_from_slice(incoming[1]);
         let symbols = kernel::columns(&self.symbols[..m + 2 * PAD], col, width);
         fill::<true>(model, &q[row..i], symbols, top, side, &mut self.history);
-        Block { model, history: &self.history, width, shift: 0, starts: [0, 0], incoming, borders }
+        Block { model, history: &self.history, band: Band::default(), width, shift: 0, starts: [0, 0], incoming, borders }
     }
 
     pub(in crate::affine) fn trace(
+        &mut self, model: Model, region: Region, q: &[u8], t: &[u8], score: usize, runs: Option<&mut Vec<Run>>,
+    ) -> Result<Summary, Error> {
+        if self.band.active() {
+            self.walk::<true>(model, region, q, t, score, runs)
+        } else {
+            self.walk::<false>(model, region, q, t, score, runs)
+        }
+    }
+
+    fn walk<const BAND: bool>(
         &mut self, model: Model, region: Region, q: &[u8], t: &[u8], score: usize, mut runs: Option<&mut Vec<Run>>,
     ) -> Result<Summary, Error> {
         let mut emit = |op, len| {
             if let Some(out) = runs.as_deref_mut() { push_run(out, op, len).map_err(|_| Error::InputTooLong)?; }
             Ok::<_, Error>(())
         };
-        let shift = if model.packed() && matches!(region, Region::Global { .. }) { 4 } else { 0 };
+        let shift = if !BAND && model.packed() && matches!(region, Region::Global { .. }) { 4 } else { 0 };
         let (prefix, suffix, starts, end) = match region {
             Region::Global { prefix, suffix } => (prefix, suffix, [0, 0], [q.len(), t.len()]),
             Region::Free { starts, end } => (0, 0, starts, end),
@@ -130,8 +147,8 @@ impl Workspace {
         let mut carry = None;
         let mut borders = [[0; TILE + 1]; 2];
         while i != 0 && j != 0 {
-            let (row, col, block) = if direct(n, m) {
-                (0, 0, Block { model, history: &self.history, width: m, shift, starts, incoming: [&[], &[]], borders: &borders })
+            let (row, col, block) = if BAND || direct(n, m) {
+                (0, 0, Block::<BAND> { model, history: &self.history, band: self.band, width: m, shift, starts, incoming: [&[], &[]], borders: &borders })
             } else {
                 let block = self.refill(model, q, m, i, j, &mut borders);
                 (i - block.incoming[0].len(), j - block.width, block)

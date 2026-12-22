@@ -6,6 +6,7 @@ use super::{Aligner, Gap};
 use std::collections::TryReserveError;
 
 mod band;
+mod corridor;
 mod free;
 mod indel;
 mod kernel;
@@ -155,6 +156,8 @@ pub(super) struct Workspace {
     edges: Vec<Edge>,
     bounds: Vec<i64>,
     slabs: Vec<Slab>,
+    band: corridor::Band,
+    letters: Vec<i8>,
     height: usize,
     saved: Vec<Edge>,
     history: Vec<History>,
@@ -204,7 +207,11 @@ impl Workspace {
         grow(&mut self.symbols, m + 2 * PAD)?;
         for (slot, &b) in self.symbols[PAD..].iter_mut().zip(t.iter().rev()) { *slot = b as i8; }
 
-        let cost = if direct(n, m) {
+        self.band = Default::default();
+        let price = script.min(limit);
+        let cost = if direct(n, m) && let Some(cost) = self.corridor::<TRACE>(model, q, t, price)? {
+            cost
+        } else if direct(n, m) {
             grow(&mut self.edges, n + m + PAD)?;
             let (left, top) = self.edges.split_at_mut(n);
             model.axis(left);

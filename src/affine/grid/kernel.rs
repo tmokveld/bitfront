@@ -14,22 +14,22 @@ mod diagonal;
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
 use diagonal as layout;
 
-use layout::V;
+pub(super) use layout::V;
 pub(super) const W: usize = size_of::<V>();
 pub(super) const PAD: usize = W - 1;
 pub(super) type History = [i8; W];
 
 #[derive(Clone, Copy)]
-struct Front {
-    delta: V,
-    first: V,
-    second: V,
+pub(super) struct Front {
+    pub(super) delta: V,
+    pub(super) first: V,
+    pub(super) second: V,
 }
 
 // SSE2 has a native unsigned byte minimum. Flip the sign bit on the
 // incoming and outgoing edges of the plane, so all intermediate offers
 // can stay in unsigned order. Differences and increments are unchanged.
-const BIAS: i8 = if cfg!(all(target_arch = "x86_64", not(any(target_feature = "sse4.1", target_feature = "avx2")))) {
+pub(super) const BIAS: i8 = if cfg!(all(target_arch = "x86_64", not(any(target_feature = "sse4.1", target_feature = "avx2")))) {
     i8::MIN
 } else {
     0
@@ -50,7 +50,7 @@ fn min(a: V, b: V) -> V { a.min(b) }
 // A stored offer is the cost of taking a gap step, less its start price
 // and the diagonal base. Add the start price once, after minimizing.
 #[inline(always)]
-fn update<const DUAL: bool>(
+pub(super) fn update<const DUAL: bool>(
     model: Model, letters: V, word: &[i8], west: Front, north: Front,
 ) -> (Front, Front) {
     let eq = letters.simd_eq(V::from_array(word.try_into().unwrap()));

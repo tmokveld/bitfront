@@ -130,6 +130,8 @@ fn neighboring_strips_and_partial_lanes() {
 
 #[test]
 fn wrapped_direct_history_across_strips_and_price_limits() {
+    // This is about the full rectangle's history, so don't restrict it.
+    super::corridor::DISABLED.set(true);
     let mut ws = Workspace::default();
     // Uneven strip tails and gaps on both sides of the diagonal. Even
     // H(1,1) - H(0,1) is negative, and later prices wrap many times.
@@ -455,4 +457,78 @@ fn certified_edges_with_a_shift_and_an_open_gap() {
             assert_eq!(replay(q, t, Global, costs, &path), summary);
         }
     }
+}
+
+// Every affordable price must give the unrestricted answer and script,
+// including ties. Walls move with the strip, so sweep displacements,
+// partial strips and slack between the price and the optimum.
+#[test]
+fn restricted_strips_keep_the_full_script() {
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut full, mut thin) = (Workspace::default(), Workspace::default());
+    let (mut used, mut total) = (0, 0);
+    for round in 0..6000 {
+        let costs = TARIFFS[round % TARIFFS.len()];
+        let a = costs.aligner();
+        let model = Model::new(&a).unwrap();
+        let letters = [2, 4][next(2) as usize];
+        let n = 1 + next(if round % 7 == 0 { 700 } else { 260 }) as usize;
+        let q: Vec<u8> = (0..n).map(|_| b"ACGT"[next(letters) as usize]).collect();
+        let rate = [0, 20, 60, 120, 250][next(5) as usize];
+        let mut t = Vec::new();
+        for &b in &q {
+            match next(1000) {
+                x if x < rate => t.push(b"ACGT"[next(letters) as usize]),
+                x if x < 3 * rate / 2 => {}
+                x if x < 2 * rate => t.extend([b, b"ACGT"[next(letters) as usize]]),
+                _ => t.push(b),
+            }
+        }
+        if next(3) == 0 {
+            let at = next(t.len() as u64 + 1) as usize;
+            let len = next(40) as usize;
+            if next(2) == 0 { t.drain(at..(at + len).min(t.len())); } else {
+                t.splice(at..at, (0..len).map(|k| b"ACGT"[k % letters as usize]));
+            }
+        }
+        if t.is_empty() { continue; }
+        let region = || super::Region::Global { prefix: 0, suffix: 0 };
+        let trace = |ws: &mut Workspace, k| {
+            let mut runs = Vec::new();
+            let summary = ws.trace(model, region(), &q, &t, k, Some(&mut runs)).unwrap();
+            (summary, runs)
+        };
+        super::corridor::DISABLED.set(true);
+        let k = full.compute::<true>(model, &q, &t, usize::MAX, usize::MAX).unwrap().unwrap();
+        let path = trace(&mut full, k);
+        super::corridor::DISABLED.set(false);
+        for slack in [0, 1, next(40) as usize, k / 4, k] {
+            total += 1;
+            assert_eq!(thin.compute::<false>(model, &q, &t, usize::MAX, k + slack), Ok(Some(k)));
+            assert_eq!(thin.compute::<true>(model, &q, &t, usize::MAX, k + slack), Ok(Some(k)));
+            used += usize::from(thin.band.active());
+            assert_eq!(trace(&mut thin, k), path, "{costs:?} {slack} {q:?} {t:?}");
+        }
+        if k > 0 { assert_eq!(thin.compute::<true>(model, &q, &t, k - 1, usize::MAX), Ok(None)); }
+        assert_eq!(thin.compute::<true>(model, &q, &t, usize::MAX, usize::MAX), Ok(Some(k)));
+        assert_eq!(trace(&mut thin, k), path);
+    }
+    // A tiled path right after a restricted one, in the same workspace.
+    let q: Vec<u8> = (0..1500).map(|_| b"ACGT"[next(4) as usize]).collect();
+    let mut t = q.clone();
+    for i in (7..1500).step_by(19) { t[i] = b'N'; }
+    let costs = TARIFFS[4];
+    let model = Model::new(&costs.aligner()).unwrap();
+    let k = global_score(&q[..200], &t[..200], costs);
+    assert_eq!(thin.compute::<true>(model, &q[..200], &t[..200], k, k), Ok(Some(k)));
+    assert!(thin.band.active());
+    compare(&mut thin, &q, &t, costs, global_score(&q, &t, costs));
+    eprintln!("restricted {used} of {total}");
+    assert!(used > total / 5);
 }

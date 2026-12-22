@@ -17,6 +17,7 @@ impl Workspace {
         &mut self, model: Model, query: &[u8], target: &[u8], [qp, qs, tp, ts]: [usize; 4],
     ) -> Result<(usize, usize, usize), Decline> {
         let (n, m) = (query.len(), target.len());
+        self.band = Default::default();
         grow(&mut self.symbols, m + 2 * PAD)?;
         let symbols = &mut self.symbols[..m + 2 * PAD];
         for (j, slot) in symbols[PAD..PAD + m].iter_mut().enumerate() {

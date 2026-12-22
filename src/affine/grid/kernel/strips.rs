@@ -3,7 +3,7 @@
 //! can then run independently. Only the final strip can have a short tail.
 
 use super::{Edge, Front, Model, PAD, W, letters, update};
-pub(super) use wide::i8x32 as V;
+pub(in crate::affine::grid) use wide::i8x32 as V;
 
 impl Front {
     #[inline(always)]

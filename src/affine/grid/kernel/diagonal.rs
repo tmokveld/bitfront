@@ -3,7 +3,7 @@
 //! the last lane of an unread vector.
 
 use super::{BIAS, Edge, Front, History, Model, PAD, W, letters, update};
-pub(super) use wide::i8x16 as V;
+pub(in crate::affine::grid) use wide::i8x16 as V;
 
 const N: usize = 256;
 
