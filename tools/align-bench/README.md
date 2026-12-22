@@ -38,7 +38,12 @@ for label in hifi hq; do
 done
 ```
 
-`compare` solves every fill with both libraries, replays the paths and stops on a score mismatch. It then counts the reads whose PAF records differ from stock. Equal scores can still have different paths. `time` maps eight blocks of reads on one thread and switches solver between blocks in one process: `ksw`, `equal` (a byte comparison before KSW2) and `bitfront`. Use `equal` to see how much of a gain needs no aligner at all. The unpatched mapper runs separately as a control. Sampling needs samtools with HTTPS and curl. Leave 24 GB of memory free for `compare`. Test the shim with `cargo test --manifest-path tools/align-bench/ksw2/trial/fill/Cargo.toml`.
+`compare` solves every fill with both libraries, replays the paths and stops on a score mismatch. It then counts the reads whose PAF records differ from stock. Equal scores can still have different paths. `time` maps eight blocks of reads on one thread and switches solver between blocks in one process: `ksw`, `equal` (a byte comparison before KSW2) and `bitfront`. Use `equal` to see how much of a gain needs no aligner at all. The unpatched mapper runs separately as a control. Sampling needs samtools with HTTPS and curl. Leave 24 GB of memory free for `compare`. Test the shim with:
+
+```sh
+cargo test --locked --manifest-path tools/align-bench/ksw2/trial/fill/Cargo.toml \
+  --target-dir tools/align-bench/target/fill-trial/cargo-test
+```
 
 #### Individual affine requests
 
