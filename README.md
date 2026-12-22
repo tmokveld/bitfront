@@ -25,7 +25,7 @@ Bitfront is a Rust library and command-line tool for exact pairwise sequence ali
 
 ### Command-line alignment and search
 
-Download a [prebuilt binary](https://github.com/tmokveld/bitfront/releases/latest) for Linux (x86-64 or ARM64), macOS (Apple silicon) or Windows (x86-64). With Rust 1.91.1 or newer, you can also install from [crates.io](https://crates.io/crates/bitfront):
+Download a [prebuilt binary](https://github.com/tmokveld/bitfront/releases/latest) for Linux (x86-64 or ARM64), macOS (Apple silicon) or Windows (x86-64). There is a [faster file for x86-64 processors with AVX2](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#installation). With Rust 1.91.1 or newer, you can also install from [crates.io](https://crates.io/crates/bitfront):
 
 ```sh
 cargo install bitfront
@@ -48,7 +48,7 @@ printf '>ref\nTTACGATACGG\n' | bitfront search -p ACGTAC -k 1 --best
 
 ### Python
 
-Install with `python -m pip install bitfront` or `uv add bitfront`. [PyPI](https://pypi.org/project/bitfront/) has wheels for standard CPython 3.11 and newer on Linux (x86-64 and ARM64), macOS (Intel and Apple silicon) and Windows (x86-64).
+Install with `python -m pip install bitfront` or `uv add bitfront`. [PyPI](https://pypi.org/project/bitfront/) has wheels for standard CPython 3.11 and newer on Linux (x86-64 and ARM64), macOS (Intel and Apple silicon) and Windows (x86-64). The x86-64 wheels use AVX2 when the processor has it.
 
 Pass `bytes` or ASCII `str`. Ranges are zero-based and exclude the end, so you can use them directly in slices.
 

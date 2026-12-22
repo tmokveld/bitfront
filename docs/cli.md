@@ -9,11 +9,15 @@ Install with `cargo install bitfront` (Rust 1.91.1 or newer), or download a bina
 | macOS, Apple silicon | `bitfront-aarch64-apple-darwin` |
 | Linux, ARM64 with glibc | `bitfront-aarch64-unknown-linux-gnu` |
 | Linux, x86-64 with glibc | `bitfront-x86_64-unknown-linux-gnu` |
+| Linux, x86-64 with glibc and AVX2 | `bitfront-x86_64-v3-unknown-linux-gnu` |
 | Windows, x86-64 | `bitfront-x86_64-pc-windows-msvc.exe` |
+| Windows, x86-64 with AVX2 | `bitfront-x86_64-v3-pc-windows-msvc.exe` |
+
+The `x86_64-v3` files are faster for local and affine alignment. They need AVX2, FMA and BMI2, found in most Intel processors since 2013 and AMD processors since 2015, and crash on older ones. Both give the same scores. If unsure, use the plain `x86_64` file.
 
 On macOS or Linux, compare the output of `shasum -a 256 FILE` or `sha256sum FILE` with the matching entry in `SHA256SUMS`. Then run `install -m 755 FILE ~/.local/bin/bitfront` if `~/.local/bin` exists and is on your `PATH`. On Windows, use `Get-FileHash FILE -Algorithm SHA256` in PowerShell, then rename the download to `bitfront.exe` and put it on your `PATH`. Check the installation with `bitfront --version`.
 
-From a source checkout, use `cargo install --locked --path .` in the repository root or run `cargo run --release --locked --` in place of `bitfront`. For the Rust library, see [Searching records in Rust](search.md).
+From a source checkout, use `cargo install --locked --path .` in the repository root or run `cargo run --release --locked --` in place of `bitfront`. Cargo builds for the oldest x86-64 processors by default. For a build tuned to your own machine, set `RUSTFLAGS="-C target-cpu=native"` before `cargo install`. The same setting speeds up programs that use the Rust library. For its API, see [Searching records in Rust](search.md).
 
 ## Formats and command discovery
 

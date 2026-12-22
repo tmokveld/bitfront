@@ -84,6 +84,20 @@ jobs:
           test "$("$bin" distance ACGTAC ACGATAC)" = 1
           mkdir dist
           cp "$bin" "dist/bitfront-$TARGET$suffix"
+      - name: Test and stage the AVX2 binary
+        if: runner.arch == 'X64'
+        shell: bash
+        env:
+          RUSTFLAGS: -Ctarget-cpu=x86-64-v3
+        run: |
+          cargo test --locked --release --target "$TARGET" --target-dir target-v3
+          cargo build --locked --release --bin bitfront --target "$TARGET" --target-dir target-v3
+          suffix=''
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          bin="target-v3/$TARGET/release/bitfront$suffix"
+          test "$("$bin" --version)" = "bitfront $VERSION"
+          if cmp -s "$bin" "dist/bitfront-$TARGET$suffix"; then echo "Both builds are the same" >&2; exit 1; fi
+          cp "$bin" "dist/bitfront-${TARGET/x86_64/x86_64-v3}$suffix"
       - name: Package the C SDK and test a relocated archive
         shell: bash
         env:
@@ -91,7 +105,9 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           sdk="bitfront-c-$VERSION-$TARGET"
-          cmake -S bitfront-c -B "sdk build" -DCMAKE_BUILD_TYPE=Release \
+          hwcaps=OFF
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" == Linux-X64 ]]; then hwcaps=ON; fi
+          cmake -S bitfront-c -B "sdk build" -DCMAKE_BUILD_TYPE=Release -DBITFRONT_HWCAPS="$hwcaps" \
             -DCMAKE_INSTALL_PREFIX:PATH="$GITHUB_WORKSPACE/sdk stage/$sdk"
           cmake --build "sdk build" --config Release
           cmake --install "sdk build" --config Release
@@ -144,6 +160,7 @@ jobs:
         run: |
           sha256sum bitfront-aarch64-apple-darwin bitfront-aarch64-unknown-linux-gnu \
             bitfront-x86_64-unknown-linux-gnu bitfront-x86_64-pc-windows-msvc.exe \
+            bitfront-x86_64-v3-unknown-linux-gnu bitfront-x86_64-v3-pc-windows-msvc.exe \
             "bitfront-c-$VERSION-aarch64-apple-darwin.tar.gz" \
             "bitfront-c-$VERSION-aarch64-unknown-linux-gnu.tar.gz" \
             "bitfront-c-$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
@@ -161,6 +178,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NOTES: |
             Download the executable for your platform and verify it against `SHA256SUMS`.
+            The `x86_64-v3` files are faster but need a processor with AVX2 (most since 2013-2015)
+            and crash on older ones. The `x86_64` files run on any 64-bit Intel or AMD processor.
             On Linux and macOS, make it executable with `chmod +x`.
             For C or C++, verify and extract `bitfront-c-<version>-<target>.tar.gz`.
             Pass the extracted directory to CMake as `CMAKE_PREFIX_PATH`.
