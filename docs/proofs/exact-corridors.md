@@ -86,7 +86,7 @@ A floor comes from three facts. Near the guide, the alignment kernel itself pric
 
 If the corridor would still be wide, the bound can also depend on the column. A table then holds the cheapest way through all remaining pieces from each group of columns. To pass a piece costs its own price or $e$ times the net shift, **whichever is larger**, for the same reason as above.
 
-The walls drop a cell only if its bound **exceeds** the price of a known path. All tied paths stay inside, and traceback finds the same one as in the full grid. For a path, Bitfront keeps some rows of the corridor and fills the blocks between them again while it walks back. If the path crosses a kept row inside a gap, the block is limited by the price of that open gap. The cheaper price of a completed path to the same cell would cut it off.
+The walls drop a cell only if its bound **exceeds** the price of a known path. All tied paths stay inside, and traceback finds the same one as in the full grid. For a path, Bitfront keeps some rows of the corridor and fills the blocks between them again while it walks back. It does the same without floors when an ordinary band has too many tiles to keep. If the path crosses a kept row inside a gap, the block is limited by the price of that open gap. The cheaper price of a completed path to the same cell would cut it off.
 
 ## Check the score
 
