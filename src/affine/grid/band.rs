@@ -207,6 +207,7 @@ impl Workspace {
         let symbols = &self.symbols[..m + 2 * PAD];
         let (side, top) = self.edges.split_at_mut(TILE);
         self.saved.clear();
+        let room = self.rows.room();
         if SAVE {
             self.height = height;
             grow(&mut self.history, kernel::vectors(height, TILE))?;
@@ -237,7 +238,7 @@ impl Workspace {
                     east = model.wall(east, &mut top[hi..j]).1;
                     hi = j;
                 }
-                if SAVE { checkpoint(&mut self.saved, side, &top[start..j], MAX_EDGES)?; }
+                if SAVE { checkpoint(&mut self.saved, side, &top[start..j], room)?; }
                 let s = kernel::columns(symbols, start, j - start);
                 fill::<false>(model, rows, s, &mut top[start..], side, &mut []);
                 cost += top[start..j].iter().map(|e| i64::from(e.delta)).sum::<i64>();

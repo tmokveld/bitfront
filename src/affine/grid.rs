@@ -246,7 +246,12 @@ impl Workspace {
                 self.load(t)?;
                 grow(&mut self.edges, TILE + m + PAD)?;
                 let upper = if let moving::Outcome::Ceiling(price) = found { price } else { self.upper_bound(model, q, t, upper) };
-                self.banded::<TRACE>(model, q, t, upper)?
+                match self.banded::<TRACE>(model, q, t, upper) {
+                    // Too many tiles to keep. Save some rows and fill the
+                    // blocks between them again during the trace.
+                    Err(Decline::CheckpointLimit) => self.settle::<TRACE>(model, q, m, upper, &Default::default())?,
+                    done => done?,
+                }
             }
         };
         debug_assert!(cost >= 0);

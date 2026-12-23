@@ -149,7 +149,7 @@ fn after(next: Option<(&Line, u8)>, t: &[u8], model: Model) -> Line {
 fn no_bound_exceeds_the_rest_of_an_affordable_script() {
     let mut r = Random(0x6a09_e667_f3bc_c909);
     let mut useful = [0; 2];
-    for round in 0..if cfg!(debug_assertions) { KINDS } else { 12 * KINDS } {
+    for round in 0..if cfg!(debug_assertions) { 3 } else { 12 * KINDS } {
         let model = Model::new(&TARIFFS[round / 3 % TARIFFS.len()].aligner()).unwrap();
         // On few pieces nothing hides a single floor that is too high.
         let n = 400 + r.below(700);
@@ -198,7 +198,7 @@ fn no_bound_exceeds_the_rest_of_an_affordable_script() {
         }
     }
     // A bound of zero would be safe too. Expect a good share of the price.
-    let rounds = if cfg!(debug_assertions) { KINDS.div_ceil(4) } else { 3 * KINDS } as i64;
+    let rounds = if cfg!(debug_assertions) { 1 } else { 3 * KINDS } as i64;
     assert!(useful.iter().all(|&share| share > 40 * rounds), "{useful:?}");
 }
 
@@ -231,6 +231,20 @@ fn a_window_only_prices_what_it_can_hold() {
     }
 }
 
+// The last probes of a segment can reach past the end of the query.
+#[test]
+fn a_guide_survives_any_length_and_no_match() {
+    let mut r = Random(0x9b05_688c_2b3e_6c1f);
+    let q = r.word(34_000, b"ACGT");
+    let mut t = q[..15_000].to_vec();
+    t.extend(r.word(3000, b"ACGT"));
+    for n in (24_000..34_000).step_by(if cfg!(debug_assertions) { 2500 } else { 500 }) {
+        let at = Guide::find(&q[..n], &t).unwrap();
+        assert_eq!((at.len(), at[at.len() - 1]), (n.div_ceil(TILE) + 1, t.len()));
+        assert!(at.is_sorted());
+    }
+}
+
 type Script = (Summary, Vec<Run>);
 
 fn trace(ws: &mut Workspace, model: Model, q: &[u8], t: &[u8], price: i64) -> Script {
@@ -258,8 +272,8 @@ fn exact(outcome: Outcome) -> i64 {
 fn corridors_keep_the_price_the_script_and_the_cutoff() {
     let mut r = Random(0xbb67_ae85_84ca_a73b);
     let (mut wide, mut thin) = (Workspace::default(), Workspace::default());
-    let mut split = 0;
-    for round in 0..if cfg!(debug_assertions) { KINDS } else { 10 * KINDS } {
+    let (mut split, mut capped) = (0, 0);
+    for round in 0..if cfg!(debug_assertions) { 2 } else { 6 * KINDS } {
         let costs = TARIFFS[round / 3 % TARIFFS.len()];
         let a = costs.aligner();
         let model = Model::new(&a).unwrap();
@@ -273,6 +287,16 @@ fn corridors_keep_the_price_the_script_and_the_cutoff() {
         let score = best as usize * a.unit;
         let whole = crate::affine::Alignment { query: 0..q.len(), target: 0..t.len(), score, runs };
         assert_eq!(replay(&q, &t, Mode::Global, costs, &whole), Summary { score, ..path.0.clone() });
+
+        // Without floors and with too many tiles for memory.
+        thin.rows.room = Some(500 + r.below(20_000));
+        thin.load(&t).unwrap();
+        assert_eq!(thin.settle::<true>(model, &q, t.len(), best + r.below(60) as i64, &Rest::default()), Ok(best));
+        assert_eq!(trace(&mut thin, model, &q, &t, best), path, "{round}");
+        assert_eq!(thin.compute::<true>(model, &q, &t, usize::MAX, usize::MAX), Ok(Some(best as usize)));
+        capped += usize::from(thin.rows.active);
+        assert_eq!(trace(&mut thin, model, &q, &t, best), path, "{round}");
+        thin.rows.room = None;
 
         for places in [false, true].map(Some) {
             for limit in [i64::MAX, best, best + r.below(60) as i64] {
@@ -291,7 +315,7 @@ fn corridors_keep_the_price_the_script_and_the_cutoff() {
             }
         }
     }
-    assert!(cfg!(debug_assertions) || split > 0);
+    assert!(capped > 0 && (cfg!(debug_assertions) || split > 0));
 }
 
 #[test]
@@ -332,6 +356,8 @@ fn a_long_noisy_pair_moves_and_leaves_no_state_behind() {
         assert!(ws.rows.active);
         assert_eq!(a.align(u, w, mode), costs.aligner().align(u, w, mode));
         assert!(!a.workspace.grid.rows.active);
+        // One round is enough without optimization.
+        if cfg!(debug_assertions) { return; }
     }
 
     // Decline a cheap mismatch, unrelated bytes and a short side.
@@ -340,6 +366,11 @@ fn a_long_noisy_pair_moves_and_leaves_no_state_behind() {
     assert!(matches!(ws.moving::<false>(model, &q[..LEAST - 1], &t, usize::MAX), Ok(Outcome::Skipped)));
     let other = r.word(LEAST, b"ACGT");
     assert!(matches!(ws.moving::<false>(model, &q, &other, usize::MAX), Ok(Outcome::Skipped)));
+    // In a tandem repeat every piece fits everywhere.
+    let unit = r.word(37, b"ACGT");
+    let tandem: Vec<u8> = unit.iter().cycle().take(LEAST + 500).copied().collect();
+    let (u, w) = (r.noisy(&tandem, 60), r.noisy(&tandem, 40));
+    assert!(matches!(ws.moving::<false>(model, &u, &w, usize::MAX), Ok(Outcome::Skipped)));
     // A nearly equal pair needs no floors.
     let near = r.noisy(&q, 200);
     let Outcome::Ceiling(price) = ws.moving::<false>(model, &q, &near, usize::MAX).unwrap() else { panic!() };

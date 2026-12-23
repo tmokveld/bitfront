@@ -46,8 +46,8 @@ impl Rows {
         if self.edges.capacity() > RETAIN / size_of::<Edge>() { self.edges = Vec::new(); }
     }
 
-    // Saved rows and tiles together stay within the cap of a full trace.
-    fn room(&self) -> usize {
+    // The cap on the edges of all tiles, or of the saved rows and one block.
+    pub(super) fn room(&self) -> usize {
         #[cfg(test)]
         if let Some(room) = self.room { return room; }
         MAX_EDGES
@@ -132,7 +132,7 @@ impl Guide {
     // Unit-cost paths between places that surely belong together, so that no
     // long list of runs is ever in memory. A wrong place only costs time.
     fn find(q: &[u8], t: &[u8]) -> Result<Vec<usize>, Decline> {
-        const SEGMENT: usize = 1 << 16;
+        const SEGMENT: usize = 1 << 14;
         const PROBE: usize = 768;
         let (n, m) = (q.len(), t.len());
         let mut path = Self { at: Vec::with_capacity(n / TILE + 2), i: 0, j: 0 };
@@ -141,11 +141,12 @@ impl Guide {
         while next + SEGMENT / 2 < n {
             let place = (0..6).find_map(|k| {
                 let row = next + k * 2 * PROBE;
+                let probe = q.get(row..row + PROBE)?;
                 let guess = path.j + row - path.i;
                 [1 << 12, 1 << 15].into_iter().find_map(|w| {
                     let lo = guess.saturating_sub(w).max(path.j).min(m);
                     let window = t.get(lo..(guess + PROBE + w).min(m))?;
-                    let hit = crate::infix_locate_at_most(&q[row..row + PROBE], window, PROBE * 3 / 10).ok()??;
+                    let hit = crate::infix_locate_at_most(probe, window, PROBE * 3 / 10).ok()??;
                     Some((row + PROBE, lo + hit.target.end))
                 })
             });
@@ -175,7 +176,7 @@ impl Guide {
 // at the wrong rate, so take the whole box, the smallest boxes first.
 fn strip(at: &[usize], m: usize) -> Vec<(usize, usize)> {
     const RADIUS: usize = TILE / 2;
-    let mut cells: usize = 3_000_000_000;
+    let mut cells: u64 = 3_000_000_000;
     let tiles = at.len() - 1;
     let mut strip: Vec<_> = at.windows(2).map(|w| (w[0].saturating_sub(RADIUS), (w[1] + RADIUS).min(m))).collect();
     let bad = |k: usize| (at[k + 1] - at[k]).abs_diff(TILE) > TILE / 4;
@@ -192,7 +193,7 @@ fn strip(at: &[usize], m: usize) -> Vec<(usize, usize)> {
         k = last + 1;
         boxes.push((first.saturating_sub(2), (last + 3).min(tiles)));
     }
-    let area = |&(a, b): &(usize, usize)| (b - a) * TILE * (at[b] - at[a] + 2 * RADIUS);
+    let area = |&(a, b): &(usize, usize)| ((b - a) * TILE) as u64 * (at[b] - at[a] + 2 * RADIUS) as u64;
     boxes.sort_by_key(area);
     for b in &boxes {
         let Some(left) = cells.checked_sub(area(b)) else { break };
@@ -204,7 +205,8 @@ fn strip(at: &[usize], m: usize) -> Vec<(usize, usize)> {
 }
 
 // The share of 1,024 words of 14 letters, spread over q, that occur anywhere
-// in t, less twice what chance alone would give. Only a hint.
+// in t, less twice what chance alone would give. Zero if they fill a third of
+// t, as in a tandem repeat, where every piece fits everywhere. Only a hint.
 fn shared(q: &[u8], t: &[u8]) -> f64 {
     const K: usize = 14;
     const WORDS: usize = 1024;
@@ -219,10 +221,12 @@ fn shared(q: &[u8], t: &[u8]) -> f64 {
         w
     }).collect();
     let mut seen = Vec::with_capacity(1 << 14);
-    let mut w = 0;
+    let (mut w, mut total) = (0, 0);
     for (j, &b) in t.iter().enumerate() {
         w = roll(w, b);
         if asked[slot(w) >> 6] >> (slot(w) & 63) & 1 == 0 || j + 1 < K { continue; }
+        total += 1;
+        if total > t.len() / 3 { return 0.0; }
         seen.push(w);
         if seen.len() == 1 << 14 {
             seen.sort_unstable();
@@ -361,7 +365,7 @@ impl Workspace {
         if n.min(m) < LEAST || model.mismatch() < 2 * model.extend() { return Ok(Outcome::Skipped); }
         let mut limit = limit.min(i64::MAX as usize) as i64;
         if !model.wide::<SAVE>(n, m, limit, 0.0) { return Ok(Outcome::Skipped); }
-        // Unrelated, or too noisy to tell.
+        // Unrelated, repetitive or too noisy to tell.
         let share = shared(q, t);
         if share < 0.006 { return Ok(Outcome::Skipped); }
         // An error costs some 3.5 e, and a unit of e is one column. If that
@@ -394,13 +398,21 @@ impl Workspace {
         let slack = (upper - rest.total()) / model.extend() as i64;
         if places.is_none() && slack > (band.0 + band.1) as i64 * 3 / 4 { return Ok(Outcome::Ceiling(upper)); }
 
+        Ok(Outcome::Exact(self.settle::<SAVE>(model, q, m, upper, &rest)?))
+    }
+
+    // Sweep the whole pair, for a path with saved rows instead of all tiles.
+    pub(super) fn settle<const SAVE: bool>(
+        &mut self, model: Model, q: &[u8], m: usize, upper: i64, rest: &Rest,
+    ) -> Result<i64, Decline> {
+        let n = q.len();
         self.rows.rows.clear();
         self.rows.edges.clear();
         self.rows.every = 8;
-        self.rows.band = band;
+        self.rows.band = model.band(n, m, upper);
         self.rows.loaded = usize::MAX;
         let save = if SAVE { Save::Rows } else { Save::Nothing };
-        let cost = self.sweep(model, q, m, 0, Front::default(), (n, m), upper, &rest, save)?;
+        let cost = self.sweep(model, q, m, 0, Front::default(), (n, m), upper, rest, save)?;
         if SAVE {
             self.height = TILE;
             grow(&mut self.edges, 2 * TILE + PAD)?;
@@ -408,17 +420,17 @@ impl Workspace {
             grow(&mut self.slabs, n.div_ceil(TILE))?;
             self.rows.active = true;
         }
-        Ok(Outcome::Exact(cost))
+        Ok(cost)
     }
 
     // Load the tiles that a path to (i, j) can visit, from the last saved row
     // above it. `price` is that of the path's own gap state there, so what it
-    // cannot pay for lies on no optimal script. The trace leaves a tile at its
-    // edge, so i is a multiple of the height or the end.
+    // cannot pay for lies on no optimal script. The trace enters a new row of
+    // tiles from its lower edge, so i is a multiple of the height or the end.
     pub(super) fn resume(&mut self, model: Model, q: &[u8], m: usize, i: usize, j: usize, price: i64) -> Result<(), Decline> {
-        debug_assert!(i.is_multiple_of(TILE) || i == q.len());
         let slab = (i - 1) / TILE;
         while slab < self.rows.loaded {
+            debug_assert!(i.is_multiple_of(TILE) || i == q.len());
             let row = *self.rows.rows.last().expect("the first row is always saved");
             let at = self.trim(model, row, (i, j), price)?;
             self.saved.clear();
