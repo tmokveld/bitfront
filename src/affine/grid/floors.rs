@@ -76,9 +76,10 @@ impl Rest {
         let left = (left + PIECE).next_multiple_of(TILE);
         let count = (left + right + 2 * PIECE).next_multiple_of(TILE) / WORD;
         let slabs = n.div_ceil(TILE);
-        // Join cells if the table would outgrow the target.
+        // Join cells while the table would outgrow the target. A joined cell
+        // keeps its least bound. A much longer query can need one per row.
         let mut group = WORD;
-        while (slabs + 1) * (count * WORD).div_ceil(group) * size_of::<i32>() > m.max(1 << 14) { group *= 2; }
+        while group < count * WORD && (slabs + 1) * (count * WORD).div_ceil(group) * size_of::<i32>() > m { group *= 2; }
         let stride = (count * WORD).div_ceil(group);
         let mut table = Vec::new();
         table.try_reserve_exact((slabs + 1) * stride)?;
@@ -141,6 +142,9 @@ impl Rest {
         }
         Ok(Self { flat: vec![], table, stride, group, left })
     }
+
+    #[cfg(test)]
+    pub(super) fn joined(&self) -> usize { self.group / WORD }
 
     // The bound on the whole pair.
     pub(super) fn total(&self) -> i64 { self.at(0, 0) }

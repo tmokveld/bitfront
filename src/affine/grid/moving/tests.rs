@@ -148,7 +148,7 @@ fn after(next: Option<(&Line, u8)>, t: &[u8], model: Model) -> Line {
 #[test]
 fn no_bound_exceeds_the_rest_of_an_affordable_script() {
     let mut r = Random(0x6a09_e667_f3bc_c909);
-    let mut useful = [0; 2];
+    let (mut useful, mut joined) = ([0; 2], 0);
     for round in 0..if cfg!(debug_assertions) { 3 } else { 12 * KINDS } {
         let model = Model::new(&TARIFFS[round / 3 % TARIFFS.len()].aligner()).unwrap();
         // On few pieces nothing hides a single floor that is too high.
@@ -181,6 +181,7 @@ fn no_bound_exceeds_the_rest_of_an_affordable_script() {
         for places in [false, true] {
             let rest = Rest::new(model, &q, &t, &guide, model.band(n, m, upper), upper, Some(places)).unwrap();
             assert!(rest.total() <= best);
+            joined += usize::from(rest.joined() > 1);
             if round % 4 == 0 { useful[usize::from(places)] += 100 * rest.total() / best; }
             let mut paid = before(None, &t, model);
             for i in 0..=n {
@@ -200,6 +201,7 @@ fn no_bound_exceeds_the_rest_of_an_affordable_script() {
     // A bound of zero would be safe too. Expect a good share of the price.
     if cfg!(not(debug_assertions)) {
         assert!(useful.iter().all(|&share| share > 40 * 3 * KINDS as i64), "{useful:?}");
+        assert!(joined > KINDS, "{joined}");
     }
 }
 
@@ -230,6 +232,18 @@ fn a_window_only_prices_what_it_can_hold() {
         let bound = rest(&t, &guide, best, places);
         assert!(bound <= best, "{bound} > {best}");
     }
+}
+
+// A table never outgrows the target, however much longer the query is.
+#[test]
+fn cells_join_until_the_table_fits() {
+    let mut r = Random(0x5be0_cd19_137e_2179);
+    let model = Model::new(&TARIFFS[0].aligner()).unwrap();
+    let (q, t) = (r.word(40_000, b"ACGT"), r.word(300, b"ACGT"));
+    let guide = Guide::find(&q, &t).unwrap();
+    let upper = model.gap(q.len()) + model.gap(t.len());
+    let rest = Rest::new(model, &q, &t, &guide, model.band(q.len(), t.len(), upper), upper, Some(true)).unwrap();
+    assert!(rest.joined() > 1 && rest.total() <= upper);
 }
 
 // The last probes of a segment can reach past the end of the query.
