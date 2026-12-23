@@ -8,7 +8,7 @@ use super::{Decline, Edge, MAX_EDGES, Model, PAD, RETAIN, Slab, TILE, Workspace,
 use crate::{Op, Run};
 
 // Shorter pairs finish sooner without floors. Those cost as much as a sweep
-// over this many columns.
+// over some 8,000 columns, or 10,000 if there are many errors.
 const LEAST: usize = 32 * PIECE;
 const WIDE: usize = 8192;
 
@@ -360,18 +360,19 @@ impl Workspace {
         // Insertions and deletions must not cost more than a mismatch.
         if n.min(m) < LEAST || model.mismatch() < 2 * model.extend() { return Ok(Outcome::Skipped); }
         let mut limit = limit.min(i64::MAX as usize) as i64;
-        if !model.wide::<SAVE>(n, m, limit) { return Ok(Outcome::Skipped); }
+        if !model.wide::<SAVE>(n, m, limit, 0.0) { return Ok(Outcome::Skipped); }
         // Unrelated, or too noisy to tell.
         let share = shared(q, t);
         if share < 0.006 { return Ok(Outcome::Skipped); }
-        // An error costs some 3.5 e, and a unit of e is one column. On a clean
-        // pair the usual ceiling can already show that the band is narrow.
-        let errors = 1.0 - share.powf(1.0 / 14.0);
-        if 3.5 * errors * (n as f64) < WIDE as f64 {
+        // An error costs some 3.5 e, and a unit of e is one column. If that
+        // predicts a narrow band, get the usual ceiling first. Continue only
+        // if its band is much wider than the errors explain.
+        let columns = 3.5 * (1.0 - share.powf(1.0 / 14.0)) * n as f64;
+        if columns < 1.25 * WIDE as f64 {
             self.load(t)?;
             grow(&mut self.edges, TILE + m + PAD)?;
             limit = self.upper_bound(model, q, t, limit as usize);
-            if !model.wide::<SAVE>(n, m, limit) { return Ok(Outcome::Ceiling(limit)); }
+            if !model.wide::<SAVE>(n, m, limit, 1.25 * columns) { return Ok(Outcome::Ceiling(limit)); }
             self.edges = Vec::new();
         }
         self.certify::<SAVE>(model, q, t, limit, None)
@@ -386,7 +387,7 @@ impl Workspace {
         let guide = Guide::find(q, t)?;
         self.load(t)?;
         let upper = limit.min(self.along(model, q, m, &strip(&guide, m))?);
-        if places.is_none() && !model.wide::<SAVE>(n, m, upper) { return Ok(Outcome::Ceiling(upper)); }
+        if places.is_none() && !model.wide::<SAVE>(n, m, upper, 0.0) { return Ok(Outcome::Ceiling(upper)); }
         let band = model.band(n, m, upper);
         let rest = Rest::new(model, q, t, &guide, band, upper, places)?;
         // Without enough evidence the walls would hardly move.
@@ -471,10 +472,10 @@ impl Workspace {
 
 impl Model {
     // Is the affordable band wide enough to pay for the floors, or too wide
-    // to save all of its edges?
-    fn wide<const SAVE: bool>(self, n: usize, m: usize, limit: i64) -> bool {
+    // to save all of its edges? `least` can ask for more columns.
+    fn wide<const SAVE: bool>(self, n: usize, m: usize, limit: i64, least: f64) -> bool {
         let (left, right) = self.band(n, m, limit);
-        left + right >= WIDE || SAVE && 2 * n.div_ceil(TILE) * (left + right) > MAX_EDGES
+        left + right >= WIDE.max(least as usize) || SAVE && 2 * n.div_ceil(TILE) * (left + right) > MAX_EDGES
     }
 }
 
