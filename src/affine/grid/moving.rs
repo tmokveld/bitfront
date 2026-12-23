@@ -94,8 +94,8 @@ impl Line<'_> {
         if end + PAD <= self.base + self.edges.len() { return Ok(()); }
         self.edges.copy_within(lo - self.base..hi - self.base, 0);
         self.base = lo;
-        // Moves stay rare if half of the buffer is free after each.
-        grow(self.edges, (2 * (end - lo + TILE)).min(self.width - lo) + PAD)
+        // Moves stay rare if a fifth of the buffer is free after each.
+        grow(self.edges, (5 * (end - lo + TILE) / 4).min(self.width - lo) + PAD)
     }
 
     fn from(&mut self, column: usize) -> &mut [Edge] { &mut self.edges[column - self.base..] }

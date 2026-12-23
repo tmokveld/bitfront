@@ -320,6 +320,35 @@ fn corridors_keep_the_price_the_script_and_the_cutoff() {
 }
 
 #[test]
+fn a_tail_gap_and_a_free_opening_leave_exact_ties() {
+    let mut r = Random(0x1f83_d9ab_fb41_bd6b);
+    let (mut wide, mut thin) = (Workspace::default(), Workspace::default());
+    let q = r.word(6000, b"ACGT");
+    // One extension below the optimum, the sweep stops in front of a long
+    // gap at the end. The price at that column is no answer.
+    let t = [&q[..], &r.word(900, b"ACGT")].concat();
+    for costs in TARIFFS {
+        let model = Model::new(&costs.aligner()).unwrap();
+        let best = model.gap(900);
+        for limit in [best - 1, best - model.extend() as i64] {
+            let price = exact(thin.certify::<false>(model, &q, &t, limit, Some(false)).unwrap());
+            assert!(price > limit, "{price} {limit}");
+        }
+    }
+    // Without an opening price the length bound is exact. At the saved row
+    // 2048 the optimum lies in the first of two tiles, at column 2148.
+    let (x, y) = (r.word(100, b"ACGT"), r.word(300, b"ACGT"));
+    let t = [&q[..500], &x, &q[500..3000], &y, &q[3000..]].concat();
+    let model = Model::new(&TARIFFS[2].aligner()).unwrap();
+    let (best, path) = full(&mut wide, model, &q, &t);
+    assert_eq!(best, 400);
+    for places in [false, true] {
+        assert_eq!(exact(thin.certify::<true>(model, &q, &t, best, Some(places)).unwrap()), best);
+        assert_eq!(trace(&mut thin, model, &q, &t, best), path);
+    }
+}
+
+#[test]
 fn a_long_noisy_pair_moves_and_leaves_no_state_behind() {
     if !super::super::SIMD { return; }
     let mut r = Random(0x3c6e_f372_fe94_f82b);

@@ -78,7 +78,7 @@ impl Rest {
         let slabs = n.div_ceil(TILE);
         // Join cells if the table would outgrow the target.
         let mut group = WORD;
-        while (slabs + 1) * (count * WORD).div_ceil(group) * size_of::<i32>() > m.max(1 << 18) { group *= 2; }
+        while (slabs + 1) * (count * WORD).div_ceil(group) * size_of::<i32>() > m.max(1 << 14) { group *= 2; }
         let stride = (count * WORD).div_ceil(group);
         let mut table = Vec::new();
         table.try_reserve_exact((slabs + 1) * stride)?;

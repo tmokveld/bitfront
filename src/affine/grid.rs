@@ -249,7 +249,10 @@ impl Workspace {
                 match self.banded::<TRACE>(model, q, t, upper) {
                     // Too many tiles to keep. Save some rows and fill the
                     // blocks between them again during the trace.
-                    Err(Decline::CheckpointLimit) => self.settle::<TRACE>(model, q, m, upper, &Default::default())?,
+                    Err(Decline::CheckpointLimit) => {
+                        self.saved = Vec::new();
+                        self.settle::<TRACE>(model, q, m, upper, &Default::default())?
+                    }
                     done => done?,
                 }
             }
