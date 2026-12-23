@@ -212,30 +212,29 @@ fn shared(q: &[u8], t: &[u8]) -> f64 {
     const WORDS: usize = 1024;
     let mask = (1u32 << (2 * K)) - 1;
     let roll = |w: u32, b: u8| (w << 2 | u32::from(b >> 1 & 3)) & mask;
-    let slot = |w: u32| (w.wrapping_mul(0x9e37_79b1) >> 12) as usize;
-    let mut asked = vec![0u64; 1 << 14];
-    let words: Vec<u32> = (0..WORDS).map(|k| {
+    let slot = |w: u32| (w.wrapping_mul(0x9e37_79b1) >> 14) as usize;
+    let mut asked = vec![0u64; 1 << 12];
+    let mut words: Vec<u32> = (0..WORDS).map(|k| {
         let i = (q.len() - K) * k / WORDS;
         let w = q[i..i + K].iter().fold(0, |w, &b| roll(w, b));
         asked[slot(w) >> 6] |= 1 << (slot(w) & 63);
         w
     }).collect();
-    let mut seen = Vec::with_capacity(1 << 14);
+    words.sort_unstable();
+    // Equal words share the mark of the first one.
+    let place = |w: u32| words.partition_point(|&x| x < w);
+    let mut found = [false; WORDS];
     let (mut w, mut total) = (0, 0);
     for (j, &b) in t.iter().enumerate() {
         w = roll(w, b);
         if asked[slot(w) >> 6] >> (slot(w) & 63) & 1 == 0 || j + 1 < K { continue; }
+        let k = place(w);
+        if words.get(k) != Some(&w) { continue; }
+        found[k] = true;
         total += 1;
         if total > t.len() / 3 { return 0.0; }
-        seen.push(w);
-        if seen.len() == 1 << 14 {
-            seen.sort_unstable();
-            seen.dedup();
-            if seen.len() > 1 << 13 { break; }
-        }
     }
-    seen.sort_unstable();
-    let hits = words.iter().filter(|w| seen.binary_search(w).is_ok()).count() as f64;
+    let hits = words.iter().filter(|&&w| found[place(w)]).count() as f64;
     let chance = WORDS as f64 * t.len() as f64 / f64::from(1u32 << (2 * K));
     (hits - 2.0 * chance).max(0.0) / WORDS as f64
 }
