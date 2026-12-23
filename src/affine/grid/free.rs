@@ -1,7 +1,7 @@
 //! Unpruned rectangles with free ends. Each incoming edge has a free
 //! prefix. Integrate the two outgoing edges to choose the preferred end.
 
-use super::{Decline, Edge, Model, PAD, Slab, TILE, Workspace, band::checkpoint, direct, fill, grow, kernel};
+use super::{Decline, Edge, MAX_EDGES, Model, PAD, Slab, TILE, Workspace, band::checkpoint, direct, fill, grow, kernel};
 use std::cmp::Reverse;
 
 // Prices are relative to the start of the edge, including its corner.
@@ -18,6 +18,7 @@ impl Workspace {
     ) -> Result<(usize, usize, usize), Decline> {
         let (n, m) = (query.len(), target.len());
         self.band = Default::default();
+        self.rows.active = false;
         grow(&mut self.symbols, m + 2 * PAD)?;
         let symbols = &mut self.symbols[..m + 2 * PAD];
         for (j, slot) in symbols[PAD..PAD + m].iter_mut().enumerate() {
@@ -50,7 +51,7 @@ impl Workspace {
                 self.slabs[k] = Slab { column: 0, offset: self.saved.len() };
                 for j in (0..m).step_by(TILE) {
                     let width = TILE.min(m - j);
-                    checkpoint(&mut self.saved, side, &top[j..j + width])?;
+                    checkpoint(&mut self.saved, side, &top[j..j + width], MAX_EDGES)?;
                     let s = kernel::columns(symbols, j, width);
                     fill::<false>(model, rows, s, &mut top[j..], side, &mut []);
                 }

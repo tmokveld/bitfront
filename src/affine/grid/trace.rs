@@ -144,12 +144,15 @@ impl Workspace {
         let (mut i, mut j) = (end[0] - prefix - suffix, end[1] - prefix - suffix);
         emit(Op::Match, suffix)?;
         let mut matches = prefix + suffix;
-        let mut carry = None;
+        let mut carry: Option<Carry> = None;
+        // What the path to (i, j) costs in its own gap state.
+        let mut price = score as i64;
         let mut borders = [[0; TILE + 1]; 2];
         while i != 0 && j != 0 {
             let (row, col, block) = if BAND || direct(n, m) {
                 (0, 0, Block::<BAND> { model, history: &self.history, band: self.band, width: m, shift, starts, incoming: [&[], &[]], borders: &borders })
             } else {
+                if self.rows.active { self.resume(model, q, m, i, j, price).map_err(|_| Error::InputTooLong)?; }
                 let block = self.refill(model, q, m, i, j, &mut borders);
                 (i - block.incoming[0].len(), j - block.width, block)
             };
@@ -159,14 +162,21 @@ impl Workspace {
             while i > row && j > col {
                 let (y, x) = (i - row, j - col);
                 let same = q[i - 1] == t[j - 1];
-                let price = if same { 0 } else { mismatch };
-                if carry.is_none() && block.at(y, x).wrapping_sub(block.at(y - 1, x - 1)) == price << block.shift {
+                let step = if same { 0 } else { mismatch };
+                if carry.is_none() && block.at(y, x).wrapping_sub(block.at(y - 1, x - 1)) == step << block.shift {
                     i -= 1;
                     j -= 1;
+                    price -= i64::from(step);
                     matches += usize::from(same);
                     emit(if same { Op::Match } else { Op::Mismatch }, 1)?;
                 } else {
                     let (op, len, next) = block.gap(y, x, carry);
+                    let pieces = [model.first, model.second];
+                    price -= match (carry, next) {
+                        (_, Some(c)) => len as i64 * i64::from(pieces[c.piece].extend),
+                        (Some(c), None) => pieces[c.piece].price(len),
+                        (None, None) => model.gap(len),
+                    };
                     carry = next;
                     if op == Op::Delete { j -= len; } else { i -= len; }
                     emit(op, len)?;

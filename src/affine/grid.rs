@@ -7,10 +7,12 @@ use std::collections::TryReserveError;
 
 mod band;
 mod corridor;
+mod floors;
 mod free;
 mod indel;
 mod kernel;
 mod missing;
+mod moving;
 pub(super) use missing::{Words, disjoint, skip_index};
 mod trace;
 
@@ -27,7 +29,7 @@ const RETAIN: usize = 2 << 20;
 
 // Bounds grid arithmetic, including script pricing on 32-bit targets.
 // The grid charges at most 127 normalized units per byte.
-pub(super) const MAX_SPAN: usize = 2_000_000;
+pub(super) const MAX_SPAN: usize = 4_000_000;
 
 pub(super) const SIMD: bool = cfg!(any(
     all(target_arch = "aarch64", target_feature = "neon"),
@@ -156,6 +158,7 @@ pub(super) struct Workspace {
     edges: Vec<Edge>,
     bounds: Vec<i64>,
     slabs: Vec<Slab>,
+    rows: moving::Rows,
     band: corridor::Band,
     letters: Vec<i8>,
     height: usize,
@@ -192,6 +195,13 @@ impl Workspace {
     pub(super) fn release(&mut self) {
         if self.saved.capacity() > RETAIN / size_of::<Edge>() { self.saved = Vec::new(); }
         if self.edges.capacity() > RETAIN / size_of::<Edge>() { self.edges = Vec::new(); }
+        self.rows.release();
+    }
+
+    fn load(&mut self, t: &[u8]) -> Result<(), Decline> {
+        grow(&mut self.symbols, t.len() + 2 * PAD)?;
+        for (slot, &b) in self.symbols[PAD..].iter_mut().zip(t.iter().rev()) { *slot = b as i8; }
+        Ok(())
     }
 
     // Only a completed search may reject the caller's inclusive cutoff.
@@ -204,14 +214,14 @@ impl Workspace {
             let gap = model.gap(n + m) as usize;
             return Ok((gap <= limit).then_some(gap));
         }
-        grow(&mut self.symbols, m + 2 * PAD)?;
-        for (slot, &b) in self.symbols[PAD..].iter_mut().zip(t.iter().rev()) { *slot = b as i8; }
-
         self.band = Default::default();
+        self.rows.active = false;
         let price = script.min(limit);
-        let cost = if direct(n, m) && let Some(cost) = self.corridor::<TRACE>(model, q, t, price)? {
+        let small = direct(n, m);
+        if small { self.load(t)?; }
+        let cost = if small && let Some(cost) = self.corridor::<TRACE>(model, q, t, price)? {
             cost
-        } else if direct(n, m) {
+        } else if small {
             grow(&mut self.edges, n + m + PAD)?;
             let (left, top) = self.edges.split_at_mut(n);
             model.axis(left);
@@ -226,11 +236,18 @@ impl Workspace {
             }
             model.gap(m) + left.iter().map(|e| i64::from(e.delta)).sum::<i64>()
         } else {
-            grow(&mut self.edges, TILE + m + PAD)?;
             // Keep checkpoint capacity decisions stable across successful
             // cutoffs. For endpoint or cost alone the caller can narrow it.
-            let upper = if TRACE { script } else { script.min(limit) };
-            self.banded::<TRACE>(model, q, t, upper)?
+            let upper = if TRACE { script } else { price };
+            let found = self.moving::<TRACE>(model, q, t, upper)?;
+            if let moving::Outcome::Exact(cost) = found {
+                cost
+            } else {
+                self.load(t)?;
+                grow(&mut self.edges, TILE + m + PAD)?;
+                let upper = if let moving::Outcome::Ceiling(price) = found { price } else { self.upper_bound(model, q, t, upper) };
+                self.banded::<TRACE>(model, q, t, upper)?
+            }
         };
         debug_assert!(cost >= 0);
         Ok((cost as usize <= limit).then_some(cost as usize))

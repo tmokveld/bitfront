@@ -65,7 +65,7 @@ impl Model {
     // across the corner, including an opening paid on the previous slab.
     // No new opening inside a straight run can beat extending one of the
     // two original offers. Return the price increase and the next corner.
-    fn wall(self, origin: Edge, edges: &mut [Edge]) -> (i64, Edge) {
+    pub(super) fn wall(self, origin: Edge, edges: &mut [Edge]) -> (i64, Edge) {
         let p = i64::from(self.first.start);
         let r = i64::from(self.second.start);
         let mut first = p - origin.credit();
@@ -184,7 +184,7 @@ impl Workspace {
         })
     }
 
-    fn upper_bound(&mut self, model: Model, q: &[u8], t: &[u8], limit: usize) -> i64 {
+    pub(super) fn upper_bound(&mut self, model: Model, q: &[u8], t: &[u8], limit: usize) -> i64 {
         let (n, m) = (q.len(), t.len());
         let short = n.min(m);
         let drift = model.gap(n.abs_diff(m));
@@ -198,10 +198,9 @@ impl Workspace {
     }
 
     pub(super) fn banded<const SAVE: bool>(
-        &mut self, model: Model, q: &[u8], t: &[u8], limit: usize,
+        &mut self, model: Model, q: &[u8], t: &[u8], upper: i64,
     ) -> Result<i64, Decline> {
         let (n, m) = (q.len(), t.len());
-        let upper = self.upper_bound(model, q, t, limit);
         let (left, right) = model.band(n, m, upper);
         let height = height::<SAVE>(n, m, left + right);
         let (down, across) = missing::suffixes(model, q, t, height, (left, right), &mut self.bounds)?;
@@ -238,7 +237,7 @@ impl Workspace {
                     east = model.wall(east, &mut top[hi..j]).1;
                     hi = j;
                 }
-                if SAVE { checkpoint(&mut self.saved, side, &top[start..j])?; }
+                if SAVE { checkpoint(&mut self.saved, side, &top[start..j], MAX_EDGES)?; }
                 let s = kernel::columns(symbols, start, j - start);
                 fill::<false>(model, rows, s, &mut top[start..], side, &mut []);
                 cost += top[start..j].iter().map(|e| i64::from(e.delta)).sum::<i64>();
@@ -277,11 +276,11 @@ impl Workspace {
 
 // Grow geometrically with a hard cap, including the final reservation.
 // A tile saves every incoming state, in left-then-top order.
-pub(super) fn checkpoint(saved: &mut Vec<Edge>, side: &[Edge], top: &[Edge]) -> Result<(), Decline> {
+pub(super) fn checkpoint(saved: &mut Vec<Edge>, side: &[Edge], top: &[Edge], cap: usize) -> Result<(), Decline> {
     let len = saved.len() + side.len() + top.len();
-    if len > MAX_EDGES { return Err(Decline::CheckpointLimit); }
+    if len > cap { return Err(Decline::CheckpointLimit); }
     if len > saved.capacity() {
-        let capacity = len.max(2 * saved.capacity()).min(MAX_EDGES);
+        let capacity = len.max(2 * saved.capacity()).min(cap);
         saved.try_reserve_exact(capacity - saved.len())?;
     }
     saved.extend_from_slice(side);

@@ -71,6 +71,23 @@ A second pass containing the pilot can ignore an outside tie at $P$: it already 
 
 For integer costs, Bitfront can discard a first exit when its bound reaches $\min(P,U+1,K+1)$, omitting limits that do not apply. If the checking pass runs out of work or storage before it proves the result, the [exact fallback](algorithm-selection.md#what-a-restart-can-prove) still has the original problem.
 
+## When opening a gap has its own price
+
+Affine and two-piece alignment use the same argument for long global pairs, inside Bitfront itself. A path is then in one of five states at each cell: between runs, or inside an insertion or deletion of either piece. The claim holds if every first exit is tested **in every state**. One test per cell is enough. The price of the best path to a cell is no larger than that of a gap still open there, so Bitfront tests that price against a bound $H$ that is valid for all five.
+
+Such a bound cannot charge an opening, because the open gap has already paid it. Take a mismatch of 2 and gaps of $3+n$, and suppose four query bytes remain and no target. Inside a gap that costs 4 more, not 7. Let $e$ be the smallest extension price. These bounds hold in every state:
+
+- **Length:** finishing with $d$ more bytes on one side costs at least $e\,d$.
+- **Pieces:** cut the query into pieces of 512 bytes and give each a floor, the least it can cost against any target bytes, also when entered inside an open gap. Floors of pieces that lie wholly ahead add up. A piece that the path is already inside counts for nothing.
+
+The two must not be added to each other. One long gap can skip several pieces and make up the length difference with the same bytes. Bitfront takes the larger one.
+
+A floor comes from three facts. Near the guide, the alignment kernel itself prices the piece against a window of target bytes. A placement that touches the guide's columns and sticks out of the window takes many more target bytes than the piece has, and each extra one costs at least $e$. Wholly to one side of the guide only inserted and deleted bytes count, with a mismatch as two. This needs a mismatch price of at least $2e$. Where mismatches are cheaper, Bitfront keeps its ordinary search.
+
+If the corridor would still be wide, the bound can also depend on the column. A table then holds the cheapest way through all remaining pieces from each group of columns. To pass a piece costs its own price or $e$ times the net shift, **whichever is larger**, for the same reason as above.
+
+The walls drop a cell only if its bound **exceeds** the price of a known path. All tied paths stay inside, and traceback finds the same one as in the full grid. For a path, Bitfront keeps some rows of the corridor and fills the blocks between them again while it walks back. If the path crosses a kept row inside a gap, the block is limited by the price of that open gap. The cheaper price of a completed path to the same cell would cut it off.
+
 ## Check the score
 
 ```sh
@@ -79,7 +96,7 @@ bitfront distance -k 2 ACGT TACG  # 2
 bitfront distance -k 1 ACGT TACG  # no output, exit status 1
 ```
 
-The rust-edlib corridor tests also force a misleading pilot and check a path that leaves and returns against an independent dynamic program. [Bitfront's handoff tests](../../src/tests.rs) check the original cutoff and replay the returned runs in both directions.
+The [affine corridor tests](../../src/affine/grid/moving/tests.rs) compare every bound with the price that is really left, in all five states, and the resulting path with the full grid. The rust-edlib corridor tests also force a misleading pilot and check a path that leaves and returns against an independent dynamic program. [Bitfront's handoff tests](../../src/tests.rs) check the original cutoff and replay the returned runs in both directions.
 
 ## Selected prior work
 
