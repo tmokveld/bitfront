@@ -30,6 +30,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "graph"
+path = "fuzz_targets/graph.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "local"
 path = "fuzz_targets/local.rs"
 test = false

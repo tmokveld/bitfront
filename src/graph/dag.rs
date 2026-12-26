@@ -109,3 +109,13 @@ impl Dag {
         &self.predecessors[self.offsets[rank - 1]..self.offsets[rank]]
     }
 }
+
+#[cfg(test)]
+impl Dag {
+    // Test the tie rule independently of the constructor's sort order.
+    pub(super) fn reverse_incoming(&mut self) {
+        for ends in self.offsets.windows(2) {
+            self.predecessors[ends[0]..ends[1]].reverse();
+        }
+    }
+}

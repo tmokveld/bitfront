@@ -1,21 +1,21 @@
 //! Interpret the original edge list without a prepared graph, ranks or graph DP.
 //! Only enumerate tiny inputs. The number of walks can grow exponentially.
 
-use super::pair;
+use super::affine_oracle as pair;
 use crate::{Op, Run, affine::Mode};
 
-pub(super) const S: usize = 0;
-pub(super) const T: usize = usize::MAX;
-pub(super) type Model = (usize, usize, usize);
+pub const S: usize = 0;
+pub const T: usize = usize::MAX;
+pub type Model = (usize, usize, usize);
 
 #[derive(Clone, Debug)]
-pub(super) struct Input {
+pub struct Input {
     pub nodes: Vec<(usize, u8)>,
     pub edges: Vec<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Path {
+pub struct Path {
     pub ids: Vec<usize>,
     pub text: Vec<u8>,
 }
@@ -91,19 +91,19 @@ impl Input {
     }
 }
 
-pub(super) fn whole_gaps(q: &[u8], t: &[u8], (mismatch, open, extend): Model) -> Option<usize> {
+pub fn whole_gaps(q: &[u8], t: &[u8], (mismatch, open, extend): Model) -> Option<usize> {
     let costs = pair::Costs { mismatch, gaps: &[(open, extend)] };
     pair::optimum(q, t, Mode::Global, costs).map(|a| a.score)
 }
 
 // All input graphs reaching here have a path. None means that even the
 // cheapest spelling costs more than usize::MAX.
-pub(super) fn minimum(paths: &[Path], q: &[u8], model: Model) -> Option<usize> {
+pub fn minimum(paths: &[Path], q: &[u8], model: Model) -> Option<usize> {
     assert!(!paths.is_empty());
     paths.iter().filter_map(|p| whole_gaps(q, &p.text, model)).min()
 }
 
-pub(super) fn replay(q: &[u8], t: &[u8], (x, o, e): Model, runs: &[Run]) -> u128 {
+pub fn replay(q: &[u8], t: &[u8], (x, o, e): Model, runs: &[Run]) -> u128 {
     let (mut i, mut j, mut price) = (0, 0, 0);
     let mut last = None;
     for &Run { op, len } in runs {

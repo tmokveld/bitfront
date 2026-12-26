@@ -1,0 +1,120 @@
+#![no_main]
+
+// Like the pair codecs, compile the private module without a library API.
+#[path = "../../src/graph/mod.rs"]
+mod graph;
+
+use bitfront::{Op, Run};
+use bitfront_fuzz::affine_oracle::{Costs, global_score};
+use bitfront_fuzz::graph_oracle::{Input, Model, S, T, minimum, replay};
+use graph::{Aligner, Dag, Error};
+use libfuzzer_sys::fuzz_target;
+
+fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let mut a = Aligner::new(model.0, model.1, model.2).unwrap();
+    assert_eq!(a.score(q, &dag), expected.ok_or(Error::ScoreOverflow));
+    let path = a.align(q, &dag);
+    if let Some(price) = expected {
+        let hit = path.unwrap();
+        assert_eq!(hit.query, 0..q.len());
+        assert_eq!(hit.score, price);
+        assert_eq!(replay(q, &g.spell(&hit.walk), model, &hit.runs), price as u128);
+        if price > 0 {
+            assert_eq!(a.score_at_most(q, &dag, price - 1), Ok(None));
+            assert_eq!(a.align_at_most(q, &dag, price - 1), Ok(None));
+        }
+        g.nodes.reverse();
+        g.edges.reverse();
+        let reordered = Dag::new(&g.nodes, &g.edges).unwrap();
+        for k in price..=price.saturating_add(1) {
+            assert_eq!(a.score_at_most(q, &reordered, k), Ok(Some(price)));
+            assert_eq!(a.align_at_most(q, &reordered, k).unwrap().as_ref(), Some(&hit));
+        }
+    } else {
+        assert_eq!(path, Err(Error::ScoreOverflow));
+        assert_eq!(a.score_at_most(q, &dag, usize::MAX), Ok(None));
+        assert_eq!(a.align_at_most(q, &dag, usize::MAX), Ok(None));
+    }
+    let empty = Dag::new(&[], &[(S, T)]).unwrap();
+    assert_eq!(a.align_at_most(b"", &empty, 0).unwrap().unwrap().score, 0);
+}
+
+fuzz_target!(|data: &[u8]| {
+    let Some((&[flags, count, x, o, e], bytes)) = data.split_first_chunk::<5>() else { return };
+    if flags == 255 && bytes.len() >= 8 {
+        // Trigger automatic checkpointing and a partial final slab. Avoid
+        // the exponential enumerator on a chain with a known single walk.
+        let n = 224 + usize::from(count);
+        let t: Vec<_> = bytes.iter().copied().cycle().take(n).collect();
+        let q: Vec<_> = bytes.iter().rev().copied().cycle().take(224 + usize::from(x)).collect();
+        let price = global_score(&q, &t, Costs { mismatch: 2, gaps: &[(5, 1)] });
+        check(Input::chain(&t), &q, (2, 5, 1), Some(price));
+        return;
+    }
+    if flags == 254 && bytes.len() >= 8 {
+        // More than 255 distinct incoming edges. Each spelling consists
+        // of one choice followed by a common byte.
+        let degree = 256 + usize::from(count);
+        let text = bytes.iter().copied().cycle().take(degree + 1).collect::<Vec<_>>();
+        let mut g = Input::new(&text, &[(degree + 1, T)]);
+        for i in 1..=degree { g.edges.extend([(S, i), (i, degree + 1)]); }
+        let q = &bytes[..usize::from(x % 9)];
+        let price = minimum(&g.paths().unwrap(), q, (2, 5, 1));
+        check(g, q, (2, 5, 1), price);
+        return;
+    }
+    // Limit arbitrary walks to eight nodes. Mix raw, potentially malformed
+    // edge lists with a connected chain plus normalized forward skip edges.
+    let n = usize::from(count % 9).min(bytes.len());
+    let (labels, rest) = bytes.split_at(n);
+    let (q, raw) = rest.split_at(usize::from(flags >> 4).min(rest.len()));
+    let arbitrary = flags & 3 == 0;
+    let mut g = if arbitrary {
+        Input::new(labels, &[])
+    } else if flags & 3 == 2 && n >= 2 {
+        let mut branches = Input::new(labels, &[(n, T)]);
+        for i in 1..n { branches.edges.extend([(S, i), (i, n)]); }
+        branches
+    } else {
+        Input::chain(labels)
+    };
+    let id = |v: u8| match usize::from(v) % (n + 2) {
+        i if i == n + 1 => T,
+        i => i,
+    };
+    for edge in raw.chunks_exact(2).take(32) {
+        let (a, b) = (id(edge[0]), id(edge[1]));
+        if arbitrary {
+            g.edges.push((a, b));
+        } else {
+            let edge = (a.min(b), a.max(b));
+            if a != b && !g.edges.contains(&edge) { g.edges.push(edge); }
+        }
+    }
+    if count & 128 != 0 {
+        let flip = |v| if v == S || v == T { v } else { T - v };
+        for (id, _) in &mut g.nodes { *id = flip(*id); }
+        for (a, b) in &mut g.edges { *a = flip(*a); *b = flip(*b); }
+    }
+    if flags & 7 == 7 {
+        match o % 4 {
+            0 => g.edges.push((S, n + 1)),
+            1 => g.edges.push(g.edges[0]),
+            2 => g.nodes.push((S, x)),
+            _ => g.edges.push((T, S)),
+        }
+    }
+    let Some(paths) = g.paths() else {
+        assert_eq!(Dag::new(&g.nodes, &g.edges).unwrap_err(), Error::InvalidGraph);
+        return;
+    };
+    let penalty = |v: u8| if v >= 250 { usize::MAX - usize::from(255 - v) } else { usize::from(v) };
+    let model = match flags & 12 {
+        0 => (2, 5, 1),
+        4 => (1, 0, 1),
+        8 => (15, 5, 1),
+        _ => (penalty(x).max(1), penalty(o), penalty(e).max(1)),
+    };
+    check(g, q, model, minimum(&paths, q, model));
+});

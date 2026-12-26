@@ -5,6 +5,8 @@ use bitfront::*;
 pub mod affine_oracle;
 #[path = "../../src/tests/batch/oracle.rs"]
 pub mod batch_oracle;
+#[path = "../../src/graph/tests/oracle.rs"]
+pub mod graph_oracle;
 #[path = "../../src/tests/local/oracle.rs"]
 pub mod local_oracle;
 #[path = "../../src/tests/oracle.rs"]
