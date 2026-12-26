@@ -2,15 +2,26 @@
 //! the query get a floor. Near a guide it is the scheme's own price. Further
 //! away only inserted and deleted bytes count.
 
+use super::anchors::letter;
 use super::{Decline, Edge, Model, PAD, TILE, fill};
 
+// Letters of the query under one floor, and columns per cell of its table.
 pub(super) const PIECE: usize = 2 * TILE;
 const WORD: usize = 64;
 
 // The bound below each row of tiles, as one value or by cells of `group`
 // columns along that row.
 #[derive(Default)]
-pub(super) struct Rest { flat: Vec<i64>, table: Vec<i32>, stride: usize, group: usize, left: usize }
+pub(super) struct Rest {
+    flat: Vec<i64>,
+    table: Vec<i32>,
+    stride: usize,
+    group: usize,
+    left: usize,
+    // The missing words below a slab or beside a column, on top of the drift.
+    down: Vec<i64>,
+    across: Vec<i64>,
+}
 
 impl Rest {
     pub(super) fn at(&self, k: usize, j: usize) -> i64 {
@@ -20,6 +31,19 @@ impl Rest {
             .and_then(|a| self.table[k * self.stride..].get(..self.stride)?.get(a / self.group))
             .map_or(0, |&v| i64::from(v))
     }
+
+    pub(super) fn missing(
+        model: Model, q: &[u8], t: &[u8], height: usize, reach: (usize, usize),
+    ) -> Result<Self, Decline> {
+        // Short pairs would not earn back the index.
+        if q.len().min(t.len()) < 2048 || model.disruption() == 0 { return Ok(Self::default()); }
+        let (down, across) = super::missing::suffixes(model, q, t, height, reach)?;
+        Ok(Self { down, across, ..Self::default() })
+    }
+
+    pub(super) fn down(&self, k: usize) -> i64 { self.down.get(k).copied().unwrap_or(0) }
+
+    pub(super) fn across(&self, j: usize) -> i64 { self.across.get(j.div_ceil(TILE)).copied().unwrap_or(0) }
 
     // One floor per piece, then the cheapest way between places if the floors
     // alone would leave a wide corridor. `at` holds the guide's column at
@@ -140,7 +164,7 @@ impl Rest {
             std::mem::swap(&mut here, &mut next);
             put(2 * k, &next);
         }
-        Ok(Self { flat: vec![], table, stride, group, left })
+        Ok(Self { table, stride, group, left, ..Self::default() })
     }
 
     #[cfg(test)]
@@ -182,17 +206,15 @@ impl Near {
     }
 }
 
-// Two bits per byte. Other letters than A, C, G and T can share a code,
-// which only lowers a bound.
-fn code(b: u8) -> usize { (b >> 1 & 3) as usize }
-
 type Masks = Vec<[u64; 4]>;
 
+// Other letters than A, C, G and T can share a code, which only lowers a
+// bound.
 fn masks(x: &[u8]) -> Masks {
     debug_assert!(x.len().is_multiple_of(WORD));
     x.chunks(WORD).map(|w| {
         let mut m = [0; 4];
-        for (i, &b) in w.iter().enumerate() { m[code(b)] |= 1 << i; }
+        for (i, &b) in w.iter().enumerate() { m[letter(b) as usize] |= 1 << i; }
         m
     }).collect()
 }
@@ -210,7 +232,7 @@ fn scan<const N: usize>(masks: &[[u64; 4]], text: &[u8], mut hit: impl FnMut(usi
     for (k, part) in text.chunks(WORD).enumerate() {
         let mut falls = 0u64;
         for (i, &b) in part.iter().enumerate() {
-            let eq = &masks[code(b)];
+            let eq = &masks[letter(b) as usize];
             let mut carry = i & 1 == 1;
             for (v, eq) in v.iter_mut().zip(eq) {
                 let (sum, over) = v.carrying_add(*v & eq, carry);

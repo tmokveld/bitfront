@@ -92,17 +92,18 @@ impl<const BAND: bool> Block<'_, BAND> {
 }
 
 impl Workspace {
+    // Tile boundaries are relative to the start of each slab.
     // Each visited tile is refilled once, and only up to the current
     // endpoint. The incoming edge strides still use the original height.
     fn refill<'a, const BAND: bool>(
         &'a mut self, model: Model, q: &[u8], m: usize, i: usize, j: usize, borders: &'a mut Borders,
     ) -> Block<'a, BAND> {
         let row = (i - 1) / self.height * self.height;
-        let col = (j - 1) / TILE * TILE;
+        let slab = self.slabs[row / self.height];
+        let inner = (j - 1 - slab.column) / TILE * TILE;
+        let col = slab.column + inner;
         let (height, width) = (i - row, j - col);
         let full = self.height.min(q.len() - row);
-        let slab = self.slabs[row / self.height];
-        let inner = col - slab.column;
         let offset = slab.offset + inner + (inner / TILE) * full;
         let incoming = [&self.saved[offset..offset + height], &self.saved[offset + full..offset + full + width]];
         for (edge, axis) in incoming.iter().zip(&mut *borders) {
@@ -117,22 +118,41 @@ impl Workspace {
     }
 
     pub(in crate::affine) fn trace(
-        &mut self, model: Model, region: Region, q: &[u8], t: &[u8], score: usize, runs: Option<&mut Vec<Run>>,
+        &mut self, model: Model, region: Region, q: &[u8], t: &[u8], score: usize, mut runs: Option<&mut Vec<Run>>,
     ) -> Result<Summary, Error> {
+        self.visit(model, region, q, t, score, |op, len| {
+            if let Some(out) = runs.as_deref_mut() { push_run(out, op, len).map_err(|_| Error::InputTooLong)?; }
+            Ok(())
+        })
+    }
+
+    // A pilot can consume the steps directly, without allocating runs
+    // or putting any provisional operations in the caller's result.
+    pub(super) fn visit(
+        &mut self, model: Model, region: Region, q: &[u8], t: &[u8], score: usize,
+        emit: impl FnMut(Op, usize) -> Result<(), Error>,
+    ) -> Result<Summary, Error> {
+        #[cfg(test)]
+        crate::affine::tests::path_work();
+        if let Region::Global { prefix, suffix } = region {
+            if self.guide.known() {
+                return self.guide.trace(q.len(), t.len(), (prefix, suffix), score, emit);
+            }
+            if let Some(path) = &self.period {
+                return path.trace(q, t, (prefix, suffix), score, emit);
+            }
+        }
         if self.band.active() {
-            self.walk::<true>(model, region, q, t, score, runs)
+            self.walk::<true>(model, region, q, t, score, emit)
         } else {
-            self.walk::<false>(model, region, q, t, score, runs)
+            self.walk::<false>(model, region, q, t, score, emit)
         }
     }
 
     fn walk<const BAND: bool>(
-        &mut self, model: Model, region: Region, q: &[u8], t: &[u8], score: usize, mut runs: Option<&mut Vec<Run>>,
+        &mut self, model: Model, region: Region, q: &[u8], t: &[u8], score: usize,
+        mut emit: impl FnMut(Op, usize) -> Result<(), Error>,
     ) -> Result<Summary, Error> {
-        let mut emit = |op, len| {
-            if let Some(out) = runs.as_deref_mut() { push_run(out, op, len).map_err(|_| Error::InputTooLong)?; }
-            Ok::<_, Error>(())
-        };
         let shift = if !BAND && model.packed() && matches!(region, Region::Global { .. }) { 4 } else { 0 };
         let (prefix, suffix, starts, end) = match region {
             Region::Global { prefix, suffix } => (prefix, suffix, [0, 0], [q.len(), t.len()]),

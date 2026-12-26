@@ -5,14 +5,20 @@
 use super::{Aligner, Gap};
 use std::collections::TryReserveError;
 
+mod anchors;
 mod band;
 mod corridor;
+mod cuts;
 mod floors;
 mod free;
 mod indel;
 mod kernel;
 mod missing;
 mod moving;
+mod period;
+mod strip;
+pub(super) use cuts::{Node, Plan, Rule};
+pub(super) use strip::{brisk, compact, rivals, unsuited};
 pub(super) use missing::{Words, disjoint, skip_index};
 mod trace;
 
@@ -35,6 +41,9 @@ pub(super) const SIMD: bool = cfg!(any(
     all(target_arch = "aarch64", target_feature = "neon"),
     all(target_arch = "x86_64", target_feature = "sse2"),
 ));
+
+// How much the price grows along these edges.
+fn rise(edges: &[Edge]) -> i64 { edges.iter().map(|e| i64::from(e.delta)).sum() }
 
 pub(super) enum Region {
     Global { prefix: usize, suffix: usize },
@@ -164,6 +173,9 @@ pub(super) struct Workspace {
     height: usize,
     saved: Vec<Edge>,
     history: Vec<History>,
+    guide: strip::Script,
+    period: Option<period::Trace>,
+    words: cuts::Words,
 }
 
 fn grow<T: Default + Copy>(v: &mut Vec<T>, len: usize) -> Result<(), Decline> {
@@ -185,7 +197,7 @@ pub(super) fn direct_shape(n: usize, m: usize) -> Option<(usize, usize)> {
 }
 
 impl Workspace {
-    // The scalar band and tile suffix bounds are never live together.
+    // The scalar band and the heights of `indel` are never live together.
     pub(super) fn offers(&mut self, len: usize) -> Result<&mut [[i64; 3]], Decline> {
         grow(&mut self.bounds, 3 * len)?;
         Ok(self.bounds[..3 * len].as_chunks_mut::<3>().0)
@@ -193,6 +205,8 @@ impl Workspace {
 
     // Avoid pinning the storage of an unusually large call across a batch.
     pub(super) fn release(&mut self) {
+        self.guide = Default::default();
+        self.period = None;
         if self.saved.capacity() > RETAIN / size_of::<Edge>() { self.saved = Vec::new(); }
         if self.edges.capacity() > RETAIN / size_of::<Edge>() { self.edges = Vec::new(); }
         self.rows.release();
@@ -204,18 +218,24 @@ impl Workspace {
         Ok(())
     }
 
+    fn begin_global(&mut self) {
+        self.guide = Default::default();
+        self.period = None;
+        self.band = Default::default();
+        self.rows.active = false;
+    }
+
     // Only a completed search may reject the caller's inclusive cutoff.
     // Keep storage failures distinct from an exact miss.
     pub(super) fn compute<const TRACE: bool>(
         &mut self, model: Model, q: &[u8], t: &[u8], limit: usize, script: usize,
     ) -> Result<Option<usize>, Decline> {
+        self.begin_global();
         let (n, m) = (q.len(), t.len());
         if n == 0 || m == 0 {
             let gap = model.gap(n + m) as usize;
             return Ok((gap <= limit).then_some(gap));
         }
-        self.band = Default::default();
-        self.rows.active = false;
         let price = script.min(limit);
         let small = direct(n, m);
         if small { self.load(t)?; }
@@ -234,18 +254,24 @@ impl Workspace {
                 if TRACE { grow(&mut self.history, kernel::vectors(n, m))?; }
                 fill::<TRACE>(model, q, symbols, top, left, &mut self.history);
             }
-            model.gap(m) + left.iter().map(|e| i64::from(e.delta)).sum::<i64>()
+            model.gap(m) + rise(left)
         } else {
             // Keep checkpoint capacity decisions stable across successful
             // cutoffs. For endpoint or cost alone the caller can narrow it.
             let upper = if TRACE { script } else { price };
-            let found = self.moving::<TRACE>(model, q, t, upper)?;
+            // A skipped probe or deterministic storage limit hands the
+            // whole problem to the existing solver with its original bound.
+            let found = match self.scan::<TRACE>(model, q, t, upper) {
+                Ok(Some(cost)) => moving::Outcome::Exact(cost),
+                Ok(None) | Err(Decline::CheckpointLimit) => self.moving::<TRACE>(model, q, t, upper)?,
+                Err(reason) => return Err(reason),
+            };
             if let moving::Outcome::Exact(cost) = found {
                 cost
             } else {
                 self.load(t)?;
                 grow(&mut self.edges, TILE + m + PAD)?;
-                let upper = if let moving::Outcome::Ceiling(price) = found { price } else { self.upper_bound(model, q, t, upper) };
+                let upper = if let moving::Outcome::Ceiling(price) = found { price } else { self.upper_bound(model, q, t, upper)? };
                 match self.banded::<TRACE>(model, q, t, upper) {
                     // Too many tiles to keep. Save some rows and fill the
                     // blocks between them again during the trace.

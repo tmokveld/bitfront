@@ -24,7 +24,21 @@ struct Step {
 }
 
 impl Aligner {
+    #[inline]
     pub(super) fn trace(
+        &mut self, query: &[u8], target: &[u8], hit: Hit, runs: Option<&mut Vec<Run>>,
+    ) -> Result<Summary, Error> {
+        // Keep the large function below out of calls that do not need it.
+        #[cfg(test)]
+        super::tests::path_work();
+        if let Path::Joined { matches } = hit.path {
+            return Ok(Summary { score: hit.score, query: 0..query.len(), target: 0..target.len(), matches });
+        }
+        self.retrieve(query, target, hit, runs)
+    }
+
+    #[inline(never)]
+    fn retrieve(
         &mut self, query: &[u8], target: &[u8], hit: Hit, mut runs: Option<&mut Vec<Run>>,
     ) -> Result<Summary, Error> {
         if let Path::Grid { model, region } = hit.path {
@@ -109,7 +123,7 @@ impl Aligner {
                 return Ok(Summary { score, query: 0..query.len(), target: start..start + query.len(), matches });
             }
             Path::Wavefront { query_end, target_end, reduced, prices } => (query_end, target_end, reduced, prices),
-            Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly => unreachable!("leaf traceback requires an endpoint"),
+            Path::Grid { .. } | Path::Split { .. } | Path::Joined { .. } | Path::ScoreOnly => unreachable!("leaf traceback requires an endpoint"),
         };
         let trace = if let Some(second) = self.second.filter(|_| reduced) {
             let r = second.reduction;

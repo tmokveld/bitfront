@@ -447,7 +447,8 @@ fn certified_edges_with_a_shift_and_an_open_gap() {
         for (q, t) in [(&q, &t), (&t, &q)] {
             assert_eq!(ws.compute::<false>(model, q, t, k - 1, usize::MAX), Ok(None));
             assert_eq!(ws.compute::<false>(model, q, t, k, usize::MAX), Ok(Some(k)));
-            assert!(ws.bounds.iter().any(|&cost| cost > 0));
+            let rest = super::floors::Rest::missing(model, q, t, super::TILE, model.band(q.len(), t.len(), k as i64)).unwrap();
+            assert!((1..q.len()).step_by(super::TILE).any(|i| rest.down(i / super::TILE) > 0 || rest.across(i) > 0));
             assert_eq!(ws.compute::<true>(model, q, t, k + 1, k), Ok(Some(k)));
             let mut runs = Vec::new();
             let region = super::Region::Global { prefix: 0, suffix: 0 };
@@ -457,6 +458,50 @@ fn certified_edges_with_a_shift_and_an_open_gap() {
             assert_eq!(replay(q, t, Global, costs, &path), summary);
         }
     }
+}
+
+// A pilot need not contain any unrestricted optimum. Opening a gap
+// on the first forbidden axis cell saves one unit here, but leaves
+// no attaining predecessor inside the band at the other wall.
+#[test]
+fn pilot_axes_stop_at_both_walls() {
+    let costs = Costs { mismatch: 4, gaps: &[(6, 2), (24, 1)] };
+    let model = Model::new(&costs.aligner()).unwrap();
+    let mut ws = Workspace::default();
+    let width = 2 * super::W;
+    for (n, m, left) in [(7, width, 6), (width, 8, width - 8)] {
+        let (q, t) = (vec![1; n], vec![2; m]);
+        let band = super::corridor::Band::new(left, width - 1 - left);
+        let k = global_score(&q, &t, costs) + 1;
+        assert_eq!(ws.slide::<false>(model, &q, &t, band), Ok(k as i64));
+        assert_eq!(ws.slide::<true>(model, &q, &t, band), Ok(k as i64));
+        let mut runs = Vec::new();
+        let region = super::Region::Global { prefix: 0, suffix: 0 };
+        let summary = ws.trace(model, region, &q, &t, k, Some(&mut runs)).unwrap();
+        runs.reverse();
+        let path = Alignment { query: 0..n, target: 0..m, score: k, runs };
+        assert_eq!(replay(&q, &t, Global, costs, &path), summary);
+    }
+}
+
+#[test]
+fn pilot_axes_with_opposing_gaps() {
+    let costs = Costs { mismatch: 4, gaps: &[(24, 1), (6, 2)] };
+    let mut seed = 1u32;
+    let mut q = [0; 384];
+    for b in &mut q {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        *b = (seed >> 24) as u8;
+    }
+    let mut t = q;
+    q[..145].fill(1);
+    t[..145].fill(2);
+    t[383] ^= 1;
+    let mut a = costs.aligner();
+    check_global(&mut a, &q, &t, costs);
+    check_global(&mut a, &t, &q, costs);
 }
 
 // Every affordable price must give the unrestricted answer and script,

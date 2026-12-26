@@ -21,7 +21,7 @@ fn chunk<const N: usize, const REVERSE: bool>(s: &[u8]) -> Option<(&[u8; N], &[u
 /// Skip whole equal blocks. Inspect individual words only in the first
 /// unequal block or in the trailing partial block.
 #[inline]
-fn common_end<const REVERSE: bool>(mut a: &[u8], mut b: &[u8]) -> usize {
+pub(crate) fn common_end<const REVERSE: bool>(mut a: &[u8], mut b: &[u8]) -> usize {
     let mut matched = 0;
     while let (Some((x, rest_a)), Some((y, rest_b))) = (chunk::<32, REVERSE>(a), chunk::<32, REVERSE>(b)) {
         if x != y {

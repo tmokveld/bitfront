@@ -2,6 +2,27 @@ use super::{Bound, Gap, Path, Ring, Scoring, Search, Strip, search};
 use crate::affine::Mode;
 
 #[test]
+fn dense_extensions_and_forecast_at_every_block_offset() {
+    let q: Vec<_> = (0..173).map(|i| (i * 79) as u8).collect();
+    let scoring = Scoring::new(4, [Gap { open: 6, extend: 2 }], 64);
+    for pos in 0..=q.len() {
+        let mut t = q.clone();
+        if pos < t.len() { t[pos] ^= 128; }
+        let input = Search::new(&q, &t, Mode::Global).unwrap();
+        let mut row = [0i32];
+        let hit = input.extend_row::<false, _>(0, 0, &mut row, None);
+        assert_eq!(hit.is_some(), pos == q.len());
+        assert_eq!(row[0] as usize, pos);
+        row[0] = 0;
+        let hit = input.extend_row::<true, _>(0, 0, &mut row, None);
+        assert_eq!(hit.is_some(), pos == q.len());
+        assert_eq!(row[0] as usize, if pos == q.len() { pos } else { q.len() - pos - 1 });
+        let bound = input.script_bound::<1, false>(0, &scoring).0;
+        assert_eq!(bound.limit, if pos == q.len() { 0 } else { 4 });
+    }
+}
+
+#[test]
 fn block_projection_covers_the_last_lane_and_wide_sentinels() {
     let mut strip = Strip { cells: vec![i32::MIN; 70], lo: -33, stride: 65 };
     strip.cells[31] = 90;

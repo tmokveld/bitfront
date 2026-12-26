@@ -1,7 +1,11 @@
-use super::{Guide, LEAST, Outcome, Rest, TILE};
+use super::{Chain, LEAST, Outcome, Rest, TILE};
 use crate::Run;
 use crate::affine::grid::{Model, Region, Workspace, direct, grow, PAD};
 use crate::affine::{Mode, Summary, tests::oracle::{Costs, global_score, replay}};
+
+fn lead(model: Model, q: &[u8], t: &[u8]) -> Vec<usize> {
+    super::guide(&Chain::new(model, q, t, 3).unwrap(), q.len(), t.len()).unwrap()
+}
 
 // Everything here has a mismatch of at least two extensions.
 const TARIFFS: &[Costs<'_>] = &[
@@ -160,7 +164,7 @@ fn no_bound_exceeds_the_rest_of_an_affordable_script() {
         left.reverse();
         let best = left[0][0][0];
 
-        let mut guide = Guide::find(&q, &t).unwrap();
+        let mut guide = lead(model, &q, &t);
         assert_eq!((guide[0], guide[guide.len() - 1], guide.len()), (0, m, n.div_ceil(TILE) + 1));
         assert!(guide.is_sorted());
         // Any guide is safe, only a good one is useful. A small shift leaves
@@ -205,6 +209,65 @@ fn no_bound_exceeds_the_rest_of_an_affordable_script() {
     }
 }
 
+// The same for missing words, on top of the drift. They count below a slab
+// while the target is in excess, and beside a column while the query is.
+// Return how many states had a use for them.
+fn missing_words(model: Model, q: &[u8], t: &[u8], more: usize, height: usize) -> usize {
+    let (n, m, e) = (q.len(), t.len(), model.extend() as i64);
+    let mut left = vec![after(None, t, model)];
+    for &b in q.iter().rev() { let row = after(Some((left.last().unwrap(), b)), t, model); left.push(row); }
+    left.reverse();
+    let upper = left[0][0][0] + more as i64;
+    let (down, across) = crate::affine::grid::missing::suffixes(model, q, t, height, model.band(n, m, upper)).unwrap();
+    let mut paid = before(None, t, model);
+    let mut useful = 0;
+    for i in 0..=n {
+        if i > 0 { paid = before(Some((&paid, q[i - 1])), t, model); }
+        for j in 0..=m {
+            let d = (m - j) as i64 - (n - i) as i64;
+            // Only a gap that is already open spares its opening.
+            for (z, (paid, left)) in paid[j].iter().zip(&left[i][j]).enumerate() {
+                let open = if d > 0 { z > 2 } else { z == 1 || z == 2 };
+                assert!(open || paid + left > upper || model.gap(d.unsigned_abs() as usize) <= *left, "{i} {j} {z}");
+            }
+            let mut bound = 0;
+            if d >= 0 && i % height == 0 { bound = down.get(i / height).copied().unwrap_or(0); }
+            if d <= 0 && j % TILE == 0 { bound = bound.max(across.get(j / TILE).copied().unwrap_or(0)); }
+            if bound == 0 { continue; }
+            for (paid, left) in paid[j].iter().zip(&left[i][j]) {
+                if paid + left > upper { continue; }
+                assert!(bound + e * d.abs() <= *left, "{i} {j}: {bound} for words and {d} letters, {left} is left");
+                useful += 1;
+            }
+        }
+    }
+    useful
+}
+
+#[test]
+fn missing_words_and_the_drift_never_exceed_the_rest() {
+    let mut r = Random(0xbb67_ae85_84ca_a73b);
+    let mut useful = 0;
+    for round in 0..if cfg!(debug_assertions) { 3 } else { 12 * KINDS } {
+        let model = Model::new(&TARIFFS[round / 3 % TARIFFS.len()].aligner()).unwrap();
+        if model.disruption() == 0 { continue; }
+        let n = 400 + r.below(700);
+        let (q, t) = r.pair(round % KINDS, n);
+        let more = r.below(n / 4);
+        useful += missing_words(model, &q, &t, more, TILE >> (round % 3));
+    }
+    assert!(useful > if cfg!(debug_assertions) { 0 } else { 10_000 }, "{useful}");
+    // A gap that ends one byte past a row or column breaks a word there for
+    // one more extension, less than the charge. Another gap makes up for it.
+    let model = Model::new(&Costs { mismatch: 4, gaps: &[(4, 1)] }.aligner()).unwrap();
+    let t = r.word(700, b"ACGT");
+    let mut q = t.clone();
+    q.remove(500);
+    let gap = r.word(20, b"NRYK");
+    q.splice(TILE - 19..TILE - 19, gap);
+    for (q, t) in [(&q, &t), (&t, &q)] { missing_words(model, q, t, 0, TILE); }
+}
+
 // Two placements that touch a window but do not fit into it, each on five
 // pieces of random text. The guide is wrong by a chosen distance.
 #[test]
@@ -240,21 +303,21 @@ fn cells_join_until_the_table_fits() {
     let mut r = Random(0x5be0_cd19_137e_2179);
     let model = Model::new(&TARIFFS[0].aligner()).unwrap();
     let (q, t) = (r.word(40_000, b"ACGT"), r.word(300, b"ACGT"));
-    let guide = Guide::find(&q, &t).unwrap();
+    let guide = lead(model, &q, &t);
     let upper = model.gap(q.len()) + model.gap(t.len());
     let rest = Rest::new(model, &q, &t, &guide, model.band(q.len(), t.len(), upper), upper, Some(true)).unwrap();
     assert!(rest.joined() > 1 && rest.total() <= upper);
 }
 
-// The last probes of a segment can reach past the end of the query.
 #[test]
 fn a_guide_survives_any_length_and_no_match() {
     let mut r = Random(0x9b05_688c_2b3e_6c1f);
+    let model = Model::new(&TARIFFS[0].aligner()).unwrap();
     let q = r.word(34_000, b"ACGT");
     let mut t = q[..15_000].to_vec();
     t.extend(r.word(3000, b"ACGT"));
     for n in (24_000..34_000).step_by(if cfg!(debug_assertions) { 2500 } else { 500 }) {
-        let at = Guide::find(&q[..n], &t).unwrap();
+        let at = lead(model, &q[..n], &t);
         assert_eq!((at.len(), at[at.len() - 1]), (n.div_ceil(TILE) + 1, t.len()));
         assert!(at.is_sorted());
     }
@@ -284,6 +347,45 @@ fn exact(outcome: Outcome) -> i64 {
 }
 
 #[test]
+fn saved_slabs_stay_regular_when_room_runs_out() {
+    use super::{Edge, Rows};
+    let mut rows = Rows { room: Some(24), ..Rows::default() };
+    rows.begin((100, 100));
+    // Four edges per row. Half the room holds three checkpoints.
+    for slab in 0..=64 {
+        let edge = Edge { delta: slab as i8, ..Edge::default() };
+        rows.record(slab, slab, slab as i64, [edge; 2], &[edge; 4]).unwrap();
+        let every = match slab { 0..=23 => 8, 24..=47 => 16, _ => 32 };
+        assert_eq!(rows.every, every);
+        assert_eq!(rows.rows.len(), 1 + slab / every);
+        for (i, row) in rows.rows.iter().enumerate() {
+            assert_eq!((row.slab, row.front.lo, row.offset), (i * every, i * every, 4 * i));
+            assert!(rows.edges[row.offset..][..4].iter().all(|e| e.delta == row.slab as i8));
+        }
+    }
+}
+
+#[test]
+fn leaving_the_right_edge_requires_a_new_query_gap() {
+    let model = Model::new(&Costs { mismatch: 2, gaps: &[(3, 1)] }.aligner()).unwrap();
+    let bytes = [0; 2 * TILE];
+    let mut ws = Workspace::default();
+    ws.load(&bytes).unwrap();
+    ws.height = TILE / 4;
+    let ahead = TILE - ws.height;
+    // The corner has paid g(ahead). A step right closes any query
+    // gap, so getting back requires another opening. Earlier rows
+    // cost even more. Only the second ceiling admits that corner.
+    for extra in [0, 3] {
+        let upper = model.gap(ahead) + ahead as i64 + extra;
+        ws.rows.begin(model.band(bytes.len(), bytes.len(), upper));
+        ws.sweep(model, &bytes, bytes.len(), 0, super::Front::default(), (bytes.len(), bytes.len()),
+                 upper, &Rest::default(), super::Save::Until(1)).unwrap();
+        assert_eq!(ws.rows.rows[0].front.hi, if extra == 0 { TILE } else { 2 * TILE });
+    }
+}
+
+#[test]
 fn corridors_keep_the_price_the_script_and_the_cutoff() {
     let mut r = Random(0xbb67_ae85_84ca_a73b);
     let (mut wide, mut thin) = (Workspace::default(), Workspace::default());
@@ -310,22 +412,33 @@ fn corridors_keep_the_price_the_script_and_the_cutoff() {
         assert_eq!(trace(&mut thin, model, &q, &t, best), path, "{round}");
         assert_eq!(thin.compute::<true>(model, &q, &t, usize::MAX, usize::MAX), Ok(Some(best as usize)));
         capped += usize::from(thin.rows.active);
-        assert_eq!(trace(&mut thin, model, &q, &t, best), path, "{round}");
+        let reused = thin.guide.known();
+        let found = trace(&mut thin, model, &q, &t, best);
+        if reused {
+            // A strip can keep its guide, another path at the same price.
+            let mut runs = found.1;
+            runs.reverse();
+            let path = crate::affine::Alignment { runs, ..whole };
+            assert_eq!(replay(&q, &t, Mode::Global, costs, &path), Summary { score, ..found.0 });
+        } else {
+            assert_eq!(found, path, "{round}");
+        }
+        thin.begin_global();
         thin.rows.room = None;
 
         for places in [false, true].map(Some) {
             for limit in [i64::MAX, best, best + r.below(60) as i64] {
-                assert_eq!(exact(thin.certify::<false>(model, &q, &t, limit, usize::MAX, places).unwrap()), best);
+                assert_eq!(exact(thin.certify::<false>(model, &q, &t, &lead(model, &q, &t), limit, usize::MAX, places).unwrap()), best);
                 // Too little memory for all rows, or for a whole block.
                 thin.rows.room = (r.below(3) > 0).then(|| 200 + r.below(30_000));
-                assert_eq!(exact(thin.certify::<true>(model, &q, &t, limit, usize::MAX, places).unwrap()), best);
+                assert_eq!(exact(thin.certify::<true>(model, &q, &t, &lead(model, &q, &t), limit, usize::MAX, places).unwrap()), best);
                 split += usize::from(thin.rows.every > 8);
                 assert_eq!(trace(&mut thin, model, &q, &t, best), path, "{round} {places:?} {limit}");
                 thin.rows.room = None;
             }
             // Below the optimum any answer must stay above the limit.
             for limit in [best - 1, best - 1 - r.below(1 + best as usize / 3) as i64] {
-                let price = exact(thin.certify::<false>(model, &q, &t, limit, usize::MAX, places).unwrap());
+                let price = exact(thin.certify::<false>(model, &q, &t, &lead(model, &q, &t), limit, usize::MAX, places).unwrap());
                 assert!(price > limit, "{round} {places:?} {limit} {price}");
             }
         }
@@ -345,7 +458,7 @@ fn a_tail_gap_and_a_free_opening_leave_exact_ties() {
         let model = Model::new(&costs.aligner()).unwrap();
         let best = model.gap(900);
         for limit in [best - 1, best - model.extend() as i64] {
-            let price = exact(thin.certify::<false>(model, &q, &t, limit, usize::MAX, Some(false)).unwrap());
+            let price = exact(thin.certify::<false>(model, &q, &t, &lead(model, &q, &t), limit, usize::MAX, Some(false)).unwrap());
             assert!(price > limit, "{price} {limit}");
         }
     }
@@ -357,7 +470,7 @@ fn a_tail_gap_and_a_free_opening_leave_exact_ties() {
     let (best, path) = full(&mut wide, model, &q, &t);
     assert_eq!(best, 400);
     for places in [false, true] {
-        assert_eq!(exact(thin.certify::<true>(model, &q, &t, best, usize::MAX, Some(places)).unwrap()), best);
+        assert_eq!(exact(thin.certify::<true>(model, &q, &t, &lead(model, &q, &t), best, usize::MAX, Some(places)).unwrap()), best);
         assert_eq!(trace(&mut thin, model, &q, &t, best), path);
     }
 }

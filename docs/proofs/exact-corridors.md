@@ -77,16 +77,17 @@ Affine and two-piece alignment use the same argument for long global pairs, insi
 
 Such a bound cannot charge an opening, because the open gap has already paid it. Take a mismatch of 2 and gaps of $3+n$, and suppose four query bytes remain and no target. Inside a gap that costs 4 more, not 7. Let $e$ be the smallest extension price. These bounds hold in every state:
 
-- **Length:** finishing with $d$ more bytes on one side costs at least $e\,d$.
+- **Length:** finishing with $d$ more bytes on one side costs at least $e\,d$. A path that leaves a row downwards has closed any gap along that row. If the target then has $d$ bytes to spare, it needs a new gap for them and pays $g(d)$ in full. The same holds for a column that it leaves to the right with query bytes to spare.
 - **Pieces:** cut the query into pieces of 512 bytes and give each a floor, the least it can cost against any target bytes, also when entered inside an open gap. Floors of pieces that lie wholly ahead add up. A piece that the path is already inside counts for nothing.
+- **Missing words:** a word of eight query bytes that occurs nowhere within reach in the target must be broken. If the target has bytes to spare, each further broken word costs at least $\min(X, g(1)-e, 4e)$ on top of the length, with $X$ the mismatch. The first one can lie in a gap that is already open, so it is not charged. The same holds for target words while the query has bytes to spare.
 
-The two must not be added to each other. One long gap can skip several pieces and make up the length difference with the same bytes. Bitfront takes the larger one.
+Missing words add to the length. A floor and the length must not be added to each other. One long gap can skip several pieces and make up the length difference with the same bytes. Bitfront takes the larger one.
 
 A floor comes from three facts. Near the guide, the alignment kernel itself prices the piece against a window of target bytes. A placement that touches the guide's columns and sticks out of the window takes many more target bytes than the piece has, and each extra one costs at least $e$. Wholly to one side of the guide only inserted and deleted bytes count, with a mismatch as two. This needs a mismatch price of at least $2e$. Where mismatches are cheaper, Bitfront keeps its ordinary search.
 
 If the corridor would still be wide, the bound can also depend on the column. A table then holds the cheapest way through all remaining pieces from each group of columns. To pass a piece costs its own price or $e$ times the net shift, **whichever is larger**, for the same reason as above.
 
-The walls drop a cell only if its bound **exceeds** the price of a known path. All tied paths stay inside, and traceback finds the same one as in the full grid. For a path, Bitfront keeps some rows of the corridor and fills the blocks between them again while it walks back. It does the same without floors when an ordinary band has too many tiles to keep. If the path crosses a kept row inside a gap, the block is limited by the price of that open gap. The cheaper price of a completed path to the same cell would cut it off.
+The walls drop a cell only if its bound **exceeds** the price of a known path. All tied paths stay inside, and traceback finds the same one as in the full grid. For a path, Bitfront keeps some rows of the corridor and fills the blocks between them again while it walks back. A shorter pair uses the length and the missing words, and keeps all its tiles unless they are too many. If the path crosses a kept row inside a gap, the block is limited by the price of that open gap. The cheaper price of a completed path to the same cell would cut it off.
 
 ## Check the score
 
@@ -101,3 +102,5 @@ The [affine corridor tests](../../src/affine/grid/moving/tests.rs) compare every
 ## Selected prior work
 
 [A*PA](https://doi.org/10.1093/bioinformatics/btae032) chains seed matches to bound remaining edit costs. [A*PA2](https://doi.org/10.4230/LIPIcs.WABI.2024.17) combines such bounds with bit-parallel dynamic programming and band doubling. [QuickEd](https://doi.org/10.1093/bioinformatics/btaf112) uses preliminary alignments to bound an exact search. The corridor used here checks first exits using costs from the restricted search and bounds on the remaining placements.
+
+A global affine alignment has two further ways to skip cells, [cuts and strips](contacts.md). They compare a path with a known one between two steps that both share.

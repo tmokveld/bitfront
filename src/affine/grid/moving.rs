@@ -3,9 +3,9 @@
 //! price of a known script, in every gap state. No better or tied script can
 //! cross it, so the sweep has the answer and the ties of the full grid.
 
+use super::anchors::{Chain, hash, letter};
 use super::floors::{PIECE, Rest};
-use super::{Decline, Edge, MAX_EDGES, Model, PAD, RETAIN, Slab, TILE, Workspace, band, fill, grow, kernel};
-use crate::{Op, Run};
+use super::{Decline, Edge, MAX_EDGES, Model, PAD, RETAIN, Slab, TILE, Workspace, band, fill, grow, kernel, rise};
 
 // Shorter pairs finish sooner without floors. Those cost as much as a sweep
 // over some 8,000 columns, or 10,000 if there are many errors. Wider vectors
@@ -29,7 +29,7 @@ pub(super) enum Outcome {
 // The corridor above one row of tiles. The cost belongs to column `lo`. The
 // two corner edges carry the gap offers into the walls below and beside it.
 #[derive(Clone, Copy, Default)]
-struct Front { lo: usize, hi: usize, cost: i64, bottom: Edge, east: Edge }
+pub(super) struct Front { lo: usize, hi: usize, cost: i64, bottom: Edge, east: Edge }
 
 // The edges of the corridor along the row above a slab.
 #[derive(Clone, Copy)]
@@ -39,7 +39,7 @@ struct Row { slab: usize, front: Front, offset: usize }
 pub(super) struct Rows {
     rows: Vec<Row>,
     edges: Vec<Edge>,
-    every: usize,
+    pub(super) every: usize,
     // The first slab whose tiles are in memory.
     loaded: usize,
     band: (usize, usize),
@@ -60,12 +60,30 @@ impl Rows {
         MAX_EDGES
     }
 
+    pub(super) fn begin(&mut self, band: (usize, usize)) {
+        self.rows.clear();
+        self.edges.clear();
+        self.every = 8;
+        self.band = band;
+        self.loaded = usize::MAX;
+        self.active = false;
+    }
+
+    // Also accept a known strip's incoming row, before extending
+    // the top or left edge. Both corner offers must survive a reload.
+    pub(super) fn record(
+        &mut self, slab: usize, lo: usize, cost: i64, [bottom, east]: [Edge; 2], top: &[Edge],
+    ) -> Result<(), Decline> {
+        self.save(slab, Front { lo, hi: lo + top.len(), cost, bottom, east }, top)
+    }
+
     fn push(&mut self, slab: usize, front: Front, top: &[Edge]) -> Result<(), Decline> {
         let (len, cap) = (self.edges.len() + top.len(), self.room());
         if len > self.edges.capacity() {
             let capacity = len.max((2 * self.edges.capacity()).min(cap));
             self.edges.try_reserve_exact(capacity - self.edges.len())?;
         }
+        self.rows.try_reserve(1)?;
         self.rows.push(Row { slab, front, offset: self.edges.len() });
         self.edges.extend_from_slice(top);
         Ok(())
@@ -108,10 +126,8 @@ impl Line<'_> {
     fn from(&mut self, column: usize) -> &mut [Edge] { &mut self.edges[column - self.base..] }
 }
 
-fn rise(edges: &[Edge]) -> i64 { edges.iter().map(|e| i64::from(e.delta)).sum() }
-
 #[derive(Clone, Copy, PartialEq)]
-enum Save {
+pub(super) enum Save {
     Nothing,
     Rows,
     // Save the tiles, up to this many edges.
@@ -120,68 +136,29 @@ enum Save {
     Until(usize),
 }
 
-// The target column of a cheap path at every 256th row and at the end.
-struct Guide { at: Vec<usize>, i: usize, j: usize }
-
-impl Guide {
-    fn extend(&mut self, runs: &[Run]) {
-        for r in runs {
-            if r.op == Op::Delete { self.j += r.len; continue; }
-            let slope = usize::from(r.op != Op::Insert);
-            while self.at.len() * TILE <= self.i + r.len {
-                self.at.push(self.j + slope * (self.at.len() * TILE - self.i));
-            }
-            self.i += r.len;
-            self.j += slope * r.len;
-        }
+// The target column of a cheap path at every 256th row and at the end, by the
+// words that surely belong together. A wrong one only costs time.
+fn guide(words: &Chain, n: usize, m: usize) -> Result<Vec<usize>, Decline> {
+    let mut at = Vec::new();
+    at.try_reserve_exact(n / TILE + 2)?;
+    at.push(0);
+    let (mut i, mut j) = (0, 0);
+    for (x, y) in words.anchors().chain([(n, m)]) {
+        // Follow the diagonal, with any gap just before the next word.
+        while at.len() * TILE <= x { at.push((j + at.len() * TILE - i).min(y)); }
+        (i, j) = (x, y);
     }
-
-    // Unit-cost paths between places that surely belong together, so that no
-    // long list of runs is ever in memory. A wrong place only costs time.
-    fn find(q: &[u8], t: &[u8]) -> Result<Vec<usize>, Decline> {
-        const SEGMENT: usize = 1 << 14;
-        const PROBE: usize = 768;
-        let (n, m) = (q.len(), t.len());
-        let mut path = Self { at: Vec::with_capacity(n / TILE + 2), i: 0, j: 0 };
-        path.at.push(0);
-        let mut next = SEGMENT;
-        while next + SEGMENT / 2 < n {
-            let place = (0..6).find_map(|k| {
-                let row = next + k * 2 * PROBE;
-                let probe = q.get(row..row + PROBE)?;
-                let guess = path.j + row - path.i;
-                [1 << 12, 1 << 15].into_iter().find_map(|w| {
-                    let lo = guess.saturating_sub(w).max(path.j).min(m);
-                    let window = t.get(lo..(guess + PROBE + w).min(m))?;
-                    let hit = crate::infix_locate_at_most(probe, window, PROBE * 3 / 10).ok()??;
-                    Some((row + PROBE, lo + hit.target.end))
-                })
-            });
-            if let Some((row, column)) = place {
-                path.append(&q[..row], &t[..column])?;
-                next = row;
-            }
-            next += SEGMENT;
-        }
-        path.append(q, t)?;
-        if !n.is_multiple_of(TILE) { path.at.push(m); }
-        // A gap at the very end belongs to the last row.
-        *path.at.last_mut().unwrap() = m;
-        Ok(path.at)
-    }
-
-    // Continue to the end of these prefixes.
-    fn append(&mut self, q: &[u8], t: &[u8]) -> Result<(), Decline> {
-        let part = crate::align(&q[self.i..], &t[self.j..]).map_err(|_| Decline::Allocation)?;
-        self.extend(&part.runs);
-        Ok(())
-    }
+    if !n.is_multiple_of(TILE) { at.push(m); }
+    // A gap at the very end belongs to the last row.
+    *at.last_mut().unwrap() = m;
+    Ok(at)
 }
 
 // Columns around the guide for each row of tiles. Unit cost can scatter one
 // long gap over a stretch of false matches for free. There the guide advances
 // at the wrong rate, so take the whole box, the smallest boxes first.
 fn strip(at: &[usize], m: usize) -> Vec<(usize, usize)> {
+    // A tile around the guide, so that two rows of tiles always overlap.
     const RADIUS: usize = TILE / 2;
     let mut cells: u64 = 3_000_000_000;
     let tiles = at.len() - 1;
@@ -226,8 +203,8 @@ fn shared(q: &[u8], t: &[u8]) -> f64 {
     const K: usize = 14;
     const WORDS: usize = 1024;
     let mask = (1u32 << (2 * K)) - 1;
-    let roll = |w: u32, b: u8| (w << 2 | u32::from(b >> 1 & 3)) & mask;
-    let slot = |w: u32| (w.wrapping_mul(0x9e37_79b1) >> 14) as usize;
+    let roll = |w: u32, b: u8| (w << 2 | letter(b)) & mask;
+    let slot = |w: u32| (hash(w) >> 14) as usize;
     let mut asked = vec![0u64; 1 << 12];
     let mut words: Vec<u32> = (0..WORDS).map(|k| {
         let i = (q.len() - K) * k / WORDS;
@@ -292,27 +269,34 @@ impl Workspace {
     // stand only where every vertex passes the test, corners included. Its
     // completed price serves all five gap states, whose own are no lower.
     #[allow(clippy::too_many_arguments)]
-    fn sweep(
+    pub(super) fn sweep(
         &mut self, model: Model, q: &[u8], m: usize, first: usize, mut at: Front, end: (usize, usize),
         upper: i64, rest: &Rest, save: Save,
     ) -> Result<i64, Decline> {
-        let (left, right) = self.rows.band;
+        let ((left, right), height) = (self.rows.band, self.height);
         let e = model.extend() as i64;
         let symbols = &self.symbols[..m + 2 * PAD];
         let mut line = Line { edges: &mut self.edges, base: at.lo, width: end.1 };
         let mut side = [Edge::default(); TILE];
         let mut cost = 0;
-        for (k, rows) in q[..end.0].chunks(TILE).enumerate().skip(first) {
+        for (k, rows) in q[..end.0].chunks(height).enumerate().skip(first) {
             if save == Save::Rows { self.rows.save(k, at, &line.from(at.lo)[..at.hi - at.lo])?; }
             if save == Save::Until(k) {
                 self.rows.push(k, at, &line.from(at.lo)[..at.hi - at.lo])?;
                 break;
             }
-            let i = k * TILE + rows.len();
+            let i = k * height + rows.len();
             // At this column the inputs left are of equal length.
             let center = i as i64 + end.1 as i64 - end.0 as i64;
             let side = &mut side[..rows.len()];
-            let least = |f: i64, d: i64| f + (e * d.abs()).max(rest.at(k + 1, (center - d) as usize));
+            // A script that leaves a row downwards, or a column to the right, has
+            // closed the gaps along it. Letters `ahead` in excess on that side
+            // take a new gap, or an extension each on top of their missing words.
+            let least = |f: i64, d: i64, ahead: i64, words: i64| {
+                let mut drift = e * d.abs();
+                if ahead >= 0 { drift = (drift + words).max(model.gap(ahead as usize)); }
+                f + drift.max(rest.at(k + 1, (center - d) as usize))
+            };
             let (extra, corner) = model.wall(at.bottom, side);
             at.bottom = corner;
             at.cost += extra;
@@ -334,11 +318,12 @@ impl Workspace {
 
                 let d = center - j as i64;
                 // A path can leave through the bottom of the first tile.
-                if j < end.1 && start == at.lo && least(cost, d) > upper {
+                let words = rest.down(k + 1);
+                if j < end.1 && start == at.lo && least(cost, d, d, words) > upper {
                     let mut f = cost;
                     let clear = j + left <= i || top.iter().rev().zip(1..).all(|(edge, back)| {
                         f -= i64::from(edge.delta);
-                        least(f, d + back) > upper
+                        least(f, d + back, d + back, words) > upper
                     });
                     if clear {
                         at.lo = j;
@@ -349,11 +334,12 @@ impl Workspace {
                 // Or through the right side of the last one. Its rows lie
                 // above the row of the bound, on the same diagonals.
                 let mut stop = j == end.1;
-                if !stop && j == at.hi && least(cost, d) > upper {
+                let words = rest.across(j);
+                if !stop && j == at.hi && least(cost, d, -d, words) > upper {
                     let mut f = cost;
                     stop = j >= i + right || side.iter().rev().zip(1..).all(|(edge, back)| {
                         f -= i64::from(edge.delta);
-                        least(f, d - back) > upper
+                        least(f, d - back, back - d, words) > upper
                     });
                 }
                 if stop {
@@ -389,11 +375,12 @@ impl Workspace {
         if columns < 1.25 * WIDE as f64 {
             self.load(t)?;
             grow(&mut self.edges, TILE + m + PAD)?;
-            limit = self.upper_bound(model, q, t, limit as usize);
+            limit = self.upper_bound(model, q, t, limit as usize)?;
             if !model.wide::<SAVE>(n, m, limit, 1.25 * columns) { return Ok(Outcome::Ceiling(limit)); }
             self.edges = Vec::new();
         }
-        self.certify::<SAVE>(model, q, t, limit, (n.min(m) / 2).max((2.5 * columns) as usize), None)
+        let guide = guide(&Chain::new(model, q, t, 3)?, n, m)?;
+        self.certify::<SAVE>(model, q, t, &guide, limit, (n.min(m) / 2).max((2.5 * columns) as usize), None)
     }
 
     // Swapped or missing halves need far more columns than the errors explain.
@@ -401,22 +388,22 @@ impl Workspace {
     // up beyond `most` columns on top of the length difference. The switch
     // forces or forbids the bounds by place, for tests. It also keeps
     // corridors that would hardly pay.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn certify<const SAVE: bool>(
-        &mut self, model: Model, q: &[u8], t: &[u8], limit: i64, most: usize, places: Option<bool>,
+        &mut self, model: Model, q: &[u8], t: &[u8], guide: &[usize], limit: i64, most: usize, places: Option<bool>,
     ) -> Result<Outcome, Decline> {
         let (n, m) = (q.len(), t.len());
         let gap = n.abs_diff(m);
-        let guide = Guide::find(q, t)?;
         // The ceiling has to pay for the way there and back.
-        if 2 * detour(&guide, n, m) > most { return Ok(Outcome::Skipped); }
+        if 2 * detour(guide, n, m) > most { return Ok(Outcome::Skipped); }
         self.load(t)?;
-        let upper = limit.min(self.along(model, q, m, &strip(&guide, m))?);
+        let upper = limit.min(self.along(model, q, m, &strip(guide, m))?);
         if places.is_none() && !model.wide::<SAVE>(n, m, upper, 0.0) { return Ok(Outcome::Ceiling(upper)); }
         let band = model.band(n, m, upper);
         // The cheaper long gaps of two pieces widen every band.
         let most = if model.dual() { most.saturating_mul(17) / 10 } else { most };
         if band.0 + band.1 - gap > most { return Ok(Outcome::Ceiling(upper)); }
-        let rest = Rest::new(model, q, t, &guide, band, upper, places)?;
+        let rest = Rest::new(model, q, t, guide, band, upper, places)?;
         // Without enough evidence the walls would hardly move.
         let slack = (upper - rest.total()) / model.extend() as i64;
         if places.is_none() && slack > (band.0 + band.1) as i64 * 3 / 4 { return Ok(Outcome::Ceiling(upper)); }
@@ -429,21 +416,21 @@ impl Workspace {
         &mut self, model: Model, q: &[u8], m: usize, upper: i64, rest: &Rest,
     ) -> Result<i64, Decline> {
         let n = q.len();
-        self.rows.rows.clear();
-        self.rows.edges.clear();
-        self.rows.every = 8;
-        self.rows.band = model.band(n, m, upper);
-        self.rows.loaded = usize::MAX;
+        self.height = TILE;
+        self.rows.begin(model.band(n, m, upper));
         let save = if SAVE { Save::Rows } else { Save::Nothing };
         let cost = self.sweep(model, q, m, 0, Front::default(), (n, m), upper, rest, save)?;
-        if SAVE {
-            self.height = TILE;
-            grow(&mut self.edges, 2 * TILE + PAD)?;
-            grow(&mut self.history, kernel::vectors(TILE, TILE))?;
-            grow(&mut self.slabs, n.div_ceil(TILE))?;
-            self.rows.active = true;
-        }
+        if SAVE { self.trace_rows(n)?; }
         Ok(cost)
+    }
+
+    pub(super) fn trace_rows(&mut self, n: usize) -> Result<(), Decline> {
+        self.height = TILE;
+        grow(&mut self.edges, 2 * TILE + PAD)?;
+        grow(&mut self.history, kernel::vectors(TILE, TILE))?;
+        grow(&mut self.slabs, n.div_ceil(TILE))?;
+        self.rows.active = true;
+        Ok(())
     }
 
     // Load the tiles that a path to (i, j) can visit, from the last saved row

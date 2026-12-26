@@ -2,7 +2,9 @@
 //! growing rows of tiles. No result from the thin corridor is accepted by
 //! itself. Both walls move only to the right.
 
-use super::{Decline, Edge, MAX_EDGES, Model, PAD, Slab, TILE, W, Workspace, fill, grow, kernel, missing};
+use super::floors::Rest;
+use super::moving::{Front, Save};
+use super::{Decline, Edge, MAX_EDGES, Model, PAD, TILE, W, Workspace, fill, grow, kernel, rise};
 use std::ops::Range;
 
 // Allow displacement from either endpoint diagonal. Only the quality
@@ -49,6 +51,53 @@ impl Model {
         self.gap(drift) + best as i64 * i64::from(self.mismatch)
     }
 
+    // Price the walk if it is cheap enough to skip the corridor.
+    fn cheap_walk<const CUT: bool>(self, q: &[u8], t: &[u8], short: usize) -> Option<i64> {
+        let price = self.one_gap(q, t);
+        let d = q.len().abs_diff(t.len());
+        // The cheapest pair of opposing runs costs g(1) + g(d+1).
+        // For d >= 2 two runs the same way can be cheaper. By concavity
+        // their minimum is attained at lengths 1 and d-1.
+        let second = if d > 1 { d - 1 } else { d + 1 };
+        (price <= self.gap(d) + short as i64 / 4
+            || (CUT && price <= self.gap(1) + self.gap(second))).then_some(price)
+    }
+
+    // Follow matches from the start. Pay for a substitution or a short gap
+    // if five matches follow. Return the price and what is left where
+    // nothing does, or two empty ends.
+    fn walk<'a>(self, mut q: &'a [u8], mut t: &'a [u8]) -> (i64, &'a [u8], &'a [u8]) {
+        const AHEAD: u64 = (1 << 40) - 1;
+        let mut paid = 0;
+        while let (Some(&a), Some(&b)) = (q.first_chunk(), t.first_chunk()) {
+            let [a, b] = [a, b].map(u64::from_le_bytes);
+            let same = (a ^ b).trailing_zeros() as usize / 8;
+            let (x, y, price) = if same != 0 {
+                (same, same, 0)
+            } else if (a ^ b) >> 8 & AHEAD == 0 {
+                (1, 1, i64::from(self.mismatch))
+            } else if let Some(n) = (1..4).find(|n| ((a >> (8 * n)) ^ b) & AHEAD == 0) {
+                (n, 0, self.gap(n))
+            } else if let Some(n) = (1..4).find(|n| ((b >> (8 * n)) ^ a) & AHEAD == 0) {
+                (0, n, self.gap(n))
+            } else {
+                return (paid, q, t);
+            };
+            paid += price;
+            (q, t) = (&q[x..], &t[y..]);
+        }
+        // On a single piece the extra probes rarely pay for themselves.
+        if !self.dual() { return (paid + self.one_gap(q, t), &[], &[]); }
+        // A few mismatches can hide two gaps. Use a single gap only
+        // when it cannot cost more than the cheapest pair of runs.
+        // Otherwise let the pilot settle the tail. With fewer than
+        // eight letters on one side its margins cover the rectangle.
+        match self.cheap_walk::<true>(q, t, 0) {
+            Some(price) => (paid + price, &[], &[]),
+            None => (paid, q, t),
+        }
+    }
+
     // If the shorter axis uses k gap bytes, the other needs k + drift.
     // Combining all runs in each direction can only make them cheaper.
     pub(super) fn band(self, n: usize, m: usize, upper: i64) -> (usize, usize) {
@@ -88,12 +137,16 @@ impl Model {
     }
 }
 
+// Rows per step of a pilot. Its rectangles overlap more if they are taller, so
+// the price is closer. But with 128 rows some pairs of 2,500 letters and more
+// took 5 to 10% longer, so this is not derived from the tile.
+const PILOT_ROWS: usize = 64;
+
 impl Workspace {
     // Rectangles around the two endpoint diagonals overlap at every
     // step. Along the bottom and right edges we can integrate differences
     // to price a real path, even if a better path left the corridor.
-    fn pilot(&mut self, model: Model, q: &[u8], full: usize, columns: Range<usize>) -> i64 {
-        const STEP: usize = 64;
+    pub(super) fn pilot(&mut self, model: Model, q: &[u8], full: usize, columns: Range<usize>) -> i64 {
         let (n, m) = (q.len(), columns.len());
         if n == 0 || m == 0 { return model.gap(n + m); }
         let (left, right) = margins(n, m);
@@ -103,8 +156,8 @@ impl Workspace {
         let mut east = Edge::default();
         let mut cost = 0;
         let mut end = 0;
-        for (k, rows) in q.chunks(STEP).enumerate() {
-            let start = k * STEP;
+        for (k, rows) in q.chunks(PILOT_ROWS).enumerate() {
+            let start = k * PILOT_ROWS;
             let lo = start.saturating_sub(left);
             let hi = (start + rows.len() + right).min(m);
             let edge = if lo == 0 { bottom } else { top[lo - 1] };
@@ -114,22 +167,42 @@ impl Workspace {
             let s = kernel::columns(symbols, lo, hi - lo);
             fill::<false>(model, rows, s, &mut top[lo..], side, &mut []);
             east = *side.last().unwrap();
-            cost += side.iter().map(|e| i64::from(e.delta)).sum::<i64>();
+            cost += rise(side);
             end = hi;
         }
         cost
     }
 
-    // A stretch between two literal matches often has just one shift.
-    // Spend a full corridor on it only if that walk is expensive.
+    // A displaced pilot already holds the whole target in reverse.
     fn between(&mut self, model: Model, q: &[u8], t: &[u8], columns: Range<usize>) -> i64 {
-        let price = model.one_gap(q, &t[columns.clone()]);
-        let drift = model.gap(q.len().abs_diff(columns.len()));
-        if price <= drift + q.len().min(columns.len()) as i64 / 4 {
-            price
+        model.cheap_walk::<false>(q, &t[columns.clone()], q.len().min(columns.len()))
+            .unwrap_or_else(|| self.pilot(model, q, t.len(), columns))
+    }
+
+    // A cut probe only needs the letters and edges of the largest
+    // interval that actually requires a table.
+    pub(super) fn between_words(
+        &mut self, model: Model, q: &[u8], t: &[u8], careful: bool,
+    ) -> Result<i64, Decline> {
+        let short = q.len().min(t.len());
+        // A single row block covers the entire rectangle. Remove
+        // common ends there, keeping the price test at its old size.
+        // The best single gap can slide past a matching flank without
+        // increasing the number of mismatches.
+        let (q, t) = if !careful && q.len() <= PILOT_ROWS {
+            let (x, y) = crate::wavefront::matching_ends(q, t);
+            if x + y == short { return Ok(model.gap(q.len().abs_diff(t.len()))); }
+            (&q[x..q.len() - y], &t[x..t.len() - y])
         } else {
-            self.pilot(model, q, t.len(), columns)
-        }
+            (q, t)
+        };
+        if !careful && let Some(price) = model.cheap_walk::<true>(q, t, short) { return Ok(price); }
+        // A walk takes a small part of the time of a table.
+        let (paid, q, t) = if careful || short < 16 { (0, q, t) } else { model.walk(q, t) };
+        if q.is_empty() && t.is_empty() { return Ok(paid); }
+        self.load(t)?;
+        grow(&mut self.edges, TILE + t.len() + PAD)?;
+        Ok(paid + self.pilot(model, q, t.len(), 0..t.len()))
     }
 
     // The diagonal pilot can miss a displacement that is undone later.
@@ -143,13 +216,20 @@ impl Workspace {
         let find = |i: usize, col: usize, center: usize| {
             let lo = col.max(center.saturating_sub(radius));
             let hi = m.min(center + radius + WORD);
-            memchr::memmem::find(t.get(lo..hi)?, &q[i..i + WORD]).map(|k| lo + k)
+            let window = t.get(lo..hi)?;
+            let word = &q[i..i + WORD];
+            let k = memchr::memmem::find(window, word)?;
+            // On a repeat the first copy can send the pilot far from
+            // the real displacement. Prefer to price a longer interval.
+            if (lo + k).abs_diff(center) > 32 && memchr::memmem::find(&window[k + 1..], word).is_some() {
+                return None;
+            }
+            Some(lo + k)
         };
         let (left, right) = margins(n, m);
         let samples = (STRIDE..n - WORD).step_by(STRIDE);
-        if !samples.clone().any(|i| find(i, 0, i).is_some_and(|j| j + left < i || j > i + right)) {
-            return None;
-        }
+        // One displaced word is weak evidence for a whole second pass.
+        samples.clone().filter(|&i| find(i, 0, i).is_some_and(|j| j + left < i || j > i + right)).nth(1)?;
 
         // A false match can lead to a long detour. Cap that work with
         // a feasible walk that ignores every sampled match.
@@ -184,7 +264,9 @@ impl Workspace {
         })
     }
 
-    pub(super) fn upper_bound(&mut self, model: Model, q: &[u8], t: &[u8], limit: usize) -> i64 {
+    pub(super) fn upper_bound(
+        &mut self, model: Model, q: &[u8], t: &[u8], limit: usize,
+    ) -> Result<i64, Decline> {
         let (n, m) = (q.len(), t.len());
         let short = n.min(m);
         let drift = model.gap(n.abs_diff(m));
@@ -192,86 +274,38 @@ impl Workspace {
         if short >= 2048 && upper > drift + short as i64 / 4
             && let Some(price) = self.displaced(model, q, t, upper)
         {
-            return price;
+            return Ok(price);
         }
-        upper.min(self.pilot(model, q, m, 0..m))
+        // A diagonal pilot fits in registers on medium rectangles. It
+        // only supplies a ceiling. Keep the band out of the final trace.
+        if (1024..=8192).contains(&n.max(m)) && short >= 512 {
+            let (left, right) = margins(n, m);
+            let band = super::corridor::Band::new(left - 1, right - 1);
+            if band.pays(n, m) {
+                let pilot = self.slide::<false>(model, q, t, band);
+                self.band = Default::default();
+                return pilot.map(|price| upper.min(price));
+            }
+        }
+        Ok(upper.min(self.pilot(model, q, m, 0..m)))
     }
 
+    /// Certify the price in a band of tiles around the corners' diagonals.
     pub(super) fn banded<const SAVE: bool>(
         &mut self, model: Model, q: &[u8], t: &[u8], upper: i64,
     ) -> Result<i64, Decline> {
         let (n, m) = (q.len(), t.len());
-        let (left, right) = model.band(n, m, upper);
-        let height = height::<SAVE>(n, m, left + right);
-        let (down, across) = missing::suffixes(model, q, t, height, (left, right), &mut self.bounds)?;
-        let symbols = &self.symbols[..m + 2 * PAD];
-        let (side, top) = self.edges.split_at_mut(TILE);
+        let band = model.band(n, m, upper);
+        self.height = height::<SAVE>(n, m, band.0 + band.1);
+        let rest = Rest::missing(model, q, t, self.height, band)?;
+        self.rows.begin(band);
         self.saved.clear();
-        let room = self.rows.room();
-        if SAVE {
-            self.height = height;
-            grow(&mut self.history, kernel::vectors(height, TILE))?;
-            grow(&mut self.slabs, n.div_ceil(height))?;
-        }
-
-        let (mut lo, mut hi) = (0, 0);
-        let mut bottom = Edge::default();
-        let mut east = Edge::default();
-        let mut origin = 0;
-        let mut cost = 0;
-        for (k, rows) in q.chunks(height).enumerate() {
-            let i = k * height + rows.len();
-            // At this column the remaining inputs are of equal length.
-            let center = i as i64 + m as i64 - n as i64;
-            let side = &mut side[..rows.len()];
-            let (extra, corner) = model.wall(bottom, side);
-            bottom = corner;
-            origin += extra;
-            cost = origin;
-            if SAVE {
-                self.slabs[k] = Slab { column: lo, offset: self.saved.len() };
-            }
-            let mut start = lo;
-            loop {
-                let j = (start + TILE).min(m);
-                if j > hi {
-                    east = model.wall(east, &mut top[hi..j]).1;
-                    hi = j;
-                }
-                if SAVE { checkpoint(&mut self.saved, side, &top[start..j], room)?; }
-                let s = kernel::columns(symbols, start, j - start);
-                fill::<false>(model, rows, s, &mut top[start..], side, &mut []);
-                cost += top[start..j].iter().map(|e| i64::from(e.delta)).sum::<i64>();
-
-                // For k < j, H(i,j) - horizontal credit <= H(i,k) + e*(j-k)
-                // by extending the shallowest piece. If j <= center, a path
-                // leaving row i there must later pay at least g(center-k)
-                // in *new* horizontal gaps. This dominates g(center-j)
-                // + e*(j-k). One test thus excludes the entire earlier edge.
-                let horizontal = side[rows.len() - 1];
-                let vertical = top[j - 1];
-                let d = center - j as i64;
-                if j < m && d >= 0 && (j + left <= i
-                    || cost - horizontal.credit() + model.gap(d as usize)
-                        + down.get(k + 1).copied().unwrap_or(0) > upper)
-                {
-                    lo = j;
-                    origin = cost;
-                    bottom = vertical;
-                }
-                // Transpose the same test. Don't retract the top wall.
-                if j == m || (j == hi && d <= 0 && (j >= i + right
-                    || cost - vertical.credit() + model.gap((-d) as usize)
-                        + across.get(j.div_ceil(TILE)).copied().unwrap_or(0) > upper))
-                {
-                    east = horizontal;
-                    break;
-                }
-                start = j;
-            }
-        }
-        debug_assert_eq!(hi, m);
-        Ok(cost)
+        let save = if SAVE {
+            grow(&mut self.history, kernel::vectors(self.height, TILE))?;
+            grow(&mut self.slabs, n.div_ceil(self.height))?;
+            Save::Tiles(self.rows.room())
+        } else { Save::Nothing };
+        self.sweep(model, q, m, 0, Front::default(), (n, m), upper, &rest, save)
     }
 }
 
@@ -287,6 +321,145 @@ pub(super) fn checkpoint(saved: &mut Vec<Edge>, side: &[Edge], top: &[Edge], cap
     saved.extend_from_slice(side);
     saved.extend_from_slice(top);
     Ok(())
+}
+
+#[test]
+fn a_gap_crosses_interior_diagonals_without_reopening() {
+    use crate::affine::tests::oracle::Costs;
+    let model = Model::new(&Costs { mismatch: 4, gaps: &[(6, 2), (24, 1)] }.aligner()).unwrap();
+    assert_eq!((model.gap(2), 2 * model.gap(1)), (10, 16));
+    for d in [2, 17, 18, 19, 40] {
+        let price = model.gap(d);
+        assert_eq!(model.band(10, 10 + d, price), (0, d));
+        assert_eq!(model.band(10 + d, 10, price), (d, 0));
+        let opposite = model.gap(1) + model.gap(d + 1);
+        assert_eq!(model.band(10, 10 + d, opposite - 1), (0, d));
+        assert_eq!(model.band(10, 10 + d, opposite), (1, d + 1));
+    }
+}
+
+#[test]
+fn a_short_tail_can_be_cheaper_with_two_opposite_gaps() {
+    use crate::affine::tests::oracle::{Costs, global_score};
+    if !super::SIMD { return; }
+    let costs = Costs { mismatch: 6, gaps: &[(4, 3), (24, 2)] };
+    let model = Model::new(&costs.aligner()).unwrap();
+    let q = b"0123456789abcdef!abcdef";
+    let t = b"0123456789abcdefabcdef?";
+    let mut ws = Workspace::default();
+    assert_eq!(model.one_gap(q, t), 42);
+    assert_eq!(global_score(q, t, costs), 14);
+    assert_eq!(ws.between_words(model, q, t, false), Ok(14));
+    assert_eq!(ws.between_words(model, t, q, false), Ok(14));
+}
+
+#[test]
+fn a_short_stretch_costs_its_walk_and_the_best_path_after_it() {
+    use crate::affine::tests::oracle::{Costs, global_score};
+    if !super::SIMD { return; }
+    let mut ws = Workspace::default();
+    let mut seed = 3571u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as u8
+    };
+    for n in 0..=PILOT_ROWS {
+        let q: Vec<_> = (0..n).map(|_| next()).collect();
+        for m in [n, n / 2, n + 1, n + 23] {
+            let mut t = vec![255; m + 11];
+            let v = &mut t[5..5 + m];
+            for x in &mut *v { *x = next(); }
+            let keep = n.min(m) / 3;
+            v[..keep].copy_from_slice(&q[..keep]);
+            v[m - keep..].copy_from_slice(&q[n - keep..]);
+            for costs in [
+                Costs { mismatch: 4, gaps: &[(6, 2), (24, 1)] },
+                Costs { mismatch: 5, gaps: &[(5, 3)] },
+                Costs { mismatch: 19, gaps: &[(3, 1)] },
+            ] {
+                let model = Model::new(&costs.aligner()).unwrap();
+                let exact = global_score(&q, &t[5..5 + m], costs) as i64;
+                let d = n.abs_diff(m);
+                let price = model.one_gap(&q, &t[5..5 + m]);
+                let alt = model.gap(1) + model.gap(if d > 1 { d - 1 } else { d + 1 });
+                let cheap = price <= alt || price <= model.gap(d) + n.min(m) as i64 / 4;
+                let actual = ws.between_words(model, &q, &t[5..5 + m], false).unwrap();
+                let (x, y) = crate::wavefront::matching_ends(&q, &t[5..5 + m]);
+                let (paid, a, b) = if n.min(m) < 16 { (0, &q[..], &t[5..5 + m]) } else {
+                    model.walk(&q[x..n - y], &t[5 + x..5 + m - y])
+                };
+                assert_eq!(actual, if cheap { price } else { paid + global_score(a, b, costs) as i64 });
+                assert!(actual >= exact);
+                assert_eq!(ws.between_words(model, &q, &t[5..5 + m], true), Ok(exact));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_walk_never_costs_less_than_the_best_path() {
+    use crate::affine::tests::oracle::{Costs, global_score};
+    if !super::SIMD { return; }
+    let mut ws = Workspace::default();
+    let mut state = 88_172u64;
+    let mut below = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) % n
+    };
+    let (mut whole, mut best) = (0, 0);
+    for round in 0..3000 {
+        let n = 8 + below(150);
+        let letters = 2 + below(3);
+        let q: Vec<_> = (0..n).map(|_| b"ACGT"[below(letters) as usize]).collect();
+        let mut t = Vec::new();
+        for &x in &q {
+            match below(100) {
+                0..3 => t.push(b"ACGT"[below(4) as usize]),
+                3 => {}
+                4 => t.extend([x; 3]),
+                _ => t.push(x),
+            }
+        }
+        let costs = [
+            Costs { mismatch: 4, gaps: &[(6, 2), (24, 1)] },
+            Costs { mismatch: 5, gaps: &[(1, 3)] },
+            Costs { mismatch: 9, gaps: &[(3, 1)] },
+        ][round % 3];
+        let model = Model::new(&costs.aligner()).unwrap();
+        let exact = global_score(&q, &t, costs) as i64;
+        let (paid, x, y) = model.walk(&q, &t);
+        assert!(q.ends_with(x) && t.ends_with(y));
+        assert!(paid + global_score(x, y, costs) as i64 >= exact);
+        if x.is_empty() && y.is_empty() { whole += 1; best += usize::from(paid == exact); }
+        assert!(ws.between_words(model, &q, &t, false).unwrap() >= exact);
+    }
+    assert!(whole > 1500 && best > whole / 2, "{whole} {best}");
+}
+
+#[test]
+fn a_reused_pilot_can_load_just_the_interval() {
+    use crate::affine::{Aligner, Gap};
+    if !super::SIMD { return; }
+    let a = Aligner::two_piece(4, Gap { open: 6, extend: 2 }, Gap { open: 24, extend: 1 }).unwrap();
+    let model = Model::new(&a).unwrap();
+    let target: Vec<_> = (0..8192).map(|i| ((i * 173) ^ (i / 43)) as u8).collect();
+    let mut whole = Workspace::default();
+    whole.load(&target).unwrap();
+    grow(&mut whole.edges, TILE + target.len() + PAD).unwrap();
+    let mut local = Workspace::default();
+    for (n, m) in [(260, 513), (129, 31), (65, 65), (63, 257), (379, 200), (620, 490)] {
+        let start = 2901 + 3 * n;
+        let q = &target[52..52 + n];
+        let columns = start..start + m;
+        let expected = whole.pilot(model, q, target.len(), columns.clone());
+        assert_eq!(local.between_words(model, q, &target[columns], true), Ok(expected));
+    }
+    assert_eq!(local.symbols.len(), 513 + 2 * PAD);
+    assert_eq!(local.edges.len(), TILE + 513 + PAD);
 }
 
 #[test]
@@ -309,10 +482,10 @@ fn price_a_shift_beyond_both_endpoint_diagonals() {
     let mut ws = Workspace::default();
     let exact = ws.compute::<false>(model, &q, &t, usize::MAX, usize::MAX).unwrap().unwrap();
     let first = ws.pilot(model, &q, t.len(), 0..t.len());
-    let revised = ws.upper_bound(model, &q, &t, usize::MAX);
+    let revised = ws.upper_bound(model, &q, &t, usize::MAX).unwrap();
     assert!(first > revised);
     assert!((exact as i64..=2 * model.gap(192)).contains(&revised));
-    assert_eq!(ws.upper_bound(model, &q, &t, 99), 99);
+    assert_eq!(ws.upper_bound(model, &q, &t, 99), Ok(99));
 }
 
 #[test]
@@ -348,6 +521,9 @@ fn reject_an_expensive_detour_through_a_false_match() {
     t[256] = 0;
     t[393..409].copy_from_slice(&q[256..272]);
     let mut ws = Workspace::default();
+    assert_eq!(ws.displaced(model, &q, &t, i64::MAX), None);
+    q[768..784].fill(2);
+    t[905..921].copy_from_slice(&q[768..784]);
     let opt = global_score(&q, &t, costs);
     assert_eq!(ws.compute::<false>(model, &q, &t, usize::MAX, usize::MAX), Ok(Some(opt)));
     let diagonal = ws.pilot(model, &q, t.len(), 0..t.len());

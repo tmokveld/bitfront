@@ -3,13 +3,13 @@
 //! Hash collisions can only hide a missing word.
 
 use super::{Decline, Model, TILE, grow};
+use crate::witness::bucket;
 
 const WORD: usize = 8;
 const BITS: usize = 1 << 16;
 
 fn slot(bytes: &[u8]) -> (usize, u64) {
-    let word = u64::from_le_bytes(*bytes.first_chunk().unwrap());
-    let index = (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - BITS.ilog2())) as usize;
+    let index = bucket(bytes, 64 - BITS.ilog2());
     (index / 64, 1 << (index % 64))
 }
 
@@ -80,7 +80,7 @@ pub(in crate::affine) fn disjoint(a: &[u8], b: &[u8]) -> (usize, usize) {
 // include every such start, including windows crossing its old boundary.
 #[inline(never)]
 fn prices(
-    a: &[u8], b: &[u8], out: &mut [i64], step: usize, reach: usize, charge: i64, discount: i64,
+    a: &[u8], b: &[u8], out: &mut [i64], step: usize, reach: usize, charge: i64,
 ) {
     let mut seen = Words([0; BITS / 64]);
     let mut indexed = b.len();
@@ -99,15 +99,14 @@ fn prices(
                 end -= 1;
             }
         }
-        *bound = (cost - discount).max(0);
+        *bound = cost;
     }
 }
 
-pub(super) fn suffixes<'a>(
-    model: Model, q: &[u8], t: &[u8], height: usize, reach: (usize, usize), storage: &'a mut Vec<i64>,
-) -> Result<(&'a [i64], &'a [i64]), Decline> {
+pub(super) fn suffixes(
+    model: Model, q: &[u8], t: &[u8], height: usize, reach: (usize, usize),
+) -> Result<(Vec<i64>, Vec<i64>), Decline> {
     let charge = model.disruption() as i64;
-    if q.len().min(t.len()) < 2048 || charge == 0 { return Ok((&[], &[])); }
 
     // Consider a path leaving a row, with d >= 0 extra target bytes.
     // Subtract e*d, e the cheaper extension. Each fresh target-only gap
@@ -115,15 +114,12 @@ pub(super) fn suffixes<'a>(
     // query-only gap pays that opening plus >= 2e per byte. To touch r
     // words it consumes >= 2(r-1) bytes, so charge <= 4e covers the
     // remaining words. A continuation can lack the first opening.
-    // Also discount one opening of the shallowest piece, because the
-    // corner test already charges g(d) <= e*d + that opening.
-    let discount = charge + i64::from(model.first.start - model.first.extend);
-    let n = q.len().div_ceil(height);
-    let m = t.len().div_ceil(TILE);
-    grow(storage, n + m)?;
-    let (down, across) = storage[..n + m].split_at_mut(n);
-    prices(q, t, down, height, reach.0, charge, discount);
-    prices(t, q, across, TILE, reach.1, charge, discount);
+    let (mut down, mut across) = (Vec::new(), Vec::new());
+    grow(&mut down, q.len().div_ceil(height))?;
+    grow(&mut across, t.len().div_ceil(TILE))?;
+    prices(q, t, &mut down, height, reach.0, charge);
+    prices(t, q, &mut across, TILE, reach.1, charge);
+    for bound in down.iter_mut().chain(&mut across) { *bound = (*bound - charge).max(0); }
     Ok((down, across))
 }
 
@@ -133,12 +129,12 @@ fn windows_crossing_an_index_boundary() {
     let b = &a[16..];
     for step in [1, 7, 11, 16, 64] {
         let mut suffix = vec![0; a.len().div_ceil(step)];
-        prices(&a, b, &mut suffix, step, 16, 1, 0);
+        prices(&a, b, &mut suffix, step, 16, 1);
         // Every word past the initial gap survives exactly at the
         // first allowed column. Several cross the old index boundary.
         assert!(suffix[16usize.div_ceil(step)..].iter().all(|&v| v == 0));
     }
     let mut suffix = [0; 11];
-    prices(&a, b, &mut suffix, 11, 3, 1, 0);
+    prices(&a, b, &mut suffix, 11, 3, 1);
     assert!(suffix[9] > 0);
 }

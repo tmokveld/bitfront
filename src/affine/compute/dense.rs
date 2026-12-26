@@ -90,11 +90,17 @@ fn grow<T: Offset>(cells: &mut Vec<T>, n: usize) -> Result<(), Error> {
 
 // A band expands by at most one diagonal per unit cost. Padding by the
 // reader's lag plus its neighbor displacement covers every future window.
+#[inline(always)]
 fn live<T: Offset>(row: &mut [T], guard: usize) -> &mut [T] {
     let (left, rest) = row.split_at_mut(guard);
     let (body, right) = rest.split_at_mut(rest.len() - guard);
-    left.fill(T::NIL);
-    right.fill(T::NIL);
+    // A guard has few cells. Hide the constant, or on some targets the
+    // compiler turns these stores into calls that cost more than the row.
+    let nil = [std::hint::black_box(T::NIL); 8];
+    for side in [left, right] {
+        for block in side.as_chunks_mut().0 { *block = nil; }
+        if let Some(last) = side.last_chunk_mut() { *last = nil; } else { side.fill(nil[0]); }
+    }
     body
 }
 
@@ -282,7 +288,13 @@ impl Search<'_> {
             let a = u64::from_le_bytes(*q.first_chunk().unwrap());
             let b = u64::from_le_bytes(*t.first_chunk().unwrap());
             if (a ^ b) as u8 == 0 {
-                let same = crate::wavefront::matching_words::<false>(q, t);
+                // These words were just fetched for the lookahead. Long
+                // equal stretches can advance a whole block at a time.
+                let same = if a == b {
+                    8 + crate::wavefront::common_end::<false>(&q[8..], &t[8..])
+                } else {
+                    (a ^ b).trailing_zeros() as usize / 8
+                };
                 matched += same;
                 q = &q[same..];
                 t = &t[same..];

@@ -27,7 +27,7 @@
 //! # Ok::<(), bitfront::affine::Error>(())
 //! ```
 
-use crate::{Cigar, CigarFormat, Run};
+use crate::{Cigar, CigarFormat, Op, Run};
 use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod compute;
@@ -261,6 +261,8 @@ pub struct Aligner {
     first: Gap,
     second: Option<SecondPiece>,
     workspace: compute::Workspace,
+    #[cfg(test)]
+    rule: grid::Rule,
 }
 
 impl fmt::Debug for Aligner {
@@ -298,7 +300,38 @@ impl Aligner {
             unit, mismatch, first,
             second: second.map(|gap| SecondPiece { gap, reduction: Reduction::new(mismatch, first, gap) }),
             workspace: Default::default(),
+            #[cfg(test)]
+            rule: grid::Rule::USUAL,
         })
+    }
+
+    // Settle equality, one compulsory gap or one substitution without
+    // loading the general search. Return normalized price and matched
+    // flanks. On longer pairs a second scan can cost more than it saves.
+    #[inline(always)]
+    fn literal(&self, q: &[u8], t: &[u8], mode: Mode) -> Option<(usize, usize, usize)> {
+        let (n, m) = (q.len(), t.len());
+        if !matches!(mode, Mode::Global) || n.max(m) > 1024 { return None; }
+        if q == t { return Some((0, n, 0)); }
+        let short = n.min(m);
+        if short >= 16 {
+            // A single edit leaves at least one of these halves intact.
+            let i = short / 2;
+            let (a, b) = (n - short + i, m - short + i);
+            if q[i - 8..i] != t[i - 8..i] && q[a..a + 8] != t[b..b + 8] { return None; }
+        }
+        let prefix = crate::wavefront::matching_words::<false>(q, t);
+        let suffix = short - prefix - usize::from(n == m);
+        if q[n - suffix..] != t[m - suffix..] { return None; }
+        let price = if n != m {
+            // A run of the entire length difference attains the drift bound.
+            self.gap_cost(n.abs_diff(m))?
+        } else {
+            // Replacing a substitution by gaps requires both directions.
+            if self.gap_cost(1).is_some_and(|g| g.saturating_mul(2) < self.mismatch) { return None; }
+            self.mismatch
+        };
+        Some((price, prefix, suffix))
     }
 
     /// Minimum cost, without traceback. See [`Aligner`] for errors.
@@ -310,9 +343,19 @@ impl Aligner {
     pub fn score_at_most(
         &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
     ) -> Result<Option<usize>, Error> {
+        if let Some((price, _, _)) = self.literal(query, target, mode) {
+            return Ok(price.checked_mul(self.unit).filter(|&paid| paid <= k));
+        }
+        self.price(query, target, mode, k)
+    }
+
+    #[inline(never)]
+    fn price(
+        &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
+    ) -> Result<Option<usize>, Error> {
         // Rounding down keeps the cutoff inclusive. Every returned cost
         // is at most k / unit, so conversion back cannot overflow.
-        Ok(self.search::<false>(query, target, mode, k / self.unit)?.map(|hit| hit.score * self.unit))
+        Ok(self.search::<false>(query, target, mode, k / self.unit, None)?.map(|hit| hit.score * self.unit))
     }
 
     /// Minimum cost and aligned ranges, without counting matches or tracing a path.
@@ -349,21 +392,41 @@ impl Aligner {
     pub fn locate_at_most(
         &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
     ) -> Result<Option<Location>, Error> {
+        if matches!(mode, Mode::Global) {
+            return Ok(self.score_at_most(query, target, mode, k)?.map(|score| Location {
+                score, query: 0..query.len(), target: 0..target.len(),
+            }));
+        }
         let Some(mut hit) = self.location(query, target, mode, k / self.unit)? else { return Ok(None) };
         hit.score *= self.unit;
         Ok(Some(hit))
     }
 
     /// Cost, ranges and matching byte count, without allocating runs. See [`Aligner`] for errors.
+    #[inline(always)]
     pub fn summary(&mut self, query: &[u8], target: &[u8], mode: Mode) -> Result<Summary, Error> {
         self.summary_at_most(query, target, mode, usize::MAX)?.ok_or(Error::ScoreOverflow)
     }
 
     /// Like [`Self::summary`], returning `None` only if the cost exceeds `k`.
+    #[inline(always)]
     pub fn summary_at_most(
         &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
     ) -> Result<Option<Summary>, Error> {
-        let Some(hit) = self.search::<true>(query, target, mode, k / self.unit)? else { return Ok(None) };
+        if let Some((price, prefix, suffix)) = self.literal(query, target, mode) {
+            if price > k / self.unit { return Ok(None); }
+            return Ok(Some(Summary {
+                score: price * self.unit, query: 0..query.len(), target: 0..target.len(), matches: prefix + suffix,
+            }));
+        }
+        self.statistics(query, target, mode, k)
+    }
+
+    #[inline(never)]
+    fn statistics(
+        &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
+    ) -> Result<Option<Summary>, Error> {
+        let Some(hit) = self.search::<true>(query, target, mode, k / self.unit, None)? else { return Ok(None) };
         let mut summary = self.trace(query, target, hit, None)?;
         summary.score *= self.unit;
         Ok(Some(summary))
@@ -372,16 +435,44 @@ impl Aligner {
     /// Return one optimal alignment with its runs. On ties prefer the earliest
     /// target end, then the latest query end. The start need not agree with
     /// [`Self::locate`]. See [`Aligner`] for errors.
+    #[inline(always)]
     pub fn align(&mut self, query: &[u8], target: &[u8], mode: Mode) -> Result<Alignment, Error> {
         self.align_at_most(query, target, mode, usize::MAX)?.ok_or(Error::ScoreOverflow)
     }
 
     /// Like [`Self::align`], returning `None` only if the cost exceeds `k`.
+    #[inline(always)]
     pub fn align_at_most(
         &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
     ) -> Result<Option<Alignment>, Error> {
-        let Some(hit) = self.search::<true>(query, target, mode, k / self.unit)? else { return Ok(None) };
+        if let Some((price, prefix, suffix)) = self.literal(query, target, mode) {
+            if price > k / self.unit { return Ok(None); }
+            let (n, m) = (query.len(), target.len());
+            let mut runs = Vec::new();
+            if n.max(m) != 0 {
+                #[cfg(test)]
+                tests::path_work();
+                runs.try_reserve_exact(3)?;
+                let mut emit = |op, len| if len != 0 { runs.push(Run { op, len }); };
+                emit(Op::Match, prefix);
+                if n != m {
+                    emit(if n > m { Op::Insert } else { Op::Delete }, n.abs_diff(m));
+                } else if price != 0 {
+                    emit(Op::Mismatch, 1);
+                }
+                emit(Op::Match, suffix);
+            }
+            return Ok(Some(Alignment { score: price * self.unit, query: 0..n, target: 0..m, runs }));
+        }
+        self.reconstruct(query, target, mode, k)
+    }
+
+    #[inline(never)]
+    fn reconstruct(
+        &mut self, query: &[u8], target: &[u8], mode: Mode, k: usize,
+    ) -> Result<Option<Alignment>, Error> {
         let mut runs = Vec::new();
+        let Some(hit) = self.search::<true>(query, target, mode, k / self.unit, Some(&mut runs))? else { return Ok(None) };
         let Summary { score, query, target, .. } = self.trace(query, target, hit, Some(&mut runs))?;
         runs.reverse();
         Ok(Some(Alignment { score: score * self.unit, query, target, runs }))

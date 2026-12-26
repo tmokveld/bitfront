@@ -7,6 +7,19 @@ pub(crate) mod oracle;
 mod regions;
 mod specialization;
 
+thread_local! {
+    static PATH_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Count entry to recovery and writes of provisional scripts. The absence
+// of runs in a returned value cannot detect a discarded pilot.
+pub(super) fn path_work() { PATH_WORK.set(PATH_WORK.get() + 1); }
+
+pub(super) fn observe<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let before = PATH_WORK.get();
+    (f(), PATH_WORK.get() - before)
+}
+
 fn random_byte(mut state: u32) -> impl FnMut() -> u8 {
     move || {
         state ^= state << 13;
@@ -44,6 +57,27 @@ fn all_four_allowances_on_small_binary_inputs() {
             }
         }
     }
+}
+
+#[test]
+fn equal_inputs_still_validate_free_ends_and_observe_endpoint_ties() {
+    let seq = b"xyxy";
+    let mut a = DUAL.aligner();
+    let ends = |query_prefix| Mode::EndsFree {
+        query_prefix, query_suffix: 0, target_prefix: 0, target_suffix: 2,
+    };
+    let bad = ends(seq.len() + 1);
+    assert_eq!(a.score_at_most(seq, seq, bad, 0), Err(Error::InvalidFreeEnds));
+    assert_eq!(a.locate(seq, seq, bad), Err(Error::InvalidFreeEnds));
+    assert_eq!(a.summary(seq, seq, bad), Err(Error::InvalidFreeEnds));
+    assert_eq!(a.align(seq, seq, bad), Err(Error::InvalidFreeEnds));
+
+    // The last xy can match the first xy, ending earlier than the full diagonal.
+    let hit = a.locate(seq, seq, ends(2)).unwrap();
+    assert_eq!((hit.score, hit.query, hit.target), (0, 2..4, 0..2));
+    check(&mut a, seq, seq, ends(2), DUAL);
+    check(&mut a, b"", b"", Mode::Global, DUAL);
+    check(&mut a, seq, seq, Mode::Global, DUAL);
 }
 
 #[test]
@@ -762,6 +796,33 @@ fn invalid_parameters_are_not_cutoff_misses() {
 }
 
 #[test]
+#[cfg(target_pointer_width = "32")]
+#[ignore = "allocates 86 MiB to place a compulsory gap at the score limit"]
+fn a_representable_gap_can_have_an_unrepresentable_rival() {
+    use Mode::Global;
+    let long = vec![b'C'; 89_478_486];
+    for open in [15, 14, 13] {
+        // The cheapest script pairs A with one C and skips all the rest.
+        let price = 1 + open as u64 + 48 * (long.len() as u64 - 1);
+        let expected = usize::try_from(price).map_err(|_| Error::ScoreOverflow);
+        let mut a = Aligner::new(1, open, 48).unwrap();
+        for (q, t) in [(b"A".as_slice(), &long[..]), (&long[..], b"A".as_slice())] {
+            assert_eq!(a.score(q, t, Global), expected);
+            assert_eq!(a.locate(q, t, Global).map(|h| h.score), expected);
+            assert_eq!(a.summary(q, t, Global).map(|h| h.score), expected);
+            assert_eq!(a.align(q, t, Global).map(|h| h.score), expected);
+            for k in [usize::MAX, usize::MAX - 1, usize::MAX - 2] {
+                let hit = Ok(expected.ok().filter(|&cost| cost <= k));
+                assert_eq!(a.score_at_most(q, t, Global, k), hit);
+                assert_eq!(a.locate_at_most(q, t, Global, k).map(|h| h.map(|v| v.score)), hit);
+                assert_eq!(a.summary_at_most(q, t, Global, k).map(|h| h.map(|v| v.score)), hit);
+                assert_eq!(a.align_at_most(q, t, Global, k).map(|h| h.map(|v| v.score)), hit);
+            }
+        }
+    }
+}
+
+#[test]
 fn common_units_preserve_inclusive_cutoffs_and_overflow() {
     // The closest representable multiple is below MAX. One more paid
     // byte must miss even at MAX, not wrap back into the accepted range.
@@ -811,4 +872,36 @@ fn penalties_and_cutoffs_can_reach_the_integer_limit() {
     // Skipping to the final c and paying for "ab" beats two opposing gaps.
     assert_eq!(a.locate(b"abc", b"__axc", Mode::Suffix).unwrap(),
                Location { score: 3, query: 0..3, target: 4..5 });
+}
+
+#[test]
+fn global_literals_take_the_cheapest_piece_and_check_the_unit() {
+    let query: Vec<_> = (0..67).map(|i| (119 * i) as u8).collect();
+    let mut target = query.clone();
+    target.splice(30..30, [0xff, 0, 0xfe, 0, 7, 8, 9]);
+    let costs = Costs { mismatch: 4, gaps: &[(6, 4), (14, 2)] };
+    let mut a = costs.aligner();
+    for (q, t) in [(&query, &target), (&target, &query), (&query, &query)] {
+        let (_, work) = observe(|| {
+            assert_eq!(a.score(q, t, Mode::Global).unwrap(), a.locate(q, t, Mode::Global).unwrap().score);
+        });
+        assert_eq!(work, 0);
+        oracle::check_global(&mut a, q, t, costs);
+    }
+    let mut copy = query.clone();
+    for i in [0, 32, 33, 34, 66] {
+        copy[i] ^= 47;
+        oracle::check_global(&mut a, &query, &copy, costs);
+        copy[i] ^= 47;
+    }
+    for costs in [
+        Costs { mismatch: 17, gaps: &[(1, 2)] },
+        Costs { mismatch: usize::MAX, gaps: &[(usize::MAX, 1)] },
+        Costs { mismatch: 2, gaps: &[(usize::MAX - 1, 2)] },
+    ] {
+        let mut a = costs.aligner();
+        for t in [b"x".as_slice(), b"ab", b"aa", b""] {
+            check(&mut a, b"a", t, Mode::Global, costs);
+        }
+    }
 }

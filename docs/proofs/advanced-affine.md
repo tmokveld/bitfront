@@ -623,47 +623,6 @@ regions remain eligible whenever they could improve the preferred end.
 Recovery retains the existing choice between full history and recovery
 at a fixed endpoint, since the two can choose different tied starts.
 
-## How one corner can rule out an entire edge
-
-A large grid is filled in rectangular tiles. Consider the bottom edge of a tile ending at cell $(i,j)$, with query bytes counted downwards and target bytes to the right. A path can leave this row at any earlier column $k$ on the edge. Looking only at the best cost at the corner can overcharge a competitor.
-
-For example, align `AC` to `ACGG` with $g(k)=4+3k$ for positive $k$. Consider the corner after `A` and `AC`. Reaching it costs 7. The remaining strings `C` and `GG` differ in length by one, apparently requiring another 7. Yet a path that left the row one column earlier can match `C` and pay **10** for `GG`:
-
-```text
-                 corner after A versus AC
-                         v
-Target prefixes      - A C G G
-Query prefix  -      0 7 . . .
-              A      7 0 7 . .
-              C      . . 0 7 10
-```
-
-The corner's 7 includes a gap opening of 4. The earlier path need not pay it. Subtracting that opening gives the safe bound $7-4+7=10$.
-
-### The continuation credit
-
-Let $H(i,j)$ be the best prefix cost in the computed region. Pick the gap formula with extension $e$ and opening $a$. Let $G(i,j)$ be the best prefix cost ending in a horizontal gap under **that formula**. The credit for continuing it instead of opening a fresh gap is
-
-$$
-c=\max(0,H(i,j)+a-G(i,j)).
-$$
-
-It lies between zero and $a$ since $G\geq H$. For any earlier column $k<j$ on this edge we can reach the corner from $(i,k)$ by paying $a+e(j-k)$. Thus
-
-$$
-H(i,j)-c\leq G(i,j)-a\leq H(i,k)+e(j-k).
-$$
-
-For $k=j$ the outer inequality follows directly from $c\geq0$.
-
-Suppose the target has $b\geq0$ more bytes left than the query at the corner. A path taking its **last** point on this row at column $k$ must leave by a nonhorizontal step. Any subsequent horizontal gap opens afresh. It needs at least $b+j-k$ horizontal bytes, costing at least $g(b)+e(j-k)$. Adding the prefix cost and applying the inequality gives one lower bound for every such departure:
-
-$$
-H(i,j)-c+g(b).
-$$
-
-If this **exceeds** the search limit, Bitfront can exclude those departures together. Equality must survive. Transposing the argument covers the other direction. The [tile search](../../src/affine/grid/band.rs) can also use evidence from missing words to strengthen the bound. The tiny grid illustrates the arithmetic; Bitfront uses tiles on much larger inputs.
-
 ## Recovering scores that wrap around a byte
 
 With the same gap penalty, a prefix consisting of 83 gap bytes costs 253. One more costs 256. Storing these values modulo 256 gives 253 and 0. Subtracting with wraparound gives **3**, the correct increase.

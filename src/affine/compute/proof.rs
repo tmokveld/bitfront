@@ -2,7 +2,7 @@
 
 use super::{Aligner, Goal, Hit, Path, Search};
 use crate::affine::grid::Model;
-use crate::wavefront::matching_words;
+use crate::wavefront::{common_end, matching_words};
 use memchr::memmem;
 use std::ops::ControlFlow::{self, Break, Continue};
 
@@ -18,6 +18,17 @@ impl Search<'_> {
         self.starts.lo == 0 && self.starts.hi == self.target.len() as i32
             && self.ends.lo == -(self.query.len() as i32) && self.ends.hi == self.delta()
     }
+}
+
+// The number of substitutions, up to `most`, if the letters pair without gaps.
+pub(super) fn changes(q: &[u8], t: &[u8], most: usize) -> Option<usize> {
+    let mut i = 0;
+    for errors in 0..=most {
+        i += common_end::<false>(&q[i..], &t[i..]);
+        if i == q.len() { return Some(errors); }
+        i += 1;
+    }
+    None
 }
 
 impl Aligner {
@@ -87,13 +98,8 @@ impl Aligner {
             if search.goal == Goal::Recover && cutoff == limit {
                 return Break(Some(Hit { score: cutoff, path }));
             }
-            let mut i = 0;
-            for errors in 0..=budget {
-                i += matching_words::<false>(&q[i..], &t[i..]);
-                if i == q.len() {
-                    return Break(Some(Hit { score: errors * self.mismatch, path }));
-                }
-                i += 1;
+            if let Some(errors) = changes(q, t, budget) {
+                return Break(Some(Hit { score: errors * self.mismatch, path }));
             }
         }
         if cutoff == limit { Break(None) } else { Continue(()) }
@@ -176,6 +182,35 @@ fn locked(model: Model, short: &[u8], long: &[u8], at: usize, price: usize) -> b
     })
 }
 
+// The shortcut also runs outside the grid's span limit. At most 127 units
+// per byte and signed 32-bit coordinates keep all rival prices within u64.
+// Even if the required gap fits in usize, adding another opening might not.
+// Return the required price, the price of two runs and the room for changes.
+fn gap_limits(model: Model, drift: usize, cutoff: usize) -> Option<(usize, u64, usize)> {
+    let required = model.gap(drift) as u64;
+    // Concavity puts a single byte in the smaller of two runs.
+    // At drift one, two runs must be in opposite directions.
+    let two = (model.gap(1) + model.gap(if drift == 1 { 2 } else { drift - 1 })) as u64;
+    let slack = two.min(cutoff as u64).checked_sub(required)?;
+    // Both are bounded by the caller's cutoff.
+    Some((required as usize, two, slack as usize))
+}
+
+#[test]
+fn two_runs_can_exceed_the_score_limit() {
+    let max = u32::MAX as usize;
+    let d = 89_478_485;
+    for open in [13, 14, 15] {
+        let model = Model::new(&Aligner::new(1, open, 48).unwrap()).unwrap();
+        let base = max - (15 - open);
+        let two = base as u64 + open as u64;
+        assert_eq!(gap_limits(model, d, max), Some((base, two, max - base)));
+        assert_eq!(gap_limits(model, d, base), Some((base, two, 0)));
+        assert_eq!(gap_limits(model, d, base - 1), None);
+        assert_eq!(gap_limits(model, d + 1, max), None);
+    }
+}
+
 impl Aligner {
     // Common ends, equality and a single gap with no changes have already
     // been handled. q and t are nonempty with both terminal pairs unequal.
@@ -187,30 +222,19 @@ impl Aligner {
         if drift == 0 {
             // With no drift, using gaps costs at least two starts.
             let budget = (2 * unit).min(cutoff) / self.mismatch;
-            let mut i = 0;
-            for errors in 1..=budget.min(3) {
-                i += 1;
-                i += matching_words::<false>(&q[i..], &t[i..]);
-                if i == q.len() {
-                    return Break(Some(Hit {
-                        score: errors * self.mismatch, path: Path::Substitutions { start: 0 },
-                    }));
-                }
+            if let Some(errors) = changes(q, t, budget.min(3)) {
+                return Break(Some(Hit { score: errors * self.mismatch, path: Path::Substitutions { start: 0 } }));
             }
             if cutoff < 2 * unit && budget <= 3 { return Break(None); }
             return Continue(());
         }
 
-        // Concavity puts a single byte in the smaller of two runs.
-        // At drift one, two runs must be in opposite directions.
-        let gap = |k| model.gap(k) as usize;
-        let required = gap(drift);
-        let two = unit + gap(if drift == 1 { 2 } else { drift - 1 });
-        let budget = (two.min(cutoff) - required) / self.mismatch;
+        let Some((required, two, slack)) = gap_limits(model, drift, cutoff) else { return Break(None) };
+        let budget = slack / self.mismatch;
         if budget > 0 && let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, budget.min(3)) {
             return Break(Some(hit));
         }
-        if cutoff < two && budget <= 3 { return Break(None); }
+        if (cutoff as u64) < two && budget <= 3 { return Break(None); }
         if drift == 1 { return Continue(()); }
 
         let (short, long) = if q.len() < t.len() { (q, t) } else { (t, q) };
@@ -221,9 +245,9 @@ impl Aligner {
         let Some(index) = memmem::find(&long[1..drift + len - 1], &short[..len]) else {
             // Rule out opposing runs and three co-directed runs as well.
             // With two runs and a change we cannot improve on one and a change.
-            if let Some(price) = required.checked_add(self.mismatch)
-                && two < price && price <= cutoff && price <= unit + gap(drift + 1)
-                && (drift == 2 || price <= 2 * unit + gap(drift - 2))
+            if let Some(price) = required.checked_add(self.mismatch).filter(|&p| p <= cutoff)
+                && two < price as u64 && price as u64 <= (model.gap(1) + model.gap(drift + 1)) as u64
+                && (drift == 2 || price as u64 <= (2 * model.gap(1) + model.gap(drift - 2)) as u64)
                 && let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, 1)
             {
                 return Break(Some(hit));
@@ -232,11 +256,11 @@ impl Aligner {
         };
         let k = index + 1;
         if long[k..k + short.len()] != *short { return Continue(()); }
-        let (left, right) = (gap(k), gap(drift - k));
-        let score = left + right;
+        let (left, right) = (model.gap(k), model.gap(drift - k));
+        let Ok(score) = usize::try_from(left + right) else { return Continue(()) };
         // At most three cheaper substitutions were possible and were
         // ruled out above, or we need an independent displacement proof.
-        let direct = score == two && two - required <= self.mismatch.saturating_mul(4);
+        let direct = score as u64 == two && score - required <= self.mismatch.saturating_mul(4);
         if !direct && !locked(model, short, long, k, score) { return Continue(()); }
         if score > cutoff { return Break(None); }
         if !TRACE { return Break(Some(Hit::wavefront(score, search.query.len(), search.target.len()))); }
@@ -244,7 +268,7 @@ impl Aligner {
         let mid = prefix + short.len() / 2;
         let (i, j) = if q.len() < t.len() { (mid, mid + k) } else { (mid + k, mid) };
         let path = Path::Split {
-            query: i..i, target: j..j, left, right, starts: search.starts,
+            query: i..i, target: j..j, left: left as usize, right: right as usize, starts: search.starts,
             query_end: search.query.len(), target_end: search.target.len(),
         };
         Break(Some(Hit { score, path }))

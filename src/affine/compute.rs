@@ -5,12 +5,14 @@
 use super::wavefront::{Band, Level, Rows};
 use super::{Aligner, Error, Gap, Location, Mode, SecondPiece};
 use crate::wavefront::{UNREACHABLE, coordinates_fit, matching_ends, matching_words};
-use std::ops::{ControlFlow::Break, Range};
+use std::ops::{ControlFlow::{self, Break, Continue}, Range};
 
 mod adaptive;
 mod band;
+mod cuts;
 mod dense;
 mod groups;
+mod near;
 mod proof;
 mod reprice;
 #[cfg(test)]
@@ -21,6 +23,7 @@ pub(super) struct Workspace {
     pub(super) grid: super::grid::Workspace,
     gaps: [Rows<Indels>; 2],
     scratch: dense::Scratch,
+    near: near::Workspace,
 }
 
 enum SparseRows<'a> {
@@ -56,6 +59,8 @@ pub(super) enum Path {
     Grid { model: super::grid::Model, region: super::grid::Region },
     // A free-end meeting certifies a cost, not a preferred endpoint.
     ScoreOnly,
+    // A trace joined from pieces is already in the caller's run buffer.
+    Joined { matches: usize },
     // Pairing every byte is optimal on this fixed interval.
     Substitutions { start: usize },
     // Only a leaf can depend on a reduced history. Keep its units with
@@ -124,6 +129,8 @@ struct Search<'a> {
     starts: Band,
     ends: Band,
     goal: Goal,
+    // The price of some script between the corners, if one is known.
+    script: usize,
 }
 
 impl<'a> Search<'a> {
@@ -151,7 +158,7 @@ impl<'a> Search<'a> {
             query, target,
             starts: Band { lo: -(qp as i32), hi: tp as i32 },
             ends: Band { lo: end - ts as i32, hi: end + qs as i32 },
-            goal: Goal::Endpoint,
+            goal: Goal::Endpoint, script: usize::MAX,
         })
     }
 
@@ -163,7 +170,7 @@ impl<'a> Search<'a> {
             query, target,
             starts: starts.intersect(Band { lo: -(query.len() as i32), hi: target.len() as i32 }),
             ends: Band { lo: end, hi: end },
-            goal,
+            goal, script: usize::MAX,
         }
     }
 
@@ -270,12 +277,13 @@ impl Aligner {
         &mut self, query: &[u8], target: &[u8], mode: Mode, cutoff: usize,
     ) -> Result<Option<Location>, Error> {
         let search = Search::new(query, target, mode)?;
-        let pinned_start = search.starts.lo == search.starts.hi;
+        let starts = search.starts;
+        let pinned_start = starts.lo == starts.hi;
         let (q, t, limit) = if !pinned_start && search.ends.lo == search.ends.hi {
             // Suffix and equivalent free-end searches can start at the known end.
             (query.len(), target.len(), cutoff)
         } else {
-            let Some(Hit { score, path }) = self.solve::<false, false>(&search, cutoff)? else {
+            let Some(Hit { score, path }) = self.joined::<false>(search, cutoff, None)? else {
                 return Ok(None);
             };
             let (q, t) = match path {
@@ -284,7 +292,7 @@ impl Aligner {
                     score, query: 0..query.len(), target: start..start + query.len(),
                 })),
                 Path::Wavefront { query_end, target_end, .. } => (query_end, target_end),
-                Path::Separated(_) | Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly => {
+                Path::Separated(_) | Path::Joined { .. } | Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly => {
                     unreachable!("locations require an endpoint")
                 }
             };
@@ -300,14 +308,14 @@ impl Aligner {
 
         // Reversal preserves the cost of every gap. With the end fixed the
         // first optimal reverse end chooses the largest original start diagonal.
-        let reverse = Search::pinned(&query[..q], &target[..t], search.starts, Goal::Endpoint).reversed();
+        let reverse = Search::pinned(&query[..q], &target[..t], starts, Goal::Endpoint).reversed();
         let Some(Hit { score, path }) = self.solve::<false, true>(&reverse, limit)? else {
             return Ok(None);
         };
         let (n, m) = match path {
             Path::SingleGap { query, target, .. } => (query.end, target.end),
             Path::Wavefront { query_end, target_end, .. } => (query_end, target_end),
-            Path::Separated(_) | Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly | Path::Substitutions { .. } => {
+            Path::Separated(_) | Path::Joined { .. } | Path::Grid { .. } | Path::Split { .. } | Path::ScoreOnly | Path::Substitutions { .. } => {
                 unreachable!("reverse endpoint")
             }
         };
@@ -315,7 +323,7 @@ impl Aligner {
     }
 
     pub(super) fn search<const TRACE: bool>(
-        &mut self, query: &[u8], target: &[u8], mode: Mode, cutoff: usize,
+        &mut self, query: &[u8], target: &[u8], mode: Mode, cutoff: usize, runs: Option<&mut Vec<crate::Run>>,
     ) -> Result<Option<Hit>, Error> {
         let mut search = Search::new(query, target, mode)?;
         if !TRACE { search.goal = Goal::Score; }
@@ -324,7 +332,7 @@ impl Aligner {
         if !TRACE && search.starts.hi - search.starts.lo > search.ends.hi - search.ends.lo {
             return self.solve::<false, true>(&search.reversed(), cutoff);
         }
-        self.solve::<TRACE, false>(&search, cutoff)
+        self.joined::<TRACE>(search, cutoff, runs)
     }
 
     pub(super) fn search_piece(
@@ -335,14 +343,29 @@ impl Aligner {
             .expect("the meeting supplies an optimal path for both pieces"))
     }
 
+    #[inline(always)]
     fn solve<const TRACE: bool, const REVERSE: bool>(
-        &mut self, search: &Search<'_>, mut cutoff: usize,
+        &mut self, search: &Search<'_>, cutoff: usize,
     ) -> Result<Option<Hit>, Error> {
+        match self.trivial::<REVERSE>(search, cutoff) {
+            Break(hit) => Ok(hit),
+            Continue((required, flanks)) => {
+                self.solve_or_split::<TRACE, REVERSE>(search, cutoff, required, flanks, None)
+            }
+        }
+    }
+
+    // Settle equality and one exact gap before setting up any search.
+    // Otherwise return the least price and, next to a gap, both flanks.
+    #[inline(always)]
+    fn trivial<const REVERSE: bool>(
+        &self, search: &Search<'_>, cutoff: usize,
+    ) -> ControlFlow<Option<Hit>, (usize, Option<(usize, usize)>)> {
         let (query, target) = (search.query, search.target);
         // At the first legal diagonal no other zero-cost end can rank
         // earlier. Avoid setting up either scoring scheme on equal inputs.
         if search.starts.lo == 0 && query == target {
-            return Ok(Some(Hit::wavefront(0, query.len(), target.len())));
+            return Break(Some(Hit::wavefront(0, query.len(), target.len())));
         }
         // The closest pair of legal diagonals needs the fewest gap bytes.
         // Charge all drift to the used piece with the smallest slope.
@@ -351,13 +374,10 @@ impl Aligner {
         let end = search.starts.lo.clamp(search.ends.lo, search.ends.hi);
         let start = end.clamp(search.starts.lo, search.starts.hi);
         let gap = start.abs_diff(end) as usize;
-        let (first, second) = (self.first, self.second);
-        let gap_cost = |len| first.cost(len).into_iter()
-            .chain(second.and_then(|s| s.gap.cost(len))).min();
         let mut required = 0;
         let mut flanks = None;
         if gap != 0 {
-            let Some(cost) = gap_cost(gap).filter(|&cost| cost <= cutoff) else { return Ok(None) };
+            let Some(cost) = self.gap_cost(gap).filter(|&cost| cost <= cutoff) else { return Break(None) };
             required = cost;
             let h = search.last(end);
             let q = (-start).max(0) as usize..(h - end) as usize;
@@ -365,24 +385,37 @@ impl Aligner {
             let (prefix, suffix) = matching_ends(span::<REVERSE>(query, q.clone()), span::<REVERSE>(target, t.clone()));
             if prefix + suffix == q.len().min(t.len()) {
                 let path = Path::SingleGap { query: q, target: t, prefix };
-                return Ok(Some(Hit { score: cost, path }));
+                return Break(Some(Hit { score: cost, path }));
             }
             flanks = Some((prefix, suffix));
         }
+        Continue((required, flanks))
+    }
+
+    pub(super) fn gap_cost(&self, len: usize) -> Option<usize> {
+        self.first.cost(len).into_iter().chain(self.second.and_then(|s| s.gap.cost(len))).min()
+    }
+
+    // Stop at certified cuts only with room to return them.
+    fn solve_or_split<const TRACE: bool, const REVERSE: bool>(
+        &mut self, search: &Search<'_>, mut cutoff: usize, required: usize, flanks: Option<(usize, usize)>,
+        plan: Option<&mut Option<cuts::Pieces>>,
+    ) -> Result<Option<Hit>, Error> {
+        let (query, target) = (search.query, search.target);
         if !REVERSE && search.starts.lo == 0 && search.starts.hi == 0 && search.ends.lo == search.ends.hi {
             // A complete global forecast can tighten the working cutoff.
             // Keep the original scoring limit for representation guards.
             if search.goal != Goal::Recover
-                && let Break(hit) = self.adaptive::<TRACE>(search, &mut cutoff, required, flanks)
+                && let Break(hit) = self.adaptive::<TRACE>(search, &mut cutoff, required, flanks, plan)
             {
                 return hit;
             }
             // A gap start this large rules out both dense engines.
             // A strict bound on competing scripts can also avoid retaining
             // a sparse row for every possible (but unfinishable) gap.
-            if gap_cost(1).is_none_or(|u| u >= dense::MAX_LAG)
+            if self.gap_cost(1).is_none_or(|u| u >= dense::MAX_LAG)
                 && let Break(hit) = self.sparse_placement::<TRACE>(
-                    search, cutoff, required, flanks.map(|f| f.0), gap_cost,
+                    search, cutoff, required, flanks.map(|f| f.0), |n| self.gap_cost(n),
                 )
             {
                 return Ok(hit);
@@ -407,8 +440,8 @@ impl Aligner {
         let mut limit = required.saturating_add(self.mismatch.saturating_mul(paired));
         // Two opposing gaps always suffice. Without this bound an expensive
         // substitution can keep every old M row live in a score-only search.
-        let query_gap = gap_cost(query.len()).unwrap_or(usize::MAX);
-        let target_gap = gap_cost(target.len()).unwrap_or(usize::MAX);
+        let query_gap = self.gap_cost(query.len()).unwrap_or(usize::MAX);
+        let target_gap = self.gap_cost(target.len()).unwrap_or(usize::MAX);
         limit = limit.min(query_gap.saturating_add(target_gap));
         // If the free ends on one side meet, a single gap on the other
         // suffices. Use only the cost, not the path: optimal ties still matter.
@@ -431,7 +464,7 @@ impl Aligner {
         let budget = limit.min(cutoff);
         let displacement = search.ends.hi.abs_diff(search.starts.lo)
             .max(search.starts.hi.abs_diff(search.ends.lo)) as usize;
-        let through = reduction.through(budget, query.len().max(target.len()), displacement, gap_cost);
+        let through = reduction.through(budget, query.len().max(target.len()), displacement, |n| self.gap_cost(n));
         let unit = reduction.unit;
         let trial = Scoring::new(self.mismatch / unit, [reduction.gap], through / unit);
         // A miss on a smaller bound needs a full restart. Keep probes
@@ -523,7 +556,7 @@ impl Workspace {
             if trial.limit == 0 { return search.exact::<REVERSE>(starts); }
             let result = match band::Trial::repriced::<N, REVERSE>(&mut self.grid, search, trial) {
                 Break(hit) => Ok(hit),
-                std::ops::ControlFlow::Continue(()) => {
+                Continue(()) => {
                     if let Some(probe) = trial.sparse_prefix(search, pad)
                         && let Ok(hit) = self.sparse::<N, false, REVERSE>(search, probe, starts, first)
                         && (hit.is_some() || probe.limit == trial.limit)

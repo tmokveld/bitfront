@@ -47,11 +47,17 @@ impl Default for Scratch {
 }
 
 impl Scratch {
+    // Only between independent traced pieces. The next selection
+    // still checks both axes and its working limit before writing.
+    pub(in crate::affine::compute) fn discard_wide(&mut self) {
+        if matches!(self.0, Storage::Wide(_)) { *self = Self::default(); }
+    }
+
     // A reach may advance one byte past the edge before it is rejected.
     // Either axis can be the target on transposition. Even if incremented
     // once per score, MIN stays negative; pre-gap scores fit as well.
     // Saturating sums preserve the meeting test against a representable
-    // target length. Promote once, never retain two sets of high-water marks.
+    // target length. Retain just one set of high-water marks.
     pub(super) fn fits(search: &Search<'_>, limit: usize) -> bool {
         const MAX: usize = i16::MAX as usize;
         search.query.len().max(search.target.len()) < MAX && limit <= MAX

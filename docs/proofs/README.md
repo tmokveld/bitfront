@@ -6,9 +6,12 @@ A path costing three edits proves that three suffice. To prove that three are **
 | --- | --- |
 | [Can we split a global alignment without trusting the cuts?](certified-partitions.md) | Two different target partitions attain the same minimum. [Seed witnesses](certified-partitions.md#how-many-witnesses-must-survive) restrict where a cheaper placement could hide. |
 | [What if the best path leaves the band?](exact-corridors.md) | For `ACGT` and `TACG`, following a unique match costs six, staying on the diagonal costs four and the optimum costs two. |
+| [What does a known affine path say about the best ones?](contacts.md) | At a shared point the best path can be behind: 12 against 8. Where both paths pair the same bytes it cannot, so a stretch between two such pairs can be replaced. |
 | [When do the lengths settle an affine alignment?](affine-proofs.md) | One gap explains the entire difference between `ACGTAC` and `ACGATAC`. Changes to the example show when the proof stops working. |
 | [When does an exact match force the displacement?](affine-anchors.md) | Two strings each have a unique embedded copy. Matching the whole copy wins in one case and loses in the other. |
-| [How can an affine search skip work?](advanced-affine.md) | A gap priced at 43 can require a budget of 86. A tile corner can rule out a whole edge, and a byte can record a step from 253 to 256. |
+| [Can a periodic alignment use too many copies?](period.md) | A cost of one for `aba` against `bb` needs five query letters. Counting turns tells us when to accept a price. |
+| [Can an optimal path leave a short affine band and return?](returns.md) | A path that leaves must cross an inner diagonal on its way back. Comparing prices at both crossings can rule out the excursion. |
+| [How can an affine search skip work?](advanced-affine.md) | A gap priced at 43 can require a budget of 86, and a byte can record a step from 253 to 256. |
 | [When does the longest exact match win a local alignment?](local-alignment.md) | Three extra matches just pay for a gap. A fourth makes the gapped path better. |
 | [Can a seed filter or a window boundary hide a hit?](lossless-search.md) | An eleven-byte hit needs ten bytes of history. Three overlapping hits follow it, even if the filter stops early. |
 | [How can traceback cross a gap without reopening it?](traceback.md) | The formula that wins on a ten-byte gap loses on both five-byte halves. Checkpoint replay and bidirectional splits recover the whole run. |
