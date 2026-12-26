@@ -192,3 +192,30 @@ fn very_different_path_lengths_and_homopolymer_ties() {
         if n == 315 { assert_eq!(hit.walk.len(), 321); }
     }
 }
+
+#[test]
+fn maximum_price_with_insertion_and_deletion_at_slab_boundaries() {
+    let short = [b'A'; 224];
+    let long = [&short[..112], &[b'C'; 16], &short[112..]].concat();
+    let model = (usize::MAX, usize::MAX - 16, 1);
+    let mut worker = Aligner::new(model.0, model.1, model.2).unwrap();
+    for (q, t, gap) in [
+        (short.as_slice(), long.as_slice(), Op::Delete),
+        (long.as_slice(), short.as_slice(), Op::Insert),
+    ] {
+        // Every nonempty walk has length t.len(). A single gap of 16
+        // attains the length lower bound, exactly usize::MAX. At stride
+        // 14 the deletion stays on layer 112. The insertion spans 120
+        // at stride 15. Node 120 has an identically labelled rival.
+        let mut g = Input::chain(t);
+        g.nodes.push((T - 1, t[119]));
+        g.edges.extend([(119, T - 1), (T - 1, 121), (S, T)]);
+        exercise(&mut worker, model, &g, &[0; 260], None);
+        let hit = exercise(&mut worker, model, &g, q, Some(usize::MAX)).unwrap();
+        assert!(hit.walk.iter().copied().eq(1..=t.len()));
+        assert_eq!(hit.runs, [
+            Run { op: Op::Match, len: 112 }, Run { op: gap, len: 16 },
+            Run { op: Op::Match, len: 112 },
+        ]);
+    }
+}
