@@ -7,6 +7,7 @@ mod exhaustive;
 mod oracle;
 mod scripts;
 mod scoring;
+mod traceback;
 
 const STANDARD: Model = (2, 5, 1);
 const EXPENSIVE: Model = (15, 5, 1);
@@ -23,7 +24,12 @@ fn example(g: &Input, q: &[u8], model: Model, price: u128, walk: &[usize], steps
     assert_eq!(replay(q, &g.spell(walk), model, &script.runs()), price);
     let mut worker = Aligner::new(model.0, model.1, model.2).unwrap();
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
-    scoring::check(&mut worker, &dag, q, price.try_into().ok());
+    let expected = price.try_into().ok();
+    scoring::check(&mut worker, &dag, q, expected);
+    if let Some(hit) = traceback::check(&mut worker, &dag, g, q, model, expected) {
+        assert_eq!(hit.walk, walk);
+        assert_eq!(hit.runs, script.runs());
+    }
 }
 
 #[test]

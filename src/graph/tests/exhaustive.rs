@@ -1,5 +1,5 @@
 use super::oracle::{Input, S, T, replay};
-use super::{Aligner, Dag, MODELS, scoring, scripts};
+use super::{Aligner, Dag, MODELS, scoring, scripts, traceback};
 use crate::affine;
 
 const TOPOLOGIES: [usize; 5] = [1, 2, 10, 122, 3346];
@@ -105,6 +105,9 @@ fn panel(through: usize) {
                         assert_eq!(replay(q, &walk.text, model, &best.runs()), best.price);
                         let price = usize::try_from(best.price).unwrap();
                         scoring::check(&mut worker, &dag, q, Some(price));
+                        let hit = traceback::check(&mut worker, &dag, &g, q, model, Some(price)).unwrap();
+                        assert_eq!(hit.walk, walk.ids, "{q:?} {g:?} {model:?}");
+                        assert_eq!(hit.runs, best.runs(), "{q:?} {g:?} {model:?}");
                         if paths.len() == 1 {
                             assert_eq!(pairwise.score(q, &walk.text, affine::Mode::Global), Ok(price));
                         }

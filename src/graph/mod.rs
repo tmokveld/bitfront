@@ -3,10 +3,12 @@
 //! Keep stable IDs in inputs and results. Topological ranks belong only to the
 //! prepared graph. The graph owns its storage and never borrows worker scratch.
 
-use std::collections::TryReserveError;
+use crate::Run;
+use std::{collections::TryReserveError, ops::Range};
 
 mod dag;
 mod scalar;
+mod trace;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +32,16 @@ pub(crate) enum Error {
 
 impl From<TryReserveError> for Error {
     fn from(_: TryReserveError) -> Self { Self::InputTooLong }
+}
+
+/// The whole query aligned to an ordered walk of byte IDs. Match,
+/// mismatch and deletion each consume a node. Insertion consumes none.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Alignment {
+    pub(crate) score: usize,
+    pub(crate) query: Range<usize>,
+    pub(crate) walk: Vec<usize>,
+    pub(crate) runs: Vec<Run>,
 }
 
 /// Single-piece affine penalties and reusable storage, independent of the graph.
@@ -59,5 +71,19 @@ impl Aligner {
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
         self.prices.score(query, dag, k, &mut self.scratch)
+    }
+
+    /// On ties take the lowest terminal ID. Walking backwards, prefer a
+    /// pair, then deletion, then insertion. Extend before opening a gap.
+    /// For otherwise tied graph steps take the lowest predecessor ID.
+    pub(crate) fn align(&mut self, query: &[u8], dag: &Dag) -> Result<Alignment, Error> {
+        self.align_at_most(query, dag, usize::MAX)?.ok_or(Error::ScoreOverflow)
+    }
+
+    /// A successful inclusive bound preserves the entire chosen path.
+    pub(crate) fn align_at_most(
+        &mut self, query: &[u8], dag: &Dag, k: usize,
+    ) -> Result<Option<Alignment>, Error> {
+        self.prices.align(query, dag, k, &mut self.scratch)
     }
 }
