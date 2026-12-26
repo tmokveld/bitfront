@@ -27,6 +27,8 @@ mod dispatch;
 mod endpoints;
 mod flank;
 mod global;
+#[cfg(test)]
+mod graph;
 mod infix;
 pub mod local;
 mod partition;
