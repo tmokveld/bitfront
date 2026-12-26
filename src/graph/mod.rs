@@ -81,9 +81,12 @@ impl Aligner {
     }
 
     /// A successful inclusive bound preserves the entire chosen path.
+    /// Keep full history for small requests and refill from checkpoints
+    /// for large ones. Neither a cutoff nor prior capacity chooses the stride.
     pub(crate) fn align_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Alignment>, Error> {
-        self.prices.align(query, dag, k, &mut self.scratch)
+        let stride = trace::spacing(query.len(), dag.width());
+        self.prices.align(query, dag, k, &mut self.scratch, stride)
     }
 }

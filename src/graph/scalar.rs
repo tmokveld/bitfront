@@ -23,7 +23,7 @@ pub(super) struct Cell {
 }
 
 // Outliers use a temporary allocation, including on a miss or error.
-const KEEP_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const KEEP_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) fn storage<'a>(
     cached: &'a mut Vec<Cell>, spill: &'a mut Vec<Cell>, width: usize, rows: usize,
