@@ -26,8 +26,13 @@ pub(super) fn check(
     // Cover every possible spacing on the tiny panel. Larger comparisons
     // include the full table and deliberately short final slabs.
     let mut compare = |stride| {
-        let other = worker.prices.align(q, dag, price, &mut worker.scratch, stride).unwrap();
-        assert_eq!(other.as_ref(), Some(&path), "stride {stride} {model:?} {q:?} {g:?}");
+        if price > 0 {
+            assert_eq!(worker.prices.align(q, dag, price - 1, &mut worker.scratch, stride), Ok(None));
+        }
+        for k in price..=price.saturating_add(1) {
+            let other = worker.prices.align(q, dag, k, &mut worker.scratch, stride).unwrap();
+            assert_eq!(other.as_ref(), Some(&path), "stride {stride} {model:?} {q:?} {g:?}");
+        }
     };
     if q.len() <= 4 {
         for stride in 1..=q.len().max(1) { compare(stride); }

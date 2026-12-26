@@ -102,12 +102,13 @@ fn panel(through: usize) {
                         let scripts = paths.iter().map(|p| &row[key(&p.text)]);
                         let (walk, best) = scripts::winner(&paths, scripts);
                         assert_eq!(g.spell(&walk.ids), walk.text);
-                        assert_eq!(replay(q, &walk.text, model, &best.runs()), best.price);
+                        let runs = best.runs();
+                        assert_eq!(replay(q, &walk.text, model, &runs), best.price);
                         let price = usize::try_from(best.price).unwrap();
                         scoring::check(&mut worker, &dag, q, Some(price));
                         let hit = traceback::check(&mut worker, &dag, &g, q, model, Some(price)).unwrap();
                         assert_eq!(hit.walk, walk.ids, "{q:?} {g:?} {model:?}");
-                        assert_eq!(hit.runs, best.runs(), "{q:?} {g:?} {model:?}");
+                        assert_eq!(hit.runs, runs, "{q:?} {g:?} {model:?}");
                         if paths.len() == 1 {
                             assert_eq!(pairwise.score(q, &walk.text, affine::Mode::Global), Ok(price));
                         }

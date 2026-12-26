@@ -43,6 +43,15 @@ fn an_open_deletion_can_lose_at_the_join_and_win_at_the_sink() {
 }
 
 #[test]
+fn the_best_prefix_and_open_deletion_come_from_different_predecessors() {
+    // At G, X has the cheapest completed prefix (2). Opening there costs
+    // 8. The dearer AB prefix (6) offers an extension from B for 7.
+    let g = Input::new(b"ABXG", &[(S, 1), (1, 2), (2, 4), (S, 3), (3, 4), (4, T)]);
+    assert_eq!(whole_gaps(b"A", b"XG", STANDARD), Some(8));
+    example(&g, b"A", STANDARD, 7, &[1, 2, 4], &[M, D, D]);
+}
+
+#[test]
 fn endpoint_edges_and_recombination_change_the_objective() {
     let mut g = Input::new(b"AC", &[(S, 1), (S, 2), (1, T), (2, T)]);
     example(&g, b"AC", STANDARD, 6, &[1], &[M, I]);
