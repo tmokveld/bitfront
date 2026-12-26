@@ -64,6 +64,7 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
     limit: usize,
     frame: Frame,
     scratch: &mut Scratch,
+    reached: &mut usize,
 ) -> Result<Probe<Alignment>, Error> {
     if !coordinates_fit(q.len(), t.len()) {
         return Ok(Probe::Switch(None));
@@ -80,7 +81,7 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
                 if shape.limit - gap > INLINE_SCORE {
                     shape.limit = gap + dispatch::GAP_SLACK as i32;
                 }
-                return wavefront::<false, false, true>(q, t, shape, frame, scratch);
+                return wavefront::<false, false, true>(q, t, shape, frame, scratch, &mut 0);
             }
             // A reduced cone can certify a hit, never a miss at the original
             // cutoff. Skip the leaf entirely if its endpoint is out of reach.
@@ -90,12 +91,12 @@ pub(super) fn probe<const ANCHORED: bool, const REVERSE: bool>(
             }
         }
     }
-    wavefront::<ANCHORED, REVERSE, ANCHORED>(q, t, shape, frame, scratch)
+    wavefront::<ANCHORED, REVERSE, ANCHORED>(q, t, shape, frame, scratch, reached)
 }
 
 #[inline(never)]
 fn wavefront<const ANCHORED: bool, const REVERSE: bool, const SPILL: bool>(
-    q: &[u8], t: &[u8], shape: Shape, frame: Frame, scratch: &mut Scratch,
+    q: &[u8], t: &[u8], shape: Shape, frame: Frame, scratch: &mut Scratch, furthest: &mut usize,
 ) -> Result<Probe<Alignment>, Error> {
     let end = shape.m - shape.n;
     let mut inline = [UNREACHABLE; INLINE_REACHES];
@@ -163,6 +164,7 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool, const SPILL: bool>(
             }
             return checkpoint::resume::<ANCHORED, REVERSE>(q, t, shape, frame, front, spill, reuse);
         }
+        if !ANCHORED && score == shape.limit { *furthest = row.iter().copied().max().map_or(0, |h| h.max(0) as usize); }
         (prev_start, prev_lo, start) = (start, lo, stop);
     }
     Ok(Probe::Exhausted { through: shape.limit as usize })

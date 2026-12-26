@@ -290,8 +290,8 @@ pub(super) fn probe<'a>(
     let (mut f, mut r) = (Trail::new(forward), Trail::new(reverse));
     let saved = &mut scratch.history;
     saved.clear();
-    let mut inspect = dispatch::DENSITY_CHECK as usize;
-    let mut policy = TracePolicy::new(q.len(), t.len(), limit, HISTORY_SCORE, wide);
+    let mut inspect = 2 * dispatch::EARLY_CHECK as usize;
+    let mut policy = TracePolicy::new(t.len(), limit, HISTORY_SCORE, wide);
     for score in 1..=limit {
         let room = if score % 2 == 1 { f.step::<false>(q, t, saved) } else { r.step::<true>(q, t, saved) };
         if !room {

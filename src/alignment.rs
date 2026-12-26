@@ -315,21 +315,25 @@ pub(crate) fn search<const ANCHORED: bool, const REVERSE: bool>(
     }
     let upper = if ANCHORED { query.len() } else { query.len().max(target.len()) };
     let limit = k.min(upper);
-    let leaf = trace::probe::<ANCHORED, REVERSE>(query, target, limit, frame, scratch)?;
+    let mut reached = usize::MAX;
+    let leaf = trace::probe::<ANCHORED, REVERSE>(query, target, limit, frame, scratch, &mut reached)?;
     leaf.finish(limit, |hit| Ok(Some(hit)), |_| {
         scratch.release_temporary_history();
         // Trimmed matches cost nothing. A bound covering every possible
         // core score is vacuous, even if it was restrictive before trimming.
-        longer_path::<ANCHORED, REVERSE>(query, target, frame, limit, cutoff.filter(|&k| k < upper), scratch)
+        longer_path::<ANCHORED, REVERSE>(query, target, frame, limit, cutoff.filter(|&k| k < upper), reached, scratch)
     })
 }
 
 fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
-    query: &[u8], target: &[u8], frame: Frame, limit: usize, cutoff: Option<usize>, scratch: &mut Scratch,
+    query: &[u8], target: &[u8], frame: Frame, limit: usize, cutoff: Option<usize>,
+    reached: usize, scratch: &mut Scratch,
 ) -> Result<Option<Alignment>, Error> {
     let (n, m) = (query.len(), target.len());
     let mut global = None;
-    let native = if !ANCHORED && !dispatch::skip_checkpoints(n, m) && wavefront::coordinates_fit(n, m) {
+    let native = if !ANCHORED && !dispatch::skip_checkpoints(n, m) && wavefront::coordinates_fit(n, m)
+        && !dispatch::skip_fronts(query, target, limit, reached)
+    {
         let wide = dispatch::wide_cutoff(n, m, limit);
         global = (wide && n == m).then(|| GlobalProbe::new(query, target));
         if let Some(probe) = global.as_ref().filter(|probe| probe.diagonal_score().is_some()) {

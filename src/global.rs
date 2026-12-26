@@ -4,6 +4,7 @@ use crate::dispatch::{self, Probe};
 use crate::wavefront::{Front, Shape, coordinates_fit, matching_words, meeting, trim};
 use crate::Error;
 use rust_edlib::GlobalProbe;
+use std::ops::ControlFlow::Break;
 
 /// Returns the minimum number of single-byte edits transforming `a` into `b`.
 ///
@@ -54,10 +55,12 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
         return rust_edlib::distance(short, long).map_err(Error::from_edlib);
     }
     if gap > 2 * k && gap < short.len() && coordinates_fit(a.len(), b.len()) {
-        if dispatch::backend_gap(short.len(), gap) && let Ok(d) = rust_edlib::distance(short, long) {
-            return Ok(d);
+        if dispatch::backend_gap(short.len(), gap) {
+            // Only a pair with some 48 bases per extra edit stays local.
+            if short.len() < dispatch::LONG_GAP && let Some(d) = gap_probe(short, long, gap, 48) { return Ok(d); }
+            if let Ok(d) = rust_edlib::distance(short, long) { return Ok(d); }
         }
-        if let Some(d) = gap_probe(short, long, gap) {
+        if let Some(d) = gap_probe(short, long, gap, 16) {
             return Ok(d);
         }
         if let Some(d) = crate::partition::score(a, b, usize::MAX) {
@@ -75,7 +78,13 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
             Probe::Exhausted { .. } => unreachable!("an unbounded search cannot miss"),
         }
     }
-    diagonal.unwrap_or_else(|| GlobalProbe::new(a, b)).resume_distance(None, hint)
+    let probe = diagonal.unwrap_or_else(|| GlobalProbe::new(a, b));
+    if let Some(k) = hint.filter(|_| short.len() >= dispatch::BACKEND_CORRIDOR) {
+        // A hit is optimal. A miss or an error proves nothing here.
+        if let Ok(Some(d)) = probe.distance_at_most(k) { return Ok(d); }
+        hint = None;
+    }
+    probe.resume_distance(None, hint)
         .map(|d| d.expect("unbounded global score"))
         .map_err(Error::from_edlib)
 }
@@ -146,7 +155,7 @@ fn near_subsequence(short: &[u8], long: &[u8]) -> Option<usize> {
 // estimates how much slack (edits beyond the mandatory gap) might suffice.
 // A wider cone must start over: the narrow one discarded predecessors.
 // Double at least, and cap width so all retries together cost O(short).
-fn gap_probe(short: &[u8], long: &[u8], gap: usize) -> Option<usize> {
+fn gap_probe(short: &[u8], long: &[u8], gap: usize, pace: usize) -> Option<usize> {
     let mut slack = dispatch::GAP_SLACK;
     let ceiling = gap.min(short.len() / gap);
     loop {
@@ -157,7 +166,7 @@ fn gap_probe(short: &[u8], long: &[u8], gap: usize) -> Option<usize> {
             Probe::Exhausted { .. } => {}
         }
         let covered = (front.offsets()[0] as usize).saturating_sub(gap);
-        if slack >= ceiling || covered < 16 * slack { return None; }
+        if slack >= ceiling || covered < pace * slack { return None; }
         let estimate = (2 * slack as u64 * short.len() as u64 / covered as u64) as usize;
         slack = estimate.min(ceiling);
     }
@@ -177,7 +186,8 @@ fn bidirectional<'a>(a: &'a [u8], b: &'a [u8], first: usize, diagonal: &mut Opti
     let (mut left, mut right) = (0, 0);
     let m = b.len() as i32;
     let end = m - a.len() as i32;
-    let mut checkpoint = dispatch::first_sample(b.len(), first);
+    let mut checkpoint = first / 2;
+    let mut policy = dispatch::ScorePolicy::default();
     let upper = a.len().max(b.len());
     for score in 1..upper {
         let step = if score % 2 == 1 {
@@ -201,13 +211,13 @@ fn bidirectional<'a>(a: &'a [u8], b: &'a [u8], first: usize, diagonal: &mut Opti
                     return Probe::Hit(d);
                 }
             }
-            let hint = dispatch::global_hint(a, b, first, score, reached);
+            let next = policy.inspect(a, b, score, reached);
             if let Some(result) = crate::partition::sampled_score(
-                a, b, usize::MAX, score, hint.is_some(), || reached, diagonal,
+                a, b, usize::MAX, score, next.is_break(), || reached, diagonal,
             ) {
                 return result;
             }
-            if hint.is_some() { return Probe::Switch(hint); }
+            if let Break(hint) = next { return Probe::Switch(hint); }
         }
     }
     // Every smaller score failed; substitutions plus the length gap attain this bound.
@@ -321,6 +331,28 @@ mod tests {
                 assert_eq!(super::distance(a, b), Ok(d));
                 for k in [gap, d - 1, d, d + 1, usize::MAX] {
                     assert_eq!(super::distance_at_most(a, b, k), Ok((k >= d).then_some(d)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shorter_displaced_pairs_agree_with_the_backend() {
+        assert!(!dispatch::backend_gap(767, 60) && dispatch::backend_gap(768, 60));
+        // Few extra edits stay in the local cone, more go to the backend.
+        assert!(!dispatch::backend_cutoff(1600, 180, 280) && dispatch::backend_cutoff(1600, 180, 281));
+        for n in [768, 1600, 3000] {
+            let q: Vec<u8> = (0..n).map(|i| (i * i % 251 % 4) as u8).collect();
+            for every in [7, 40, 400] {
+                let mut t = q.clone();
+                t.drain(n / 3..n / 3 + n / 12);
+                for x in t.iter_mut().step_by(every) { *x ^= 1; }
+                let d = rust_edlib::distance(&q, &t).unwrap();
+                for (a, b) in [(&q, &t), (&t, &q)] {
+                    assert_eq!(super::distance(a, b), Ok(d));
+                    for k in [d - 1, d, d + n / 10] {
+                        assert_eq!(super::distance_at_most(a, b, k), Ok((k >= d).then_some(d)));
+                    }
                 }
             }
         }
