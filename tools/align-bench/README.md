@@ -141,11 +141,12 @@ sh tools/align-bench/run.sh --case mixed-below   # also: mixed-at, sparse-loose
 
 ## Compare any two revisions
 
-[timing.py](timing.py) times the working tree against any commit, branch or tag with the 0.5 API or newer. It covers global, prefix, infix, affine, two-piece and local calls on 150 to 5,000 bp pairs, and needs only Rust and Python 3.11 or newer.
+[timing.py](timing.py) times the working tree against any commit, branch or tag with the 0.5 API or newer. It covers global, prefix, infix, affine, two-piece and local calls on 150 to 5,000 bp pairs, global affine and two-piece calls on 20 to 200 kb pairs, and needs only Rust and Python 3.11 or newer.
 
 ```sh
 python3 tools/align-bench/timing.py                                   # against the newest release tag
 python3 tools/align-bench/timing.py --base main --only "local score"  # some rows, against main
+python3 tools/align-bench/timing.py --only long                       # global affine pairs of 20 to 200 kb instead
 python3 tools/align-bench/timing.py --check 30 --seed 7               # compare answers on random pairs
 ```
 

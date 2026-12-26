@@ -315,17 +315,17 @@ fn corridors_keep_the_price_the_script_and_the_cutoff() {
 
         for places in [false, true].map(Some) {
             for limit in [i64::MAX, best, best + r.below(60) as i64] {
-                assert_eq!(exact(thin.certify::<false>(model, &q, &t, limit, places).unwrap()), best);
+                assert_eq!(exact(thin.certify::<false>(model, &q, &t, limit, usize::MAX, places).unwrap()), best);
                 // Too little memory for all rows, or for a whole block.
                 thin.rows.room = (r.below(3) > 0).then(|| 200 + r.below(30_000));
-                assert_eq!(exact(thin.certify::<true>(model, &q, &t, limit, places).unwrap()), best);
+                assert_eq!(exact(thin.certify::<true>(model, &q, &t, limit, usize::MAX, places).unwrap()), best);
                 split += usize::from(thin.rows.every > 8);
                 assert_eq!(trace(&mut thin, model, &q, &t, best), path, "{round} {places:?} {limit}");
                 thin.rows.room = None;
             }
             // Below the optimum any answer must stay above the limit.
             for limit in [best - 1, best - 1 - r.below(1 + best as usize / 3) as i64] {
-                let price = exact(thin.certify::<false>(model, &q, &t, limit, places).unwrap());
+                let price = exact(thin.certify::<false>(model, &q, &t, limit, usize::MAX, places).unwrap());
                 assert!(price > limit, "{round} {places:?} {limit} {price}");
             }
         }
@@ -345,7 +345,7 @@ fn a_tail_gap_and_a_free_opening_leave_exact_ties() {
         let model = Model::new(&costs.aligner()).unwrap();
         let best = model.gap(900);
         for limit in [best - 1, best - model.extend() as i64] {
-            let price = exact(thin.certify::<false>(model, &q, &t, limit, Some(false)).unwrap());
+            let price = exact(thin.certify::<false>(model, &q, &t, limit, usize::MAX, Some(false)).unwrap());
             assert!(price > limit, "{price} {limit}");
         }
     }
@@ -357,7 +357,7 @@ fn a_tail_gap_and_a_free_opening_leave_exact_ties() {
     let (best, path) = full(&mut wide, model, &q, &t);
     assert_eq!(best, 400);
     for places in [false, true] {
-        assert_eq!(exact(thin.certify::<true>(model, &q, &t, best, Some(places)).unwrap()), best);
+        assert_eq!(exact(thin.certify::<true>(model, &q, &t, best, usize::MAX, Some(places)).unwrap()), best);
         assert_eq!(trace(&mut thin, model, &q, &t, best), path);
     }
 }
@@ -417,6 +417,15 @@ fn a_long_noisy_pair_moves_and_leaves_no_state_behind() {
     let tandem: Vec<u8> = unit.iter().cycle().take(LEAST + 500).copied().collect();
     let (u, w) = (r.noisy(&tandem, 60), r.noisy(&tandem, 40));
     assert!(matches!(ws.moving::<false>(model, &u, &w, usize::MAX), Ok(Outcome::Skipped)));
+    // With other ends missing, or halves swapped, the walls would stay wide.
+    let whole = r.word(3 * LEAST / 2, b"ACGT");
+    let (first, last) = (r.noisy(&whole[..LEAST], 40), &whole[LEAST / 2..]);
+    assert!(matches!(ws.moving::<false>(model, &first, last, usize::MAX), Ok(Outcome::Skipped | Outcome::Ceiling(_))));
+    let swapped = [&whole[LEAST / 2..], &whole[..LEAST / 2]].concat();
+    assert!(matches!(ws.moving::<false>(model, &whole, &swapped, usize::MAX), Ok(Outcome::Skipped | Outcome::Ceiling(_))));
+    assert_eq!(super::detour(&[0, 356, 612, 900], 700, 900), 0);
+    assert_eq!(super::detour(&[0, 100, 812, 900], 700, 900), 156);
+    assert_eq!(super::detour(&[0, 100, 768, 500], 700, 500), 256);
     // A nearly equal pair needs no floors.
     let near = r.noisy(&q, 200);
     let Outcome::Ceiling(price) = ws.moving::<false>(model, &q, &near, usize::MAX).unwrap() else { panic!() };

@@ -9,7 +9,7 @@ on:
         description: Commit, branch or tag to compare with (empty for the newest release)
         default: ''
       only:
-        description: Time only rows containing this text, such as "local score"
+        description: Time only rows containing this text, such as "local score" or "long"
         default: ''
       pairs:
         description: Pairs per input

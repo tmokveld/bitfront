@@ -7,10 +7,12 @@ type Seq = Vec<u8>;
 type Pair = (Seq, Seq);
 const ROUNDS: usize = 9;
 const MINIMUM: Duration = Duration::from_millis(3);
-const OPS: [&str; 10] = [
+const OPS: [&str; 11] = [
     "levenshtein score", "levenshtein path", "prefix path", "infix score", "affine score", "affine path",
-    "two-piece path", "local score", "local path", "local two-piece score",
+    "two-piece path", "local score", "local path", "local two-piece score", "two-piece score",
 ];
+// Global operations with affine or two-piece gaps.
+const GAPS: [usize; 4] = [4, 10, 5, 6];
 
 struct Rng(u64);
 
@@ -64,7 +66,8 @@ macro_rules! engine {
                 6 => { let mut a = affine::Aligner::two_piece(mismatch, short, long).unwrap(); Box::new(move |q, t| text!(a.align(q, t, Global))) }
                 7 => { let mut a = local::Aligner::new(reward, mismatch, open, extend).unwrap(); Box::new(move |q, t| (a.score(q, t).unwrap(), None)) }
                 8 => { let mut a = local::Aligner::new(reward, mismatch, open, extend).unwrap(); Box::new(move |q, t| text!(a.align(q, t))) }
-                _ => { let mut a = local::Aligner::two_piece(reward, mismatch, short, long).unwrap(); Box::new(move |q, t| (a.score(q, t).unwrap(), None)) }
+                9 => { let mut a = local::Aligner::two_piece(reward, mismatch, short, long).unwrap(); Box::new(move |q, t| (a.score(q, t).unwrap(), None)) }
+                _ => { let mut a = affine::Aligner::two_piece(mismatch, short, long).unwrap(); Box::new(move |q, t| (a.score(q, t, Global).unwrap(), None)) }
             }
         }
     };
@@ -105,9 +108,37 @@ fn panel(pairs: usize) -> Vec<(usize, String, Vec<Pair>)> {
     cases
 }
 
+// One pair each, since a single call can take a second. Both sides are long
+// enough for the affine corridor, which should win on some rows, cost little
+// on others and lose where half of a sequence is missing.
+fn long() -> Vec<(usize, String, Vec<Pair>)> {
+    let mut rng = Rng(0x6a09_e667_f3bc_c909);
+    let mut shapes = vec![];
+    for (n, rate) in [(20_000, 1200), (40_000, 1200), (55_000, 1200), (70_000, 200), (70_000, 1200), (200_000, 800)] {
+        let t = rng.sequence(n, b"ACGT");
+        shapes.push((format!("{} kb {}%", n / 1000, rate / 100), (rng.edited(&t, rate, 4, b"ACGT"), t)));
+    }
+    let t = rng.sequence(90_000, b"ACGT");
+    let q = rng.edited(&t[..60_000], 600, 4, b"ACGT");
+    shapes.push(("60 kb, other ends missing".into(), (q, t[30_000..].to_vec())));
+    let q = rng.edited(&[&t[30_000..60_000], &t[..30_000]].concat(), 600, 4, b"ACGT");
+    shapes.push(("60 kb, halves swapped".into(), (q, t[..60_000].to_vec())));
+    shapes.push(("40 kb unrelated".into(), (rng.sequence(40_000, b"ACGT"), rng.sequence(40_000, b"ACGT"))));
+    let mut cases = vec![];
+    for (label, pair) in shapes {
+        for op in GAPS {
+            // These paths took earlier releases many seconds.
+            if (pair.1.len() > 100_000 || label.contains("swapped")) && OPS[op].ends_with("path") { continue; }
+            cases.push((op, format!("long {label}"), vec![pair.clone()]));
+        }
+    }
+    cases
+}
+
 fn time(only: &str, pairs: usize, base: &str) {
     println!("operation\tinput\tbase_ns\thead_ns\tslower_rounds");
-    for (op, label, inputs) in panel(pairs) {
+    let cases = if only.contains("long") { long() } else { panel(pairs) };
+    for (op, label, inputs) in cases {
         if !format!("{} {label}", OPS[op]).contains(only) { continue; }
         let mut engines = [a(op, [2, 4, 6, 2]), b(op, [2, 4, 6, 2])];
         if base == "b" { engines.swap(0, 1); }
@@ -142,28 +173,36 @@ fn check(seconds: u64, seed: u64) {
     let end = Instant::now() + Duration::from_secs(seconds);
     let mut rng = Rng(0xdead_beef_cafe ^ (seed << 20) | 1);
     let (mut spent, mut calls, mut ties) = ([Duration::ZERO; OPS.len()], [0; OPS.len()], [0; OPS.len()]);
+    let mut lengthy = 0;
     while Instant::now() < end {
         // Give each operation equal time, or the slowest would crowd out the rest.
         let op = (0..OPS.len()).min_by_key(|&op| spent[op]).unwrap();
         let start = Instant::now();
         let size = [40, 300, 1500, 1500, 6000][rng.below(5)];
         let letters: Seq = { let n = 1 + rng.below(8); let first = [0, 60, 248][rng.below(3)]; (0..n).map(|i| first + i as u8).collect() };
-        let len = 1 + rng.below(size);
+        // Now and then both sides are long enough for the affine corridor.
+        // Little is added around them, or one call could take many seconds.
+        let long = GAPS.contains(&op) && rng.below(150) == 0;
+        let spread = [6000, 36_000][rng.below(2)];
+        let len = if long { 18_000 + rng.below(spread) } else { 1 + rng.below(size) };
+        let around = if long { len / 8 } else { len };
         let q = rng.sequence(len, &letters);
         let (i, n) = (rng.below(len), 1 + rng.below(len));
-        let mut t = { let n = if rng.below(2) == 0 { 0 } else { rng.below(len) }; rng.sequence(n, &letters) };
-        let (rate, longest) = (rng.below(5000), [1, 4, 90][rng.below(3)]);
+        let mut t = { let n = if rng.below(2) == 0 { 0 } else { rng.below(around) }; rng.sequence(n, &letters) };
+        let (rate, longest) = (rng.below(if long { 2000 } else { 5000 }), [1, 4, 90][rng.below(3)]);
         let block = if rng.below(2) == 0 { &q[..] } else { &q[i..(i + n).min(len)] };
         t.extend(rng.edited(block, rate, longest, &letters));
         // Unrelated sequence around the hit on both sides.
-        let extra = if rng.below(2) == 0 { 0 } else { rng.below(2 * len) };
+        let extra = if rng.below(2) == 0 { 0 } else { rng.below(2 * around) };
         t.extend(rng.sequence(extra, &letters));
         if t.is_empty() { t.push(letters[0]); }
-        let most = if rng.below(8) == 0 { 60 } else { 5 };
+        // The grid declines very high prices, so they would only be slow here.
+        let most = if !long && rng.below(8) == 0 { 60 } else { 5 };
         let extend = 1 + rng.below(most);
         let most = if rng.below(6) == 0 { 90 } else { 6 };
         let reward = 1 + rng.below(most);
-        let costs = [reward, 1 + rng.below(2 * extend), rng.below(12), extend];
+        let mismatch = if long { 2 * extend } else { 1 } + rng.below(2 * extend);
+        let costs = [reward, mismatch, rng.below(12), extend];
         // One long local path with a large reward can take seconds.
         if op == 8 && q.len() * t.len() > 1_000_000 { continue; }
         let (mut one, mut two) = (a(op, costs), b(op, costs));
@@ -172,10 +211,11 @@ fn check(seconds: u64, seed: u64) {
             assert_eq!(want.0, got.0, "{} {costs:?}\n{q:?}\n{t:?}", OPS[op]);
             ties[op] += usize::from(want.1 != got.1);
             calls[op] += 1;
+            lengthy += usize::from(q.len().min(t.len()) >= 16_384);
         }
         spent[op] += start.elapsed();
     }
-    println!("{} random calls score the same", calls.iter().sum::<usize>());
+    println!("{} random calls score the same, {lengthy} of them on long pairs", calls.iter().sum::<usize>());
     for op in 0..OPS.len() {
         print!("  {}: {} calls", OPS[op], calls[op]);
         if ties[op] > 0 { print!(", {} with another equally good alignment", ties[op]); }

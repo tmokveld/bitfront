@@ -8,9 +8,16 @@ use super::{Decline, Edge, MAX_EDGES, Model, PAD, RETAIN, Slab, TILE, Workspace,
 use crate::{Op, Run};
 
 // Shorter pairs finish sooner without floors. Those cost as much as a sweep
-// over some 8,000 columns, or 10,000 if there are many errors.
+// over some 8,000 columns, or 10,000 if there are many errors. Wider vectors
+// speed up the sweep but not the floors. Tests use the same limit everywhere.
 const LEAST: usize = 32 * PIECE;
-const WIDE: usize = 8192;
+const WIDE: usize = if cfg!(any(test, not(all(target_arch = "x86_64", target_feature = "avx2")))) {
+    8192
+} else if cfg!(target_feature = "avx512bw") {
+    24_000
+} else {
+    20_000
+};
 
 pub(super) enum Outcome {
     Exact(i64),
@@ -204,6 +211,14 @@ fn strip(at: &[usize], m: usize) -> Vec<(usize, usize)> {
     strip
 }
 
+// How far the guide strays from the diagonals between the two corners.
+fn detour(at: &[usize], n: usize, m: usize) -> usize {
+    at.iter().enumerate().map(|(k, &j)| {
+        let i = (k * TILE).min(n);
+        j.saturating_sub(i + m.saturating_sub(n)).max(i.saturating_sub(j + n.saturating_sub(m)))
+    }).max().unwrap_or(0)
+}
+
 // The share of 1,024 words of 14 letters, spread over q, that occur anywhere
 // in t, less twice what chance alone would give. Zero if they fill a third of
 // t, as in a tandem repeat, where every piece fits everywhere. Only a hint.
@@ -378,20 +393,29 @@ impl Workspace {
             if !model.wide::<SAVE>(n, m, limit, 1.25 * columns) { return Ok(Outcome::Ceiling(limit)); }
             self.edges = Vec::new();
         }
-        self.certify::<SAVE>(model, q, t, limit, None)
+        self.certify::<SAVE>(model, q, t, limit, (n.min(m) / 2).max((2.5 * columns) as usize), None)
     }
 
-    // The switch forces or forbids the bounds by place, for tests. It also
-    // keeps corridors that would hardly pay.
+    // Swapped or missing halves need far more columns than the errors explain.
+    // The walls would stay wide there, so the floors would be lost work. Give
+    // up beyond `most` columns on top of the length difference. The switch
+    // forces or forbids the bounds by place, for tests. It also keeps
+    // corridors that would hardly pay.
     pub(super) fn certify<const SAVE: bool>(
-        &mut self, model: Model, q: &[u8], t: &[u8], limit: i64, places: Option<bool>,
+        &mut self, model: Model, q: &[u8], t: &[u8], limit: i64, most: usize, places: Option<bool>,
     ) -> Result<Outcome, Decline> {
         let (n, m) = (q.len(), t.len());
+        let gap = n.abs_diff(m);
         let guide = Guide::find(q, t)?;
+        // The ceiling has to pay for the way there and back.
+        if 2 * detour(&guide, n, m) > most { return Ok(Outcome::Skipped); }
         self.load(t)?;
         let upper = limit.min(self.along(model, q, m, &strip(&guide, m))?);
         if places.is_none() && !model.wide::<SAVE>(n, m, upper, 0.0) { return Ok(Outcome::Ceiling(upper)); }
         let band = model.band(n, m, upper);
+        // The cheaper long gaps of two pieces widen every band.
+        let most = if model.dual() { most.saturating_mul(17) / 10 } else { most };
+        if band.0 + band.1 - gap > most { return Ok(Outcome::Ceiling(upper)); }
         let rest = Rest::new(model, q, t, &guide, band, upper, places)?;
         // Without enough evidence the walls would hardly move.
         let slack = (upper - rest.total()) / model.extend() as i64;
