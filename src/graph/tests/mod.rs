@@ -1,3 +1,4 @@
+use super::{Aligner, Dag, Error, SINK, SOURCE};
 use crate::affine::tests::oracle as pair;
 use crate::Op::{self, Delete as D, Insert as I, Match as M, Mismatch as X};
 use oracle::{Input, Model, S, T, minimum, replay, whole_gaps};
@@ -5,6 +6,7 @@ use oracle::{Input, Model, S, T, minimum, replay, whole_gaps};
 mod exhaustive;
 mod oracle;
 mod scripts;
+mod scoring;
 
 const STANDARD: Model = (2, 5, 1);
 const EXPENSIVE: Model = (15, 5, 1);
@@ -19,6 +21,9 @@ fn example(g: &Input, q: &[u8], model: Model, price: u128, walk: &[usize], steps
     assert_eq!(path.ids, walk);
     assert_eq!(script.steps, steps);
     assert_eq!(replay(q, &g.spell(walk), model, &script.runs()), price);
+    let mut worker = Aligner::new(model.0, model.1, model.2).unwrap();
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    scoring::check(&mut worker, &dag, q, price.try_into().ok());
 }
 
 #[test]
@@ -136,5 +141,6 @@ fn malformed_graphs() {
     ];
     for g in cases {
         assert!(g.paths().is_none(), "{g:?}");
+        assert_eq!(Dag::new(&g.nodes, &g.edges).unwrap_err(), Error::InvalidGraph, "{g:?}");
     }
 }

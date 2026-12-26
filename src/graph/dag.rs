@@ -1,0 +1,111 @@
+//! Preparation uses temporary slots in ID order. Only dense topological ranks
+//! and the mapping back to stable IDs survive in the immutable snapshot.
+
+use super::{Error, SINK, SOURCE};
+use Error::InvalidGraph;
+
+#[derive(Debug)]
+pub(crate) struct Dag {
+    // Byte ranks 1..=nodes.len(). Rank 0 is the source. The sink has a
+    // predecessor list but costs no space in the score rows.
+    nodes: Vec<(usize, u8)>,
+    offsets: Vec<usize>,
+    predecessors: Vec<usize>,
+}
+
+fn reserved<T>(len: usize) -> Result<Vec<T>, Error> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)?;
+    Ok(v)
+}
+
+fn counts(len: usize) -> Result<Vec<usize>, Error> {
+    let mut v = reserved(len)?;
+    v.resize(len, 0);
+    Ok(v)
+}
+
+impl Dag {
+    /// Take (ID, byte) and (from ID, to ID) in any order. Require unique
+    /// nodes and edges, no cycles, and every node on a SOURCE to SINK path.
+    /// Only explicit endpoint edges count, including a possible empty path.
+    pub(crate) fn new(nodes: &[(usize, u8)], edges: &[(usize, usize)]) -> Result<Self, Error> {
+        let count = nodes.len().checked_add(2).ok_or(Error::InputTooLong)?;
+        let sink = count - 1;
+        let mut by_id = reserved(nodes.len())?;
+        by_id.extend_from_slice(nodes);
+        by_id.sort_unstable_by_key(|n| n.0);
+        if by_id.iter().any(|n| matches!(n.0, SOURCE | SINK))
+            || by_id.windows(2).any(|w| w[0].0 == w[1].0)
+        {
+            return Err(InvalidGraph);
+        }
+        let slot = |id| {
+            by_id.binary_search_by_key(&id, |n| n.0).map(|i| i + 1).map_err(|_| InvalidGraph)
+        };
+
+        // Index incoming arcs by destination. No edge may enter SOURCE
+        // or leave SINK. Counts and prefix sums are bounded by edges.len().
+        let mut arcs = reserved(edges.len())?;
+        let mut ends = counts(count)?;
+        let mut outgoing = counts(count)?;
+        for &(a, b) in edges {
+            let from = if a == SOURCE { 0 } else { slot(a)? };
+            let to = if b == SINK { sink } else { slot(b)? };
+            arcs.push((to, from));
+            ends[to] += 1;
+            outgoing[from] += 1;
+        }
+        arcs.sort_unstable();
+        if arcs.windows(2).any(|w| w[0] == w[1])
+            || ends[1..].contains(&0) || outgoing[..sink].contains(&0)
+        {
+            return Err(InvalidGraph);
+        }
+        for i in 1..count { ends[i] += ends[i - 1]; }
+        let incoming = |v: usize| &arcs[ends[v - 1]..ends[v]];
+
+        // Kahn's algorithm from the sink. In a DAG with a unique root
+        // and leaf, every vertex is on a complete path between them.
+        let mut order = reserved(count)?;
+        order.push(sink);
+        let mut head = 0;
+        while let Some(&v) = order.get(head) {
+            head += 1;
+            if v == 0 { continue; }
+            for &(_, p) in incoming(v) {
+                outgoing[p] -= 1;
+                if outgoing[p] == 0 { order.push(p); }
+            }
+        }
+        if order.len() != count { return Err(InvalidGraph); }
+
+        order.reverse();
+        let mut rank = outgoing;
+        for (r, &slot) in order.iter().enumerate() { rank[slot] = r; }
+        let mut dag = Self {
+            nodes: reserved(nodes.len())?,
+            offsets: reserved(count)?,
+            predecessors: reserved(edges.len())?,
+        };
+        dag.offsets.push(0);
+        for &v in &order[1..] {
+            if v != sink { dag.nodes.push(by_id[v - 1]); }
+            for &(_, p) in incoming(v) { dag.predecessors.push(rank[p]); }
+            dag.offsets.push(dag.predecessors.len());
+        }
+        Ok(dag)
+    }
+
+    pub(super) fn width(&self) -> usize { self.nodes.len() + 1 }
+
+    pub(super) fn id(&self, rank: usize) -> usize {
+        if rank == 0 { SOURCE } else { self.nodes[rank - 1].0 }
+    }
+
+    pub(super) fn byte(&self, rank: usize) -> u8 { self.nodes[rank - 1].1 }
+
+    pub(super) fn incoming(&self, rank: usize) -> &[usize] {
+        &self.predecessors[self.offsets[rank - 1]..self.offsets[rank]]
+    }
+}

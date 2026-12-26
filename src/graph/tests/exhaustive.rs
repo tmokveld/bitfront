@@ -1,5 +1,6 @@
 use super::oracle::{Input, S, T, replay};
-use super::{MODELS, scripts};
+use super::{Aligner, Dag, MODELS, scoring, scripts};
+use crate::affine;
 
 const TOPOLOGIES: [usize; 5] = [1, 2, 10, 122, 3346];
 const INSTANCES: [usize; 5] = [31, 124, 1240, 30256, 1659616];
@@ -55,6 +56,7 @@ fn every_walk_and_topology_through_four_nodes() {
                 ids
             });
             assert_eq!(actual, expected, "{g:?}");
+            scoring::validate(g, expected.is_some());
             *count += usize::from(expected.is_some());
         });
     }
@@ -84,6 +86,8 @@ fn panel(through: usize) {
         let cache = strings.iter().map(|q| {
             strings.iter().map(|t| scripts::tiny(q, t, model)).collect::<Vec<_>>()
         }).collect::<Vec<_>>();
+        let mut worker = Aligner::new(model.0, model.1, model.2).unwrap();
+        let mut pairwise = affine::Aligner::new(model.0, model.1, model.2).unwrap();
         let mut total = 0;
         for n in 0..=through {
             let (mut graphs, mut cases) = (0, 0);
@@ -93,11 +97,17 @@ fn panel(through: usize) {
                 for labels in words(n) {
                     let g = Input::new(&labels, &input.edges);
                     let paths = g.paths().unwrap();
+                    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
                     for (q, row) in strings.iter().zip(&cache) {
                         let scripts = paths.iter().map(|p| &row[key(&p.text)]);
                         let (walk, best) = scripts::winner(&paths, scripts);
                         assert_eq!(g.spell(&walk.ids), walk.text);
                         assert_eq!(replay(q, &walk.text, model, &best.runs()), best.price);
+                        let price = usize::try_from(best.price).unwrap();
+                        scoring::check(&mut worker, &dag, q, Some(price));
+                        if paths.len() == 1 {
+                            assert_eq!(pairwise.score(q, &walk.text, affine::Mode::Global), Ok(price));
+                        }
                         cases += 1;
                     }
                 }

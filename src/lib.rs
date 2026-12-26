@@ -27,7 +27,8 @@ mod dispatch;
 mod endpoints;
 mod flank;
 mod global;
-#[cfg(test)]
+// Keep the interface private until there is an updating caller.
+#[cfg_attr(not(test), allow(dead_code))]
 mod graph;
 mod infix;
 pub mod local;
