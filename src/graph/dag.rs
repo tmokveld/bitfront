@@ -4,8 +4,12 @@
 use super::{Error, SINK, SOURCE};
 use Error::InvalidGraph;
 
+/// An immutable prepared directed acyclic graph of literal bytes.
+///
+/// Each byte has a stable caller-supplied ID. The graph owns its labels
+/// and topology. The maximum ID does not determine storage size.
 #[derive(Debug)]
-pub(crate) struct Dag {
+pub struct Dag {
     // Byte ranks 1..=nodes.len(). Rank 0 is the source. The sink has a
     // predecessor list but costs no space in the score rows.
     nodes: Vec<(usize, u8)>,
@@ -26,10 +30,19 @@ fn counts(len: usize) -> Result<Vec<usize>, Error> {
 }
 
 impl Dag {
-    /// Take (ID, byte) and (from ID, to ID) in any order. Require unique
-    /// nodes and edges, no cycles, and every node on a SOURCE to SINK path.
-    /// Only explicit endpoint edges count, including a possible empty path.
-    pub(crate) fn new(nodes: &[(usize, u8)], edges: &[(usize, usize)]) -> Result<Self, Error> {
+    /// Prepare `(id, byte)` nodes and `(from, to)` edges in any order.
+    /// O((V + E) log(V + E)) time and O(V + E) space.
+    ///
+    /// Supply both endpoint transitions explicitly. Only a direct edge
+    /// from [`SOURCE`] to [`SINK`] admits an empty path. Endpoint edges can
+    /// coexist with ordinary predecessors and successors.
+    ///
+    /// # Errors
+    /// [`Error::InvalidGraph`] for duplicate IDs or edges, unknown IDs,
+    /// reserved byte IDs, edges entering the source or leaving the sink,
+    /// cycles, no complete path, or nodes outside every complete path.
+    /// [`Error::InputTooLong`] if required storage cannot be accommodated.
+    pub fn new(nodes: &[(usize, u8)], edges: &[(usize, usize)]) -> Result<Self, Error> {
         Self::prepare(nodes.iter().copied(), edges.iter().copied())
     }
 
@@ -118,11 +131,14 @@ impl Dag {
         })
     }
 
-    pub(crate) fn nodes(&self) -> impl ExactSizeIterator<Item = (usize, u8)> + '_ {
+    /// Every `(id, byte)` in topological order, excluding the endpoints.
+    /// The order among unrelated vertices is unspecified.
+    pub fn nodes(&self) -> impl ExactSizeIterator<Item = (usize, u8)> + '_ {
         self.nodes.iter().copied()
     }
 
-    pub(crate) fn edges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    /// All `(from, to)` edges in unspecified order, including endpoint edges.
+    pub fn edges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         (1..=self.width()).flat_map(move |v| {
             let to = if v == self.width() { SINK } else { self.id(v) };
             self.incoming(v).iter().map(move |&p| (self.id(p), to))

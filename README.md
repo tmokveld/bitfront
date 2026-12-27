@@ -89,6 +89,24 @@ fn main() -> Result<(), bitfront::Error> {
 
 The cutoff is inclusive. A distance above the limit returns `Ok(None)`. Use [`infix_align`](https://github.com/tmokveld/bitfront/blob/main/docs/alignment.md#reading-the-edit-path) for the edit path or [`batch::Aligner`](https://github.com/tmokveld/bitfront/blob/main/docs/alignment.md#processing-pairs-in-rust) to process many reads against one reference.
 
+#### Align reads to a graph
+
+The Rust source tree also provides exact global affine alignment against a fixed byte-labelled DAG (`bitfront::graph`). With `bitfront::poa`, each new read aligns to the entire current graph. The resulting multiple alignment depends on read order. See [the complete example](examples/poa.rs) for snapshots, paths and support.
+
+```rust
+use bitfront::{graph::Aligner, poa::Graph};
+
+fn main() -> Result<(), bitfront::graph::Error> {
+    let mut a = Aligner::new(2, 5, 1)?;
+    let mut g = Graph::from_read(b"AC")?;
+    assert_eq!(a.score(b"AGC", g.dag())?, 6);
+    g.add(&mut a, b"AGC")?;
+    let rows: Vec<Vec<_>> = g.msa().map(Iterator::collect).collect();
+    assert_eq!(rows[0], [Some(b'A'), None, Some(b'C')]);
+    Ok(())
+}
+```
+
 ### C and C++
 
 Download the `bitfront-c-<version>-<target>.tar.gz` SDK for your platform from [GitHub Releases](https://github.com/tmokveld/bitfront/releases/latest). It includes `bitfront.h`, shared and static libraries, CMake and pkg-config metadata, and runnable C99 examples. Consumers need neither Rust nor Python. A program dynamically linked against ABI 1 can use later compatible libraries on the same platform without recompiling.

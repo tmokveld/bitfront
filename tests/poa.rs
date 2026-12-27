@@ -1,0 +1,54 @@
+use bitfront::{Cigar, CigarFormat, graph::{Aligner, Dag, Error, SINK, SOURCE}, poa::Graph};
+
+#[test]
+fn standalone_dag_and_progressive_graph_agree() -> Result<(), Box<dyn std::error::Error>> {
+    let mut a = Aligner::new(2, 5, 1)?;
+    let mut g = Graph::from_read(b"AA")?;
+    let hit = g.add(&mut a, b"A")?;
+    assert_eq!(hit.query, 0..1);
+    assert_eq!(Cigar::from_runs(&hit.runs, CigarFormat::Extended).to_string(), "1D1=");
+    let fixed = Dag::new(
+        &[(2, b'A'), (1, b'A')], &[(1, 2), (SOURCE, 2), (2, SINK), (SOURCE, 1)],
+    )?;
+    for read in [b"".as_slice(), b"A", b"AA", b"C", b"ACA"] {
+        let expected = a.align(read, &fixed)?;
+        assert_eq!(a.score(read, g.dag())?, expected.score);
+        assert_eq!(a.align_at_most(read, g.dag(), expected.score)?, Some(expected));
+    }
+    let saved = g.snapshot()?;
+    g.add(&mut a, b"")?;
+    assert_eq!(a.score(b"", g.dag())?, 0);
+    drop(g);
+    assert_eq!(a.score_at_most(b"", &saved, 5)?, None);
+    assert_eq!(a.score(b"", &saved)?, 6);
+    assert_eq!(saved.edges().count(), 4);
+    Ok(())
+}
+
+#[test]
+fn bytes_paths_and_rows_survive_overflow() -> Result<(), Error> {
+    let reads: &[&[u8]] = &[b"", b"-", b"\0-\xff", b"\0-\xff"];
+    let mut g = Graph::from_read(reads[0])?;
+    let mut a = Aligner::new(2, 5, 1)?;
+    let mut high = Aligner::new(usize::MAX, usize::MAX, 1)?;
+    assert_eq!(g.add(&mut high, b"X"), Err(Error::ScoreOverflow));
+    g.add(&mut a, reads[1])?;
+    // One insertion on the empty path costs 8. Matching the dash needs
+    // two gap openings (12), and a substitution plus one gap costs 9.
+    let hit = g.add(&mut a, reads[2])?;
+    assert_eq!(hit.score, 8);
+    assert!(hit.walk.is_empty());
+    g.add(&mut a, reads[3])?;
+    assert_eq!(g.paths().len(), reads.len());
+    assert_eq!(g.columns().len(), 4);
+    assert_eq!(g.msa().nth(1).unwrap().collect::<Vec<_>>(), [Some(b'-'), None, None, None]);
+    for ((row, path), read) in g.msa().zip(g.paths()).zip(reads) {
+        assert!(row.flatten().eq(read.iter().copied()));
+        assert!(path.iter().map(|&id| g.node(id).unwrap().byte).eq(read.iter().copied()));
+    }
+    assert_eq!(g.node(1).unwrap().support, 1);
+    assert_eq!(g.node(3).unwrap().support, 2);
+    assert_ne!(g.node(1).unwrap().column, g.node(3).unwrap().column);
+    assert!(g.edges().iter().any(|e| (e.from, e.to, e.support) == (SOURCE, SINK, 1)));
+    Ok(())
+}

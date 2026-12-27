@@ -1,13 +1,8 @@
 #![no_main]
 
-// Like the pair codecs, compile the private module without a library API.
-#[path = "../../src/graph/mod.rs"]
-mod graph;
-
-use bitfront::{Op, Run};
+use bitfront::graph::{Aligner, Dag, Error};
 use bitfront_fuzz::affine_oracle::{Costs, global_score};
 use bitfront_fuzz::graph_oracle::{Input, Model, S, T, minimum, replay};
-use graph::{Aligner, Dag, Error};
 use libfuzzer_sys::fuzz_target;
 
 fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {

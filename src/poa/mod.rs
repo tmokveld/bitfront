@@ -1,4 +1,26 @@
-//! Progressive partial order alignment of byte strings.
+//! Progressive partial order alignment (POA) of byte strings.
+//!
+//! [`Graph`] retains the input paths and counts traversals. Each [addition](Graph::add)
+//! aligns one read exactly to the current DAG. The multiple alignment depends
+//! on input order and has no global optimality guarantee. Supply reads in the
+//! intended order and orientation. Every byte is literal, including a dash.
+//!
+//! ```
+//! use bitfront::{graph::Aligner, poa::Graph};
+//! let mut graph = Graph::from_read(b"AA")?;
+//! let mut a = Aligner::new(2, 5, 1)?;
+//! let old = graph.snapshot()?;
+//! assert_eq!(a.score(b"A", graph.dag())?, 6);
+//! let hit = graph.add(&mut a, b"A")?;
+//! assert_eq!(hit.walk, [1, 2]); // includes the deleted A
+//! assert_eq!(graph.paths().last().unwrap(), &[2]);
+//! assert_eq!(graph.node(2).unwrap().support, 2);
+//! assert_eq!(a.score(b"A", graph.dag())?, 0);
+//! assert_eq!(a.score(b"A", &old)?, 6);
+//! let rows: Vec<Vec<_>> = graph.msa().map(Iterator::collect).collect();
+//! assert_eq!(rows[1], [None, Some(b'A')]);
+//! # Ok::<(), bitfront::graph::Error>(())
+//! ```
 
 use crate::graph::{Aligner, Alignment, Dag, Error, reserved};
 use update::{Layout, Plan};
@@ -10,20 +32,31 @@ mod tests;
 /// A labelled vertex and its evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node {
+    /// Literal byte at this node.
     pub byte: u8,
+    /// Stable column ID. Its position in [`Graph::columns`] can change.
     pub column: usize,
+    /// Number of recorded reads visiting this node.
     pub support: usize,
 }
 
 /// A directed edge, including transitions at either endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
+    /// Stable predecessor ID, possibly [`crate::graph::SOURCE`].
     pub from: usize,
+    /// Stable successor ID, possibly [`crate::graph::SINK`].
     pub to: usize,
+    /// Number of recorded reads traversing this edge.
     pub support: usize,
 }
 
-/// One or more reads in insertion order.
+/// One or more reads in insertion order, with a prepared alignment target.
+///
+/// With V byte nodes and E edges, storage is O(V + E) plus the input
+/// paths (one ID per input byte and one descriptor per read). No dense
+/// alignment matrix is retained. Node and column IDs remain valid
+/// after later additions. Both are local to this graph.
 #[derive(Debug)]
 pub struct Graph {
     layout: Layout,
@@ -33,6 +66,11 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// Start with exactly one complete path. An empty first read creates
+    /// just the explicit source-to-sink edge. Node IDs start at 1.
+    ///
+    /// # Errors
+    /// Returns [`Error::InputTooLong`] if required storage cannot be accommodated.
     pub fn from_read(read: &[u8]) -> Result<Self, Error> {
         let layout = Layout::default();
         let mut plan = Plan::new(read.len())?;
@@ -43,6 +81,30 @@ impl Graph {
         Ok(Self { layout, edges, dag, paths })
     }
 
+    /// Align the entire read using [`Aligner::align`] and its documented
+    /// tie order. Return that alignment against the **previous** graph.
+    /// The new read's own path is the last entry of [`paths`](Self::paths).
+    ///
+    /// Matches reuse nodes. A mismatch reuses or creates the required byte
+    /// in the same column. Insertions get fresh columns before the next
+    /// visited node (even a deletion), or at the end. Deletions contribute
+    /// to the alignment walk only. Each new path adds one traversal to
+    /// each of its nodes and edges, including both endpoint transitions
+    /// or the single edge of an empty read.
+    ///
+    /// The same ordered reads and penalties produce the same paths, IDs
+    /// and rows. The optimal walk can combine parts of several prior reads.
+    /// In addition to alignment, rebuilding the prepared DAG and support
+    /// takes O((V + E) log(V + E)) time and O(V + E) temporary space
+    /// for the resulting V byte nodes and E edges. Appending one path
+    /// descriptor costs amortized O(1), or O(R) when the list of R read
+    /// descriptors grows. Existing paths themselves are never copied.
+    ///
+    /// # Errors
+    /// On error the previous graph, paths, counts and next IDs are unchanged.
+    /// Propagates alignment errors. Returns [`Error::InputTooLong`] for
+    /// unsupported dimensions, storage or counts, or [`Error::InvalidGraph`]
+    /// if the proposed graph or column ordering is inconsistent.
     pub fn add(&mut self, aligner: &mut Aligner, read: &[u8]) -> Result<Alignment, Error> {
         let hit = aligner.align(read, &self.dag)?;
         self.record(read, &hit)?;
@@ -67,20 +129,42 @@ impl Graph {
         Ok(())
     }
 
+    /// Borrow the prepared topology for repeated scores or alignments.
+    /// Read-only calls do not change the graph or its support.
     pub fn dag(&self) -> &Dag { &self.dag }
 
+    /// Copy the current labels and topology in O(V + E) time and space.
+    /// The result can outlive this graph and is unaffected by later additions.
+    /// Paths, counts and column assignments stay with this graph.
+    ///
+    /// # Errors
+    /// Returns [`Error::InputTooLong`] if required storage cannot be accommodated.
     pub fn snapshot(&self) -> Result<Dag, Error> { self.dag.try_clone() }
 
+    /// Look up a stable byte ID in constant time. Unknown IDs and the two
+    /// unlabelled endpoints return `None`. See [`Dag::nodes`] for iteration.
     pub fn node(&self, id: usize) -> Option<Node> { self.layout.node(id) }
 
+    /// All supported edges in unspecified order, including endpoint edges.
     pub fn edges(&self) -> &[Edge] { &self.edges }
 
+    /// Stable column IDs in current MSA order. Existing columns retain
+    /// their relative order. Alternative bytes share one column.
     pub fn columns(&self) -> &[usize] { &self.layout.order }
 
+    /// One path of stable byte IDs per read in input order. Spell a read
+    /// by looking up each ID with [`node`](Self::node). Empty reads have no IDs.
     pub fn paths(&self) -> impl ExactSizeIterator<Item = &[usize]> + DoubleEndedIterator {
         self.paths.iter().map(Vec::as_slice)
     }
 
+    /// Stream one multiple sequence alignment row per read, in input order.
+    /// Each row has one cell per [column](Self::columns). `None` marks a gap,
+    /// `Some(byte)` a literal byte. No column consists entirely of gaps.
+    ///
+    /// Walking one row takes O(C + 1) time for C columns and O(1) extra
+    /// space, without allocation. Collecting R rows of C cells takes
+    /// O(R × (C + 1)) space including the row descriptors.
     pub fn msa(&self) -> impl ExactSizeIterator<Item = impl Iterator<Item = Option<u8>>> {
         self.paths().map(|path| {
             let nodes = path.iter().map(|&id| self.node(id).unwrap()).peekable();

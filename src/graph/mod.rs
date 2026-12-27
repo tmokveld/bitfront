@@ -1,10 +1,28 @@
 //! Exact global alignment to any complete path through a byte-labelled DAG.
 //!
-//! Keep stable IDs in inputs and results. Topological ranks belong only to the
-//! prepared graph. The graph owns its storage and never borrows worker scratch.
+//! Minimize the cost of aligning the whole query to the entire spelling of
+//! any path from [`SOURCE`] to [`SINK`]. Matches are free. A gap of length
+//! `n > 0` costs `open + n * extend`. All 256 bytes compare literally.
+//! Paths may recombine branches, including in a [`crate::poa::Graph`].
+//!
+//! Prepare once, then reuse the [`Aligner`] on this or another [`Dag`].
+//!
+//! ```
+//! use bitfront::graph::{Aligner, Dag, SINK, SOURCE};
+//! // The two complete spellings are AC and C.
+//! let dag = Dag::new(&[(9, b'C'), (7, b'A')], &[
+//!     (SOURCE, 7), (7, 9), (SOURCE, 9), (9, SINK),
+//! ])?;
+//! let mut a = Aligner::new(2, 5, 1)?;
+//! assert_eq!(a.score(b"C", &dag)?, 0);
+//! assert_eq!(a.score_at_most(b"AT", &dag, 1)?, None);
+//! let hit = a.align_at_most(b"AT", &dag, 2)?.unwrap();
+//! assert_eq!((hit.score, hit.walk), (2, vec![7, 9]));
+//! # Ok::<(), bitfront::graph::Error>(())
+//! ```
 
 use crate::Run;
-use std::{collections::TryReserveError, ops::Range};
+use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod dag;
 mod scalar;
@@ -13,22 +31,40 @@ mod trace;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) use dag::{Dag, reserved};
+pub use dag::Dag;
+pub(crate) use dag::reserved;
 use scalar::{Cell, Prices};
 
-/// Unlabelled endpoints. All other IDs are available for arbitrary bytes.
-pub(crate) const SOURCE: usize = 0;
-pub(crate) const SINK: usize = usize::MAX;
+/// Stable ID of the unlabelled start of every path.
+pub const SOURCE: usize = 0;
+/// Stable ID of the unlabelled end of every path.
+pub const SINK: usize = usize::MAX;
 
+/// Graph preparation, alignment or progressive construction failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Error {
+pub enum Error {
+    /// The vertices or edges do not form a valid graph.
     InvalidGraph,
+    /// Mismatch or gap extension costs zero.
     InvalidPenalties,
-    /// Dimensions or required storage cannot be accommodated.
+    /// Dimensions, IDs, counts or required buffers cannot be accommodated.
     InputTooLong,
-    /// The unbounded optimum exceeds usize::MAX.
+    /// The unbounded optimum exceeds `usize::MAX`.
     ScoreOverflow,
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidGraph => "invalid graph topology or vertex identifier",
+            Self::InvalidPenalties => "mismatch and gap-extension penalties must be positive",
+            Self::InputTooLong => "graph dimensions, counts or buffers exceed available limits",
+            Self::ScoreOverflow => "alignment cost exceeds usize::MAX",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
 
 impl From<TryReserveError> for Error {
     fn from(_: TryReserveError) -> Self { Self::InputTooLong }
@@ -37,22 +73,36 @@ impl From<TryReserveError> for Error {
 /// The whole query aligned to an ordered walk of byte IDs. Match,
 /// mismatch and deletion each consume a node. Insertion consumes none.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Alignment {
-    pub(crate) score: usize,
-    pub(crate) query: Range<usize>,
-    pub(crate) walk: Vec<usize>,
-    pub(crate) runs: Vec<Run>,
+pub struct Alignment {
+    /// Minimum global affine cost.
+    pub score: usize,
+    /// Half-open range `0..query.len()`.
+    pub query: Range<usize>,
+    /// Stable byte IDs in forward order, including deletions and excluding endpoints.
+    pub walk: Vec<usize>,
+    /// Coalesced edits in forward order. See [`crate::Cigar::from_runs`].
+    pub runs: Vec<Run>,
 }
 
-/// Single-piece affine penalties and reusable storage, independent of the graph.
-pub(crate) struct Aligner {
+/// Single-piece affine penalties and reusable scratch, independent of the graph.
+///
+/// With `m` query bytes, `V` byte vertices and `E` edges, the current solver
+/// takes O((m + 1)(V + E)) time. Scores use O(V + 1) space. Traceback uses
+/// O((V + 1)(1 + √m)) working space plus the owned result. Larger problems
+/// recompute from checkpoints. The worker retains up to 2 MiB of requested
+/// cell storage between calls. Temporary and returned buffers are separate.
+/// Reuse is valid after hits, misses and errors.
+pub struct Aligner {
     prices: Prices,
     scratch: Vec<Cell>,
 }
 
 impl Aligner {
-    /// Free matches and a cost of open + n * extend per nonempty gap.
-    pub(crate) fn new(mismatch: usize, open: usize, extend: usize) -> Result<Self, Error> {
+    /// Free matches and a cost of `open + n * extend` per nonempty gap.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidPenalties`] for zero mismatch or extension.
+    pub fn new(mismatch: usize, open: usize, extend: usize) -> Result<Self, Error> {
         if mismatch == 0 || extend == 0 { return Err(Error::InvalidPenalties); }
         let prices = Prices {
             mismatch: mismatch as u128,
@@ -62,28 +112,48 @@ impl Aligner {
         Ok(Self { prices, scratch: Vec::new() })
     }
 
-    pub(crate) fn score(&mut self, query: &[u8], dag: &Dag) -> Result<usize, Error> {
+    /// Minimum global cost, without building a path.
+    ///
+    /// # Errors
+    /// Returns [`Error::ScoreOverflow`] if the minimum exceeds `usize::MAX`,
+    /// or [`Error::InputTooLong`] if required storage cannot be accommodated.
+    pub fn score(&mut self, query: &[u8], dag: &Dag) -> Result<usize, Error> {
         self.score_at_most(query, dag, usize::MAX)?.ok_or(Error::ScoreOverflow)
     }
 
-    /// Return None only when every complete alignment costs more than k.
-    pub(crate) fn score_at_most(
+    /// Minimum cost without traceback if at most `k`, inclusive. Returns
+    /// `Ok(None)` if even the cheapest alignment costs more, including overflow.
+    ///
+    /// # Errors
+    /// Returns [`Error::InputTooLong`] if required storage cannot be accommodated.
+    pub fn score_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
         self.prices.score(query, dag, k, &mut self.scratch)
     }
 
-    /// On ties take the lowest terminal ID. Walking backwards, prefer a
+    /// One optimal global alignment, owned independently of the graph.
+    ///
+    /// The current solver takes the lowest terminal ID on a tie, counting
+    /// the source as zero for an empty walk. Walking backwards, prefer a
     /// pair, then deletion, then insertion. Extend before opening a gap.
     /// For otherwise tied graph steps take the lowest predecessor ID.
-    pub(crate) fn align(&mut self, query: &[u8], dag: &Dag) -> Result<Alignment, Error> {
+    /// [`crate::poa::Graph::add`] relies on this order for reproducible updates.
+    ///
+    /// # Errors
+    /// Returns [`Error::ScoreOverflow`] if the minimum exceeds `usize::MAX`,
+    /// or [`Error::InputTooLong`] if required storage cannot be accommodated.
+    pub fn align(&mut self, query: &[u8], dag: &Dag) -> Result<Alignment, Error> {
         self.align_at_most(query, dag, usize::MAX)?.ok_or(Error::ScoreOverflow)
     }
 
-    /// A successful inclusive bound preserves the entire chosen path.
-    /// Keep full history for small requests and refill from checkpoints
-    /// for large ones. Neither a cutoff nor prior capacity chooses the stride.
-    pub(crate) fn align_at_most(
+    /// As [`align`](Self::align) at an inclusive cost limit. Returns `Ok(None)`
+    /// only if every alignment costs more than `k`, including overflow.
+    /// A successful bound preserves the entire chosen walk and edit runs.
+    ///
+    /// # Errors
+    /// Returns [`Error::InputTooLong`] if required storage cannot be accommodated.
+    pub fn align_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Alignment>, Error> {
         let stride = trace::spacing(query.len(), dag.width());
