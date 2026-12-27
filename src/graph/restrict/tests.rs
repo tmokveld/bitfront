@@ -197,8 +197,20 @@ fn gaps_through_saved_rows_and_wide_joins() {
     let input = Input::chain(b"AAAACCCC");
     let g = Dag::new(&input.nodes, &input.edges).unwrap();
     let mut worker = Aligner::new(20, 5, 1).unwrap();
-    for q in [b"AAAAGGGGGGGGCCCC".as_slice(), b"AAAA", b"T", b""] {
+    // The fourth A can also pair later. Opening an insertion again
+    // at a saved row would move that pair and split the optimal run.
+    for q in [b"AAAAGGGGGGGGCCCC".as_slice(), b"AAAAAAAAGCCCC", b"AAAA", b"T", b""] {
         let full = worker.align(q, &g).unwrap();
+        assert_eq!(full.walk, [1, 2, 3, 4, 5, 6, 7, 8]);
+        if q == b"AAAAAAAAGCCCC" {
+            use crate::{Op, Run};
+            assert_eq!(full.score, 10);
+            assert_eq!(full.runs, [
+                Run { op: Op::Match, len: 4 },
+                Run { op: Op::Insert, len: 5 },
+                Run { op: Op::Match, len: 4 },
+            ]);
+        }
         let levels = [0].into_iter().chain(g.nodes().map(|(id, _)| id)).collect::<Vec<_>>();
         let band = Band::new(&g, q.len(), &levels, 16).unwrap();
         for stride in 1..=q.len().max(1) {
@@ -218,6 +230,21 @@ fn gaps_through_saved_rows_and_wide_joins() {
     for (id, _) in dag.nodes() { levels.push(if id == T - 1 { 2 } else { 1 }); }
     let band = Band::new(&dag, 2, &levels, 0).unwrap();
     assert_eq!(band.solve(worker.prices, b"AC", 1), Ok(Some(full)));
+}
+
+#[test]
+fn reversed_physical_ids() {
+    let dag = Dag::new(&[(9, b'A'), (1, b'A'), (3, b'C')],
+        &[(S, 1), (S, 9), (1, 3), (9, 3), (3, T)]).unwrap();
+    let mut levels = vec![0];
+    for (id, _) in dag.nodes() {
+        levels.push(match id { 9 => 1, 1 => 2, _ => 3 });
+    }
+    let band = Band::new(&dag, 2, &levels, 3).unwrap();
+    assert_eq!(band.graph.id(1), 9);
+    let a = Aligner::new(2, 5, 1).unwrap();
+    let hit = band.solve(a.prices, b"AC", 1).unwrap().unwrap();
+    assert_eq!(hit.walk, [1, 3]);
 }
 
 #[test]
