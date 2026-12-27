@@ -103,3 +103,26 @@ fn streams(through: usize, mut visit: impl FnMut(&[&[u8]], Model)) {
     }
     assert_eq!(total, if through == 4 { 8400 } else { 1197 });
 }
+
+mod choices;
+
+#[test]
+fn parent_assignments_from_read_paths() {
+    // Labels and stored traversal counts are irrelevant to this oracle.
+    let check = |paths: &[&[usize]], walk: &[usize], edges: &[usize]| {
+        let n = paths.iter().flat_map(|p| p.iter().copied()).max().unwrap_or(0);
+        let input = State {
+            paths: paths.iter().map(|s| s.to_vec()).collect(),
+            order: (0..n).collect(),
+            nodes: (1..=n).map(|id| (id, (0, id - 1, 0))).collect(),
+            ..State::default()
+        };
+        assert_eq!(choices::expected(&input), (walk.to_vec(), edges.to_vec()));
+    };
+    check(&[&[], &[]], &[], &[2]);
+    check(&[&[], &[1]], &[1], &[1, 1]);
+    check(&[&[1, 4], &[1, 4], &[1, 2, 3, 4]], &[1, 4], &[3, 2, 3]);
+    check(&[&[1, 4], &[1, 2, 3, 4]], &[1, 2, 3, 4], &[2, 1, 1, 1, 2]);
+    check(&[&[2, 3], &[1, 3]], &[1, 3], &[1, 1, 2]);
+    check(&[&[1, 3], &[2, 3], &[2, 4]], &[2, 3], &[2, 1, 2]);
+}
