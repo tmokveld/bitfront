@@ -5,8 +5,8 @@ use oracle::{Input, Model, S, T, minimum, replay, whole_gaps};
 
 mod differential;
 mod exhaustive;
-mod oracle;
-mod scripts;
+pub(crate) mod oracle;
+pub(crate) mod scripts;
 mod scoring;
 mod traceback;
 

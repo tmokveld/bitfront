@@ -34,6 +34,8 @@ mod infix;
 pub mod local;
 mod partition;
 mod path;
+#[cfg(test)]
+mod poa;
 pub mod search;
 mod seed;
 mod stats;

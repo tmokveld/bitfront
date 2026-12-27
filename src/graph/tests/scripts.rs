@@ -6,7 +6,7 @@ use crate::{Op, Run};
 use std::cmp::Ordering;
 
 #[derive(Debug)]
-pub(super) struct Script {
+pub(crate) struct Script {
     pub price: u128,
     pub steps: Vec<Op>,
 }
@@ -66,14 +66,14 @@ fn enumerate(
     }
 }
 
-pub(super) fn tiny(q: &[u8], t: &[u8], model: Model) -> Script {
+pub(crate) fn tiny(q: &[u8], t: &[u8], model: Model) -> Script {
     let mut best = Script { price: u128::MAX, steps: Vec::new() };
     enumerate(q, t, model, 0, &mut Vec::new(), &mut best);
     assert_eq!(whole_gaps(q, t, model), usize::try_from(best.price).ok());
     best
 }
 
-pub(super) fn winner<'a>(
+pub(crate) fn winner<'a>(
     paths: &'a [Path], scripts: impl ExactSizeIterator<Item = &'a Script>,
 ) -> (&'a Path, &'a Script) {
     assert_eq!(paths.len(), scripts.len());

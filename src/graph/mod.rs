@@ -11,7 +11,7 @@ mod scalar;
 mod trace;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use dag::Dag;
 use scalar::{Cell, Prices};
