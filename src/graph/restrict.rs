@@ -28,7 +28,10 @@ impl Aligner {
         &mut self, query: &[u8], dag: &Dag, columns: usize,
         column: impl Fn(usize) -> Result<usize, Error>,
     ) -> Result<Alignment, Error> {
-        if eligible(query.len(), dag.nodes().len(), dag.edge_count(), columns)
+        // The packed global solver has its own strict length trial
+        // and unrestricted retry in the original rank order.
+        if !super::strip::eligible(self.prices, dag, query.len())
+            && eligible(query.len(), dag.nodes().len(), dag.edge_count(), columns)
             && let Ok(Some(hit)) = self.trial(query, dag, columns, HALF_WIDTH, column)
         {
             return Ok(hit);

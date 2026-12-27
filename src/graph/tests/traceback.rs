@@ -64,7 +64,8 @@ fn checkpoints_and_active_rows_share_one_bounded_cache() {
         Dag::new(&input.nodes, &input.edges).unwrap()
     };
     let (small, medium, large) = (make(1), make(600), make(1500));
-    let mut a = Aligner::new(2, 5, 1).unwrap();
+    // Exercise the wide worker for all three sizes.
+    let mut a = Aligner::new(usize::MAX, 5, 1).unwrap();
     let warm = a.align(b"A", &small).unwrap();
     let before = a.scratch.capacity();
     let q = vec![b'A'; 400];

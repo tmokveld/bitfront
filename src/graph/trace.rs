@@ -118,6 +118,8 @@ impl<const N: usize> Cursor<N> {
         Self { path, rank, state: State::Best }
     }
 
+    pub fn rank(&self) -> usize { self.rank }
+
     pub fn finish(mut self) -> Alignment {
         self.path.walk.reverse();
         self.path.runs.reverse();

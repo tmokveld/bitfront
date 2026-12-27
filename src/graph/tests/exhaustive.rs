@@ -109,6 +109,10 @@ fn panel(through: usize) {
                         let hit = traceback::check(&mut worker, &dag, &g, q, model, Some(price)).unwrap();
                         assert_eq!(hit.walk, walk.ids, "{q:?} {g:?} {model:?}");
                         assert_eq!(hit.runs, runs, "{q:?} {g:?} {model:?}");
+                        if !q.is_empty() && (through == 4 || n <= 2) {
+                            // Ignore the small-input dispatch threshold.
+                            super::super::strip::tests::both_widths(worker.prices, &dag, q, &hit);
+                        }
                         if paths.len() == 1 {
                             assert_eq!(pairwise.score(q, &walk.text, affine::Mode::Global), Ok(price));
                         }

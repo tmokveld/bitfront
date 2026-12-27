@@ -33,6 +33,7 @@ mod placement;
 mod pieces;
 mod restrict;
 mod scalar;
+mod strip;
 mod trace;
 
 #[cfg(test)]
@@ -135,6 +136,9 @@ impl Aligner {
     pub fn score_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
+        if let Some(answer) = strip::solve(self.prices, dag, query, None) {
+            return Ok((answer.score <= k).then_some(answer.score));
+        }
         self.prices.score(Ends::Global, query, dag, k, &mut self.scratch)
     }
 
@@ -162,6 +166,9 @@ impl Aligner {
     pub fn align_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Alignment>, Error> {
+        if let Some(answer) = strip::solve(self.prices, dag, query, Some(k)) {
+            return Ok(answer.hit);
+        }
         let stride = trace::spacing::<1>(query.len(), dag.width());
         self.prices.align(query, dag, k, &mut self.scratch, stride)
     }

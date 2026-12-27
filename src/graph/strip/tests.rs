@@ -1,0 +1,140 @@
+use super::*;
+use crate::graph::{Aligner, SINK, SOURCE, tests::oracle::Input};
+
+// Called on the script enumeration panel. No dispatch and no retry
+// can hide a bad narrow answer or an unnecessary refusal.
+pub(in crate::graph) fn both_widths(p: Prices, dag: &Dag, q: &[u8], want: &Alignment) {
+    let path = Some(want.score);
+    let byte = attempt::<u8>(p, dag, q, path, path).unwrap().unwrap();
+    let word = attempt::<u16>(p, dag, q, path, None).unwrap().unwrap();
+    assert_eq!(byte.hit.as_ref(), Some(want));
+    assert_eq!(word.hit.as_ref(), Some(want));
+}
+
+// Scatter through the original outgoing arcs in query-major order.
+// Permit no incoming step at a masked destination. Keep all three
+// fields even at vertices which never occur on a minimum walk.
+fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
+    let mut dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    dag.reverse_incoming();
+    let w = dag.width();
+    let c = Fees::<T>::new(p).unwrap();
+    let cap = c.limit().unwrap() as u128 + 1;
+    let mut next = vec![vec![]; w];
+    let rank = |id| (0..w).find(|&v| dag.id(v) == id).unwrap();
+    for &(u, v) in &input.edges {
+        if v != SINK { next[rank(u)].push(rank(v)); }
+    }
+    let mask = k.map(|k| Envelope::new(&dag, q.len(), k / p.extend[0] as usize).unwrap().unwrap());
+    let span = |j: usize| mask.as_ref().map_or(0..w, |b| {
+        b.span(j * STRIP + 1, q.len().min((j + 1) * STRIP))
+    });
+    let dead = [u128::MAX / 2; 3];
+    let mut rows = vec![vec![dead; w]; q.len() + 1];
+    rows[0][0][H] = 0;
+    for i in 0..=q.len() {
+        let active = if i == 0 { 0..w } else { span((i - 1) / STRIP) };
+        for v in 0..w {
+            if !active.contains(&v) { rows[i][v] = dead; continue; }
+            let [h, ins, del] = rows[i][v];
+            let best = h.min(ins).min(del);
+            rows[i][v][H] = best;
+            if i < q.len() {
+                rows[i + 1][v][I] = (best + p.first[0]).min(ins + p.extend[0]);
+            }
+            for &u in &next[v] {
+                let d = &mut rows[i][u][D];
+                *d = (*d).min(best + p.first[0]).min(del + p.extend[0]);
+                if i < q.len() {
+                    let pair = &mut rows[i + 1][u][H];
+                    let fee = if q[i] == dag.byte(u) { 0 } else { p.mismatch };
+                    *pair = (*pair).min(best + fee);
+                }
+            }
+        }
+    }
+
+    let mut border = vec![[T::default(); 3]; w];
+    c.start(&dag, &mut border);
+    let mut tiles = vec![[[T::default(); STRIP]; 3]; w];
+    for (j, part) in q.chunks(STRIP).enumerate() {
+        let active = span(j);
+        T::fill(c, &dag, part, &border, &mut tiles, active.clone());
+        for row in 0..=part.len() {
+            let view = Layer { border: &border, tiles: &tiles, lo: active.start, hi: active.end, row };
+            for v in 0..w {
+                let a = view.at(v);
+                let prices = [a.best, a.insert[0], a.delete[0]].map(|x| x.min(cap));
+                let want = rows[j * STRIP + row][v].map(|x| x.min(cap));
+                assert_eq!(prices, want, "strip {j}, row {row}, rank {v}, cap {cap}");
+            }
+        }
+        border.fill([T::TOP; 3]);
+        for v in active { border[v] = std::array::from_fn(|f| tiles[v][f][STRIP - 1]); }
+    }
+}
+
+#[test]
+fn hidden_fields_and_partial_strips() {
+    let q = (0..=255).rev().collect::<Vec<_>>();
+    let mut input = Input::chain(&q);
+    input.edges.extend([(SOURCE, 6), (32, 61), (11, 17), (240, SINK)]);
+    for n in [1, 8, 15, 16, 17, 63, 64, 65, 129, 251, 256] {
+        for (x, o, e) in [(1, 0, 1), (249, 4, 7), (2, 5, 1), (255, 238, 17), (40, 238, 16)] {
+            let p = Aligner::new(x, o, e).unwrap().prices;
+            if e < 17 { fields::<u8>(&input, &q[..n], p, None); }
+            fields::<u16>(&input, &q[..n], p, None);
+        }
+    }
+    let p = Aligner::new(5, 2, 1).unwrap().prices;
+    for budget in [0, 1, 31, 32, 88, 239] {
+        fields::<u8>(&input, &q[..251], p, Some(budget));
+        fields::<u16>(&input, &q, p, Some(budget));
+    }
+}
+
+fn compare(input: &Input, q: &[u8], (x, o, e): (usize, usize, usize)) -> Alignment {
+    let mut dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    dag.reverse_incoming();
+    let mut a = Aligner::new(x, o, e).unwrap();
+    let want = a.with_stride(q, &dag, q.len().isqrt().max(1)).unwrap();
+    assert_eq!(a.score(q, &dag), Ok(want.score));
+    if want.score != 0 {
+        assert_eq!(a.score_at_most(q, &dag, want.score - 1), Ok(None));
+        assert_eq!(a.align_at_most(q, &dag, want.score - 1), Ok(None));
+    }
+    assert_eq!(a.align_at_most(q, &dag, want.score).unwrap().as_ref(), Some(&want));
+    assert_eq!(a.align(q, &dag).as_ref(), Ok(&want));
+    want
+}
+
+#[test]
+fn ceilings_are_exclusive_and_retries_are_exact() {
+    let input = Input::chain(&[b'A'; 18]);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let p = Aligner::new(2, 5, 1).unwrap().prices;
+    for n in [239, 240, 255, 256, 65_527, 65_528, 65_535, 65_536] {
+        let q = vec![b'A'; n + 13];
+        let want = compare(&input, &q, (2, 5, 1));
+        assert_eq!(want.score, n);
+        let byte = attempt::<u8>(p, &dag, &q, Some(n), None).unwrap();
+        let word = attempt::<u16>(p, &dag, &q, Some(n), None).unwrap();
+        assert_eq!(byte.and_then(|a| a.hit).as_ref(), (n < 240).then_some(&want));
+        assert_eq!(word.and_then(|a| a.hit).as_ref(), (n < 65_528).then_some(&want));
+    }
+    for fees in [(255, 239, 16), (256, 238, 17), (65_535, 0, 9_362), (65_536, 0, 9_363)] {
+        compare(&input, &[b'A'; 24], fees);
+    }
+}
+
+#[test]
+fn joins_and_gaps_across_checkpoints() {
+    let mut input = Input::chain(&[b'X'; 300]);
+    input.edges.extend([(SOURCE, 54), (270, SINK), (SOURCE, SINK)]);
+    for i in 1..=145 { input.edges.push((i, 222)); }
+    for n in [23, 24, 127, 128, 129, 191, 192, 193, 257, 299, 385] {
+        let mut q = vec![b'X'; n];
+        q[n / 4..3 * n / 4].fill(0);
+        for fees in [(2, 5, 1), (25, 3, 1), (255, 0, 2)] { compare(&input, &q, fees); }
+    }
+}
