@@ -55,21 +55,24 @@ impl Prices {
             tail = rest;
         }
         let last = self.fill(dag, tail, table);
-        let Some((score, rank)) = finish(dag, Row::full(last), k) else { return Ok(None) };
+        let Some((score, rank)) = finish(dag, last, k) else { return Ok(None) };
         let mut cursor = Cursor::new(query.len(), score, rank);
         // The final slab is already in memory. Every other slab is
         // reconstructed exactly once from its complete initial layer.
-        cursor.trace(self, dag, tail, saved == 0, |i| Row::full(&table[i * width..][..width]))?;
-        for block in (0..saved).rev() {
-            if block == 0 {
-                self.layer(dag, None, &mut table[..width]);
+        for block in (0..=saved).rev() {
+            let part = if block == saved {
+                tail
             } else {
-                let start = (block - 1) * width;
-                table[..width].copy_from_slice(&checkpoints[start..start + width]);
-            }
-            let part = &query[block * stride..][..stride];
-            self.fill(dag, part, table);
-            cursor.trace(self, dag, part, block == 0, |i| Row::full(&table[i * width..][..width]))?;
+                if block == 0 {
+                    self.layer(dag, None, &mut table[..width]);
+                } else {
+                    table[..width].copy_from_slice(&checkpoints[(block - 1) * width..block * width]);
+                }
+                let part = &query[block * stride..][..stride];
+                self.fill(dag, part, table);
+                part
+            };
+            cursor.trace(self, dag, part, block == 0, |i| &table[i * width..][..width])?;
         }
         Ok(Some(cursor.finish()))
     }
@@ -99,16 +102,16 @@ impl Cursor {
         self.path
     }
 
-    pub fn trace<'a>(
+    pub fn trace<R: Row>(
         &mut self, prices: Prices, dag: &Dag, query: &[u8],
-        first: bool, row: impl Fn(usize) -> Row<'a>,
+        first: bool, row: impl Fn(usize) -> R,
     ) -> Result<(), Error> {
         let mut i = query.len();
         // Hand the entire boundary layer to the preceding slab, keeping
         // the vertex and gap state. Deletions stay on that layer. Only
         // the first slab can walk back through layer zero to the source.
         while i != 0 || (first && self.rank != 0) {
-            let prev = if i == 0 { Row::default() } else { row(i - 1) };
+            let prev = if i == 0 { R::default() } else { row(i - 1) };
             let v = self.rank;
             let op = self.step(prices, dag, &query[..i], prev, row(i));
             let path = &mut self.path;
@@ -128,8 +131,8 @@ impl Cursor {
         Ok(())
     }
 
-    fn step(
-        &mut self, prices: Prices, dag: &Dag, q: &[u8], prev: Row<'_>, row: Row<'_>,
+    fn step<R: Row>(
+        &mut self, prices: Prices, dag: &Dag, q: &[u8], prev: R, row: R,
     ) -> Op {
         let v = self.rank;
         let here = row.at(v);

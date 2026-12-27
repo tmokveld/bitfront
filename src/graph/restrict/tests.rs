@@ -1,5 +1,4 @@
 use super::*;
-use crate::graph::scalar::DEAD;
 use crate::graph::{SINK as T, SOURCE as S, tests::{
     exhaustive::{ordered, words}, oracle::{Input, Model},
 }};

@@ -2,7 +2,7 @@
 //! only. A trial either separates every omitted path strictly from the
 //! retained winner, or leaves the original problem to the full solver.
 
-use super::scalar::{INF, Row, finish};
+use super::scalar::{DEAD, INF, Row, finish};
 use super::trace::{Cursor, history, spacing};
 use super::{Aligner, Alignment, Cell, Dag, Error, Prices, reserved};
 use std::ops::Range;
@@ -51,6 +51,20 @@ impl Aligner {
         let band = Band::new(dag, query.len(), &levels, width)?;
         drop(levels);
         band.solve(self.prices, query, spacing(query.len(), band.width))
+    }
+}
+
+// A restricted row stores one contiguous range of ranks. Looking outside
+// that range must never see stale prices in the unused end of a buffer.
+#[derive(Clone, Copy, Default)]
+struct Active<'a> {
+    first: usize,
+    cells: &'a [Cell],
+}
+
+impl Row for Active<'_> {
+    fn at(self, rank: usize) -> Cell {
+        rank.checked_sub(self.first).and_then(|i| self.cells.get(i)).copied().unwrap_or(DEAD)
     }
 }
 
@@ -130,16 +144,16 @@ impl Band {
         Ok(Self { graph, vertices, outgoing, rows, width })
     }
 
-    fn row<'a>(&self, i: usize, data: &'a [Cell]) -> Row<'a> {
+    fn row<'a>(&self, i: usize, data: &'a [Cell]) -> Active<'a> {
         let span = &self.rows[i];
-        Row { first: span.start, cells: &data[..span.len()] }
+        Active { first: span.start, cells: &data[..span.len()] }
     }
 
     // Retain every transition between active cells. A predecessor on
     // this row precedes v, so only the lower edge can exclude it.
     fn fill(&self, p: Prices, q: &[u8], i: usize, prev: &[Cell], row: &mut [Cell]) {
         let span = &self.rows[i];
-        let above = if i == 0 { Row::default() } else { self.row(i - 1, prev) };
+        let above = if i == 0 { Active::default() } else { self.row(i - 1, prev) };
         if span.start == 0 {
             let src = above.at(0);
             let insert = p.gap(src.best, src.insert);
