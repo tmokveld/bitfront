@@ -117,3 +117,22 @@ fn querying_a_prefix_does_not_change_a_global_addition() -> Result<(), Error> {
     assert_eq!(a.align_prefix(b"AC", &saved)?, hit);
     Ok(())
 }
+
+#[test]
+fn infix_placement_owns_both_cuts_across_retries() -> Result<(), Error> {
+    let mut graph = Graph::from_read(b"-AC\0")?;
+    let saved = graph.snapshot()?;
+    let mut a = Aligner::new(usize::MAX, usize::MAX, 1)?;
+    let hit = a.align_infix(b"AC", graph.dag())?;
+    assert_eq!((hit.start, hit.end), (1, 3));
+    assert_eq!(hit.alignment.walk, [2, 3]);
+    assert_eq!(graph.add(&mut a, b"AC"), Err(Error::ScoreOverflow));
+    assert_eq!(graph.paths().len(), 1);
+    assert_eq!(a.align_infix_at_most(b"AC", graph.dag(), 0)?.as_ref(), Some(&hit));
+    // Paying two cheap flanking deletions adds the direct source edge.
+    assert_eq!(graph.add(&mut Aligner::new(15, 0, 1)?, b"AC")?.score, 2);
+    assert_eq!(a.align_infix(b"AC", graph.dag())?.start, SOURCE);
+    drop(graph);
+    assert_eq!(a.align_infix(b"AC", &saved)?, hit);
+    Ok(())
+}

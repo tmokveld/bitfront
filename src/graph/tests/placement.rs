@@ -10,18 +10,24 @@ use super::{D, EXPENSIVE, I, Input, M, MODELS, Model, Op, S, STANDARD, T, X, rep
 use crate::affine::{Aligner as Pair, Mode};
 
 fn check(
-    worker: &mut Aligner, dag: &Dag, q: &[u8], model: Model, span: Span<'_>, script: &Script,
+    mode: Mode, worker: &mut Aligner, dag: &Dag, q: &[u8], model: Model, span: Span<'_>, script: &Script,
 ) {
+    let infix = mode == Mode::Infix;
+    let ends = if infix { Ends::Infix } else { Ends::Prefix };
+    let score = if infix { Aligner::score_infix } else { Aligner::score_prefix };
+    let align = if infix { Aligner::align_infix } else { Aligner::align_prefix };
+    let bounded = if infix { Aligner::score_infix_at_most } else { Aligner::score_prefix_at_most };
+    let trace = if infix { Aligner::align_infix_at_most } else { Aligner::align_prefix_at_most };
     let price = usize::try_from(script.price).ok();
-    assert_eq!(worker.score_prefix(q, dag), price.ok_or(Error::ScoreOverflow));
+    assert_eq!(score(worker, q, dag), price.ok_or(Error::ScoreOverflow));
     assert_eq!(worker.scratch.len(), 2 * dag.width());
     let Some(cost) = price else {
-        assert_eq!(worker.score_prefix_at_most(q, dag, usize::MAX), Ok(None));
-        assert_eq!(worker.align_prefix(q, dag), Err(Error::ScoreOverflow));
-        assert_eq!(worker.align_prefix_at_most(q, dag, usize::MAX), Ok(None));
+        assert_eq!(bounded(worker, q, dag, usize::MAX), Ok(None));
+        assert_eq!(align(worker, q, dag), Err(Error::ScoreOverflow));
+        assert_eq!(trace(worker, q, dag, usize::MAX), Ok(None));
         return;
     };
-    let hit = worker.align_prefix(q, dag).unwrap();
+    let hit = align(worker, q, dag).unwrap();
     assert_eq!((hit.start, hit.end), (span.start, span.end()));
     let path = &hit.alignment;
     assert_eq!((path.score, &path.query), (cost, &(0..q.len())));
@@ -30,11 +36,11 @@ fn check(
     assert_eq!(replay(q, span.text, model, &path.runs), script.price);
     for k in cost.saturating_sub(1)..=cost.saturating_add(1) {
         let expected = (k >= cost).then_some(&hit);
-        assert_eq!(worker.score_prefix_at_most(q, dag, k), Ok((k >= cost).then_some(cost)));
-        assert_eq!(worker.align_prefix_at_most(q, dag, k).unwrap().as_ref(), expected);
+        assert_eq!(bounded(worker, q, dag, k), Ok((k >= cost).then_some(cost)));
+        assert_eq!(trace(worker, q, dag, k).unwrap().as_ref(), expected);
     }
     for stride in 1..=q.len().max(1) {
-        let other = worker.prices.place(Ends::Prefix, q, dag, cost, &mut worker.scratch, stride);
+        let other = worker.prices.place(ends, q, dag, cost, &mut worker.scratch, stride);
         assert_eq!(other.unwrap().as_ref(), Some(&hit), "stride {stride} {model:?} {q:?} {dag:?}");
     }
 }
@@ -69,7 +75,7 @@ fn expect(
     assert_eq!(replay(q, span.text, model, &script.runs()), price);
     let mut a = Aligner::new(model.0, model.1, model.2).unwrap();
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
-    if mode == Mode::Prefix { check(&mut a, &dag, q, model, span, script); }
+    check(mode, &mut a, &dag, q, model, span, script);
 }
 
 #[test]
@@ -154,7 +160,7 @@ fn panel(through: usize, mode: Mode) {
                         });
                         let (span, script) = scripts::placed(offers);
                         let price = usize::try_from(script.price).unwrap();
-                        if mode == Mode::Prefix { check(&mut worker, &dag, q, model, span, script); }
+                        check(mode, &mut worker, &dag, q, model, span, script);
                         if paths.len() == 1 {
                             let t = &paths[0].text;
                             // IDs on these single paths are 1..=n. Pairwise
@@ -196,7 +202,7 @@ fn prefixes_through_three_nodes() { panel(3, Mode::Prefix); }
 fn prefixes_through_four_nodes() { panel(4, Mode::Prefix); }
 
 #[test]
-fn prefix_random_sparse_ids_and_reuse() {
+fn placement_random_sparse_ids_and_reuse() {
     let max = usize::MAX;
     let mut workers = [STANDARD, EXPENSIVE, (1, 0, 1), (max, max - 1, 1), (max, 0, max)]
         .map(|m| (m, Aligner::new(m.0, m.1, m.2).unwrap()));
@@ -204,12 +210,14 @@ fn prefix_random_sparse_ids_and_reuse() {
     super::differential::tiny_graphs(0xf609_b050_5906_fd0b, 500, |g, q| {
         let (model, worker) = &mut workers[trial % 5];
         let paths = g.paths().unwrap();
-        let spans = paths.iter().flat_map(Path::prefixes).collect::<Vec<_>>();
-        let answers = spans.iter().map(|s| scripts::tiny(&q, s.text, *model)).collect::<Vec<_>>();
-        let (span, script) = scripts::placed(spans.into_iter().zip(&answers));
         let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
         dag.reverse_incoming();
-        check(worker, &dag, &q, *model, span, script);
+        for mode in [Mode::Prefix, Mode::Infix] {
+            let spans = candidates(&paths, mode);
+            let answers = spans.iter().map(|s| scripts::tiny(&q, s.text, *model)).collect::<Vec<_>>();
+            let (span, script) = scripts::placed(spans.into_iter().zip(&answers));
+            check(mode, worker, &dag, &q, *model, span, script);
+        }
         assert_eq!(worker.score(&q, &dag), super::minimum(&paths, &q, *model).ok_or(Error::ScoreOverflow));
         trial += 1;
     });
@@ -217,7 +225,7 @@ fn prefix_random_sparse_ids_and_reuse() {
 }
 
 #[test]
-fn prefix_ends_inside_a_wide_join_and_replays_all_bytes() {
+fn placements_at_a_wide_join_and_all_byte_values() {
     let mut g = Input::new(&[b'!'; 302], &[(301, 302), (302, T)]);
     for i in 1..=300 {
         g.edges.extend([(S, i), (i, 301)]);
@@ -225,10 +233,13 @@ fn prefix_ends_inside_a_wide_join_and_replays_all_bytes() {
     g.nodes[299].1 = 0;
     g.nodes[300].1 = 255;
     example(&g, &[0, 255], STANDARD, 0, &[300, 301], &[M, M]);
+    expect(Mode::Infix, &g, &[255], STANDARD, (0, 1, &[301], &[M]));
     for byte in 0..=255 {
         let g = Input::chain(&[byte, 0]);
         example(&g, &[byte], STANDARD, 0, &[1], &[M]);
         example(&g, &[!byte], STANDARD, 2, &[1], &[X]);
+        let middle = Input::chain(&[!byte, byte, !byte]);
+        expect(Mode::Infix, &middle, &[byte], STANDARD, (0, 1, &[2], &[M]));
     }
 }
 
@@ -315,3 +326,32 @@ fn infixes_through_three_nodes() { panel(3, Mode::Infix); }
 #[test]
 #[ignore = "extended infix panel over 5,073,801 priced instances"]
 fn infixes_through_four_nodes() { panel(4, Mode::Infix); }
+
+#[test]
+fn infix_rebuilds_the_free_start_and_keeps_paid_deletions_at_a_save() {
+    let query = [[b'A'; 112], [b'B'; 112]].concat();
+    let mut g = Input::chain(&[
+        &[b'!'; 600][..], &query[..112], &[b'Z'; 16], &query[112..], &[b'!'; 1234],
+    ].concat());
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let mut a = Aligner::new(usize::MAX, usize::MAX - 16, 1).unwrap();
+    assert_eq!(a.score_infix(&query, &dag), Ok(usize::MAX));
+    assert_eq!(a.align_prefix(&query, &dag), Err(Error::ScoreOverflow));
+    assert_eq!(a.align_infix_at_most(&query, &dag, usize::MAX - 1), Ok(None));
+    let hit = a.align_infix(&query, &dag).unwrap();
+    assert_eq!((hit.start, hit.end, hit.alignment.score), (600, 840, usize::MAX));
+    assert!(hit.alignment.walk.iter().copied().eq(601..=840));
+    assert_eq!(hit.alignment.runs, [
+        crate::Run { op: M, len: 112 }, crate::Run { op: D, len: 16 }, crate::Run { op: M, len: 112 },
+    ]);
+    for stride in [1, 14, 111, 112, 113, 224] {
+        let same = a.prices.place(Ends::Infix, &query, &dag, usize::MAX, &mut a.scratch, stride);
+        assert_eq!(same.unwrap().as_ref(), Some(&hit));
+    }
+    // Only an actual bypass permits skipping the sixteen charged bytes.
+    g.edges.push((712, 729));
+    let shortcut = Dag::new(&g.nodes, &g.edges).unwrap();
+    let exact = a.align_infix_at_most(&query, &shortcut, 0).unwrap().unwrap();
+    assert!(exact.alignment.walk.iter().copied().eq((601..=712).chain(729..=840)));
+    assert_eq!(a.align_infix(&query, &dag), Ok(hit));
+}

@@ -35,28 +35,37 @@ fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {
     assert_eq!(a.align_at_most(b"", &empty, 0).unwrap().unwrap().score, 0);
 }
 
-fn prefix(g: &Input, paths: &[Path], q: &[u8], model: Model) {
+fn placements(g: &Input, paths: &[Path], q: &[u8], model: Model) {
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
     let mut a = Aligner::new(model.0, model.1, model.2).unwrap();
-    let expected = cheapest(paths.iter().flat_map(Path::prefixes), q, model);
-    let cost = expected.map(|p| p.0);
-    assert_eq!(a.score_prefix(q, &dag), cost.ok_or(Error::ScoreOverflow));
-    if let Some((price, end)) = expected {
-        let hit = a.align_prefix(q, &dag).unwrap();
-        let path = &hit.alignment;
-        assert_eq!((hit.start, hit.end, path.score), (S, end, price));
-        assert_eq!(path.query, 0..q.len());
-        let span = paths.iter().flat_map(Path::prefixes).find(|s| s.ids == path.walk).unwrap();
-        assert_eq!(span.end(), end);
-        assert_eq!(replay(q, span.text, model, &path.runs), price as u128);
-        if price > 0 {
-            assert_eq!(a.score_prefix_at_most(q, &dag, price - 1), Ok(None));
-            assert_eq!(a.align_prefix_at_most(q, &dag, price - 1), Ok(None));
+    for infix in [false, true] {
+        let spans = || paths.iter().flat_map(Path::intervals).filter(|p| infix || p.start == S);
+        let score = if infix { Aligner::score_infix } else { Aligner::score_prefix };
+        let align = if infix { Aligner::align_infix } else { Aligner::align_prefix };
+        let bounded = if infix { Aligner::score_infix_at_most } else { Aligner::score_prefix_at_most };
+        let trace = if infix { Aligner::align_infix_at_most } else { Aligner::align_prefix_at_most };
+        let expected = cheapest(spans(), q, model);
+        let cost = expected.map(|p| p.0);
+        assert_eq!(score(&mut a, q, &dag), cost.ok_or(Error::ScoreOverflow));
+        if let Some((price, end)) = expected {
+            let hit = align(&mut a, q, &dag).unwrap();
+            let path = &hit.alignment;
+            assert_eq!((hit.end, path.score), (end, price));
+            assert_eq!(path.query, 0..q.len());
+            let span = spans().find(|s| s.start == hit.start && s.ids == path.walk).unwrap();
+            assert_eq!(span.end(), end);
+            assert_eq!(replay(q, span.text, model, &path.runs), price as u128);
+            if price > 0 {
+                assert_eq!(bounded(&mut a, q, &dag, price - 1), Ok(None));
+                assert_eq!(trace(&mut a, q, &dag, price - 1), Ok(None));
+            }
+            assert_eq!(bounded(&mut a, q, &dag, price), Ok(Some(price)));
+            assert_eq!(trace(&mut a, q, &dag, price), Ok(Some(hit)));
+        } else {
+            assert_eq!(align(&mut a, q, &dag), Err(Error::ScoreOverflow));
+            assert_eq!(bounded(&mut a, q, &dag, usize::MAX), Ok(None));
+            assert_eq!(trace(&mut a, q, &dag, usize::MAX), Ok(None));
         }
-        assert_eq!(a.align_prefix_at_most(q, &dag, price), Ok(Some(hit)));
-    } else {
-        assert_eq!(a.align_prefix(q, &dag), Err(Error::ScoreOverflow));
-        assert_eq!(a.align_prefix_at_most(q, &dag, usize::MAX), Ok(None));
     }
 }
 
@@ -136,6 +145,6 @@ fuzz_target!(|data: &[u8]| {
         8 => (15, 5, 1),
         _ => (penalty(x).max(1), penalty(o), penalty(e).max(1)),
     };
-    if n <= 6 && q.len() <= 10 { prefix(&g, &paths, q, model); }
+    if n <= 6 && q.len() <= 10 { placements(&g, &paths, q, model); }
     check(g, q, model, minimum(&paths, q, model));
 });

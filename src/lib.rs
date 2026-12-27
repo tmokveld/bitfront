@@ -4,8 +4,8 @@
 //! ends, or [`local`] to maximize similarity between two substrings. Import
 //! [`AlignmentSteps`] to walk paths, compute statistics or map positions in the
 //! original inputs. Use [`batch`] for ordered streams of independent pairs or
-//! many queries against one reference. Use [`graph`] for exact global or prefix
-//! alignment to a byte-labelled DAG and [`poa`] to add reads progressively.
+//! many queries against one reference. Use [`graph`] for exact global, prefix or
+//! infix alignment to a byte-labelled DAG and [`poa`] to add reads progressively.
 //!
 //! The unit-cost Levenshtein functions below consume the entire query.
 //! Global alignment consumes the entire target, prefix and

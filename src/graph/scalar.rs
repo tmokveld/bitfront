@@ -92,7 +92,7 @@ impl Prices {
         let mut spill = Vec::new();
         let rows = storage(scratch, &mut spill, dag.width(), 2)?;
         let (mut prev, mut next) = rows.split_at_mut(dag.width());
-        self.layer(dag, None, prev);
+        ends.start(self, dag, prev);
         for &byte in query {
             self.layer(dag, Some((prev, byte)), next);
             std::mem::swap(&mut prev, &mut next);
@@ -102,13 +102,26 @@ impl Prices {
 }
 
 impl Ends {
+    pub(super) fn anchored(self) -> bool { matches!(self, Self::Global | Self::Prefix) }
+
+    pub(super) fn start(self, prices: Prices, dag: &Dag, row: &mut [Cell]) {
+        if self.anchored() {
+            prices.layer(dag, None, row);
+        } else {
+            // Every vertex is reachable from the source. Nothing is open
+            // at a free cut. Dropping a whole initial deletion run and
+            // starting at its end would strictly improve the price.
+            row.fill(Cell { best: 0, ..DEAD });
+        }
+    }
+
     // Every rank, including the source, can continue to the sink. With
     // a free suffix we may stop there regardless of a direct sink edge.
     pub(super) fn finish(self, dag: &Dag, row: impl Row, k: usize) -> Option<(usize, usize)> {
         let key = |&v: &usize| (row.at(v).best, dag.id(v));
         let rank = match self {
             Self::Global => dag.incoming(dag.width()).iter().copied().min_by_key(key),
-            Self::Prefix => (0..dag.width()).min_by_key(key),
+            Self::Prefix | Self::Infix => (0..dag.width()).min_by_key(key),
         }.expect("a valid DAG has at least one legal end");
         let price = usize::try_from(row.at(rank).best).ok()?;
         (price <= k).then_some((price, rank))

@@ -2,7 +2,8 @@
 //!
 //! [Global alignment](Aligner::align) minimizes cost over every complete
 //! path from [`SOURCE`] to [`SINK`]. [Prefix alignment](Aligner::align_prefix)
-//! can stop anywhere on such a path. Paths may recombine branches,
+//! can stop anywhere on such a path. [Infix alignment](Aligner::align_infix)
+//! can also start anywhere on it. Paths may recombine branches,
 //! including in a [`crate::poa::Graph`]. All 256 bytes compare literally.
 //! Matches are free. A gap of length `n > 0` costs `open + n * extend`.
 //!

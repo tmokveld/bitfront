@@ -52,7 +52,7 @@ impl Prices {
         let mut spill = Vec::new();
         let (checkpoints, table) = history(query.len(), width, stride, scratch, &mut spill)?;
         let saved = checkpoints.len() / width;
-        self.layer(dag, None, &mut table[..width]);
+        ends.start(self, dag, &mut table[..width]);
         let mut tail = query;
         for checkpoint in checkpoints.chunks_exact_mut(width) {
             let (block, rest) = tail.split_at(stride);
@@ -70,7 +70,7 @@ impl Prices {
                 tail
             } else {
                 if block == 0 {
-                    self.layer(dag, None, &mut table[..width]);
+                    ends.start(self, dag, &mut table[..width]);
                 } else {
                     table[..width].copy_from_slice(&checkpoints[(block - 1) * width..block * width]);
                 }
@@ -78,7 +78,8 @@ impl Prices {
                 self.fill(dag, part, table);
                 part
             };
-            cursor.trace(self, dag, part, block == 0, |i| &table[i * width..][..width])?;
+            let to_source = block == 0 && ends.anchored();
+            cursor.trace(self, dag, part, to_source, |i| &table[i * width..][..width])?;
         }
         Ok(Some(Placement {
             start: dag.id(cursor.rank), end: dag.id(rank), alignment: cursor.finish(),
@@ -112,13 +113,14 @@ impl Cursor {
 
     pub fn trace<R: Row>(
         &mut self, prices: Prices, dag: &Dag, query: &[u8],
-        first: bool, row: impl Fn(usize) -> R,
+        to_source: bool, row: impl Fn(usize) -> R,
     ) -> Result<(), Error> {
         let mut i = query.len();
         // Hand the entire boundary layer to the preceding slab, keeping
         // the vertex and gap state. Deletions stay on that layer. Only
-        // the first slab can walk back through layer zero to the source.
-        while i != 0 || (first && self.rank != 0) {
+        // an anchored first slab walks through row zero to the source.
+        // For an infix, the rank there names the selected starting cut.
+        while i != 0 || (to_source && self.rank != 0) {
             let prev = if i == 0 { R::default() } else { row(i - 1) };
             let v = self.rank;
             let op = self.step(prices, dag, &query[..i], prev, row(i));
