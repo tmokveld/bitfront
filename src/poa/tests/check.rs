@@ -23,7 +23,10 @@ pub fn observe(g: &Graph, reads: &[&[u8]]) -> State {
     let mut state = State {
         order: g.columns().to_vec(),
         paths: g.paths().map(|path| path.to_vec()).collect(),
-        rows: g.msa().map(Iterator::collect).collect(),
+        rows: g.msa().map(|row| {
+            assert_eq!(row.len(), g.columns().len());
+            row.collect()
+        }).collect(),
         ..State::default()
     };
     assert_eq!(g.node(S), None);

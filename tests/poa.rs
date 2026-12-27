@@ -1,6 +1,26 @@
 use bitfront::{Cigar, CigarFormat, graph::{Aligner, Dag, Error, SINK, SOURCE}, poa::Graph};
 
 #[test]
+fn rows_report_remaining_cells_after_gaps_and_skips() -> Result<(), Error> {
+    let mut g = Graph::from_read(b"AC")?;
+    g.add(&mut Aligner::new(2, 5, 1)?, b"AGC")?;
+    let mut rows = g.msa();
+    assert_eq!(rows.len(), 2);
+    let mut added = rows.next_back().unwrap();
+    assert_eq!(added.len(), 3);
+    assert_eq!(added.nth(1), Some(Some(b'G')));
+    assert_eq!(added.len(), 1);
+    assert_eq!(added.next(), Some(Some(b'C')));
+    assert_eq!(added.len(), 0);
+    let mut original = rows.next().unwrap();
+    assert_eq!(original.nth(1), Some(None));
+    assert_eq!(original.len(), 1);
+    assert_eq!(original.next(), Some(Some(b'C')));
+    assert_eq!(rows.len(), 0);
+    Ok(())
+}
+
+#[test]
 fn standalone_dag_and_progressive_graph_agree() -> Result<(), Box<dyn std::error::Error>> {
     let mut a = Aligner::new(2, 5, 1)?;
     let mut g = Graph::from_read(b"AA")?;

@@ -11,7 +11,7 @@ fn branches() -> Graph {
 
 fn verify_retry(mut g: Graph, read: &[u8]) {
     let mut clean = branches();
-    assert_eq!(g.add(&mut worker(), read), clean.add(&mut worker(), read));
+    assert_eq!(g.add(&mut worker(), read).unwrap(), clean.add(&mut worker(), read).unwrap());
     assert_eq!(format!("{g:?}"), format!("{clean:?}"));
 }
 

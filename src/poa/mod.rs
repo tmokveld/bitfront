@@ -163,14 +163,41 @@ impl Graph {
     /// `Some(byte)` a literal byte. No column consists entirely of gaps.
     ///
     /// Walking one row takes O(C + 1) time for C columns and O(1) extra
-    /// space, without allocation. Collecting R rows of C cells takes
+    /// space, without allocation. Both iterators report exact lengths so
+    /// callers can reserve once. Collecting R rows of C cells takes
     /// O(R × (C + 1)) space including the row descriptors.
-    pub fn msa(&self) -> impl ExactSizeIterator<Item = impl Iterator<Item = Option<u8>>> {
-        self.paths().map(|path| {
-            let nodes = path.iter().map(|&id| self.node(id).unwrap()).peekable();
-            self.columns().iter().scan(nodes, |nodes, &column| {
-                Some(nodes.next_if(|node| node.column == column).map(|node| node.byte))
-            })
+    pub fn msa(&self) -> impl ExactSizeIterator<Item = impl ExactSizeIterator<Item = Option<u8>>>
+        + DoubleEndedIterator
+    {
+        self.paths().map(|path| Row {
+            graph: self, columns: self.columns().iter(), path,
         })
     }
 }
+
+// Skipping cells must also advance the path. Use Iterator's default nth.
+struct Row<'a> {
+    graph: &'a Graph,
+    columns: std::slice::Iter<'a, usize>,
+    path: &'a [usize],
+}
+
+impl Iterator for Row<'_> {
+    type Item = Option<u8>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let &column = self.columns.next()?;
+        if let Some((&id, rest)) = self.path.split_first() {
+            let node = self.graph.node(id).unwrap();
+            if node.column == column {
+                self.path = rest;
+                return Some(Some(node.byte));
+            }
+        }
+        Some(None)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) { self.columns.size_hint() }
+}
+
+impl ExactSizeIterator for Row<'_> {}

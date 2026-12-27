@@ -174,7 +174,7 @@ fn failed_attempts_do_not_shift_ids_or_lose_an_endpoint() {
             assert_eq!(observe(&g, &reads[..i]), before);
             assert_eq!(high.score(b"", g.dag()), Ok(0));
         }
-        assert_eq!(g.add(&mut a, r), clean.add(&mut a, r));
+        assert_eq!(g.add(&mut a, r).unwrap(), clean.add(&mut a, r).unwrap());
         assert_eq!(observe(&g, &reads[..=i]), observe(&clean, &reads[..=i]));
     }
 }
