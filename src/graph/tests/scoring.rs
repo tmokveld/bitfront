@@ -65,7 +65,7 @@ fn reject_invalid_penalties_and_unaddressable_storage() {
     let mut cache = Vec::new();
     let mut spill = Vec::new();
     for (w, h) in [(usize::MAX, 2), (isize::MAX as usize / size_of::<Cell>() + 1, 1)] {
-        assert!(matches!(scalar::storage(&mut cache, &mut spill, w, h), Err(Error::InputTooLong)));
+        assert!(matches!(scalar::storage::<1>(&mut cache, &mut spill, w, h), Err(Error::InputTooLong)));
     }
     assert_eq!((cache.capacity(), spill.capacity()), (0, 0));
 }

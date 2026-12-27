@@ -82,7 +82,7 @@ impl Aligner {
     pub fn align_prefix_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Placement>, Error> {
-        let stride = trace::spacing(query.len(), dag.width());
+        let stride = trace::spacing::<1>(query.len(), dag.width());
         self.prices.place(Ends::Prefix, query, dag, k, &mut self.scratch, stride)
     }
 
@@ -143,7 +143,7 @@ impl Aligner {
     pub fn align_infix_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Placement>, Error> {
-        let stride = trace::spacing(query.len(), dag.width());
+        let stride = trace::spacing::<1>(query.len(), dag.width());
         self.prices.place(Ends::Infix, query, dag, k, &mut self.scratch, stride)
     }
 }

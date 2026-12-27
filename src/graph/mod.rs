@@ -5,7 +5,9 @@
 //! can stop anywhere on such a path. [Infix alignment](Aligner::align_infix)
 //! can also start anywhere on it. Paths may recombine branches,
 //! including in a [`crate::poa::Graph`]. All 256 bytes compare literally.
-//! Matches are free. A gap of length `n > 0` costs `open + n * extend`.
+//! Matches are free. [`Aligner`] charges `open + n * extend` per gap of
+//! length `n > 0`. [`TwoPieceAligner`] takes the cheaper of two such
+//! prices for each whole gap in a global alignment.
 //!
 //! Prepare once, then reuse the [`Aligner`] on this or another [`Dag`].
 //!
@@ -28,6 +30,7 @@ use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod dag;
 mod placement;
+mod pieces;
 mod restrict;
 mod scalar;
 mod trace;
@@ -37,6 +40,7 @@ pub(crate) mod tests;
 
 pub use dag::Dag;
 pub(crate) use dag::reserved;
+pub use pieces::TwoPieceAligner;
 pub use placement::Placement;
 use placement::Ends;
 use scalar::{Cell, Prices};
@@ -109,12 +113,7 @@ impl Aligner {
     /// # Errors
     /// Returns [`Error::InvalidPenalties`] for zero mismatch or extension.
     pub fn new(mismatch: usize, open: usize, extend: usize) -> Result<Self, Error> {
-        if mismatch == 0 || extend == 0 { return Err(Error::InvalidPenalties); }
-        let prices = Prices {
-            mismatch: mismatch as u128,
-            first: open as u128 + extend as u128,
-            extend: extend as u128,
-        };
+        let prices = Prices::new(mismatch, [crate::affine::Gap { open, extend }])?;
         Ok(Self { prices, scratch: Vec::new() })
     }
 
@@ -162,7 +161,7 @@ impl Aligner {
     pub fn align_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Alignment>, Error> {
-        let stride = trace::spacing(query.len(), dag.width());
+        let stride = trace::spacing::<1>(query.len(), dag.width());
         self.prices.align(query, dag, k, &mut self.scratch, stride)
     }
 }

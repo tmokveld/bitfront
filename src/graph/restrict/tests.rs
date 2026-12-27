@@ -91,7 +91,7 @@ fn check(input: &Input, q: &[u8], fees: Model, width: usize) -> [usize; 4] {
         for u in b.rows[i].clone() {
             let cell = b.row(i, &row).at(u);
             let [pair, ins, del] = reference.prices[i][u];
-            assert_eq!((cell.best, cell.insert, cell.delete), (pair.min(ins).min(del), ins, del));
+            assert_eq!((cell.best, cell.insert[0], cell.delete[0]), (pair.min(ins).min(del), ins, del));
             // Isolate every retained source. A cheaper exit elsewhere
             // must not conceal a missed edge or an overcharged extension.
             let mut one = vec![DEAD; b.width];

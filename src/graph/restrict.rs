@@ -2,7 +2,7 @@
 //! only. A trial either separates every omitted path strictly from the
 //! retained winner, or leaves the original problem to the full solver.
 
-use super::scalar::{DEAD, INF, Row};
+use super::scalar::{INF, Row};
 use super::trace::{Cursor, history, spacing};
 use super::{Aligner, Alignment, Cell, Dag, Ends, Error, Prices, reserved};
 use std::ops::Range;
@@ -10,6 +10,7 @@ use std::ops::Range;
 #[cfg(test)]
 mod tests;
 
+const DEAD: Cell = Cell::DEAD;
 const HALF_WIDTH: usize = 128;
 
 // Avoid setup on small problems and limit repeated work when alternatives
@@ -50,7 +51,7 @@ impl Aligner {
         }
         let band = Band::new(dag, query.len(), &levels, width)?;
         drop(levels);
-        band.solve(self.prices, query, spacing(query.len(), band.width))
+        band.solve(self.prices, query, spacing::<1>(query.len(), band.width))
     }
 }
 
@@ -157,7 +158,7 @@ impl Band {
         if span.start == 0 {
             let src = above.at(0);
             let insert = p.gap(src.best, src.insert);
-            row[0] = Cell { best: if i == 0 { 0 } else { insert }, insert, delete: INF };
+            row[0] = Cell { best: if i == 0 { 0 } else { insert[0] }, insert, delete: [INF] };
         }
         for v in span.start.max(1)..span.end {
             let (mut best, mut continuing, mut pair) = (INF, INF, INF);
@@ -165,15 +166,15 @@ impl Band {
                 if u >= span.start {
                     let prior = row[u - span.start];
                     best = best.min(prior.best);
-                    continuing = continuing.min(prior.delete);
+                    continuing = continuing.min(prior.delete[0]);
                 }
                 pair = pair.min(above.at(u).best);
             }
             if i > 0 && q[i - 1] != self.graph.byte(v) { pair = pair.saturating_add(p.mismatch); }
             let prior = above.at(v);
             let insert = p.gap(prior.best, prior.insert);
-            let delete = p.gap(best, continuing);
-            row[v - span.start] = Cell { best: pair.min(delete).min(insert), insert, delete };
+            let delete = p.gap(best, [continuing]);
+            row[v - span.start] = Cell::complete(pair, insert, delete);
         }
     }
 
@@ -194,13 +195,13 @@ impl Band {
             let prefix = row[u - span.start];
             if prefix.best == INF { continue; }
             if right {
-                let ins = p.gap(prefix.best, prefix.insert);
+                let [ins] = p.gap(prefix.best, prefix.insert);
                 floor = floor.min(ins.saturating_add(a.bound(r - 1, p)));
             }
             for &v in &self.outgoing[a.arcs.clone()] {
                 let b = &self.vertices[v];
                 if i < b.lo {
-                    let del = p.gap(prefix.best, prefix.delete);
+                    let [del] = p.gap(prefix.best, prefix.delete);
                     floor = floor.min(del.saturating_add(b.bound(r, p)));
                 }
                 if r > 0 && (i + 1 < b.lo || i + 1 > b.hi) {
@@ -217,7 +218,7 @@ impl Vertex {
     fn bound(&self, remaining: usize, p: Prices) -> u128 {
         let distance = self.shortest.saturating_sub(remaining)
             .max(remaining.saturating_sub(self.longest));
-        p.extend.saturating_mul(distance as u128)
+        p.extend[0].saturating_mul(distance as u128)
     }
 }
 

@@ -68,7 +68,7 @@ fn checkpoints_and_active_rows_share_one_bounded_cache() {
     let warm = a.align(b"A", &small).unwrap();
     let before = a.scratch.capacity();
     let q = vec![b'A'; 400];
-    let b = trace::spacing(q.len(), large.width());
+    let b = trace::spacing::<1>(q.len(), large.width());
     let rows = b + q.len().div_ceil(b);
     assert!(rows * large.width() * size_of::<Cell>() > KEEP_BYTES);
     assert_eq!(a.align_at_most(&q, &large, 1104), Ok(None));

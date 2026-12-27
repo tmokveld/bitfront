@@ -1,15 +1,50 @@
 //! Independent two-line prices on complete walks. Exhaust the scripts
 //! before choosing a family for any run, even one spanning a branch.
 
+use super::super::{Aligner, Cell, Dag, Error, TwoPieceAligner, scalar, trace};
 use super::affine_oracle::Costs;
 use super::exhaustive::{key, ordered, words};
-use super::oracle::{fixed_price, replay_costs};
+use super::oracle::{Path, fixed_price, replay_costs};
 use super::{D, I, Input, M, Op, S, T, X, scripts};
-use crate::affine::Mode;
+use crate::affine::{Gap, Mode};
 
 const ZERO: Costs<'static> = Costs { mismatch: 4, gaps: &[(0, 3), (4, 1)] };
 const CROSS: Costs<'static> = Costs { mismatch: 2, gaps: &[(3, 3), (8, 1)] };
 const HIGH: Costs<'static> = Costs { mismatch: 15, gaps: &[(1, 3), (4, 1)] };
+
+fn worker(costs: Costs<'_>, swap: bool) -> TwoPieceAligner {
+    let gap = |(open, extend)| Gap { open, extend };
+    let [a, b] = costs.gaps else { unreachable!() };
+    let (a, b) = if swap { (b, a) } else { (a, b) };
+    TwoPieceAligner::new(costs.mismatch, gap(*a), gap(*b)).unwrap()
+}
+
+fn check(
+    a: &mut TwoPieceAligner, dag: &Dag, q: &[u8], costs: Costs<'_>, path: &Path, best: &scripts::Script,
+) {
+    let price = usize::try_from(best.price).ok();
+    assert_eq!(a.score(q, dag), price.ok_or(Error::ScoreOverflow));
+    assert_eq!(a.scratch.len(), 2 * dag.width());
+    let Some(price) = price else {
+        assert_eq!(a.score_at_most(q, dag, usize::MAX), Ok(None));
+        assert_eq!(a.align(q, dag), Err(Error::ScoreOverflow));
+        assert_eq!(a.align_at_most(q, dag, usize::MAX), Ok(None));
+        return;
+    };
+    let hit = a.align(q, dag).unwrap();
+    assert_eq!((hit.score, &hit.query), (price, &(0..q.len())));
+    assert_eq!(hit.walk, path.ids, "{costs:?} {q:?} {dag:?}");
+    assert_eq!(hit.runs, best.runs(), "{costs:?} {q:?} {dag:?}");
+    assert_eq!(replay_costs(q, &path.text, costs, &hit.runs), best.price);
+    for k in price.saturating_sub(1)..=price.saturating_add(1) {
+        assert_eq!(a.score_at_most(q, dag, k), Ok((k >= price).then_some(price)));
+        assert_eq!(a.align_at_most(q, dag, k).unwrap().as_ref(), (k >= price).then_some(&hit));
+    }
+    for stride in 1..=q.len().max(1) {
+        let other = a.prices.align(q, dag, price, &mut a.scratch, stride);
+        assert_eq!(other.unwrap().as_ref(), Some(&hit), "stride {stride}");
+    }
+}
 
 fn example(g: &Input, q: &[u8], costs: Costs<'_>, price: u128, walk: &[usize], steps: &[Op]) {
     let paths = g.paths().unwrap();
@@ -20,6 +55,10 @@ fn example(g: &Input, q: &[u8], costs: Costs<'_>, price: u128, walk: &[usize], s
     assert_eq!(best.price, price);
     assert_eq!(replay_costs(q, &g.spell(walk), costs, &best.runs()), price);
     assert_eq!(paths.iter().filter_map(|p| fixed_price(q, &p.text, costs)).min(), price.try_into().ok());
+    let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    check(&mut worker(costs, false), &dag, q, costs, path, best);
+    dag.reverse_incoming();
+    check(&mut worker(costs, true), &dag, q, costs, path, best);
 }
 
 #[test]
@@ -83,12 +122,15 @@ fn panel(through: usize) {
         assert_eq!(cache.iter().flatten().map(|s| s.examined).sum::<usize>(), 127_241);
         let mut counts = [0usize; 4];
         let mut pair = costs.aligner();
+        let mut a = worker(costs, false);
+        let mut b = worker(costs, true);
         for n in 0..=through {
             ordered(n, |input| {
                 if input.paths().is_none() { return; }
                 for labels in words(n) {
                     let g = Input::new(&labels, &input.edges);
                     let paths = g.paths().unwrap();
+                    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
                     for (q, row) in strings.iter().zip(&cache) {
                         let candidates = paths.iter().map(|p| {
                             let script = &row[key(&p.text)];
@@ -98,6 +140,11 @@ fn panel(through: usize) {
                         let (path, best) = scripts::winner(&paths, candidates);
                         assert_eq!(g.spell(&path.ids), path.text);
                         assert_eq!(replay_costs(q, &path.text, costs, &best.runs()), best.price);
+                        check(&mut a, &dag, q, costs, path, best);
+                        let swapped = b.align(q, &dag).unwrap();
+                        assert_eq!(swapped.walk, path.ids);
+                        assert_eq!(swapped.runs, best.runs());
+                        assert_eq!(swapped.score as u128, best.price);
                         if paths.len() == 1 {
                             let linear = pair.align(q, &path.text, Mode::Global).unwrap();
                             assert_eq!(linear.score as u128, best.price);
@@ -126,3 +173,104 @@ fn pieces_through_three_nodes() { panel(3); }
 #[test]
 #[ignore = "extended two-piece panel over 5,073,801 priced instances"]
 fn pieces_through_four_nodes() { panel(4); }
+
+#[test]
+fn unpriced_or_unaddressable_inputs() {
+    let bad = Gap { open: usize::MAX, extend: 0 };
+    let good = Gap { open: 0, extend: 1 };
+    for (x, a, b) in [(0, good, good), (1, bad, good), (1, good, bad)] {
+        assert!(matches!(TwoPieceAligner::new(x, a, b), Err(Error::InvalidPenalties)));
+    }
+    let mut a = worker(CROSS, false);
+    let mut spill = Vec::new();
+    for (w, h) in [(usize::MAX, 2), (isize::MAX as usize / size_of::<Cell<2>>() + 1, 1)] {
+        assert!(matches!(scalar::storage(&mut a.scratch, &mut spill, w, h), Err(Error::InputTooLong)));
+    }
+    assert_eq!((a.scratch.capacity(), spill.capacity()), (0, 0));
+}
+
+#[test]
+fn reductions_and_permutations_on_sparse_ids() {
+    let max = usize::MAX;
+    let costly = Costs { mismatch: max, gaps: &[(max - 3, 1), (1, max / 2)] };
+    let mut workers = [ZERO, CROSS, HIGH, costly].map(|c| (c, worker(c, false)));
+    let mut trials = 0;
+    super::differential::tiny_graphs(0xae40_72bc_e8b7_0c63, 1_200, |mut g, q| {
+        let (costs, a) = &mut workers[trials % 4];
+        let paths = g.paths().unwrap();
+        let prices = paths.iter().map(|p| scripts::priced(&q, &p.text, *costs)).collect::<Vec<_>>();
+        let (path, best) = scripts::winner(&paths, prices.iter());
+        let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+        check(a, &dag, &q, *costs, path, best);
+
+        g.nodes.reverse();
+        g.edges.reverse();
+        let mut other = Dag::new(&g.nodes, &g.edges).unwrap();
+        other.reverse_incoming();
+        check(&mut worker(*costs, true), &other, &q, *costs, path, best);
+
+        // A smaller opening is insufficient to win if even the first
+        // byte is dearer and the slope is larger.
+        for (x, o, e) in [(2, 5, 1), (1, 0, 1), (15, 2, 3), (max, max - 1, 1)] {
+            let expected = Aligner::new(x, o, e).unwrap().align(&q, &dag);
+            for second in [(o, e), (max, max), (0, o + e)] {
+                let reduced = Costs { mismatch: x, gaps: &[(o, e), second] };
+                for swap in [false, true] {
+                    let mut a = worker(reduced, swap);
+                    assert_eq!(a.align(&q, &other), expected);
+                    assert_eq!(a.score(&q, &other), expected.as_ref().map(|h| h.score).map_err(|&e| e));
+                }
+            }
+        }
+        trials += 1;
+    });
+    assert_eq!(trials, 1_200);
+}
+
+#[test]
+fn losing_open_line_must_cross_joins_and_checkpoints() {
+    // AC and C both reach C. At C, C alone is cheaper, but after
+    // deleting the following bytes the open long line from AC wins.
+    let mut g = Input::chain(b"ACGGG");
+    g.edges.push((S, 2));
+    example(&g, b"A", CROSS, 12, &[1, 2, 3, 4, 5], &[M, D, D, D, D]);
+
+    let mut a = worker(CROSS, false);
+    let mut text = vec![b'A'; 233];
+    let mut query = text.clone();
+    query.extend([b'T'; 337]);
+    text.extend([b'C'; 231]);
+    query.extend([b'C'; 231]);
+    for (q, t, op) in [(&query, &text, I), (&text, &query, D)] {
+        let g = Input::chain(t);
+        let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+        let stride = trace::spacing::<2>(q.len(), dag.width());
+        assert!(stride < q.len());
+        let hit = a.align(q, &dag).unwrap();
+        assert_eq!(hit.score, 345);
+        assert_eq!(hit.walk, (1..=t.len()).collect::<Vec<_>>());
+        assert_eq!(hit.runs.iter().map(|r| (r.op, r.len)).collect::<Vec<_>>(),
+                   [(M, 233), (op, 337), (M, 231)]);
+        assert_eq!(replay_costs(q, &g.spell(&hit.walk), CROSS, &hit.runs), 345);
+        for stride in [1, 2, 11, 23, 233, 234, 337, q.len()] {
+            let other = a.prices.align(q, &dag, 345, &mut a.scratch, stride);
+            assert_eq!(other.unwrap().as_ref(), Some(&hit));
+        }
+        assert_eq!(a.align_at_most(q, &dag, 344), Ok(None));
+        assert_eq!(a.score(q, &dag), Ok(345));
+        assert!(a.scratch.capacity() * size_of::<Cell<2>>() <= scalar::KEEP_BYTES);
+    }
+    let empty = Dag::new(&[], &[(S, T)]).unwrap();
+    assert_eq!(a.align(b"", &empty).unwrap().score, 0);
+}
+
+#[test]
+fn a_wide_join_keeps_the_lowest_stable_id() {
+    let mut g = Input::new(&[b'A'; 300], &[]);
+    g.nodes.push((T - 1, b'Z'));
+    for id in 1..=300 { g.edges.extend([(S, id), (id, T - 1)]); }
+    g.edges.push((T - 1, T));
+    g.edges.reverse();
+    example(&g, b"A", CROSS, 6, &[1, T - 1], &[M, D]);
+    example(&g, b"", ZERO, 6, &[1, T - 1], &[D, D]);
+}

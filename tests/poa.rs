@@ -136,3 +136,24 @@ fn infix_placement_owns_both_cuts_across_retries() -> Result<(), Error> {
     assert_eq!(a.align_infix(b"AC", &saved)?, hit);
     Ok(())
 }
+
+#[test]
+fn snapshot_supports_two_piece_queries_without_changing_the_builder() -> Result<(), Error> {
+    use bitfront::{affine::Gap, graph::TwoPieceAligner};
+    let mut graph = Graph::from_read(b"ACGGG")?;
+    let saved = graph.snapshot()?;
+    let short = Gap { open: 0, extend: 3 };
+    let long = Gap { open: 4, extend: 1 };
+    let mut a = TwoPieceAligner::new(4, short, long)?;
+    assert_eq!(a.score(b"ACGG", &saved)?, 3);
+    assert_eq!(a.align_at_most(b"AC", graph.dag(), 6)?, None);
+    let hit = a.align_at_most(b"AC", graph.dag(), 7)?.unwrap();
+    assert_eq!(hit.walk, [1, 2, 3, 4, 5]);
+    assert_eq!(Cigar::from_runs(&hit.runs, CigarFormat::Extended).to_string(), "2=3D");
+    assert_eq!(graph.paths().len(), 1);
+    assert_eq!(graph.add(&mut Aligner::new(2, 5, 1)?, b"AC")?.score, 8);
+    assert_eq!(a.score_at_most(b"AC", graph.dag(), 0)?, Some(0));
+    drop(graph);
+    assert_eq!(TwoPieceAligner::new(4, long, short)?.align(b"AC", &saved)?, hit);
+    Ok(())
+}

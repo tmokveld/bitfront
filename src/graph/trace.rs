@@ -5,19 +5,32 @@ use super::scalar::{Cell, KEEP_BYTES, Prices, Row, storage};
 use super::{Alignment, Dag, Ends, Error, Placement};
 use crate::{Op, Run};
 
-#[derive(PartialEq, Eq)]
-enum State { Best, Delete, Insert }
+// A tied closing can involve different predecessor IDs, or even an
+// opening on one line and an extension on the other. Carry all lines
+// still attaining the already chosen suffix of this run.
+#[derive(Clone, Copy)]
+struct Lines<const N: usize>([bool; N]);
 
-pub(super) struct Cursor {
+impl<const N: usize> Lines<N> {
+    fn attaining(self, from: [u128; N], fee: [u128; N], to: [u128; N]) -> Option<Self> {
+        let keep = std::array::from_fn(|f| self.0[f] && from[f].saturating_add(fee[f]) == to[f]);
+        keep.contains(&true).then_some(Self(keep))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum State<const N: usize> { Best, Delete(Lines<N>), Insert(Lines<N>) }
+
+pub(super) struct Cursor<const N: usize> {
     path: Alignment,
     rank: usize,
-    state: State,
+    state: State<N>,
 }
 
 // Keep a full table when it fits the retention budget. Otherwise balance
 // saved and active layers. At most three query bytes cannot save a layer.
-pub(super) fn spacing(len: usize, width: usize) -> usize {
-    if len <= 3 || len < KEEP_BYTES / size_of::<Cell>() / width {
+pub(super) fn spacing<const N: usize>(len: usize, width: usize) -> usize {
+    if len <= 3 || len < KEEP_BYTES / size_of::<Cell<N>>() / width {
         len.max(1)
     } else {
         len.isqrt()
@@ -26,10 +39,10 @@ pub(super) fn spacing(len: usize, width: usize) -> usize {
 
 // Save floor((m-1)/stride) interior layers. One allocation covers
 // both the checkpoints and a single slab for filling or recovery.
-pub(super) fn history<'a>(
+pub(super) fn history<'a, const N: usize>(
     len: usize, width: usize, stride: usize,
-    scratch: &'a mut Vec<Cell>, spill: &'a mut Vec<Cell>,
-) -> Result<(&'a mut [Cell], &'a mut [Cell]), Error> {
+    scratch: &'a mut Vec<Cell<N>>, spill: &'a mut Vec<Cell<N>>,
+) -> Result<(&'a mut [Cell<N>], &'a mut [Cell<N>]), Error> {
     let saved = len.saturating_sub(1) / stride;
     let layers = len.min(stride).checked_add(1)
         .and_then(|n| n.checked_add(saved)).ok_or(Error::InputTooLong)?;
@@ -38,15 +51,15 @@ pub(super) fn history<'a>(
     Ok(buffer.split_at_mut(saved * width))
 }
 
-impl Prices {
+impl<const N: usize> Prices<N> {
     pub(super) fn align(
-        self, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell>, stride: usize,
+        self, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell<N>>, stride: usize,
     ) -> Result<Option<Alignment>, Error> {
         Ok(self.place(Ends::Global, query, dag, k, scratch, stride)?.map(|p| p.alignment))
     }
 
     pub(super) fn place(
-        self, ends: Ends, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell>, stride: usize,
+        self, ends: Ends, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell<N>>, stride: usize,
     ) -> Result<Option<Placement>, Error> {
         let width = dag.width();
         let mut spill = Vec::new();
@@ -87,7 +100,7 @@ impl Prices {
     }
 
     // The first row already holds the exact layer just before this block.
-    fn fill<'a>(self, dag: &Dag, query: &[u8], table: &'a mut [Cell]) -> &'a [Cell] {
+    fn fill<'a>(self, dag: &Dag, query: &[u8], table: &'a mut [Cell<N>]) -> &'a [Cell<N>] {
         let mut rows = table.chunks_exact_mut(dag.width());
         let mut prev = rows.next().unwrap();
         debug_assert!(rows.len() >= query.len());
@@ -99,7 +112,7 @@ impl Prices {
     }
 }
 
-impl Cursor {
+impl<const N: usize> Cursor<N> {
     pub fn new(len: usize, score: usize, rank: usize) -> Self {
         let path = Alignment { score, query: 0..len, walk: Vec::new(), runs: Vec::new() };
         Self { path, rank, state: State::Best }
@@ -111,8 +124,8 @@ impl Cursor {
         self.path
     }
 
-    pub fn trace<R: Row>(
-        &mut self, prices: Prices, dag: &Dag, query: &[u8],
+    pub fn trace<R: Row<N>>(
+        &mut self, prices: Prices<N>, dag: &Dag, query: &[u8],
         to_source: bool, row: impl Fn(usize) -> R,
     ) -> Result<(), Error> {
         let mut i = query.len();
@@ -141,47 +154,62 @@ impl Cursor {
         Ok(())
     }
 
-    fn step<R: Row>(
-        &mut self, prices: Prices, dag: &Dag, q: &[u8], prev: R, row: R,
+    fn step<R: Row<N>>(
+        &mut self, prices: Prices<N>, dag: &Dag, q: &[u8], prev: R, row: R,
     ) -> Op {
         let v = self.rank;
         let here = row.at(v);
-        if self.state == State::Best {
+        if let State::Best = self.state {
             if v != 0 && let Some(&byte) = q.last() {
                 let equal = byte == dag.byte(v);
                 let fee = if equal { 0 } else { prices.mismatch };
-                if let Some(p) = predecessor(dag, v, |p| prev.at(p).best.saturating_add(fee) == here.best) {
+                if let Some((p, ())) = predecessor(dag, v, |p| {
+                    (prev.at(p).best.saturating_add(fee) == here.best).then_some(())
+                }) {
                     self.rank = p;
                     return if equal { Op::Match } else { Op::Mismatch };
                 }
             }
-            self.state = if here.best == here.delete { State::Delete } else { State::Insert };
+            self.state = if here.delete.contains(&here.best) {
+                State::Delete(Lines(here.delete.map(|price| price == here.best)))
+            } else {
+                State::Insert(Lines(here.insert.map(|price| price == here.best)))
+            };
         }
 
-        if self.state == State::Delete {
-            // Compare extensions across *all* incoming edges before
-            // considering even the lowest-ID opening.
-            if let Some(p) = predecessor(dag, v, |p| {
-                row.at(p).delete.saturating_add(prices.extend) == here.delete
-            }) {
-                self.rank = p;
-            } else {
-                self.rank = predecessor(dag, v, |p| {
-                    row.at(p).best.saturating_add(prices.first) == here.delete
-                }).expect("a reachable deletion has an opening or extension");
-                self.state = State::Best;
+        match self.state {
+            State::Delete(lines) => {
+                // Search every incoming edge for an extension before
+                // considering even the lowest-ID opening.
+                if let Some((p, kept)) = predecessor(dag, v, |p| {
+                    lines.attaining(row.at(p).delete, prices.extend, here.delete)
+                }) {
+                    self.rank = p;
+                    self.state = State::Delete(kept);
+                } else {
+                    let (p, _) = predecessor(dag, v, |p| {
+                        lines.attaining([row.at(p).best; N], prices.first, here.delete)
+                    }).expect("a reachable deletion has an opening or extension");
+                    self.rank = p;
+                    self.state = State::Best;
+                }
+                Op::Delete
             }
-            Op::Delete
-        } else {
-            if prev.at(v).insert.saturating_add(prices.extend) != here.insert {
-                debug_assert_eq!(prev.at(v).best.saturating_add(prices.first), here.insert);
-                self.state = State::Best;
+            State::Insert(lines) => {
+                let above = prev.at(v);
+                if let Some(kept) = lines.attaining(above.insert, prices.extend, here.insert) {
+                    self.state = State::Insert(kept);
+                } else {
+                    debug_assert!(lines.attaining([above.best; N], prices.first, here.insert).is_some());
+                    self.state = State::Best;
+                }
+                Op::Insert
             }
-            Op::Insert
+            State::Best => unreachable!(),
         }
     }
 }
 
-fn predecessor(dag: &Dag, v: usize, attains: impl Fn(usize) -> bool) -> Option<usize> {
-    dag.incoming(v).iter().copied().filter(|&p| attains(p)).min_by_key(|&p| dag.id(p))
+fn predecessor<T>(dag: &Dag, v: usize, test: impl Fn(usize) -> Option<T>) -> Option<(usize, T)> {
+    dag.incoming(v).iter().filter_map(|&p| Some((p, test(p)?))).min_by_key(|&(p, _)| dag.id(p))
 }

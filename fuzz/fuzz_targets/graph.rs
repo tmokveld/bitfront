@@ -1,8 +1,10 @@
 #![no_main]
 
-use bitfront::graph::{Aligner, Dag, Error};
+use bitfront::{affine::Gap, graph::{Aligner, Dag, Error, TwoPieceAligner}};
 use bitfront_fuzz::affine_oracle::{Costs, global_score};
-use bitfront_fuzz::graph_oracle::{Input, Model, Path, S, T, cheapest, minimum, replay};
+use bitfront_fuzz::graph_oracle::{
+    Input, Model, Path, S, T, cheapest, fixed_price, minimum, replay, replay_costs,
+};
 use libfuzzer_sys::fuzz_target;
 
 fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {
@@ -69,6 +71,33 @@ fn placements(g: &Input, paths: &[Path], q: &[u8], model: Model) {
     }
 }
 
+fn pieces(g: &Input, q: &[u8], costs: Costs<'_>, expected: Option<usize>) {
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let [a, b] = costs.gaps else { unreachable!() };
+    let gap = |&(open, extend)| Gap { open, extend };
+    let mut x = TwoPieceAligner::new(costs.mismatch, gap(a), gap(b)).unwrap();
+    let mut y = TwoPieceAligner::new(costs.mismatch, gap(b), gap(a)).unwrap();
+    assert_eq!(x.score(q, &dag), expected.ok_or(Error::ScoreOverflow));
+    let path = x.align(q, &dag);
+    assert_eq!(path, y.align(q, &dag));
+    if let Some(price) = expected {
+        let hit = path.unwrap();
+        assert_eq!(hit.score, price);
+        assert_eq!(hit.query, 0..q.len());
+        assert_eq!(replay_costs(q, &g.spell(&hit.walk), costs, &hit.runs), price as u128);
+        if price > 0 {
+            assert_eq!(x.score_at_most(q, &dag, price - 1), Ok(None));
+            assert_eq!(x.align_at_most(q, &dag, price - 1), Ok(None));
+        }
+        assert_eq!(x.score_at_most(q, &dag, price), Ok(Some(price)));
+        assert_eq!(y.align_at_most(q, &dag, price), Ok(Some(hit)));
+    } else {
+        assert_eq!(path, Err(Error::ScoreOverflow));
+        assert_eq!(x.score_at_most(q, &dag, usize::MAX), Ok(None));
+        assert_eq!(x.align_at_most(q, &dag, usize::MAX), Ok(None));
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&[flags, count, x, o, e], bytes)) = data.split_first_chunk::<5>() else { return };
     if flags == 255 && bytes.len() >= 8 {
@@ -78,7 +107,10 @@ fuzz_target!(|data: &[u8]| {
         let t: Vec<_> = bytes.iter().copied().cycle().take(n).collect();
         let q: Vec<_> = bytes.iter().rev().copied().cycle().take(224 + usize::from(x)).collect();
         let price = global_score(&q, &t, Costs { mismatch: 2, gaps: &[(5, 1)] });
-        check(Input::chain(&t), &q, (2, 5, 1), Some(price));
+        let g = Input::chain(&t);
+        let dual = Costs { mismatch: 4, gaps: &[(0, 3), (4, 1)] };
+        pieces(&g, &q, dual, Some(global_score(&q, &t, dual)));
+        check(g, &q, (2, 5, 1), Some(price));
         return;
     }
     if flags == 254 && bytes.len() >= 8 {
@@ -146,5 +178,8 @@ fuzz_target!(|data: &[u8]| {
         _ => (penalty(x).max(1), penalty(o), penalty(e).max(1)),
     };
     if n <= 6 && q.len() <= 10 { placements(&g, &paths, q, model); }
+    let other = if flags & 2 == 0 { (0, 3) } else { (usize::from(count % 12), 1) };
+    let costs = Costs { mismatch: model.0, gaps: &[(model.1, model.2), other] };
+    pieces(&g, q, costs, paths.iter().filter_map(|p| fixed_price(q, &p.text, costs)).min());
     check(g, q, model, minimum(&paths, q, model));
 });
