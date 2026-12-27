@@ -63,6 +63,11 @@ fn example(g: &Input, q: &[u8], costs: Costs<'_>, price: u128, walk: &[usize], s
 
 #[test]
 fn ties_choose_the_step_and_predecessor_before_the_family() {
+    // BA against AAC. The first line opens the final deletion for
+    // 4+3. The other line can extend for 8+1, but it lost at C.
+    // Reviving it would report I = D D, a script costing nine.
+    example(&Input::chain(b"AAC"), b"BA", ZERO, 7, &[1, 2, 3], &[X, M, D]);
+
     // AC against GCG and ACGTG. At the last G the first line offers
     // 4+3 from 2. The second extends for 6+1 from 6 and must win.
     let mut g = Input::new(b"GCACGTG", &[

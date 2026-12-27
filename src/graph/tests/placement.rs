@@ -329,6 +329,14 @@ fn infixes_through_four_nodes() { panel(4, Mode::Infix); }
 
 #[test]
 fn infix_rebuilds_the_free_start_and_keeps_paid_deletions_at_a_save() {
+    // Two perfect suffixes share A. The longer free flank ends at
+    // the lower ID. Charging it again when refilling the first row
+    // would switch the start from 2 to 3 at stride one.
+    let fork = Input::new(b"XXXAB", &[
+        (S, 1), (1, 2), (2, 4), (S, 3), (3, 4), (4, 5), (5, T),
+    ]);
+    expect(Mode::Infix, &fork, b"AB", STANDARD, (0, 2, &[4, 5], &[M, M]));
+
     let query = [[b'A'; 112], [b'B'; 112]].concat();
     let mut g = Input::chain(&[
         &[b'!'; 600][..], &query[..112], &[b'Z'; 16], &query[112..], &[b'!'; 1234],
