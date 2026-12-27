@@ -1,0 +1,214 @@
+//! Stage changes outside the graph. The plan contains exactly one new path
+//! and describes new columns by their insertion points in the old order.
+
+use super::{Alignment, Dag, Edge, Error, Node, reserved};
+use crate::{Op, graph::{SINK, SOURCE}};
+use Error::{InputTooLong, InvalidGraph};
+
+#[derive(Clone, Copy, Debug)]
+struct Vertex {
+    node: Node,
+    // Previous alternative in this column, or zero.
+    next: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Column {
+    head: usize,
+    rank: usize,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Layout {
+    nodes: Vec<Vertex>,
+    columns: Vec<Column>,
+    pub order: Vec<usize>,
+}
+
+pub(super) struct Plan {
+    pub path: Vec<usize>,
+    fresh: Vec<(u8, usize)>,
+    before: Vec<usize>,
+}
+
+fn plus(n: usize, extra: usize) -> Result<usize, Error> {
+    n.checked_add(extra).ok_or(InputTooLong)
+}
+
+fn next_id(existing: usize, pending: usize) -> Result<usize, Error> {
+    let id = plus(plus(existing, pending)?, 1)?;
+    if id == SINK { return Err(InputTooLong); }
+    Ok(id)
+}
+
+impl Layout {
+    pub fn node(&self, id: usize) -> Option<Node> {
+        self.nodes.get(id.checked_sub(1)?).map(|v| v.node)
+    }
+
+    // At most one node per literal byte in each column.
+    fn alternative(&self, column: usize, byte: u8) -> Option<usize> {
+        let mut id = self.columns[column].head;
+        while id != 0 {
+            let v = &self.nodes[id - 1];
+            if v.node.byte == byte { return Some(id); }
+            id = v.next;
+        }
+        None
+    }
+
+    fn rank(&self, id: usize) -> Result<usize, Error> {
+        let col = self.node(id).ok_or(InvalidGraph)?.column;
+        Ok(self.columns.get(col).ok_or(InvalidGraph)?.rank)
+    }
+
+    pub fn plan(&self, read: &[u8], hit: &Alignment) -> Result<Plan, Error> {
+        let mut plan = Plan::new(read.len())?;
+        let mut walk = hit.walk.iter().copied().peekable();
+        let mut query = read.iter().copied();
+        let mut previous = None;
+        for run in &hit.runs {
+            for _ in 0..run.len {
+                if run.op == Op::Insert {
+                    // Even a deleted vertex anchors a preceding insertion.
+                    let rank = match walk.peek() {
+                        Some(&id) => self.rank(id)?,
+                        None => self.order.len(),
+                    };
+                    plan.insert(self, query.next().ok_or(InvalidGraph)?, rank)?;
+                    continue;
+                }
+                let id = walk.next().ok_or(InvalidGraph)?;
+                let node = self.node(id).ok_or(InvalidGraph)?;
+                let rank = self.columns[node.column].rank;
+                if previous.is_some_and(|p| p >= rank) { return Err(InvalidGraph); }
+                previous = Some(rank);
+                if run.op == Op::Delete { continue; }
+                let byte = query.next().ok_or(InvalidGraph)?;
+                if (byte == node.byte) != (run.op == Op::Match) { return Err(InvalidGraph); }
+                if run.op == Op::Match {
+                    plan.path.push(id);
+                } else if let Some(alt) = self.alternative(node.column, byte) {
+                    plan.path.push(alt);
+                } else {
+                    plan.create(self, byte, node.column)?;
+                }
+            }
+        }
+        if walk.next().is_some() || query.next().is_some() { return Err(InvalidGraph); }
+        Ok(plan)
+    }
+
+    // Acyclic byte edges can still form a cycle after collapsing aligned
+    // alternatives. Check the proposed linear extension as a witness.
+    fn validate(&self, edges: &[Edge]) -> Result<(), Error> {
+        if self.order.len() != self.columns.len() { return Err(InvalidGraph); }
+        for (rank, &col) in self.order.iter().enumerate() {
+            if self.columns.get(col).ok_or(InvalidGraph)?.rank != rank {
+                return Err(InvalidGraph);
+            }
+        }
+        for e in edges {
+            if e.from != SOURCE && e.to != SINK && self.rank(e.from)? >= self.rank(e.to)? {
+                return Err(InvalidGraph);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Plan {
+    pub fn new(len: usize) -> Result<Self, Error> {
+        Ok(Self { path: reserved(len)?, fresh: Vec::new(), before: Vec::new() })
+    }
+
+    // Each push to path consumes one query byte. The whole path is reserved.
+    fn create(&mut self, old: &Layout, byte: u8, column: usize) -> Result<(), Error> {
+        let id = next_id(old.nodes.len(), self.fresh.len())?;
+        self.fresh.try_reserve(1)?;
+        self.fresh.push((byte, column));
+        self.path.push(id);
+        Ok(())
+    }
+
+    pub fn insert(&mut self, old: &Layout, byte: u8, rank: usize) -> Result<(), Error> {
+        let column = plus(old.columns.len(), self.before.len())?;
+        self.before.try_reserve(1)?;
+        self.before.push(rank);
+        self.create(old, byte, column)
+    }
+
+    fn layout(&self, old: &Layout) -> Result<Layout, Error> {
+        let count = plus(old.columns.len(), self.before.len())?;
+        let mut columns = reserved(count)?;
+        columns.extend_from_slice(&old.columns);
+        columns.resize(count, Column::default());
+
+        // Merge in one pass. Equal insertion points preserve query order.
+        let mut order = reserved(count)?;
+        let mut cursor = 0;
+        for (i, &rank) in self.before.iter().enumerate() {
+            order.extend_from_slice(old.order.get(cursor..rank).ok_or(InvalidGraph)?);
+            order.push(old.columns.len() + i);
+            cursor = rank;
+        }
+        order.extend_from_slice(&old.order[cursor..]);
+        for (rank, &id) in order.iter().enumerate() { columns[id].rank = rank; }
+
+        let mut nodes = reserved(plus(old.nodes.len(), self.fresh.len())?)?;
+        nodes.extend_from_slice(&old.nodes);
+        for &(byte, column) in &self.fresh {
+            let col = columns.get_mut(column).ok_or(InvalidGraph)?;
+            let node = Node { byte, column, support: 0 };
+            nodes.push(Vertex { node, next: col.head });
+            col.head = nodes.len();
+        }
+        for &id in &self.path {
+            let i = id.checked_sub(1).ok_or(InvalidGraph)?;
+            let node = &mut nodes.get_mut(i).ok_or(InvalidGraph)?.node;
+            node.support = plus(node.support, 1)?;
+        }
+        Ok(Layout { nodes, columns, order })
+    }
+
+    fn edges(&self, old: &[Edge]) -> Result<Vec<Edge>, Error> {
+        let from = [SOURCE].into_iter().chain(self.path.iter().copied());
+        let to = self.path.iter().copied().chain([SINK]);
+        let steps = from.zip(to);
+        let mut indices = reserved(plus(self.path.len(), 1)?)?;
+        let mut added = 0;
+        for step in steps.clone() {
+            let index = old.binary_search_by_key(&step, |e| (e.from, e.to)).ok();
+            if index.is_none() { added += 1; }
+            indices.push(index);
+        }
+
+        // A read visits each column at most once. Every new edge is
+        // distinct, including the single step of an empty read.
+        let mut edges = reserved(plus(old.len(), added)?)?;
+        edges.extend_from_slice(old);
+        for ((from, to), index) in steps.zip(indices) {
+            if let Some(i) = index {
+                edges[i].support = plus(edges[i].support, 1)?;
+            } else {
+                edges.push(Edge { from, to, support: 1 });
+            }
+        }
+        if added != 0 { edges.sort_unstable_by_key(|e| (e.from, e.to)); }
+        Ok(edges)
+    }
+
+    pub fn prepare(&self, old: &Layout, edges: &[Edge]) -> Result<(Layout, Vec<Edge>, Dag), Error> {
+        let layout = self.layout(old)?;
+        let edges = self.edges(edges)?;
+        layout.validate(&edges)?;
+        let dag = Dag::prepare(
+            layout.nodes.iter().enumerate().map(|(i, v)| (i + 1, v.node.byte)),
+            edges.iter().map(|e| (e.from, e.to)),
+        )?;
+        Ok((layout, edges, dag))
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -13,7 +13,7 @@ pub(crate) struct Dag {
     predecessors: Vec<usize>,
 }
 
-fn reserved<T>(len: usize) -> Result<Vec<T>, Error> {
+pub(crate) fn reserved<T>(len: usize) -> Result<Vec<T>, Error> {
     let mut v = Vec::new();
     v.try_reserve_exact(len)?;
     Ok(v)
@@ -30,10 +30,18 @@ impl Dag {
     /// nodes and edges, no cycles, and every node on a SOURCE to SINK path.
     /// Only explicit endpoint edges count, including a possible empty path.
     pub(crate) fn new(nodes: &[(usize, u8)], edges: &[(usize, usize)]) -> Result<Self, Error> {
+        Self::prepare(nodes.iter().copied(), edges.iter().copied())
+    }
+
+    // POA can supply its stable IDs without materializing two more lists.
+    pub(crate) fn prepare(
+        nodes: impl ExactSizeIterator<Item = (usize, u8)>,
+        edges: impl ExactSizeIterator<Item = (usize, usize)>,
+    ) -> Result<Self, Error> {
         let count = nodes.len().checked_add(2).ok_or(Error::InputTooLong)?;
         let sink = count - 1;
         let mut by_id = reserved(nodes.len())?;
-        by_id.extend_from_slice(nodes);
+        by_id.extend(nodes);
         by_id.sort_unstable_by_key(|n| n.0);
         if by_id.iter().any(|n| matches!(n.0, SOURCE | SINK))
             || by_id.windows(2).any(|w| w[0].0 == w[1].0)
@@ -49,7 +57,7 @@ impl Dag {
         let mut arcs = reserved(edges.len())?;
         let mut ends = counts(count)?;
         let mut outgoing = counts(count)?;
-        for &(a, b) in edges {
+        for (a, b) in edges {
             let from = if a == SOURCE { 0 } else { slot(a)? };
             let to = if b == SINK { sink } else { slot(b)? };
             arcs.push((to, from));
@@ -84,9 +92,9 @@ impl Dag {
         let mut rank = outgoing;
         for (r, &slot) in order.iter().enumerate() { rank[slot] = r; }
         let mut dag = Self {
-            nodes: reserved(nodes.len())?,
+            nodes: reserved(by_id.len())?,
             offsets: reserved(count)?,
-            predecessors: reserved(edges.len())?,
+            predecessors: reserved(arcs.len())?,
         };
         dag.offsets.push(0);
         for &v in &order[1..] {
@@ -95,6 +103,30 @@ impl Dag {
             dag.offsets.push(dag.predecessors.len());
         }
         Ok(dag)
+    }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, Error> {
+        fn copy<T: Copy>(items: &[T]) -> Result<Vec<T>, Error> {
+            let mut v = reserved(items.len())?;
+            v.extend_from_slice(items);
+            Ok(v)
+        }
+        Ok(Self {
+            nodes: copy(&self.nodes)?,
+            offsets: copy(&self.offsets)?,
+            predecessors: copy(&self.predecessors)?,
+        })
+    }
+
+    pub(crate) fn nodes(&self) -> impl ExactSizeIterator<Item = (usize, u8)> + '_ {
+        self.nodes.iter().copied()
+    }
+
+    pub(crate) fn edges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        (1..=self.width()).flat_map(move |v| {
+            let to = if v == self.width() { SINK } else { self.id(v) };
+            self.incoming(v).iter().map(move |&p| (self.id(p), to))
+        })
     }
 
     pub(super) fn width(&self) -> usize { self.nodes.len() + 1 }
@@ -113,7 +145,7 @@ impl Dag {
 #[cfg(test)]
 impl Dag {
     // Test the tie rule independently of the constructor's sort order.
-    pub(super) fn reverse_incoming(&mut self) {
+    pub(crate) fn reverse_incoming(&mut self) {
         for ends in self.offsets.windows(2) {
             self.predecessors[ends[0]..ends[1]].reverse();
         }

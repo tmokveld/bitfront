@@ -4,6 +4,8 @@ use oracle::{Model, S, T};
 use reference::{State, Table};
 use std::collections::BTreeMap;
 
+mod check;
+mod construction;
 mod reference;
 
 const STANDARD: Model = (2, 5, 1);
@@ -99,25 +101,4 @@ fn streams(through: usize, mut visit: impl FnMut(&[&[u8]], Model)) {
         total += count;
     }
     assert_eq!(total, if through == 4 { 8400 } else { 1197 });
-}
-
-#[test]
-#[ignore = "complete small progressive reference panel"]
-fn reference_streams() {
-    streams(4, |reads, model| {
-        let mut table = Table::first(reads[0]);
-        for (i, read) in reads.iter().enumerate() {
-            if i != 0 {
-                let (_, walk, runs) = table.state().best(read, model);
-                table.record(read, &walk, &runs);
-            }
-            let state = table.state();
-            let g = state.input();
-            assert!(g.paths().is_some());
-            for (j, path) in state.paths.iter().enumerate() {
-                assert_eq!(g.spell(path), reads[j]);
-                assert!(state.rows[j].iter().flatten().copied().eq(reads[j].iter().copied()));
-            }
-        }
-    });
 }

@@ -13,7 +13,7 @@ mod trace;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) use dag::Dag;
+pub(crate) use dag::{Dag, reserved};
 use scalar::{Cell, Prices};
 
 /// Unlabelled endpoints. All other IDs are available for arbitrary bytes.
@@ -88,5 +88,15 @@ impl Aligner {
     ) -> Result<Option<Alignment>, Error> {
         let stride = trace::spacing(query.len(), dag.width());
         self.prices.align(query, dag, k, &mut self.scratch, stride)
+    }
+}
+
+#[cfg(test)]
+impl Aligner {
+    pub(crate) fn with_stride(
+        &mut self, query: &[u8], dag: &Dag, stride: usize,
+    ) -> Result<Alignment, Error> {
+        self.prices.align(query, dag, usize::MAX, &mut self.scratch, stride)?
+            .ok_or(Error::ScoreOverflow)
     }
 }

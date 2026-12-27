@@ -34,7 +34,7 @@ mod infix;
 pub mod local;
 mod partition;
 mod path;
-#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code))]
 mod poa;
 pub mod search;
 mod seed;

@@ -1,0 +1,88 @@
+use super::*;
+use crate::{Run, graph::Aligner, poa::Graph};
+
+fn worker() -> Aligner { Aligner::new(2, 5, 1).unwrap() }
+
+fn branches() -> Graph {
+    let mut g = Graph::from_read(b"AC").unwrap();
+    g.add(&mut worker(), b"GT").unwrap();
+    g
+}
+
+fn verify_retry(mut g: Graph, read: &[u8]) {
+    let mut clean = branches();
+    assert_eq!(g.add(&mut worker(), read), clean.add(&mut worker(), read));
+    assert_eq!(format!("{g:?}"), format!("{clean:?}"));
+}
+
+#[test]
+fn acyclic_nodes_can_induce_a_column_cycle() {
+    let mut g = branches();
+    let before = format!("{g:?}");
+    // AC and GT use columns 0,1. CG would add 1 -> 0. AG would add
+    // 0 -> 0. Each would still have an acyclic byte graph.
+    for from in [2, 1] {
+        let plan = Plan { path: vec![from, 3], fresh: vec![], before: vec![] };
+        let edges = plan.edges(&g.edges).unwrap();
+        let nodes = g.dag().nodes().collect::<Vec<_>>();
+        let arcs = edges.iter().map(|e| (e.from, e.to)).collect::<Vec<_>>();
+        Dag::new(&nodes, &arcs).unwrap();
+        assert_eq!(g.commit(plan), Err(InvalidGraph));
+        assert_eq!(format!("{g:?}"), before);
+    }
+    verify_retry(g, b"TAG");
+}
+
+#[test]
+fn invalid_proposals_never_change_the_graph() {
+    let mut g = branches();
+    let before = format!("{g:?}");
+    for plan in [
+        Plan { path: vec![5], fresh: vec![(0, 0)], before: vec![4] }, // invalid rank
+        Plan { path: vec![5], fresh: vec![(0, 2)], before: vec![] }, // invalid column
+        Plan { path: vec![1, 0], fresh: vec![], before: vec![] }, // invalid ID
+        Plan { path: vec![1, 2], fresh: vec![(0, 0)], before: vec![] }, // disconnected byte
+    ] {
+        assert_eq!(g.commit(plan), Err(InvalidGraph));
+        assert_eq!(format!("{g:?}"), before);
+    }
+    for (walk, op, len) in [
+        (vec![1], Op::Match, 2), (vec![2, 1], Op::Delete, 2),
+        (vec![1, 2], Op::Insert, 2), (vec![3, 4], Op::Match, 2),
+    ] {
+        let hit = Alignment { score: 0, query: 0..2, walk, runs: vec![Run { op, len }] };
+        assert_eq!(g.record(b"AC", &hit), Err(InvalidGraph));
+        assert_eq!(format!("{g:?}"), before);
+    }
+    verify_retry(g, b"ACCA");
+}
+
+#[test]
+fn support_exhaustion_even_at_the_last_edge_is_transactional() {
+    fn count(g: &mut Graph, index: usize) -> &mut usize {
+        if index == 0 { return &mut g.layout.nodes[0].node.support; }
+        let key = [(SOURCE, 1), (1, 2), (2, SINK)][index - 1];
+        &mut g.edges.iter_mut().find(|e| (e.from, e.to) == key).unwrap().support
+    }
+    for index in 0..=3 {
+        let mut g = branches();
+        *count(&mut g, index) = usize::MAX;
+        let before = format!("{g:?}");
+        assert_eq!(g.add(&mut worker(), b"AC"), Err(InputTooLong));
+        assert_eq!(format!("{g:?}"), before);
+        *count(&mut g, index) = 1;
+        verify_retry(g, b"ATC");
+    }
+}
+
+#[test]
+fn reject_exhausted_ids_dimensions_and_invalid_penalties() {
+    assert_eq!(next_id(SINK - 2, 0), Ok(SINK - 1));
+    assert_eq!(next_id(SINK - 2, 1), Err(InputTooLong));
+    assert_eq!(next_id(SINK, 1), Err(InputTooLong));
+    assert_eq!(plus(usize::MAX, 1), Err(InputTooLong));
+    assert!(matches!(Plan::new(usize::MAX), Err(InputTooLong)));
+    for (x, o, e) in [(0, 1, 1), (1, 0, 0)] {
+        assert!(matches!(Aligner::new(x, o, e), Err(Error::InvalidPenalties)));
+    }
+}
