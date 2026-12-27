@@ -1,7 +1,8 @@
 //! Exhaust complete tiny scripts. Rank their decisions from the end, without
-//! computing any partial optimum. Price openings while generating forwards.
+//! computing any partial optimum. Price each maximal run after enumeration.
 
-use super::oracle::{Model, Path, S, Span, whole_gaps};
+use super::affine_oracle::Costs;
+use super::oracle::{Model, Path, S, Span, fixed_price};
 use crate::{Op, Run};
 use std::cmp::Ordering;
 
@@ -45,36 +46,45 @@ fn compare(a: Candidate<'_>, b: Candidate<'_>) -> Ordering {
 }
 
 fn enumerate(
-    q: &[u8], t: &[u8], model: Model, price: u128, steps: &mut Vec<Op>, best: &mut Script,
+    q: &[u8], t: &[u8], costs: Costs<'_>, steps: &mut Vec<Op>, best: &mut Script,
 ) {
     if q.is_empty() && t.is_empty() {
         best.examined += 1;
+        let price = steps.chunk_by(|a, b| a == b).map(|run| {
+            let n = run.len() as u128;
+            match run[0] {
+                Op::Match => 0,
+                Op::Mismatch => n * costs.mismatch as u128,
+                Op::Insert | Op::Delete => costs.gaps.iter()
+                    .map(|&(o, e)| o as u128 + n * e as u128).min().unwrap(),
+            }
+        }).sum();
         if price < best.price || (price == best.price && compare((S, &[], steps), (S, &[], &best.steps)).is_lt()) {
             best.price = price;
             best.steps.clone_from(steps);
         }
         return;
     }
-    let (x, o, e) = model;
-    let mut take = |op, cost: usize, di, dj| {
-        let opens = matches!(op, Op::Insert | Op::Delete) && steps.last() != Some(&op);
-        let next = price + cost as u128 + u128::from(opens) * o as u128;
+    let mut take = |op, di, dj| {
         steps.push(op);
-        enumerate(&q[di..], &t[dj..], model, next, steps, best);
+        enumerate(&q[di..], &t[dj..], costs, steps, best);
         steps.pop();
     };
-    if !q.is_empty() { take(Op::Insert, e, 1, 0); }
-    if !t.is_empty() { take(Op::Delete, e, 0, 1); }
+    if !q.is_empty() { take(Op::Insert, 1, 0); }
+    if !t.is_empty() { take(Op::Delete, 0, 1); }
     if !q.is_empty() && !t.is_empty() {
-        if q[0] == t[0] { take(Op::Match, 0, 1, 1); }
-        else { take(Op::Mismatch, x, 1, 1); }
+        take(if q[0] == t[0] { Op::Match } else { Op::Mismatch }, 1, 1);
     }
 }
 
-pub(crate) fn tiny(q: &[u8], t: &[u8], model: Model) -> Script {
+pub(crate) fn tiny(q: &[u8], t: &[u8], (mismatch, open, extend): Model) -> Script {
+    priced(q, t, Costs { mismatch, gaps: &[(open, extend)] })
+}
+
+pub(super) fn priced(q: &[u8], t: &[u8], costs: Costs<'_>) -> Script {
     let mut best = Script { price: u128::MAX, steps: Vec::new(), examined: 0 };
-    enumerate(q, t, model, 0, &mut Vec::new(), &mut best);
-    assert_eq!(whole_gaps(q, t, model), usize::try_from(best.price).ok());
+    enumerate(q, t, costs, &mut Vec::new(), &mut best);
+    assert_eq!(fixed_price(q, t, costs), usize::try_from(best.price).ok());
     best
 }
 

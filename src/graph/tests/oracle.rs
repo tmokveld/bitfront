@@ -126,7 +126,10 @@ impl Input {
 }
 
 pub fn whole_gaps(q: &[u8], t: &[u8], (mismatch, open, extend): Model) -> Option<usize> {
-    let costs = pair::Costs { mismatch, gaps: &[(open, extend)] };
+    fixed_price(q, t, pair::Costs { mismatch, gaps: &[(open, extend)] })
+}
+
+pub fn fixed_price(q: &[u8], t: &[u8], costs: pair::Costs<'_>) -> Option<usize> {
     pair::optimum(q, t, Mode::Global, costs).map(|a| a.score)
 }
 
@@ -138,6 +141,10 @@ pub fn minimum(paths: &[Path], q: &[u8], model: Model) -> Option<usize> {
 }
 
 pub fn replay(q: &[u8], t: &[u8], (x, o, e): Model, runs: &[Run]) -> u128 {
+    replay_costs(q, t, pair::Costs { mismatch: x, gaps: &[(o, e)] }, runs)
+}
+
+pub fn replay_costs(q: &[u8], t: &[u8], costs: pair::Costs<'_>, runs: &[Run]) -> u128 {
     let (mut i, mut j, mut price) = (0, 0, 0);
     let mut last = None;
     for &Run { op, len } in runs {
@@ -149,9 +156,12 @@ pub fn replay(q: &[u8], t: &[u8], (x, o, e): Model, runs: &[Run]) -> u128 {
                 for k in 0..len {
                     assert_eq!(q[i + k] == t[j + k], op == Op::Match);
                 }
-                if op == Op::Mismatch { price += len as u128 * x as u128; }
+                if op == Op::Mismatch { price += len as u128 * costs.mismatch as u128; }
             }
-            Op::Insert | Op::Delete => price += o as u128 + len as u128 * e as u128,
+            Op::Insert | Op::Delete => {
+                price += costs.gaps.iter().map(|&(o, e)| o as u128 + len as u128 * e as u128)
+                    .min().unwrap();
+            }
         }
         if op != Op::Delete { i += len; }
         if op != Op::Insert { j += len; }

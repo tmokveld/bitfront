@@ -7,6 +7,7 @@ mod differential;
 pub(super) mod exhaustive;
 pub(crate) mod oracle;
 mod placement;
+mod pieces;
 pub(crate) mod scripts;
 mod scoring;
 mod traceback;
