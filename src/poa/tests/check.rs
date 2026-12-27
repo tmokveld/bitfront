@@ -1,7 +1,7 @@
 //! Check a caller's view, including independent support reconstruction.
 //! Also compiled by the progressive fuzz target.
 
-use super::{oracle::{S, T}, reference::State};
+use super::{choices, oracle::{S, T}, reference::State};
 use crate::{graph::Dag, poa::Graph};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,5 +79,11 @@ pub fn observe(g: &Graph, reads: &[&[u8]]) -> State {
     }
     assert_eq!(observed, state.edges);
     snapshot(g.dag(), &state);
+    let (walk, weights) = choices::expected(&state);
+    let result = g.consensus().unwrap();
+    assert_eq!(result.walk, walk);
+    assert!(result.sequence.iter().copied().eq(walk.iter().map(|v| state.nodes[v].0)));
+    assert_eq!(result.edge_support, weights);
+    assert_eq!(result.total_support, weights.iter().map(|&w| w as u128).sum::<u128>());
     state
 }

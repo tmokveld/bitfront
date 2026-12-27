@@ -8,6 +8,8 @@ use libfuzzer_sys::fuzz_target;
 mod scripts;
 #[path = "../../src/poa/tests/reference.rs"]
 mod reference;
+#[path = "../../src/poa/tests/choices.rs"]
+mod choices;
 #[path = "../../src/poa/tests/check.rs"]
 mod check;
 

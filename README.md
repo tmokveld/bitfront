@@ -91,7 +91,7 @@ The cutoff is inclusive. A distance above the limit returns `Ok(None)`. Use [`in
 
 #### Align reads to a graph
 
-The Rust source tree also provides exact global affine alignment against a fixed byte-labelled DAG (`bitfront::graph`). With `bitfront::poa`, each new read aligns to the entire current graph. The resulting multiple alignment depends on read order. See [the complete example](examples/poa.rs) for snapshots, paths and support.
+The Rust source tree also provides exact global affine alignment against a fixed byte-labelled DAG (`bitfront::graph`). With `bitfront::poa`, each new read aligns to the entire current graph. The resulting multiple alignment depends on read order. Consensus uses traversal counts and can combine parts of different reads. This heuristic has no confidence calibration. See [the complete example](examples/poa.rs) for snapshots, paths and support.
 
 ```rust
 use bitfront::{graph::Aligner, poa::Graph};
@@ -103,6 +103,11 @@ fn main() -> Result<(), bitfront::graph::Error> {
     g.add(&mut a, b"AGC")?;
     let rows: Vec<Vec<_>> = g.msa().map(Iterator::collect).collect();
     assert_eq!(rows[0], [Some(b'A'), None, Some(b'C')]);
+    // Both edges into C have one traversal. The path through G
+    // has more accumulated support before C.
+    let path = g.consensus()?;
+    assert_eq!(path.sequence, b"AGC");
+    assert_eq!(path.edge_support, [2, 1, 1, 2]);
     Ok(())
 }
 ```

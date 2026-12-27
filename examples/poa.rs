@@ -28,5 +28,11 @@ fn main() -> Result<(), Error> {
     for edge in graph.edges() {
         println!("{} -> {} used {} times", name(edge.from), name(edge.to), edge.support);
     }
+    let chosen = graph.consensus()?;
+    assert_eq!(chosen.sequence, b"AC");
+    assert_eq!(chosen.walk, [1, 2]);
+    assert_eq!(chosen.edge_support, [3, 2, 3]);
+    println!("consensus {} on {:?}", std::str::from_utf8(&chosen.sequence).unwrap(), chosen.walk);
+    println!("edge counts including endpoints {:?}", chosen.edge_support);
     Ok(())
 }

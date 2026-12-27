@@ -5,7 +5,9 @@ use reference::{State, Table};
 use std::collections::BTreeMap;
 
 mod check;
+mod choices;
 mod construction;
+mod consensus;
 mod reference;
 mod stress;
 
@@ -103,8 +105,6 @@ fn streams(through: usize, mut visit: impl FnMut(&[&[u8]], Model)) {
     }
     assert_eq!(total, if through == 4 { 8400 } else { 1197 });
 }
-
-mod choices;
 
 #[test]
 fn parent_assignments_from_read_paths() {

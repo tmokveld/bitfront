@@ -1,6 +1,33 @@
 use bitfront::{Cigar, CigarFormat, graph::{Aligner, Dag, Error, SINK, SOURCE}, poa::Graph};
 
 #[test]
+fn support_selects_a_path_without_restricting_alignment() -> Result<(), Error> {
+    let mut g = Graph::from_read(b"\0\xff")?;
+    let mut a = Aligner::new(2, 5, 1)?;
+    for read in [b"\0-\xff".as_slice(), b"\0\xff", b"\0-\xff", b"\0\xff"] {
+        g.add(&mut a, read)?;
+    }
+    let frozen = g.snapshot()?;
+    let chosen = g.consensus()?;
+    assert_eq!(chosen.sequence, b"\0\xff");
+    assert_eq!(chosen.edge_support, [5, 3, 5]);
+    assert_eq!(chosen.total_support, 13);
+    let mut prev = SOURCE;
+    for (&v, &support) in chosen.walk.iter().chain([&SINK]).zip(&chosen.edge_support) {
+        assert!(g.edges().iter().any(|e| (e.from, e.to, e.support) == (prev, v, support)));
+        prev = v;
+    }
+    let minority = a.align(b"\0-\xff", g.dag())?;
+    assert_eq!(minority.score, 0);
+    assert_ne!(minority.walk, chosen.walk);
+    assert_eq!(a.align(b"\0-\xff", &frozen)?, minority);
+    g.add(&mut a, b"\0-\xff")?;
+    assert_eq!(g.consensus()?.sequence, b"\0-\xff");
+    assert_eq!(chosen.edge_support, [5, 3, 5]);
+    Ok(())
+}
+
+#[test]
 fn rows_report_remaining_cells_after_gaps_and_skips() -> Result<(), Error> {
     let mut g = Graph::from_read(b"AC")?;
     g.add(&mut Aligner::new(2, 5, 1)?, b"AGC")?;

@@ -4,6 +4,7 @@
 //! aligns one read exactly to the current DAG. The multiple alignment depends
 //! on input order and has no global optimality guarantee. Supply reads in the
 //! intended order and orientation. Every byte is literal, including a dash.
+//! [Consensus](Graph::consensus) selects a supported path separately.
 //!
 //! ```
 //! use bitfront::{graph::Aligner, poa::Graph};
@@ -19,15 +20,21 @@
 //! assert_eq!(a.score(b"A", &old)?, 6);
 //! let rows: Vec<Vec<_>> = graph.msa().map(Iterator::collect).collect();
 //! assert_eq!(rows[1], [None, Some(b'A')]);
+//! let path = graph.consensus()?;
+//! assert_eq!(path.sequence, b"AA");
+//! assert_eq!(path.edge_support, [1, 1, 2]);
 //! # Ok::<(), bitfront::graph::Error>(())
 //! ```
 
 use crate::graph::{Aligner, Alignment, Dag, Error, reserved};
 use update::{Layout, Plan};
 
+mod consensus;
 mod update;
 #[cfg(test)]
 mod tests;
+
+pub use consensus::Consensus;
 
 /// A labelled vertex and its evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
