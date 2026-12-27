@@ -40,21 +40,36 @@ fn check(
 }
 
 fn example(g: &Input, q: &[u8], model: Model, price: u128, walk: &[usize], steps: &[Op]) {
+    expect(Mode::Prefix, g, q, model, (price, S, walk, steps));
+}
+
+fn candidates(paths: &[Path], mode: Mode) -> Vec<Span<'_>> {
+    match mode {
+        Mode::Prefix => paths.iter().flat_map(Path::prefixes).collect(),
+        Mode::Infix => paths.iter().flat_map(Path::intervals).collect(),
+        _ => unreachable!(),
+    }
+}
+
+fn expect(
+    mode: Mode, g: &Input, q: &[u8], model: Model,
+    (price, start, walk, steps): (u128, usize, &[usize], &[Op]),
+) {
     let paths = g.paths().unwrap();
-    let spans = paths.iter().flat_map(Path::prefixes).collect::<Vec<_>>();
+    let spans = candidates(&paths, mode);
     let answers = spans.iter().map(|s| scripts::tiny(q, s.text, model)).collect::<Vec<_>>();
     let (span, script) = scripts::placed(spans.into_iter().zip(&answers));
-    assert_eq!(span.start, S);
+    assert_eq!(span.start, start);
     assert_eq!(span.ids, walk);
-    assert_eq!(span.end(), walk.last().copied().unwrap_or(S));
+    assert_eq!(span.end(), walk.last().copied().unwrap_or(start));
     assert_eq!(script.steps, steps);
     assert_eq!(script.price, price);
     let expected = usize::try_from(price).ok().map(|p| (p, span.end()));
-    assert_eq!(cheapest(paths.iter().flat_map(Path::prefixes), q, model), expected);
+    assert_eq!(cheapest(candidates(&paths, mode).into_iter(), q, model), expected);
     assert_eq!(replay(q, span.text, model, &script.runs()), price);
     let mut a = Aligner::new(model.0, model.1, model.2).unwrap();
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
-    check(&mut a, &dag, q, model, span, script);
+    if mode == Mode::Prefix { check(&mut a, &dag, q, model, span, script); }
 }
 
 #[test]
@@ -116,7 +131,7 @@ fn cache(strings: &[Vec<u8>], model: Model) -> Vec<Vec<Script>> {
     cache
 }
 
-fn prefixes(through: usize) {
+fn panel(through: usize, mode: Mode) {
     let strings = (0..=4).flat_map(words).collect::<Vec<_>>();
     for model in MODELS {
         let cache = cache(&strings, model);
@@ -130,7 +145,7 @@ fn prefixes(through: usize) {
                     let g = Input::new(&labels, &input.edges);
                     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
                     let paths = g.paths().unwrap();
-                    let spans = paths.iter().flat_map(Path::prefixes).collect::<Vec<_>>();
+                    let spans = candidates(&paths, mode);
                     for (q, row) in strings.iter().zip(&cache) {
                         let offers = spans.iter().map(|&s| {
                             let script = &row[key(s.text)];
@@ -139,13 +154,20 @@ fn prefixes(through: usize) {
                         });
                         let (span, script) = scripts::placed(offers);
                         let price = usize::try_from(script.price).unwrap();
-                        check(&mut worker, &dag, q, model, span, script);
+                        if mode == Mode::Prefix { check(&mut worker, &dag, q, model, span, script); }
                         if paths.len() == 1 {
                             let t = &paths[0].text;
-                            let loc = pair.locate(q, t, Mode::Prefix).unwrap();
-                            assert_eq!((loc.score, loc.query, loc.target), (price, 0..q.len(), 0..span.end()));
-                            let hit = pair.align(q, t, Mode::Prefix).unwrap();
-                            assert_eq!((hit.score, hit.query, hit.target), (price, 0..q.len(), 0..span.end()));
+                            // IDs on these single paths are 1..=n. Pairwise
+                            // location prefers the latest start at the best end.
+                            let start = spans.iter().filter(|s| {
+                                s.end() == span.end() && row[key(s.text)].price == script.price
+                            }).map(|s| s.start).max().unwrap();
+                            let loc = pair.locate(q, t, mode).unwrap();
+                            assert_eq!((loc.score, loc.query, loc.target), (price, 0..q.len(), start..span.end()));
+                            let hit = pair.align(q, t, mode).unwrap();
+                            assert_eq!((hit.score, hit.query, hit.target.end), (price, 0..q.len(), span.end()));
+                            if mode == Mode::Prefix { assert_eq!(hit.target.start, S); }
+                            assert_eq!(replay(q, &t[hit.target], model, &hit.runs), script.price);
                         }
                         counts[0] += 1;
                         counts[1] += paths.len();
@@ -154,19 +176,24 @@ fn prefixes(through: usize) {
                 }
             });
         }
-        eprintln!("prefix {model:?} through {through} nodes, visits {counts:?}");
-        let expected = if through == 4 { [1_691_267, 10_561_421, 30_331_113, 628_614_649] }
-            else { [31_651, 125_085, 312_697, 4_151_433] };
+        eprintln!("{mode:?} {model:?} through {through} nodes, visits {counts:?}");
+        let expected = match (mode, through) {
+            (Mode::Prefix, 3) => [31_651, 125_085, 312_697, 4_151_433],
+            (Mode::Prefix, 4) => [1_691_267, 10_561_421, 30_331_113, 628_614_649],
+            (Mode::Infix, 3) => [31_651, 125_085, 594_549, 5_383_429],
+            (Mode::Infix, 4) => [1_691_267, 10_561_421, 63_979_877, 864_303_605],
+            _ => unreachable!(),
+        };
         assert_eq!(counts, expected);
     }
 }
 
 #[test]
-fn prefixes_through_three_nodes() { prefixes(3); }
+fn prefixes_through_three_nodes() { panel(3, Mode::Prefix); }
 
 #[test]
 #[ignore = "extended prefix panel over 5,073,801 priced instances"]
-fn prefixes_through_four_nodes() { prefixes(4); }
+fn prefixes_through_four_nodes() { panel(4, Mode::Prefix); }
 
 #[test]
 fn prefix_random_sparse_ids_and_reuse() {
@@ -233,3 +260,58 @@ fn prefix_maximum_across_slabs_and_a_long_free_suffix() {
         assert_eq!(a.score_prefix(b"", &dag), Ok(0));
     }
 }
+
+#[test]
+fn infix_can_be_empty_and_charges_both_query_flanks() {
+    let g = Input::chain(b"GACG");
+    expect(Mode::Infix, &g, b"AC", STANDARD, (0, 1, &[2, 3], &[M, M]));
+    expect(Mode::Infix, &g, b"", STANDARD, (0, S, &[], &[]));
+    expect(Mode::Infix, &g, b"T", (6, 5, 1), (6, S, &[], &[I]));
+    expect(Mode::Infix, &g, b"TT", EXPENSIVE, (7, S, &[], &[I, I]));
+    expect(Mode::Infix, &g, b"TAC", EXPENSIVE, (6, 1, &[2, 3], &[I, M, M]));
+    expect(Mode::Infix, &g, b"ACT", EXPENSIVE, (6, 1, &[2, 3], &[M, M, I]));
+    let empty = Input::chain(b"");
+    let max = usize::MAX;
+    expect(Mode::Infix, &empty, b"T", (1, max, 1), (max as u128 + 1, S, &[], &[I]));
+    expect(Mode::Infix, &g, b"T", (max, max, max), (max as u128, S, &[1], &[X]));
+}
+
+#[test]
+fn infix_follows_one_path_and_pays_for_internal_deletions() {
+    let mut arms = Input::new(b"AC", &[(S, 1), (1, T), (S, 2), (2, T)]);
+    expect(Mode::Infix, &arms, b"AC", STANDARD, (6, S, &[1], &[M, I]));
+    arms.edges.push((1, 2));
+    expect(Mode::Infix, &arms, b"AC", STANDARD, (0, S, &[1, 2], &[M, M]));
+    let g = Input::chain(b"-ABXCD-");
+    expect(Mode::Infix, &g, b"ABCD", EXPENSIVE, (6, 1, &[2, 3, 4, 5, 6], &[M, M, D, M, M]));
+}
+
+#[test]
+fn infix_names_the_excluded_predecessor_and_uses_end_ids_first() {
+    let mut g = Input {
+        nodes: vec![(T - 1, b'X'), (5, b'Y'), (3, b'A')],
+        edges: vec![(S, T - 1), (T - 1, 3), (S, 5), (5, 3), (3, T)],
+    };
+    expect(Mode::Infix, &g, b"A", STANDARD, (0, 5, &[3], &[M]));
+    g.edges.push((S, 3));
+    expect(Mode::Infix, &g, b"A", STANDARD, (0, S, &[3], &[M]));
+    let later = Input {
+        nodes: vec![(9, b'A'), (8, b'B'), (4, b'A')],
+        edges: vec![(S, 9), (9, 8), (8, 4), (4, T)],
+    };
+    expect(Mode::Infix, &later, b"A", STANDARD, (0, 8, &[4], &[M]));
+
+    // At C either a pair or a leading insertion costs one. Prefer
+    // the pair. Pairwise locate chooses the other (latest) start.
+    let chain = Input::chain(b"CA");
+    expect(Mode::Infix, &chain, b"AA", (1, 0, 1), (1, S, &[1, 2], &[X, M]));
+    let loc = Pair::new(1, 0, 1).unwrap().locate(b"AA", b"CA", Mode::Infix).unwrap();
+    assert_eq!(loc.target, 1..2);
+}
+
+#[test]
+fn infixes_through_three_nodes() { panel(3, Mode::Infix); }
+
+#[test]
+#[ignore = "extended infix panel over 5,073,801 priced instances"]
+fn infixes_through_four_nodes() { panel(4, Mode::Infix); }

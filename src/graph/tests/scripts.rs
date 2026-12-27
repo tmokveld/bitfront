@@ -1,7 +1,7 @@
 //! Exhaust complete tiny scripts. Rank their decisions from the end, without
 //! computing any partial optimum. Price openings while generating forwards.
 
-use super::oracle::{Model, Path, Span, whole_gaps};
+use super::oracle::{Model, Path, S, Span, whole_gaps};
 use crate::{Op, Run};
 use std::cmp::Ordering;
 
@@ -24,8 +24,11 @@ impl Script {
 // continuation before opening, then the predecessor ID (source first).
 // For a fixed walk equal suffixes always imply the same graph cursor,
 // so IDs can be omitted while choosing a script for a single spelling.
-fn compare(a: (&[usize], &[Op]), b: (&[usize], &[Op])) -> Ordering {
-    fn keys<'a>((ids, ops): (&'a [usize], &'a [Op])) -> impl Iterator<Item = (u8, bool, usize)> + 'a {
+type Candidate<'a> = (usize, &'a [usize], &'a [Op]);
+
+fn compare(a: Candidate<'_>, b: Candidate<'_>) -> Ordering {
+    let end = |(start, ids, _): Candidate<'_>| ids.last().copied().unwrap_or(start);
+    fn keys((start, ids, ops): Candidate<'_>) -> impl Iterator<Item = (u8, bool, usize)> + '_ {
         let mut nodes = ids.iter().rev().peekable();
         ops.iter().enumerate().rev().map(move |(i, &op)| {
             if op != Op::Insert { nodes.next(); }
@@ -35,10 +38,10 @@ fn compare(a: (&[usize], &[Op]), b: (&[usize], &[Op])) -> Ordering {
                 Op::Insert => 2,
             };
             let opens = kind != 0 && (i == 0 || ops[i - 1] != op);
-            (kind, opens, nodes.peek().map_or(0, |&&id| id))
+            (kind, opens, nodes.peek().map_or(start, |&&id| id))
         })
     }
-    a.0.last().cmp(&b.0.last()).then_with(|| keys(a).cmp(keys(b)))
+    end(a).cmp(&end(b)).then_with(|| keys(a).cmp(keys(b)))
 }
 
 fn enumerate(
@@ -46,7 +49,7 @@ fn enumerate(
 ) {
     if q.is_empty() && t.is_empty() {
         best.examined += 1;
-        if price < best.price || (price == best.price && compare((&[], steps), (&[], &best.steps)).is_lt()) {
+        if price < best.price || (price == best.price && compare((S, &[], steps), (S, &[], &best.steps)).is_lt()) {
             best.price = price;
             best.steps.clone_from(steps);
         }
@@ -80,7 +83,7 @@ pub(crate) fn winner<'a>(
 ) -> (&'a Path, &'a Script) {
     assert_eq!(paths.len(), scripts.len());
     paths.iter().zip(scripts).min_by(|(a, x), (b, y)| {
-        x.price.cmp(&y.price).then_with(|| compare((&a.ids, &x.steps), (&b.ids, &y.steps)))
+        x.price.cmp(&y.price).then_with(|| compare((S, &a.ids, &x.steps), (S, &b.ids, &y.steps)))
     }).unwrap()
 }
 
@@ -88,6 +91,6 @@ pub(super) fn placed<'a, 'b>(
     offers: impl Iterator<Item = (Span<'a>, &'b Script)>,
 ) -> (Span<'a>, &'b Script) {
     offers.min_by(|(a, x), (b, y)| {
-        x.price.cmp(&y.price).then_with(|| compare((a.ids, &x.steps), (b.ids, &y.steps)))
+        x.price.cmp(&y.price).then_with(|| compare((a.start, a.ids, &x.steps), (b.start, b.ids, &y.steps)))
     }).unwrap()
 }

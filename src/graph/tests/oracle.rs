@@ -34,8 +34,15 @@ impl Span<'_> {
 }
 
 impl Path {
-    pub fn prefixes(&self) -> impl Iterator<Item = Span<'_>> {
-        (0..=self.ids.len()).map(|j| Span { start: S, ids: &self.ids[..j], text: &self.text[..j] })
+    fn ends_from(&self, i: usize) -> impl Iterator<Item = Span<'_>> {
+        let start = self.ids[..i].last().copied().unwrap_or(S);
+        (i..=self.ids.len()).map(move |j| Span { start, ids: &self.ids[i..j], text: &self.text[i..j] })
+    }
+
+    pub fn prefixes(&self) -> impl Iterator<Item = Span<'_>> { self.ends_from(0) }
+
+    pub fn intervals(&self) -> impl Iterator<Item = Span<'_>> {
+        (0..=self.ids.len()).flat_map(|i| self.ends_from(i))
     }
 }
 
