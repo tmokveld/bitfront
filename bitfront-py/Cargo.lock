@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "bitfront"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "memchr",
  "rayon",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "bitfront-py"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "bitfront",
  "pyo3",
