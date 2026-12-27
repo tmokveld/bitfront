@@ -1,9 +1,10 @@
-//! Exact global alignment to any complete path through a byte-labelled DAG.
+//! Exact alignment of a whole query to a byte-labelled DAG.
 //!
-//! Minimize the cost of aligning the whole query to the entire spelling of
-//! any path from [`SOURCE`] to [`SINK`]. Matches are free. A gap of length
-//! `n > 0` costs `open + n * extend`. All 256 bytes compare literally.
-//! Paths may recombine branches, including in a [`crate::poa::Graph`].
+//! [Global alignment](Aligner::align) minimizes cost over every complete
+//! path from [`SOURCE`] to [`SINK`]. [Prefix alignment](Aligner::align_prefix)
+//! can stop anywhere on such a path. Paths may recombine branches,
+//! including in a [`crate::poa::Graph`]. All 256 bytes compare literally.
+//! Matches are free. A gap of length `n > 0` costs `open + n * extend`.
 //!
 //! Prepare once, then reuse the [`Aligner`] on this or another [`Dag`].
 //!
@@ -25,6 +26,7 @@ use crate::Run;
 use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod dag;
+mod placement;
 mod restrict;
 mod scalar;
 mod trace;
@@ -34,6 +36,8 @@ pub(crate) mod tests;
 
 pub use dag::Dag;
 pub(crate) use dag::reserved;
+pub use placement::Placement;
+use placement::Ends;
 use scalar::{Cell, Prices};
 
 /// Stable ID of the unlabelled start of every path.
@@ -75,7 +79,7 @@ impl From<TryReserveError> for Error {
 /// mismatch and deletion each consume a node. Insertion consumes none.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Alignment {
-    /// Minimum global affine cost.
+    /// Cost of aligning the query to this walk.
     pub score: usize,
     /// Half-open range `0..query.len()`.
     pub query: Range<usize>,
@@ -130,7 +134,7 @@ impl Aligner {
     pub fn score_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
-        self.prices.score(query, dag, k, &mut self.scratch)
+        self.prices.score(Ends::Global, query, dag, k, &mut self.scratch)
     }
 
     /// One optimal global alignment, owned independently of the graph.

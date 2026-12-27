@@ -50,6 +50,25 @@ impl Random {
     }
 }
 
+// Keep these small enough to enumerate every spelling and edit script.
+// Renumber sparsely without preserving topological or physical order.
+pub(super) fn tiny_graphs(seed: u64, trials: usize, mut visit: impl FnMut(Input, Vec<u8>)) {
+    let mut r = Random(seed);
+    for _ in 0..trials {
+        let n = r.below(6);
+        let m = r.below(6);
+        let alphabet = [1, 2, 4, 256][r.below(4)];
+        let density = r.below(80);
+        let mut g = r.graph(n, alphabet, density);
+        let sparse = |id| match id { S | T => id, _ => T - id * 3817 };
+        for (id, _) in &mut g.nodes { *id = sparse(*id); }
+        for (a, b) in &mut g.edges { *a = sparse(*a); *b = sparse(*b); }
+        r.shuffle(&mut g.nodes);
+        r.shuffle(&mut g.edges);
+        visit(g, r.text(m, alphabet));
+    }
+}
+
 fn exercise(
     worker: &mut Aligner, model: Model, g: &Input, q: &[u8], expected: Option<usize>,
 ) -> Option<Alignment> {

@@ -2,7 +2,7 @@
 //! only earlier ranks of the current layer. A score needs two layers, O(V)
 //! space and O((query length + 1) * (V + E)) time including initialization.
 
-use super::{Dag, Error};
+use super::{Dag, Ends, Error};
 
 // Every charge is nonnegative. Saturation above usize::MAX cannot affect a
 // representable winner. In particular an *exact* usize::MAX is still finite.
@@ -87,7 +87,7 @@ impl Prices {
     }
 
     pub(super) fn score(
-        self, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell>,
+        self, ends: Ends, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell>,
     ) -> Result<Option<usize>, Error> {
         let mut spill = Vec::new();
         let rows = storage(scratch, &mut spill, dag.width(), 2)?;
@@ -97,13 +97,20 @@ impl Prices {
             self.layer(dag, Some((prev, byte)), next);
             std::mem::swap(&mut prev, &mut next);
         }
-        Ok(finish(dag, &*prev, k).map(|(cost, _)| cost))
+        Ok(ends.finish(dag, &*prev, k).map(|(cost, _)| cost))
     }
 }
 
-// The sink consumes no byte. A valid DAG always has at least one legal end.
-pub(super) fn finish(dag: &Dag, row: impl Row, k: usize) -> Option<(usize, usize)> {
-    let &v = dag.incoming(dag.width()).iter().min_by_key(|&&v| (row.at(v).best, dag.id(v))).unwrap();
-    let price = usize::try_from(row.at(v).best).ok()?;
-    (price <= k).then_some((price, v))
+impl Ends {
+    // Every rank, including the source, can continue to the sink. With
+    // a free suffix we may stop there regardless of a direct sink edge.
+    pub(super) fn finish(self, dag: &Dag, row: impl Row, k: usize) -> Option<(usize, usize)> {
+        let key = |&v: &usize| (row.at(v).best, dag.id(v));
+        let rank = match self {
+            Self::Global => dag.incoming(dag.width()).iter().copied().min_by_key(key),
+            Self::Prefix => (0..dag.width()).min_by_key(key),
+        }.expect("a valid DAG has at least one legal end");
+        let price = usize::try_from(row.at(rank).best).ok()?;
+        (price <= k).then_some((price, rank))
+    }
 }

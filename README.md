@@ -91,7 +91,7 @@ The cutoff is inclusive. A distance above the limit returns `Ok(None)`. Use [`in
 
 #### Align reads to a graph
 
-The Rust source tree also provides exact global affine alignment against a fixed byte-labelled DAG (`bitfront::graph`). With `bitfront::poa`, each new read aligns to the entire current graph. The resulting multiple alignment depends on read order. Consensus uses traversal counts and can combine parts of different reads. This heuristic has no confidence calibration. See [the complete example](examples/poa.rs) for snapshots, paths and support.
+The Rust module `bitfront::graph` aligns the whole query to a path through a byte-labelled DAG. Use `align` for a complete path or `align_prefix` to leave its suffix free. A prefix placement gives both boundary IDs and the walk, including deletions. Each `bitfront::poa` addition still aligns globally to one complete path. The resulting multiple alignment depends on read order. Consensus uses traversal counts and can combine parts of different reads. This heuristic has no confidence calibration. See [the complete example](examples/poa.rs) for snapshots, paths and support.
 
 ```rust
 use bitfront::{graph::Aligner, poa::Graph};

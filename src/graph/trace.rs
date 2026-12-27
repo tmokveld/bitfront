@@ -1,8 +1,8 @@
 //! Read attaining transitions from complete affine prices. In particular,
 //! keep tracing a gap even where it costs more than the completed prefix.
 
-use super::scalar::{Cell, KEEP_BYTES, Prices, Row, finish, storage};
-use super::{Alignment, Dag, Error};
+use super::scalar::{Cell, KEEP_BYTES, Prices, Row, storage};
+use super::{Alignment, Dag, Ends, Error, Placement};
 use crate::{Op, Run};
 
 #[derive(PartialEq, Eq)]
@@ -42,6 +42,12 @@ impl Prices {
     pub(super) fn align(
         self, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell>, stride: usize,
     ) -> Result<Option<Alignment>, Error> {
+        Ok(self.place(Ends::Global, query, dag, k, scratch, stride)?.map(|p| p.alignment))
+    }
+
+    pub(super) fn place(
+        self, ends: Ends, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell>, stride: usize,
+    ) -> Result<Option<Placement>, Error> {
         let width = dag.width();
         let mut spill = Vec::new();
         let (checkpoints, table) = history(query.len(), width, stride, scratch, &mut spill)?;
@@ -55,7 +61,7 @@ impl Prices {
             tail = rest;
         }
         let last = self.fill(dag, tail, table);
-        let Some((score, rank)) = finish(dag, last, k) else { return Ok(None) };
+        let Some((score, rank)) = ends.finish(dag, last, k) else { return Ok(None) };
         let mut cursor = Cursor::new(query.len(), score, rank);
         // The final slab is already in memory. Every other slab is
         // reconstructed exactly once from its complete initial layer.
@@ -74,7 +80,9 @@ impl Prices {
             };
             cursor.trace(self, dag, part, block == 0, |i| &table[i * width..][..width])?;
         }
-        Ok(Some(cursor.finish()))
+        Ok(Some(Placement {
+            start: dag.id(cursor.rank), end: dag.id(rank), alignment: cursor.finish(),
+        }))
     }
 
     // The first row already holds the exact layer just before this block.

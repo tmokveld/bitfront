@@ -2,9 +2,9 @@
 //! only. A trial either separates every omitted path strictly from the
 //! retained winner, or leaves the original problem to the full solver.
 
-use super::scalar::{DEAD, INF, Row, finish};
+use super::scalar::{DEAD, INF, Row};
 use super::trace::{Cursor, history, spacing};
-use super::{Aligner, Alignment, Cell, Dag, Error, Prices, reserved};
+use super::{Aligner, Alignment, Cell, Dag, Ends, Error, Prices, reserved};
 use std::ops::Range;
 
 #[cfg(test)]
@@ -252,7 +252,7 @@ impl Band {
             }
         }
         let end = self.row(q.len(), &table[last..]);
-        let Some((score, rank)) = finish(&self.graph, end, usize::MAX) else { return Ok(None) };
+        let Some((score, rank)) = Ends::Global.finish(&self.graph, end, usize::MAX) else { return Ok(None) };
         // Equality can hide a tied path with a preferred stable ID.
         if floor <= score as u128 { return Ok(None); }
 

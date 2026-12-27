@@ -99,3 +99,21 @@ fn bytes_paths_and_rows_survive_overflow() -> Result<(), Error> {
     assert!(g.edges().iter().any(|e| (e.from, e.to, e.support) == (SOURCE, SINK, 1)));
     Ok(())
 }
+
+#[test]
+fn querying_a_prefix_does_not_change_a_global_addition() -> Result<(), Error> {
+    let mut graph = Graph::from_read(b"ACGG")?;
+    let saved = graph.snapshot()?;
+    let mut a = Aligner::new(2, 5, 1)?;
+    let hit = a.align_prefix_at_most(b"AC", graph.dag(), 0)?.unwrap();
+    assert_eq!((hit.start, hit.end), (SOURCE, 2));
+    assert_eq!(hit.alignment.walk, [1, 2]);
+    assert_eq!(a.score_at_most(b"AC", graph.dag(), 6)?, None);
+    assert_eq!(graph.paths().len(), 1);
+    assert_eq!(graph.add(&mut a, b"AC")?.score, 7);
+    assert_eq!(a.score(b"AC", graph.dag())?, 0);
+    assert_eq!(a.score(b"AC", &saved)?, 7);
+    drop(graph);
+    assert_eq!(a.align_prefix(b"AC", &saved)?, hit);
+    Ok(())
+}

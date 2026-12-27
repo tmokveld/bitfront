@@ -2,7 +2,7 @@
 
 use bitfront::graph::{Aligner, Dag, Error};
 use bitfront_fuzz::affine_oracle::{Costs, global_score};
-use bitfront_fuzz::graph_oracle::{Input, Model, S, T, minimum, replay};
+use bitfront_fuzz::graph_oracle::{Input, Model, Path, S, T, cheapest, minimum, replay};
 use libfuzzer_sys::fuzz_target;
 
 fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {
@@ -33,6 +33,31 @@ fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {
     }
     let empty = Dag::new(&[], &[(S, T)]).unwrap();
     assert_eq!(a.align_at_most(b"", &empty, 0).unwrap().unwrap().score, 0);
+}
+
+fn prefix(g: &Input, paths: &[Path], q: &[u8], model: Model) {
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let mut a = Aligner::new(model.0, model.1, model.2).unwrap();
+    let expected = cheapest(paths.iter().flat_map(Path::prefixes), q, model);
+    let cost = expected.map(|p| p.0);
+    assert_eq!(a.score_prefix(q, &dag), cost.ok_or(Error::ScoreOverflow));
+    if let Some((price, end)) = expected {
+        let hit = a.align_prefix(q, &dag).unwrap();
+        let path = &hit.alignment;
+        assert_eq!((hit.start, hit.end, path.score), (S, end, price));
+        assert_eq!(path.query, 0..q.len());
+        let span = paths.iter().flat_map(Path::prefixes).find(|s| s.ids == path.walk).unwrap();
+        assert_eq!(span.end(), end);
+        assert_eq!(replay(q, span.text, model, &path.runs), price as u128);
+        if price > 0 {
+            assert_eq!(a.score_prefix_at_most(q, &dag, price - 1), Ok(None));
+            assert_eq!(a.align_prefix_at_most(q, &dag, price - 1), Ok(None));
+        }
+        assert_eq!(a.align_prefix_at_most(q, &dag, price), Ok(Some(hit)));
+    } else {
+        assert_eq!(a.align_prefix(q, &dag), Err(Error::ScoreOverflow));
+        assert_eq!(a.align_prefix_at_most(q, &dag, usize::MAX), Ok(None));
+    }
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -111,5 +136,6 @@ fuzz_target!(|data: &[u8]| {
         8 => (15, 5, 1),
         _ => (penalty(x).max(1), penalty(o), penalty(e).max(1)),
     };
+    if n <= 6 && q.len() <= 10 { prefix(&g, &paths, q, model); }
     check(g, q, model, minimum(&paths, q, model));
 });
