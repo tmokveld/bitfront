@@ -73,7 +73,7 @@ pub(in crate::graph) fn words(n: usize) -> impl Iterator<Item = Vec<u8>> {
 }
 
 // The leading one distinguishes different lengths, including zero.
-fn key(word: &[u8]) -> usize {
+pub(super) fn key(word: &[u8]) -> usize {
     word.iter().rev().fold(1, |a, &b| 2 * a + usize::from(b == b'C')) - 1
 }
 

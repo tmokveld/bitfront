@@ -1,7 +1,7 @@
 //! Exhaust complete tiny scripts. Rank their decisions from the end, without
 //! computing any partial optimum. Price openings while generating forwards.
 
-use super::oracle::{Model, Path, whole_gaps};
+use super::oracle::{Model, Path, Span, whole_gaps};
 use crate::{Op, Run};
 use std::cmp::Ordering;
 
@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 pub(crate) struct Script {
     pub price: u128,
     pub steps: Vec<Op>,
+    pub examined: usize,
 }
 
 impl Script {
@@ -44,6 +45,7 @@ fn enumerate(
     q: &[u8], t: &[u8], model: Model, price: u128, steps: &mut Vec<Op>, best: &mut Script,
 ) {
     if q.is_empty() && t.is_empty() {
+        best.examined += 1;
         if price < best.price || (price == best.price && compare((&[], steps), (&[], &best.steps)).is_lt()) {
             best.price = price;
             best.steps.clone_from(steps);
@@ -67,7 +69,7 @@ fn enumerate(
 }
 
 pub(crate) fn tiny(q: &[u8], t: &[u8], model: Model) -> Script {
-    let mut best = Script { price: u128::MAX, steps: Vec::new() };
+    let mut best = Script { price: u128::MAX, steps: Vec::new(), examined: 0 };
     enumerate(q, t, model, 0, &mut Vec::new(), &mut best);
     assert_eq!(whole_gaps(q, t, model), usize::try_from(best.price).ok());
     best
@@ -79,5 +81,13 @@ pub(crate) fn winner<'a>(
     assert_eq!(paths.len(), scripts.len());
     paths.iter().zip(scripts).min_by(|(a, x), (b, y)| {
         x.price.cmp(&y.price).then_with(|| compare((&a.ids, &x.steps), (&b.ids, &y.steps)))
+    }).unwrap()
+}
+
+pub(super) fn placed<'a, 'b>(
+    offers: impl Iterator<Item = (Span<'a>, &'b Script)>,
+) -> (Span<'a>, &'b Script) {
+    offers.min_by(|(a, x), (b, y)| {
+        x.price.cmp(&y.price).then_with(|| compare((a.ids, &x.steps), (b.ids, &y.steps)))
     }).unwrap()
 }

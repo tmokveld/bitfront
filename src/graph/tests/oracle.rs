@@ -20,6 +20,33 @@ pub struct Path {
     pub text: Vec<u8>,
 }
 
+// Cuts of a complete raw path. Keep the byte identities as well as the
+// text, including when several free completions share the same prefix.
+#[derive(Debug, Clone, Copy)]
+pub struct Span<'a> {
+    pub start: usize,
+    pub ids: &'a [usize],
+    pub text: &'a [u8],
+}
+
+impl Span<'_> {
+    pub fn end(self) -> usize { self.ids.last().copied().unwrap_or(self.start) }
+}
+
+impl Path {
+    pub fn prefixes(&self) -> impl Iterator<Item = Span<'_>> {
+        (0..=self.ids.len()).map(|j| Span { start: S, ids: &self.ids[..j], text: &self.text[..j] })
+    }
+}
+
+// Each candidate has fixed endpoints. Use whole gaps in global mode and
+// choose the cheapest end by stable ID, even at an interior vertex.
+pub fn cheapest<'a>(
+    spans: impl Iterator<Item = Span<'a>>, q: &[u8], model: Model,
+) -> Option<(usize, usize)> {
+    spans.filter_map(|s| Some((whole_gaps(q, s.text, model)?, s.end()))).min()
+}
+
 impl Input {
     pub fn new(labels: &[u8], edges: &[(usize, usize)]) -> Self {
         Self {
