@@ -88,7 +88,8 @@ pub struct Alignment {
     pub score: usize,
     /// Half-open range `0..query.len()`.
     pub query: Range<usize>,
-    /// Stable byte IDs in forward order, including deletions and excluding endpoints.
+    /// Stable byte IDs in forward order, including deletions.
+    /// The unlabelled source and sink are omitted.
     pub walk: Vec<usize>,
     /// Coalesced edits in forward order. See [`crate::Cigar::from_runs`].
     pub runs: Vec<Run>,

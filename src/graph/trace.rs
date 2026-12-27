@@ -211,5 +211,13 @@ impl<const N: usize> Cursor<N> {
 }
 
 fn predecessor<T>(dag: &Dag, v: usize, test: impl Fn(usize) -> Option<T>) -> Option<(usize, T)> {
-    dag.incoming(v).iter().filter_map(|&p| Some((p, test(p)?))).min_by_key(|&(p, _)| dag.id(p))
+    let mut best = None;
+    for &p in dag.incoming(v) {
+        if let Some(lines) = test(p)
+            && best.as_ref().is_none_or(|&(q, _)| dag.id(p) < dag.id(q))
+        {
+            best = Some((p, lines));
+        }
+    }
+    best
 }
