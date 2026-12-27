@@ -453,11 +453,21 @@ and pay the remaining length difference. Joining adjacent runs in the
 same direction can only lower the price. Restoring the common prefix
 and suffix costs nothing.
 
-Let $H$ be the price at which the estimate is clipped. The threshold
-for choosing the wavefront never exceeds $H$. A forecast strictly
-below that threshold is therefore a complete script of price at most
-$B$, the returned estimate. The same holds for the wider second pass.
-With optimum $D$ and caller cutoff $K$,
+Let $C$ be the crossover for this pass and $G$ the price forced by
+the length difference. The wavefront threshold is at most
+$\max(C,G+\lfloor C/10\rfloor)$. The full forecast uses a clipping
+price of at least
+$\max(2C,G+\lfloor C/8\rfloor)$, which covers that threshold.
+This applies again when a band is rejected and the selector retries
+with the ordinary crossover. Using $2C$ alone could stop the retry
+before it even pays for the mandatory gap.
+
+A preliminary scan for cuts can stop earlier. If it reaches its lower
+cap and the search continues without a split, the selector repeats
+the forecast at the full cap. Thus a price strictly below the
+threshold in the final decision gives a complete
+script of price at most $B$, the returned estimate. With optimum $D$
+and caller cutoff $K$,
 
 $$
 D \le B \quad\Longrightarrow\quad

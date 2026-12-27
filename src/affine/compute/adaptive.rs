@@ -327,11 +327,12 @@ impl Aligner {
         if let Some(least) = grid::brisk::<TRACE>(model, n, m) { cross = cross.min(least); }
         let mut script = usize::MAX;
         if cross != 0 {
-            // Stop pricing once the estimate is decisive. A clipped
-            // estimate cannot be used as a feasible price.
+            // Prices below the dispatch threshold can lower the cutoff.
+            // Keep both forecast caps at least that high, even when the
+            // mandatory gap costs more than twice the usual crossover.
+            let ceiling = |price: usize| (2 * price).max(required + price / 8);
             // A known price narrows a single table, so look further there.
-            let most = if grid::compact(n, m) { usual } else { cross };
-            let cap = (2 * most).max(required + most / 8);
+            let cap = ceiling(if grid::compact(n, m) { usual } else { cross });
             let core = Search { query: q, target: t, ..*search };
             let limit = |cross: usize| if n.min(m) > 256 { cross.max(required + cross / 10) } else { cross };
             let threshold = limit(cross);
@@ -423,8 +424,9 @@ impl Aligner {
             if unsuited {
                 let mut price = estimate;
                 if price >= cap {
-                    price = self.forecast::<false>(&core, model, 2 * usual).0.limit;
-                    price = price.min(self.forecast::<true>(&core, model, 2 * usual).0.limit);
+                    let retry = ceiling(usual);
+                    price = self.forecast::<false>(&core, model, retry).0.limit;
+                    price = price.min(self.forecast::<true>(&core, model, retry).0.limit);
                 }
                 if price < limit(usual) {
                     *upper = cutoff.min(price);
@@ -545,6 +547,26 @@ fn keep_complete_forecasts_for_the_selected_solver() {
     assert_eq!(path.score, d);
     assert_eq!(two.align_at_most(&t, &q, Mode::Global, d).unwrap(), Some(path));
     assert_eq!(two.align_at_most(&t, &q, Mode::Global, d - 1).unwrap(), None);
+}
+
+#[test]
+fn a_clipped_second_forecast_cannot_limit_a_large_displacement() {
+    use crate::affine::{Mode, tests::oracle::{Costs, check_global}};
+
+    // The compact band is too wide. Twice the ordinary crossover
+    // can be below the dispatch threshold, even below the gap price.
+    let q = [b'A'; 257];
+    let mut t = [b'C'; 438];
+    t[0] = b'G'; // Keep the longer input aperiodic.
+    for price in [4, 5] {
+        let costs = Costs { mismatch: price, gaps: &[(3, price)] };
+        let mut a = costs.aligner();
+        // Every paired column mismatches. A single gap pays all drift.
+        let score = 3 + price * t.len();
+        assert_eq!(a.score_at_most(&q, &t, Mode::Global, score), Ok(Some(score)));
+        check_global(&mut a, &q, &t, costs);
+        check_global(&mut a, &t, &q, costs);
+    }
 }
 
 #[test]
