@@ -59,9 +59,10 @@ fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
     let mut tiles = vec![[[T::default(); STRIP]; 3]; w];
     for (j, part) in q.chunks(STRIP).enumerate() {
         let active = span(j);
-        T::fill(c, &dag, part, &border, &mut tiles, active.clone());
+        let base = Border { first: 0, cells: &border };
+        T::fill(c, &dag, part, base, &mut tiles[..active.len()], active.clone());
         for row in 0..=part.len() {
-            let view = Layer { border: &border, tiles: &tiles, lo: active.start, hi: active.end, row };
+            let view = Layer { border: base, tiles: &tiles, lo: active.start, hi: active.end, row };
             for v in 0..w {
                 let a = view.at(v);
                 let prices = [a.best, a.insert[0], a.delete[0]].map(|x| x.min(cap));
@@ -70,7 +71,9 @@ fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
             }
         }
         border.fill([T::TOP; 3]);
-        for v in active { border[v] = std::array::from_fn(|f| tiles[v][f][STRIP - 1]); }
+        for (v, tile) in active.zip(&tiles) {
+            border[v] = std::array::from_fn(|f| tile[f][STRIP - 1]);
+        }
     }
 }
 
@@ -136,5 +139,45 @@ fn joins_and_gaps_across_checkpoints() {
         let mut q = vec![b'X'; n];
         q[n / 4..3 * n / 4].fill(0);
         for fees in [(2, 5, 1), (25, 3, 1), (255, 0, 2)] { compare(&input, &q, fees); }
+    }
+}
+
+// Store every possible number of strips per slab and poison the unused
+// end of each row. On replay even a full checkpoint can have a shorter
+// logical view when the winning path ends before the last rank.
+fn refills<T: Lane>(dag: &Dag, q: &[u8], p: Prices, want: &Alignment) {
+    let fees = Fees::<T>::new(p).unwrap();
+    let count = q.len().div_ceil(STRIP);
+    for groups in 1..=count {
+        let saved = count.div_ceil(groups);
+        let mask = Envelope::new(dag, q.len(), want.score).unwrap().unwrap();
+        let pitch = (0..count).map(|j| {
+            mask.span(j * STRIP + 1, q.len().min((j + 1) * STRIP)).len()
+        }).max().unwrap();
+        assert!(pitch < dag.width());
+        let mut borders = vec![[T::default(); 3]; dag.width() + (saved + groups - 2) * pitch];
+        let mut tiles = vec![[[T::default(); STRIP]; 3]; groups * pitch];
+        let answer = Table {
+            dag, query: q, fees, envelope: Some(mask), limit: want.score,
+            groups, saved, pitch, borders: &mut borders, tiles: &mut tiles,
+        }.solve(p, Some(want.score)).unwrap().unwrap();
+        assert_eq!(answer.hit.as_ref(), Some(want));
+    }
+}
+
+#[test]
+fn shifted_rows_and_uneven_refills() {
+    let seq = (0..508).map(|i| (i * 43) as u8).collect::<Vec<_>>();
+    let mut input = Input::chain(&seq);
+    input.edges.extend([(51, 55), (302, 307), (409, 421), (500, SINK)]);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    for n in [447, 448, 449, 500, 508] {
+        let q = [&seq[..123], &[0xff; 19], &seq[123..n]].concat();
+        let want = a.with_stride(&q, &dag, 17).unwrap();
+        refills::<u8>(&dag, &q, a.prices, &want);
+        refills::<u16>(&dag, &q, a.prices, &want);
+        assert_eq!(a.score(&q, &dag), Ok(want.score));
+        assert_eq!(a.align(&q, &dag), Ok(want));
     }
 }

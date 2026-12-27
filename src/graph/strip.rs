@@ -23,7 +23,7 @@ trait Lane: Pod + Default + Ord + Into<usize> + TryFrom<u128> {
     const TOP: Self;
     fn add(self, fee: Self) -> Self;
     fn fill(
-        c: Fees<Self>, dag: &Dag, part: &[u8], border: &[State<Self>],
+        c: Fees<Self>, dag: &Dag, part: &[u8], border: Border<'_, Self>,
         tiles: &mut [Tile<Self>], span: Range<usize>,
     );
 }
@@ -63,9 +63,24 @@ impl<T: Lane> Fees<T> {
     }
 }
 
+// Save only the ranks filled by the preceding strip. The very first
+// border covers every rank. A diagonal can enter a strip from outside
+// its span, so look it up in the border's own coordinate system.
+#[derive(Default, Clone, Copy)]
+struct Border<'a, T> {
+    first: usize,
+    cells: &'a [State<T>],
+}
+
+impl<T: Lane> Border<'_, T> {
+    fn at(self, v: usize) -> State<T> {
+        v.checked_sub(self.first).and_then(|i| self.cells.get(i)).copied().unwrap_or([T::TOP; 3])
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 struct Layer<'a, T> {
-    border: &'a [State<T>],
+    border: Border<'a, T>,
     tiles: &'a [Tile<T>],
     lo: usize,
     hi: usize,
@@ -79,9 +94,9 @@ impl<T> Layer<'_, T> {
 impl<T: Lane> Row for Layer<'_, T> {
     fn at(self, v: usize) -> Cell {
         let [h, i, d] = if self.row == 0 {
-            self.border[v]
+            self.border.at(v)
         } else if (self.lo..self.hi).contains(&v) {
-            std::array::from_fn(|field| self.tiles[v][field][self.row - 1])
+            std::array::from_fn(|field| self.tiles[v - self.lo][field][self.row - 1])
         } else {
             return Cell::DEAD;
         };
@@ -100,17 +115,24 @@ struct Table<'a, T> {
     // one rolling border and one strip, independent of query length.
     groups: usize,
     saved: usize,
+    pitch: usize,
     borders: &'a mut [State<T>],
     tiles: &'a mut [Tile<T>],
 }
 
 impl<T: Lane> Table<'_, T> {
-    fn border(&self, j: usize) -> usize {
+    // Border zero has full width. The others share the maximum
+    // active width. Score-only calls overwrite the initial border.
+    fn offset(&self, j: usize) -> usize {
+        if self.saved == 0 || j == 0 { return 0; }
         let local = j % self.groups;
-        let index = if self.saved == 0 { 0 }
-            else if local == 0 { j / self.groups }
-            else { self.saved + local - 1 };
-        index * self.dag.width()
+        let index = if local == 0 { j / self.groups } else { self.saved + local - 1 };
+        self.dag.width() + (index - 1) * self.pitch
+    }
+
+    fn border<'a>(&self, cells: &'a [State<T>], j: usize, end: usize) -> Border<'a, T> {
+        let prev = if j == 0 { 0..self.dag.width() } else { self.span(j - 1, end) };
+        Border { first: prev.start, cells: &cells[self.offset(j)..][..prev.len()] }
     }
 
     fn span(&self, j: usize, end: usize) -> Range<usize> {
@@ -125,33 +147,28 @@ impl<T: Lane> Table<'_, T> {
     }
 
     fn layer(&self, j: usize, end: usize) -> Layer<'_, T> {
-        let width = self.dag.width();
         let span = self.span(j, end);
         Layer {
-            border: &self.borders[self.border(j)..][..width],
-            tiles: &self.tiles[(j % self.groups) * width..][..width],
+            border: self.border(self.borders, j, end),
+            tiles: &self.tiles[(j % self.groups) * self.pitch..][..span.len()],
             lo: span.start, hi: span.end, row: self.part(j).len(),
         }
     }
 
     fn fill(&mut self, j: usize, end: usize, save: bool) -> bool {
-        let width = self.dag.width();
         let span = self.span(j, end);
         if span.is_empty() { return false; }
-        let border = self.border(j);
-        let next = self.border(j + 1);
         let part = &self.query[j * STRIP..self.query.len().min((j + 1) * STRIP)];
-        let tiles = &mut self.tiles[(j % self.groups) * width..][..width];
-        T::fill(self.fees, self.dag, part, &self.borders[border..][..width], tiles, span.clone());
+        let next = self.offset(j + 1);
+        let border = self.border(self.borders, j, end);
+        let tiles = &mut self.tiles[(j % self.groups) * self.pitch..][..span.len()];
+        T::fill(self.fees, self.dag, part, border, tiles, span);
         if !save { return true; }
-        // Inactive slots may contain data from another graph or slab.
-        let row = &mut self.borders[next..][..width];
-        row[..span.start].fill([T::TOP; 3]);
-        row[span.end..].fill([T::TOP; 3]);
+        let row = &mut self.borders[next..][..tiles.len()];
         let mut best = T::TOP;
-        for v in span {
-            row[v] = std::array::from_fn(|field| tiles[v][field][STRIP - 1]);
-            best = best.min(row[v][H]);
+        for (cell, tile) in row.iter_mut().zip(tiles) {
+            *cell = std::array::from_fn(|field| tile[field][STRIP - 1]);
+            best = best.min(cell[H]);
         }
         // Every complete walk passes through this query row.
         best.into() <= self.limit
@@ -215,17 +232,25 @@ fn attempt<T: Lane>(
         let groups = (m.isqrt() / STRIP).max(1);
         (groups, m.div_ceil(groups * STRIP))
     } else { (1, 0) };
-    let rows = saved.max(1) + groups - 1;
-    let count = dag.width().checked_mul(rows + groups * STRIP).ok_or(Error::InputTooLong)?;
+    // The same rank spans drive both sizing and filling. Replaying a
+    // prefix can shorten them but cannot enlarge them.
+    let pitch = envelope.as_ref().map_or(dag.width(), |mask| {
+        (0..m.div_ceil(STRIP)).map(|j| {
+            mask.span(j * STRIP + 1, m.min((j + 1) * STRIP)).len()
+        }).max().unwrap_or(0)
+    });
+    let rows = saved.saturating_sub(1) + (groups - 1);
+    let count = pitch.checked_mul(rows + groups * STRIP)
+        .and_then(|n| n.checked_add(dag.width())).ok_or(Error::InputTooLong)?;
     // Only byte and word lanes. The backing array has alignment for
     // both. All offsets fit once the combined reservation succeeds.
     let words = count.checked_mul(size_of::<T>()).ok_or(Error::InputTooLong)?.div_ceil(2);
     let mut buffer = reserved(words)?;
     buffer.resize(words, [0u16; 3]);
     let cells: &mut [State<T>] = cast_slice_mut(&mut buffer);
-    let (borders, tiles) = cells[..count].split_at_mut(rows * dag.width());
+    let (borders, tiles) = cells[..count].split_at_mut(dag.width() + rows * pitch);
     Table {
-        dag, query, fees, envelope, limit, groups, saved, borders, tiles: cast_slice_mut(tiles),
+        dag, query, fees, envelope, limit, groups, saved, pitch, borders, tiles: cast_slice_mut(tiles),
     }.solve(prices, path)
 }
 

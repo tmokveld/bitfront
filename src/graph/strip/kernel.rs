@@ -1,7 +1,7 @@
 //! Reduce graph predecessors independently in each query lane. Only
 //! insertion depends on earlier lanes at the same rank.
 
-use super::{D, Dag, Fees, H, I, Lane, Range, STRIP, State, Tile};
+use super::{Border, D, Dag, Fees, H, I, Lane, Range, STRIP, Tile};
 use std::array::from_fn;
 use wide::{bytemuck::cast, u8x16, u16x8};
 
@@ -14,7 +14,7 @@ macro_rules! lanes {
             fn add(self, fee: Self) -> Self { self.saturating_add(fee) }
 
             fn fill(
-                c: Fees<Self>, dag: &Dag, part: &[u8], border: &[State<Self>],
+                c: Fees<Self>, dag: &Dag, part: &[u8], border: Border<'_, Self>,
                 tiles: &mut [Tile<Self>], span: Range<usize>,
             ) {
                 type V = $vector;
@@ -40,7 +40,7 @@ macro_rules! lanes {
                 })));
                 let lo = span.start;
                 if lo == 0 {
-                    let mut price = c.gap(border[0][H], border[0][I]);
+                    let mut price = c.gap(border.at(0)[H], border.at(0)[I]);
                     let row = from_fn(|_| {
                         let here = price;
                         price = price.add(c.extend);
@@ -61,26 +61,26 @@ macro_rules! lanes {
                     let (mut h, mut d) = if p < lo {
                         (top, top)
                     } else {
-                        (cast(tiles[p][H]), cast(tiles[p][D]))
+                        (cast(tiles[p - lo][H]), cast(tiles[p - lo][D]))
                     };
                     // At the first query byte the diagonal can enter
                     // from outside this strip, on the previous border.
-                    let mut diag = border[p][H];
+                    let mut diag = border.at(p)[H];
                     for &u in rest {
                         if u >= lo {
-                            let best: [V; K] = cast(tiles[u][H]);
-                            let del: [V; K] = cast(tiles[u][D]);
+                            let best: [V; K] = cast(tiles[u - lo][H]);
+                            let del: [V; K] = cast(tiles[u - lo][D]);
                             for j in 0..K {
                                 h[j] = h[j].min(best[j]);
                                 d[j] = d[j].min(del[j]);
                             }
                         }
-                        diag = diag.min(border[u][H]);
+                        diag = diag.min(border.at(u)[H]);
                     }
 
                     let label = V::splat(dag.byte(v) as Self);
                     let mut prior = V::splat(diag);
-                    let mut next = V::splat(c.gap(border[v][H], border[v][I]));
+                    let mut next = V::splat(c.gap(border.at(v)[H], border.at(v)[I]));
                     let mut out = [[V::ZERO; K]; 3];
                     // Expand the dependent groups explicitly. In lane i
                     // let B be the best non-insertion. The next I is
@@ -108,7 +108,7 @@ macro_rules! lanes {
                         prior = h[j];
                     };
                     $(group($j);)+
-                    tiles[v] = cast(out);
+                    tiles[v - lo] = cast(out);
                 }
             }
         }
