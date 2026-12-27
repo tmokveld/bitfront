@@ -57,7 +57,7 @@ impl Layout {
         None
     }
 
-    fn rank(&self, id: usize) -> Result<usize, Error> {
+    pub(super) fn rank(&self, id: usize) -> Result<usize, Error> {
         let col = self.node(id).ok_or(InvalidGraph)?.column;
         Ok(self.columns.get(col).ok_or(InvalidGraph)?.rank)
     }

@@ -6,7 +6,7 @@ use super::{Dag, Error};
 
 // Every charge is nonnegative. Saturation above usize::MAX cannot affect a
 // representable winner. In particular an *exact* usize::MAX is still finite.
-const INF: u128 = u128::MAX;
+pub(super) const INF: u128 = u128::MAX;
 
 #[derive(Clone, Copy)]
 pub(super) struct Prices {
@@ -20,6 +20,24 @@ pub(super) struct Cell {
     pub best: u128,
     pub insert: u128,
     pub delete: u128,
+}
+
+pub(super) const DEAD: Cell = Cell { best: INF, insert: INF, delete: INF };
+
+// A restricted row stores one contiguous range of ranks. Looking outside
+// that range must never see stale prices in the unused end of a buffer.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Row<'a> {
+    pub first: usize,
+    pub cells: &'a [Cell],
+}
+
+impl<'a> Row<'a> {
+    pub fn full(cells: &'a [Cell]) -> Self { Self { first: 0, cells } }
+
+    pub fn at(self, rank: usize) -> Cell {
+        rank.checked_sub(self.first).and_then(|i| self.cells.get(i)).copied().unwrap_or(DEAD)
+    }
 }
 
 // Outliers use a temporary allocation, including on a miss or error.
@@ -36,12 +54,12 @@ pub(super) fn storage<'a>(
         *buffer = Vec::new();
         buffer.try_reserve_exact(len)?;
     }
-    buffer.resize(len, Cell { best: INF, insert: INF, delete: INF });
+    buffer.resize(len, DEAD);
     Ok(buffer)
 }
 
 impl Prices {
-    fn gap(self, best: u128, continuing: u128) -> u128 {
+    pub(super) fn gap(self, best: u128, continuing: u128) -> u128 {
         best.saturating_add(self.first).min(continuing.saturating_add(self.extend))
     }
 
@@ -85,13 +103,13 @@ impl Prices {
             self.layer(dag, Some((prev, byte)), next);
             std::mem::swap(&mut prev, &mut next);
         }
-        Ok(finish(dag, prev, k).map(|(cost, _)| cost))
+        Ok(finish(dag, Row::full(prev), k).map(|(cost, _)| cost))
     }
 }
 
 // The sink consumes no byte. A valid DAG always has at least one legal end.
-pub(super) fn finish(dag: &Dag, row: &[Cell], k: usize) -> Option<(usize, usize)> {
-    let &v = dag.incoming(dag.width()).iter().min_by_key(|&&v| (row[v].best, dag.id(v))).unwrap();
-    let price = usize::try_from(row[v].best).ok()?;
+pub(super) fn finish(dag: &Dag, row: Row<'_>, k: usize) -> Option<(usize, usize)> {
+    let &v = dag.incoming(dag.width()).iter().min_by_key(|&&v| (row.at(v).best, dag.id(v))).unwrap();
+    let price = usize::try_from(row.at(v).best).ok()?;
     (price <= k).then_some((price, v))
 }

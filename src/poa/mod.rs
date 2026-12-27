@@ -88,8 +88,8 @@ impl Graph {
         Ok(Self { layout, edges, dag, paths })
     }
 
-    /// Align the entire read using [`Aligner::align`] and its documented
-    /// tie order. Return that alignment against the **previous** graph.
+    /// Align the entire read against the **previous** graph. The result
+    /// follows [`Aligner::align`], including its documented tie order.
     /// The new read's own path is the last entry of [`paths`](Self::paths).
     ///
     /// Matches reuse nodes. A mismatch reuses or creates the required byte
@@ -101,6 +101,9 @@ impl Graph {
     ///
     /// The same ordered reads and penalties produce the same paths, IDs
     /// and rows. The optimal walk can combine parts of several prior reads.
+    /// For some inputs, current column positions guide a restricted
+    /// alignment. It is used only if all omitted paths are strictly
+    /// more expensive. Otherwise alignment restarts on the entire graph.
     /// In addition to alignment, rebuilding the prepared DAG and support
     /// takes O((V + E) log(V + E)) time and O(V + E) temporary space
     /// for the resulting V byte nodes and E edges. Appending one path
@@ -113,7 +116,9 @@ impl Graph {
     /// unsupported dimensions, storage or counts, or [`Error::InvalidGraph`]
     /// if the proposed graph or column ordering is inconsistent.
     pub fn add(&mut self, aligner: &mut Aligner, read: &[u8]) -> Result<Alignment, Error> {
-        let hit = aligner.align(read, &self.dag)?;
+        let hit = aligner.align_columns(read, &self.dag, self.columns().len(), |id| {
+            self.layout.rank(id)
+        })?;
         self.record(read, &hit)?;
         Ok(hit)
     }

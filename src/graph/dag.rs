@@ -118,6 +118,36 @@ impl Dag {
         Ok(dag)
     }
 
+    // Reindex a copy by an external level for each old rank. Every edge
+    // must still increase strictly. Preserve IDs and the entire incidence,
+    // including the final predecessor list and any direct empty path.
+    pub(super) fn by_level(&self, level: &[usize]) -> Result<(Self, Vec<usize>), Error> {
+        let sink = self.width();
+        if level.len() != sink || level[0] != 0 { return Err(InvalidGraph); }
+        let mut order = reserved(sink)?;
+        order.extend(0..sink);
+        order[1..].sort_unstable_by_key(|&v| level[v]);
+        let mut rank = counts(sink)?;
+        for (i, &v) in order.iter().enumerate() { rank[v] = i; }
+        let mut next = Self {
+            nodes: reserved(self.nodes.len())?,
+            offsets: reserved(self.offsets.len())?,
+            predecessors: reserved(self.predecessors.len())?,
+        };
+        next.offsets.push(0);
+        for v in order[1..].iter().copied().chain([sink]) {
+            if v != sink { next.nodes.push(self.nodes[v - 1]); }
+            for &p in self.incoming(v) {
+                if v != sink && level[p] >= level[v] { return Err(InvalidGraph); }
+                next.predecessors.push(rank[p]);
+            }
+            next.offsets.push(next.predecessors.len());
+        }
+        Ok((next, order))
+    }
+
+    pub(super) fn edge_count(&self) -> usize { self.predecessors.len() }
+
     pub(crate) fn try_clone(&self) -> Result<Self, Error> {
         fn copy<T: Copy>(items: &[T]) -> Result<Vec<T>, Error> {
             let mut v = reserved(items.len())?;

@@ -98,3 +98,31 @@ fn manual_dag_frozen_and_growing_graph_share_a_worker() {
     assert_eq!(a.align(b"ACA", &frozen).unwrap(), hit);
     assert_eq!(a.score(b"", &frozen), Ok(8));
 }
+
+#[test]
+fn long_additions_use_current_columns_and_remain_transactional() {
+    let seed: Vec<u8> = (0..=255).cycle().take(512).collect();
+    let mut g = Graph::from_read(&seed).unwrap();
+    let mut a = worker(STANDARD);
+    let mut costly = worker((usize::MAX, usize::MAX, usize::MAX));
+    let mut reads = vec![seed.as_slice()];
+    let mut shifted = seed.clone();
+    shifted.splice(0..0, [42; 13]);
+    shifted.splice(301..301, [255; 55]);
+    let mut alt = seed.clone();
+    alt[356] ^= 255;
+    let far = vec![100; 512];
+    for read in [&seed, &shifted, &alt, &seed, &far, &seed] {
+        let previous = observe(&g, &reads);
+        let old = g.snapshot().unwrap();
+        let hit = a.align(read, &old).unwrap();
+        let impossible = vec![0; g.columns().len() + 1];
+        assert_eq!(g.add(&mut costly, &impossible), Err(Error::ScoreOverflow));
+        assert_eq!(observe(&g, &reads), previous);
+        assert_eq!(g.add(&mut a, read).unwrap(), hit);
+        reads.push(read.as_slice());
+        snapshot(&old, &previous);
+        assert_eq!(a.align(read, &old).unwrap(), hit);
+        observe(&g, &reads);
+    }
+}

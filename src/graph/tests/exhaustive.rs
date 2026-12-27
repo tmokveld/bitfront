@@ -7,7 +7,7 @@ const INSTANCES: [usize; 5] = [31, 124, 1240, 30256, 1659616];
 
 // All subsets of forward edges in S, 1, ..., n, T. The direct edge is
 // optional even for n=0 (in which case omitting it makes the graph invalid).
-fn ordered(n: usize, mut visit: impl FnMut(&Input)) {
+pub(in crate::graph) fn ordered(n: usize, mut visit: impl FnMut(&Input)) {
     let vertices = [S].into_iter().chain(1..=n).chain([T]).collect::<Vec<_>>();
     let mut possible = Vec::new();
     for &a in &vertices {
@@ -66,7 +66,7 @@ fn every_walk_and_topology_through_four_nodes() {
     assert_eq!(INSTANCES.iter().sum::<usize>(), 1_691_267);
 }
 
-fn words(n: usize) -> impl Iterator<Item = Vec<u8>> {
+pub(in crate::graph) fn words(n: usize) -> impl Iterator<Item = Vec<u8>> {
     (0..1usize << n).map(move |value| {
         (0..n).map(|bit| b"AC"[value >> bit & 1]).collect()
     })

@@ -1,14 +1,15 @@
 //! Read attaining transitions from complete affine prices. In particular,
 //! keep tracing a gap even where it costs more than the completed prefix.
 
-use super::scalar::{Cell, KEEP_BYTES, Prices, finish, storage};
+use super::scalar::{Cell, KEEP_BYTES, Prices, Row, finish, storage};
 use super::{Alignment, Dag, Error};
 use crate::{Op, Run};
 
 #[derive(PartialEq, Eq)]
 enum State { Best, Delete, Insert }
 
-struct Cursor {
+pub(super) struct Cursor {
+    path: Alignment,
     rank: usize,
     state: State,
 }
@@ -23,22 +24,28 @@ pub(super) fn spacing(len: usize, width: usize) -> usize {
     }
 }
 
+// Save floor((m-1)/stride) interior layers. One allocation covers
+// both the checkpoints and a single slab for filling or recovery.
+pub(super) fn history<'a>(
+    len: usize, width: usize, stride: usize,
+    scratch: &'a mut Vec<Cell>, spill: &'a mut Vec<Cell>,
+) -> Result<(&'a mut [Cell], &'a mut [Cell]), Error> {
+    let saved = len.saturating_sub(1) / stride;
+    let layers = len.min(stride).checked_add(1)
+        .and_then(|n| n.checked_add(saved)).ok_or(Error::InputTooLong)?;
+    let buffer = storage(scratch, spill, width, layers)?;
+    // All subsequent row offsets are bounded by the checked buffer size.
+    Ok(buffer.split_at_mut(saved * width))
+}
+
 impl Prices {
-    /// With m query bytes and stride b, save floor((m-1)/b) interior
-    /// layers and use one table of min(b,m)+1 layers for recomputation.
-    /// One allocation covers both. A full trace is a single slab.
     pub(super) fn align(
         self, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell>, stride: usize,
     ) -> Result<Option<Alignment>, Error> {
         let width = dag.width();
-        let saved = query.len().saturating_sub(1) / stride;
-        let layers = query.len().min(stride).checked_add(1)
-            .and_then(|n| n.checked_add(saved)).ok_or(Error::InputTooLong)?;
         let mut spill = Vec::new();
-        let buffer = storage(scratch, &mut spill, width, layers)?;
-        // All row offsets below are bounded by the checked buffer size.
-        let (checkpoints, table) = buffer.split_at_mut(saved * width);
-
+        let (checkpoints, table) = history(query.len(), width, stride, scratch, &mut spill)?;
+        let saved = checkpoints.len() / width;
         self.layer(dag, None, &mut table[..width]);
         let mut tail = query;
         for checkpoint in checkpoints.chunks_exact_mut(width) {
@@ -48,12 +55,11 @@ impl Prices {
             tail = rest;
         }
         let last = self.fill(dag, tail, table);
-        let Some((score, rank)) = finish(dag, last, k) else { return Ok(None) };
-        let mut path = Alignment { score, query: 0..query.len(), walk: Vec::new(), runs: Vec::new() };
-        let mut cursor = Cursor { rank, state: State::Best };
+        let Some((score, rank)) = finish(dag, Row::full(last), k) else { return Ok(None) };
+        let mut cursor = Cursor::new(query.len(), score, rank);
         // The final slab is already in memory. Every other slab is
         // reconstructed exactly once from its complete initial layer.
-        cursor.trace(self, dag, tail, table, saved == 0, &mut path)?;
+        cursor.trace(self, dag, tail, saved == 0, |i| Row::full(&table[i * width..][..width]))?;
         for block in (0..saved).rev() {
             if block == 0 {
                 self.layer(dag, None, &mut table[..width]);
@@ -63,11 +69,9 @@ impl Prices {
             }
             let part = &query[block * stride..][..stride];
             self.fill(dag, part, table);
-            cursor.trace(self, dag, part, table, block == 0, &mut path)?;
+            cursor.trace(self, dag, part, block == 0, |i| Row::full(&table[i * width..][..width]))?;
         }
-        path.walk.reverse();
-        path.runs.reverse();
-        Ok(Some(path))
+        Ok(Some(cursor.finish()))
     }
 
     // The first row already holds the exact layer just before this block.
@@ -84,20 +88,30 @@ impl Prices {
 }
 
 impl Cursor {
-    fn trace(
-        &mut self, prices: Prices, dag: &Dag, query: &[u8], table: &[Cell],
-        first: bool, path: &mut Alignment,
+    pub fn new(len: usize, score: usize, rank: usize) -> Self {
+        let path = Alignment { score, query: 0..len, walk: Vec::new(), runs: Vec::new() };
+        Self { path, rank, state: State::Best }
+    }
+
+    pub fn finish(mut self) -> Alignment {
+        self.path.walk.reverse();
+        self.path.runs.reverse();
+        self.path
+    }
+
+    pub fn trace<'a>(
+        &mut self, prices: Prices, dag: &Dag, query: &[u8],
+        first: bool, row: impl Fn(usize) -> Row<'a>,
     ) -> Result<(), Error> {
-        let width = dag.width();
         let mut i = query.len();
         // Hand the entire boundary layer to the preceding slab, keeping
         // the vertex and gap state. Deletions stay on that layer. Only
         // the first slab can walk back through layer zero to the source.
         while i != 0 || (first && self.rank != 0) {
-            let (above, row) = table.split_at(i * width);
-            let prev = if i == 0 { &[] } else { &above[above.len() - width..] };
+            let prev = if i == 0 { Row::default() } else { row(i - 1) };
             let v = self.rank;
-            let op = self.step(prices, dag, &query[..i], prev, row);
+            let op = self.step(prices, dag, &query[..i], prev, row(i));
+            let path = &mut self.path;
             if op != Op::Delete { i -= 1; }
             if op != Op::Insert {
                 path.walk.try_reserve(1)?;
@@ -114,14 +128,16 @@ impl Cursor {
         Ok(())
     }
 
-    fn step(&mut self, prices: Prices, dag: &Dag, q: &[u8], prev: &[Cell], row: &[Cell]) -> Op {
+    fn step(
+        &mut self, prices: Prices, dag: &Dag, q: &[u8], prev: Row<'_>, row: Row<'_>,
+    ) -> Op {
         let v = self.rank;
-        let here = row[v];
+        let here = row.at(v);
         if self.state == State::Best {
             if v != 0 && let Some(&byte) = q.last() {
                 let equal = byte == dag.byte(v);
                 let fee = if equal { 0 } else { prices.mismatch };
-                if let Some(p) = predecessor(dag, v, |p| prev[p].best.saturating_add(fee) == here.best) {
+                if let Some(p) = predecessor(dag, v, |p| prev.at(p).best.saturating_add(fee) == here.best) {
                     self.rank = p;
                     return if equal { Op::Match } else { Op::Mismatch };
                 }
@@ -133,19 +149,19 @@ impl Cursor {
             // Compare extensions across *all* incoming edges before
             // considering even the lowest-ID opening.
             if let Some(p) = predecessor(dag, v, |p| {
-                row[p].delete.saturating_add(prices.extend) == here.delete
+                row.at(p).delete.saturating_add(prices.extend) == here.delete
             }) {
                 self.rank = p;
             } else {
                 self.rank = predecessor(dag, v, |p| {
-                    row[p].best.saturating_add(prices.first) == here.delete
+                    row.at(p).best.saturating_add(prices.first) == here.delete
                 }).expect("a reachable deletion has an opening or extension");
                 self.state = State::Best;
             }
             Op::Delete
         } else {
-            if prev[v].insert.saturating_add(prices.extend) != here.insert {
-                debug_assert_eq!(prev[v].best.saturating_add(prices.first), here.insert);
+            if prev.at(v).insert.saturating_add(prices.extend) != here.insert {
+                debug_assert_eq!(prev.at(v).best.saturating_add(prices.first), here.insert);
                 self.state = State::Best;
             }
             Op::Insert

@@ -4,7 +4,7 @@ use crate::Op::{self, Delete as D, Insert as I, Match as M, Mismatch as X};
 use oracle::{Input, Model, S, T, minimum, replay, whole_gaps};
 
 mod differential;
-mod exhaustive;
+pub(super) mod exhaustive;
 pub(crate) mod oracle;
 pub(crate) mod scripts;
 mod scoring;

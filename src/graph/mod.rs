@@ -25,6 +25,7 @@ use crate::Run;
 use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod dag;
+mod restrict;
 mod scalar;
 mod trace;
 
