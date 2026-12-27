@@ -105,6 +105,7 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool, const SPILL: bool>(
     inline[2] = 0; // The first core bytes differ in traversal order.
     let (mut prev_start, mut prev_lo, mut start) = (0, 0, 1 + GUARDS);
     let mut inspect = dispatch::DENSITY_CHECK;
+    let mut chunks = false;
 
     for score in 1..=shape.limit {
         let (lo, hi) = shape.band::<ANCHORED>(score);
@@ -128,7 +129,11 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool, const SPILL: bool>(
         let first = prev_start + (lo - prev_lo + 1) as usize;
         let source = &prev[first..first + width + 2];
         let row = &mut curr[2..2 + width];
-        let reached = advance::<ANCHORED, REVERSE>(q, t, lo, source, row, None);
+        let reached = if ANCHORED && chunks {
+            advance::<true, REVERSE, true>(q, t, lo, source, row, None)
+        } else {
+            advance::<ANCHORED, REVERSE, false>(q, t, lo, source, row, None)
+        };
         let h = if ANCHORED {
             reached
         } else {
@@ -139,6 +144,11 @@ fn wavefront<const ANCHORED: bool, const REVERSE: bool, const SPILL: bool>(
             return frame.finish::<REVERSE>(score as usize, h as usize, !REVERSE, runs, |runs| {
                 traceback::<ANCHORED>(prev, shape, score, h, shape.n, runs)
             }).map(Probe::Hit);
+        }
+        // Sample only once, after the first few narrow rows. Either
+        // comparison loop stops at the same byte on every diagonal.
+        if ANCHORED && score == 16 {
+            chunks = crate::wavefront::long_runs(source, row);
         }
         if ANCHORED && score == inspect && score < shape.limit {
             if dispatch::switch_anchor::<true, REVERSE>(q, t, shape.limit as usize, score, row) {

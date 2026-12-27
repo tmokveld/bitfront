@@ -166,7 +166,7 @@ def main():
         for launch in range(args.launches):
             for level, side in keys if launch % 2 == 0 else keys[::-1]:
                 out = subprocess.run([builds[level, side], "time", str(args.pairs), args.only, "ab"[side]],
-                                     check=True, stdout=subprocess.PIPE, text=True).stdout
+                                     check=True, stdout=subprocess.PIPE, text=True, env=dict(os.environ, RAYON_NUM_THREADS="1")).stdout
                 for row in csv.DictReader(out.splitlines(), delimiter="\t"):
                     rows[row["operation"], row["input"]][level].append(
                         (side, float(row["base_ns"]), float(row["head_ns"]), int(row["slower_rounds"])))

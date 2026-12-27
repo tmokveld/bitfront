@@ -162,7 +162,7 @@ pub(crate) fn word_at<const REVERSE: bool>(bytes: &[u8], pos: i32) -> Option<u64
 
 /// Returns the consumed target length when an anchored row reaches the query end.
 #[inline]
-pub(crate) fn advance<const ANCHORED: bool, const REVERSE: bool>(
+pub(crate) fn advance<const ANCHORED: bool, const REVERSE: bool, const WIDE_ANCHOR: bool>(
     a: &[u8], b: &[u8], lo: i32, source: &[i32], dest: &mut [i32], mut upper: Option<&mut i32>,
 ) -> Option<i32> {
     // An edit plus a mismatch in the first word advances by at most eight
@@ -175,7 +175,7 @@ pub(crate) fn advance<const ANCHORED: bool, const REVERSE: bool>(
     if !ANCHORED && dest.len() <= 16 {
         for ((z, slot), p) in (lo..).zip(dest).zip(source.windows(3)) {
             *slot = next_offset(p[0], p[1], p[2]);
-            extend_diagonal::<false, REVERSE>(a, b, z, slot, upper.as_deref_mut());
+            extend_diagonal::<false, REVERSE, false>(a, b, z, slot, upper.as_deref_mut());
         }
         return None;
     }
@@ -183,7 +183,7 @@ pub(crate) fn advance<const ANCHORED: bool, const REVERSE: bool>(
         *slot = next_offset(p[0], p[1], p[2]);
     }
     for (z, slot) in (lo..).zip(dest) {
-        if extend_diagonal::<ANCHORED, REVERSE>(a, b, z, slot, upper.as_deref_mut()) {
+        if extend_diagonal::<ANCHORED, REVERSE, WIDE_ANCHOR>(a, b, z, slot, upper.as_deref_mut()) {
             return Some(*slot);
         }
     }
@@ -192,7 +192,7 @@ pub(crate) fn advance<const ANCHORED: bool, const REVERSE: bool>(
 
 // Called once per live diagonal; keep the seed in a register on the in-place path.
 #[inline(always)]
-fn extend_diagonal<const ANCHORED: bool, const REVERSE: bool>(
+fn extend_diagonal<const ANCHORED: bool, const REVERSE: bool, const WIDE_ANCHOR: bool>(
     a: &[u8], b: &[u8], z: i32, slot: &mut i32, upper: Option<&mut i32>,
 ) -> bool {
     let mut h = *slot;
@@ -221,7 +221,7 @@ fn extend_diagonal<const ANCHORED: bool, const REVERSE: bool>(
         } else {
             (&a[v..], &b[p..])
         };
-        let matched = if ANCHORED {
+        let matched = if ANCHORED && !WIDE_ANCHOR {
             matching_words::<REVERSE>(x, y)
         } else {
             common_end::<REVERSE>(x, y)
@@ -232,6 +232,18 @@ fn extend_diagonal<const ANCHORED: bool, const REVERSE: bool>(
         *bound = (*bound).max(*slot);
     }
     ANCHORED && *slot - z == a.len() as i32
+}
+
+// Recreate the seeds of a completed row. An advance of 40 bytes covers
+// the first word and a full 32-byte chunk. Prefer chunks when at least
+// a quarter of the diagonals could skip one.
+pub(crate) fn long_runs(source: &[i32], row: &[i32]) -> bool {
+    let mut count = 0;
+    for (p, &end) in source.windows(3).zip(row) {
+        let start = next_offset(p[0], p[1], p[2]);
+        count += usize::from(i64::from(end) - i64::from(start) >= 40);
+    }
+    count * 4 >= row.len()
 }
 
 pub(crate) struct Front {
@@ -299,7 +311,7 @@ impl Front {
         self.lo = lo;
         self.width = width;
         self.odd = !self.odd;
-        Ok(advance::<ANCHORED, REVERSE>(a, b, lo, source, &mut slots[2..2 + width], upper))
+        Ok(advance::<ANCHORED, REVERSE, false>(a, b, lo, source, &mut slots[2..2 + width], upper))
     }
 
     // Keep row expansion out of the bidirectional scheduling loops. Inlining
@@ -345,7 +357,7 @@ pub(crate) fn inline_step<const REVERSE: bool>(
         let right = *slot;
         *slot = next_offset(left, center, right);
         (left, center) = (center, right);
-        if extend_diagonal::<true, REVERSE>(a, b, z, slot, None) {
+        if extend_diagonal::<true, REVERSE, false>(a, b, z, slot, None) {
             return Some(*slot);
         }
     }

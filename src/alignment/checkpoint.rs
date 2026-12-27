@@ -134,7 +134,7 @@ fn rewind<'a, const REVERSE: bool>(
             let end = (hi - origin + 1) as usize;
             let (earlier, here) = tile.split_at_mut(d as usize * pitch);
             let prev = &earlier[earlier.len() - pitch..];
-            let _ = advance::<false, REVERSE>(q, t, lo, &prev[start - 1..end + 1],
+            let _ = advance::<false, REVERSE, false>(q, t, lo, &prev[start - 1..end + 1],
                 &mut here[start..end], None);
         }
         for row in tile[..radius as usize * pitch].rchunks_exact(pitch) {

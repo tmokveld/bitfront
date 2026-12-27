@@ -141,7 +141,7 @@ sh tools/align-bench/run.sh --case mixed-below   # also: mixed-at, sparse-loose
 
 ## Compare any two revisions
 
-[timing.py](timing.py) times the working tree against any commit, branch or tag with the 0.5 API or newer. It covers global, prefix, infix, affine, two-piece and local calls on 150 to 5,000 bp pairs, global affine and two-piece calls on 20 to 200 kb pairs, and needs only Rust and Python 3.11 or newer.
+[timing.py](timing.py) times the working tree against any commit, branch or tag with the 0.5 API or newer. It covers global, prefix, suffix, infix, affine, two-piece and local calls on 150 to 5,000 bp pairs, global affine and two-piece calls on 20 to 200 kb pairs, and needs only Rust and Python 3.11 or newer.
 
 ```sh
 python3 tools/align-bench/timing.py                                   # against the newest release tag
@@ -149,6 +149,8 @@ python3 tools/align-bench/timing.py --base main --only "local score"  # some row
 python3 tools/align-bench/timing.py --only long                       # global affine pairs of 20 to 200 kb instead
 python3 tools/align-bench/timing.py --check 30 --seed 7               # compare answers on random pairs
 ```
+
+Use `--only "prefix path"` to include the 10 kb sparse prefix from the release comparison alongside the mixed inputs. The suffix panel reverses both sequences from the prefix panel, including the free flank. Use the substring `--only "fix path"` for both directions. The 5 kb controls vary substitution spacing and sequence complexity, including pairs that switch between long runs and random DNA halfway through. The sparse rows measure the owned alignment directly and in batches of 8, 64 and 256 with one warmed worker. They omit the CIGAR formatting included in mixed path timings. Times are per pair.
 
 The compiler can lay out the same source differently when only the crate name changes. Identical code then differs by up to about 9%. The script therefore builds each comparison twice with the names exchanged, and marks a change only when both builds agree. Use `--base HEAD` on a clean tree to see the remaining noise. Don't time under Rosetta or while other work is running.
 

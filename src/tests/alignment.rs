@@ -689,6 +689,22 @@ fn check_with_free_flanks(query: &[u8], core: &[u8], score: usize) {
 }
 
 #[test]
+fn anchored_extensions_stop_at_each_chunk_boundary_in_both_directions() {
+    // Stop before, on and after the extension sample. Neither free
+    // flank can supply a missing zero, so every 255 costs one edit.
+    for edits in [15, 16, 17, 33] {
+        for gap in [7, 8, 9, 39, 40, 41, 71, 72, 73] {
+            let query = vec![0; (edits - 1) * (gap + 1) + 1];
+            let mut core = query.clone();
+            for x in core.iter_mut().step_by(gap + 1) {
+                *x = 255;
+            }
+            check_with_free_flanks(&query, &core, edits);
+        }
+    }
+}
+
+#[test]
 fn sparse_indels_replay_across_long_free_flanks() {
     let edits = 40;
     let mut core = vec![b'A'; 128];

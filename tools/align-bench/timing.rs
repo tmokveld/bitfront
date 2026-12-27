@@ -7,9 +7,10 @@ type Seq = Vec<u8>;
 type Pair = (Seq, Seq);
 const ROUNDS: usize = 9;
 const MINIMUM: Duration = Duration::from_millis(3);
-const OPS: [&str; 11] = [
+const SUFFIX: usize = 11;
+const OPS: [&str; 12] = [
     "levenshtein score", "levenshtein path", "prefix path", "infix score", "affine score", "affine path",
-    "two-piece path", "local score", "local path", "local two-piece score", "two-piece score",
+    "two-piece path", "local score", "local path", "local two-piece score", "two-piece score", "suffix path",
 ];
 // Global operations with affine or two-piece gaps.
 const GAPS: [usize; 4] = [4, 10, 5, 6];
@@ -60,6 +61,7 @@ macro_rules! engine {
                 0 => Box::new(|q, t| ($lib::distance(q, t).unwrap(), None)),
                 1 => Box::new(|q, t| text!($lib::align(q, t))),
                 2 => Box::new(|q, t| text!($lib::prefix_align(q, t))),
+                SUFFIX => Box::new(|q, t| text!($lib::suffix_align(q, t))),
                 3 => Box::new(|q, t| ($lib::infix_distance(q, t).unwrap(), None)),
                 4 => { let mut a = affine::Aligner::new(mismatch, open, extend).unwrap(); Box::new(move |q, t| (a.score(q, t, Global).unwrap(), None)) }
                 5 => { let mut a = affine::Aligner::new(mismatch, open, extend).unwrap(); Box::new(move |q, t| text!(a.align(q, t, Global))) }
@@ -86,11 +88,17 @@ fn panel(pairs: usize) -> Vec<(usize, String, Vec<Pair>)> {
                 (rng.edited(&t, rate, 1, b"ACGT"), t)
             }).collect();
             for op in 0..OPS.len() {
+                if op == SUFFIX { continue; } // Mirror the prefix pairs below.
                 let mut inputs = inputs.clone();
                 if op == 2 || op == 3 {
                     for (_, t) in &mut inputs { t.extend(rng.sequence(3 * n, b"ACGT")); }
                 }
-                cases.push((op, format!("{n} bp {}%", rate / 100), inputs));
+                let label = format!("{n} bp {}%", rate / 100);
+                if op == 2 {
+                    // Same edits and free flank in reverse, without consuming RNG draws.
+                    cases.push((SUFFIX, label.clone(), reversed(&inputs)));
+                }
+                cases.push((op, label, inputs));
             }
         }
     }
@@ -105,7 +113,41 @@ fn panel(pairs: usize) -> Vec<(usize, String, Vec<Pair>)> {
         }).collect();
         for op in [7, 8] { cases.push((op, format!("{n}x{m} hit {hit}"), inputs.clone())); }
     }
+    // Vary the density of long matches, including a change of texture
+    // partway through a pair. Keep these draws after the original panel.
+    for kind in ["DNA", "tandem", "runs", "clustered", "runs then DNA", "DNA then runs"] {
+        let inputs: Vec<Pair> = (0..pairs).map(|_| {
+            let mut q = rng.sequence(5000, b"ACGT");
+            let base = q[0];
+            match kind {
+                "tandem" => for (i, x) in q.iter_mut().enumerate() { *x = b"ACT"[i % 3]; },
+                "runs" => for run in q.chunks_mut(400) { run.fill(run[0]); },
+                "runs then DNA" => q[..2500].fill(base),
+                "DNA then runs" => q[2500..].fill(base),
+                _ => {}
+            }
+            let mut t = q.clone();
+            let burst = if kind == "clustered" { 8 } else { 1 };
+            let mut start = rng.below(40);
+            while start + burst <= t.len() {
+                for x in &mut t[start..start + burst] {
+                    *x = if *x == b'A' { b'C' } else { b'A' };
+                }
+                start += burst * (80 + rng.below(41));
+            }
+            (q, t)
+        }).collect();
+        let label = format!("5000 bp {kind}");
+        cases.push((SUFFIX, label.clone(), reversed(&inputs)));
+        cases.push((2, label, inputs));
+    }
     cases
+}
+
+fn reversed(inputs: &[Pair]) -> Vec<Pair> {
+    let mut mirror = inputs.to_vec();
+    for (q, t) in &mut mirror { q.reverse(); t.reverse(); }
+    mirror
 }
 
 // One pair each, since a single call can take a second. Both sides are long
@@ -146,25 +188,75 @@ fn time(only: &str, pairs: usize, base: &str) {
             let [x, y] = engines.each_mut().map(|run| run(q, t).0);
             assert_eq!(x, y, "scores differ: {} {label}", OPS[op]);
         }
-        let mut sweep = |i: usize, count: usize| {
-            let start = Instant::now();
-            for _ in 0..count {
-                for (q, t) in &inputs { black_box(engines[i](black_box(q), black_box(t))); }
-            }
-            start.elapsed()
-        };
-        let mut count = 1;
-        while sweep(0, count) < MINIMUM { count *= 2; }
-        let mut rows = [[0.; ROUNDS]; 2];
-        for round in 0..ROUNDS {
-            for i in [round % 2, 1 - round % 2] {
-                rows[i][round] = sweep(i, count).as_nanos() as f64 / (count * inputs.len()) as f64;
-            }
-        }
-        let slower = (0..ROUNDS).filter(|&i| rows[1][i] > rows[0][i]).count();
-        let [old, new] = rows.map(|mut row| { row.sort_by(f64::total_cmp); row[ROUNDS / 2] });
-        println!("{}\t{label}\t{old:.1}\t{new:.1}\t{slower}", OPS[op]);
+        measure(OPS[op], &label, inputs.len(), |i| {
+            for (q, t) in &inputs { black_box(engines[i](black_box(q), black_box(t))); }
+        });
     }
+    sparse_anchor::<false>(only, base);
+    sparse_anchor::<true>(only, base);
+}
+
+// Match the ordered prefix case in the release comparison. Time owned runs
+// without CIGAR formatting, both directly and with warmed batch scratch.
+fn sparse_anchor<const REVERSE: bool>(only: &str, base: &str) {
+    let operation = if REVERSE { OPS[SUFFIX] } else { OPS[2] };
+    let q = [b'A'; 10_000];
+    let mut t = q;
+    for b in t.iter_mut().step_by(100) { *b = b'C'; }
+    if REVERSE { t.reverse(); }
+    for count in [1, 8, 64, 256] {
+        let label = if count == 1 { "sparse direct".into() } else { format!("sparse batch {count}") };
+        if !format!("{operation} {label}").contains(only) { continue; }
+        let pairs = vec![(q.as_slice(), t.as_slice()); count];
+        macro_rules! worker {
+            ($lib:ident) => {{
+                use $lib::{affine::Mode, batch};
+                let mode = if REVERSE { Mode::Suffix } else { Mode::Prefix };
+                let align = if REVERSE { $lib::suffix_align } else { $lib::prefix_align };
+                let mut worker = batch::Aligner::new(batch::Scoring::Levenshtein {
+                    mode, max_distance: None,
+                }).unwrap();
+                if count == 1 {
+                    assert_eq!(align(&q, &t).unwrap().score, 100);
+                } else {
+                    let hits = worker.align_batch(&pairs);
+                    assert_eq!(hits.len(), count);
+                    for hit in hits { assert_eq!(hit.unwrap().unwrap().score, 100); }
+                }
+                let (q, t, pairs) = (&q, &t, &pairs);
+                move || {
+                    if count == 1 {
+                        black_box(align(black_box(q), black_box(t)).unwrap());
+                    } else {
+                        black_box(worker.align_batch(black_box(pairs)));
+                    }
+                }
+            }};
+        }
+        let (mut a, mut b) = (worker!(a_lib), worker!(b_lib));
+        measure(operation, &label, count, |i| {
+            if (i == 0) == (base == "a") { a() } else { b() }
+        });
+    }
+}
+
+fn measure(op: &str, label: &str, pairs: usize, mut run: impl FnMut(usize)) {
+    let mut sweep = |i: usize, count: usize| {
+        let start = Instant::now();
+        for _ in 0..count { run(i); }
+        start.elapsed()
+    };
+    let mut count = 1;
+    while sweep(0, count) < MINIMUM { count *= 2; }
+    let mut rows = [[0.; ROUNDS]; 2];
+    for round in 0..ROUNDS {
+        for i in [round % 2, 1 - round % 2] {
+            rows[i][round] = sweep(i, count).as_nanos() as f64 / (count * pairs) as f64;
+        }
+    }
+    let slower = (0..ROUNDS).filter(|&i| rows[1][i] > rows[0][i]).count();
+    let [old, new] = rows.map(|mut row| { row.sort_by(f64::total_cmp); row[ROUNDS / 2] });
+    println!("{op}\t{label}\t{old:.1}\t{new:.1}\t{slower}");
 }
 
 // Random lengths, alphabets, penalties and block edits. Equal scores are
