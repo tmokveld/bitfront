@@ -56,3 +56,10 @@ path = "fuzz_targets/pairs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "poa"
+path = "fuzz_targets/poa.rs"
+test = false
+doc = false
+bench = false

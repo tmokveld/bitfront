@@ -3,7 +3,7 @@ use crate::{Op, Run, graph::{Aligner, Dag, Error}, poa::{Edge, Graph}};
 
 fn worker((x, o, e): Model) -> Aligner { Aligner::new(x, o, e).unwrap() }
 
-fn compare(reads: &[&[u8]], model: Model) {
+pub(super) fn compare(reads: &[&[u8]], model: Model) {
     let mut table = Table::first(reads[0]);
     let mut g = Graph::from_read(reads[0]).unwrap();
     let mut a = worker(model);

@@ -7,11 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub fn snapshot(dag: &Dag, state: &State) {
     let mut labels = BTreeMap::new();
-    for (id, byte) in dag.nodes() {
+    let mut rank = BTreeMap::from([(S, 0), (T, dag.nodes().len() + 1)]);
+    for (i, (id, byte)) in dag.nodes().enumerate() {
+        assert!(rank.insert(id, i + 1).is_none());
         assert!(labels.insert(id, byte).is_none());
     }
     assert_eq!(labels, state.nodes.iter().map(|(&id, n)| (id, n.0)).collect());
     let mut edges = dag.edges().collect::<Vec<_>>();
+    for &(from, to) in &edges { assert!(rank[&from] < rank[&to]); }
     edges.sort_unstable();
     assert!(edges.into_iter().eq(state.edges.keys().copied()));
 }

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 mod check;
 mod construction;
 mod reference;
+mod stress;
 
 const STANDARD: Model = (2, 5, 1);
 const MODELS: [Model; 3] = [STANDARD, (1, 0, 1), (15, 5, 1)];
@@ -73,7 +74,7 @@ fn reference_recombines_and_bypasses() {
 
 fn streams(through: usize, mut visit: impl FnMut(&[&[u8]], Model)) {
     const READS: [&[u8]; 7] = [b"", b"A", b"C", b"AA", b"AC", b"CA", b"CC"];
-    fn enumerate<'a>(n: usize, prefix: &mut Vec<&'a [u8]>, visit: &mut impl FnMut(&[&[u8]])) {
+    fn enumerate(n: usize, prefix: &mut Vec<&[u8]>, visit: &mut impl FnMut(&[&[u8]])) {
         if n == 0 {
             visit(prefix);
         } else {
