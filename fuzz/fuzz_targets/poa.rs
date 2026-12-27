@@ -1,7 +1,7 @@
 #![no_main]
 
 use bitfront::{Op, Run, graph::{self, Aligner, Error}, poa::{self, Graph}};
-use bitfront_fuzz::graph_oracle as oracle;
+use bitfront_fuzz::{affine_oracle, graph_oracle as oracle};
 use libfuzzer_sys::fuzz_target;
 
 #[path = "../../src/graph/tests/scripts.rs"]
@@ -12,6 +12,29 @@ mod reference;
 mod choices;
 #[path = "../../src/poa/tests/check.rs"]
 mod check;
+
+// Query a previously built snapshot, then reuse the worker for the
+// global update. The dense reference supplies every cut and spelling.
+fn placement(
+    a: &mut Aligner, dag: &graph::Dag, state: &reference::State, read: &[u8],
+    model: oracle::Model, infix: bool,
+) {
+    let paths = state.input().paths().unwrap();
+    let spans = paths.iter().flat_map(oracle::Path::intervals)
+        .filter(|s| infix || s.start == oracle::S).collect::<Vec<_>>();
+    let scripts = spans.iter().map(|s| scripts::tiny(read, s.text, model)).collect::<Vec<_>>();
+    let (span, best) = scripts::placed(spans.into_iter().zip(&scripts));
+    let result = if infix { a.align_infix(read, dag) } else { a.align_prefix(read, dag) };
+    if let Ok(price) = usize::try_from(best.price) {
+        let hit = result.unwrap();
+        assert_eq!((hit.start, hit.end), (span.start, span.end()));
+        assert_eq!(hit.alignment.score, price);
+        assert_eq!(hit.alignment.walk, span.ids);
+        assert_eq!(hit.alignment.runs, best.runs());
+    } else {
+        assert_eq!(result, Err(Error::ScoreOverflow));
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
     let Some((&flags, mut bytes)) = data.split_first() else { return };
@@ -41,6 +64,9 @@ fuzz_target!(|data: &[u8]| {
             let state = table.state();
             let tiny = read.len() <= 4 && state.nodes.len() + read.len() <= 10;
             let expected = tiny.then(|| state.best(read, model));
+            if tiny && state.nodes.len() + read.len() <= 7 {
+                placement(&mut a, &saved, &state, read, model, flags & 8 != 0);
+            }
             let cost = a.score(read, &saved);
             let hit = match g.add(&mut a, read) {
                 Err(Error::ScoreOverflow) => {
