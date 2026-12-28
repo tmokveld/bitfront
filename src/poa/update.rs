@@ -25,6 +25,21 @@ pub(super) struct Layout {
     pub order: Vec<usize>,
 }
 
+// Every step is already present and both endpoint transitions count.
+// No checks or allocations remain after preflighting these increments.
+pub(super) struct Support(Vec<usize>);
+
+impl Support {
+    pub fn apply(self, layout: &mut Layout, edges: &mut [Edge]) {
+        for (v, &to) in layout.nodes.iter_mut().zip(&self.0[1..]) {
+            if to != SOURCE { v.node.support += 1; }
+        }
+        for e in edges {
+            if self.0[e.from] == e.to { e.support += 1; }
+        }
+    }
+}
+
 pub(super) struct Plan {
     pub path: Vec<usize>,
     fresh: Vec<(u8, usize)>,
@@ -202,7 +217,7 @@ impl Plan {
         Ok(Layout { nodes, columns, order })
     }
 
-    fn edges(&self, old: &[Edge], vertices: usize) -> Result<Vec<Edge>, Error> {
+    fn steps(&self, vertices: usize) -> Result<Vec<usize>, Error> {
         // A read visits each byte at most once. It contributes at most
         // one outgoing step per stable ID. SOURCE can never be a target.
         let mut step = reserved(plus(vertices, 1)?)?;
@@ -214,7 +229,29 @@ impl Plan {
             *next = v;
             u = v;
         }
+        Ok(step)
+    }
 
+    // If an entire path already exists, every step follows the old
+    // column order. Existing arcs are unique. The dense step table
+    // rejects repeated IDs, so each affected counter advances once.
+    pub fn support(&self, old: &Layout, edges: &[Edge]) -> Result<Option<Support>, Error> {
+        if !self.fresh.is_empty() || !self.before.is_empty() { return Ok(None); }
+        let step = self.steps(old.nodes.len())?;
+        let mut seen = 0;
+        for e in edges {
+            if step[e.from] == e.to {
+                plus(e.support, 1)?;
+                seen += 1;
+            }
+        }
+        if seen != self.path.len() + 1 { return Ok(None); }
+        for &id in &self.path { plus(old.nodes[id - 1].node.support, 1)?; }
+        Ok(Some(Support(step)))
+    }
+
+    fn edges(&self, old: &[Edge], vertices: usize) -> Result<Vec<Edge>, Error> {
+        let step = self.steps(vertices)?;
         // The previous graph's edges are unique and sorted by (from, to).
         // Count the overlap to size the new list exactly, then merge.
         let common = old.iter().filter(|e| step[e.from] == e.to).count();

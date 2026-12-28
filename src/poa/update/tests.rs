@@ -119,3 +119,29 @@ fn merge_counts_in_stable_id_order() {
         }
     }
 }
+
+#[test]
+fn support_only_updates_match_a_full_rebuild() {
+    let mut g = Graph::from_read(b"AXC").unwrap();
+    let mut a = worker();
+    for (read, covered) in [
+        (&b"BXD"[..], false), (b"AXD", true), (b"BXC", true),
+        (b"AC", false), (b"AC", true), (b"X", false), (b"X", true),
+        (b"", false), (b"", true), (b"AXC", true),
+    ] {
+        let hit = a.align(read, g.dag()).unwrap();
+        let plan = g.layout.plan(read, &hit).unwrap();
+        assert_eq!(plan.support(&g.layout, &g.edges).unwrap().is_some(), covered);
+        let (layout, edges, dag) = plan.prepare(&g.layout, &g.edges).unwrap();
+        let old = (g.layout.nodes.as_ptr(), g.edges.as_ptr());
+        assert_eq!(g.add(&mut a, read), Ok(hit));
+        assert_eq!(g.paths().last().unwrap(), plan.path);
+        assert_eq!(g.edges(), edges);
+        assert_eq!(format!("{:?}", g.layout), format!("{layout:?}"));
+        assert_eq!(format!("{:?}", g.dag()), format!("{dag:?}"));
+        if covered { assert_eq!(old, (g.layout.nodes.as_ptr(), g.edges.as_ptr())); }
+    }
+    let mut empty = Graph::from_read(&[]).unwrap();
+    empty.add(&mut a, &[]).unwrap();
+    assert_eq!(empty.edges(), [Edge { from: SOURCE, to: SINK, support: 2 }]);
+}

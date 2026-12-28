@@ -129,6 +129,12 @@ impl Graph {
     }
 
     fn commit(&mut self, plan: Plan) -> Result<(), Error> {
+        if let Some(counts) = plan.support(&self.layout, &self.edges)? {
+            self.paths.try_reserve(1)?;
+            counts.apply(&mut self.layout, &mut self.edges);
+            self.paths.push(plan.path);
+            return Ok(());
+        }
         let (layout, edges, dag) = plan.prepare(&self.layout, &self.edges)?;
         self.paths.try_reserve(1)?;
 
