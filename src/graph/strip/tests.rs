@@ -64,10 +64,10 @@ fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
         T::fill(c, &dag, part, base, &mut tiles[..active.len()], active.clone());
         for row in 0..=part.len() {
             let view = Layer { border: base, tiles: &tiles, lo: active.start, hi: active.end, row };
-            for v in 0..w {
+            for (v, expected) in rows[j * STRIP + row].iter().enumerate() {
                 let a = view.at(v);
                 let prices = [a.best, a.insert[0], a.delete[0]].map(|x| x.min(cap));
-                let want = rows[j * STRIP + row][v].map(|x| x.min(cap));
+                let want = expected.map(|x| x.min(cap));
                 assert_eq!(prices, want, "strip {j}, row {row}, rank {v}, cap {cap}");
             }
         }
@@ -90,6 +90,14 @@ fn hidden_fields_and_partial_strips() {
             fields::<u16>(&input, &q[..n], p, None);
         }
     }
+    // A cheap deletion on a shorter branch should keep extending
+    // through the join, even when the first parent has another price.
+    let mut join = Input::chain(&[0; 128]);
+    join.edges.extend([(3, 128), (16, 125), (126, SINK)]);
+    let hard = Aligner::new(100, 5, 1).unwrap().prices;
+    fields::<u8>(&join, &[255; 145], hard, None);
+    fields::<u16>(&join, &[255; 145], hard, None);
+
     let p = Aligner::new(5, 2, 1).unwrap().prices;
     for budget in [0, 1, 31, 32, 88, 239] {
         fields::<u8>(&input, &q[..251], p, Some(budget));
@@ -250,4 +258,70 @@ fn reuse_across_widths_and_placements() {
     assert_eq!(worker.score(b"Z", &small), Ok(132));
     assert_eq!(worker.packed.capacity(), 0);
     assert!(worker.scratch.capacity() * size_of::<Cell>() <= KEEP_BYTES);
+}
+
+#[test]
+fn inclusive_cutoff_survives_width_changes() {
+    let mut input = Input::chain(&[b'C'; 275]);
+    input.edges.extend([(2, 237), (SOURCE, 18), (151, SINK)]);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    for n in [127, 128, 256, 275, 276, 512, 2047, 2048, 2049] {
+        let q = vec![b'C'; n];
+        let want = a.with_stride(&q, &dag, 31).unwrap();
+        assert_eq!(a.align_at_most(&q, &dag, want.score).unwrap().as_ref(), Some(&want));
+        if let Some(k) = want.score.checked_sub(1) {
+            assert_eq!(a.score_at_most(&q, &dag, k), Ok(None));
+            assert_eq!(a.align_at_most(&q, &dag, k), Ok(None));
+        }
+        assert_eq!(a.score_at_most(&q, &dag, want.score), Ok(Some(want.score)));
+    }
+}
+
+#[test]
+fn mask_covers_every_affordable_walk_cut() {
+    // Enumerate complete paths on raw IDs. Charge only the unavoidable
+    // gap bytes on each side of a cut. Include calls that could start
+    // or finish at an internal vertex and the direct empty path.
+    let mut cuts = 0;
+    for n in 0..=4 {
+        crate::graph::tests::exhaustive::ordered(n, |input| {
+            let Some(paths) = input.paths() else { return };
+            let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+            let mut rank = vec![0; n + 1];
+            for v in 1..dag.width() { rank[dag.id(v)] = v; }
+            for m in 1..=5 {
+                for gaps in 0..=5 {
+                    let mask = Envelope::new(&dag, m, gaps).unwrap();
+                    for i in 1..=m {
+                        let active = mask.as_ref().map_or(0..0, |h| h.span(i, i));
+                        for path in &paths {
+                            for (j, v) in [SOURCE].into_iter().chain(path.ids.iter().copied()).enumerate() {
+                                if i.abs_diff(j) + (m - i).abs_diff(path.ids.len() - j) <= gaps {
+                                    assert!(active.contains(&rank[v]));
+                                    cuts += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    assert_eq!(cuts, 2_937_439);
+}
+
+#[test]
+fn abrupt_score_changes_on_one_worker() {
+    let mut input = Input::chain(&[b'A'; 512]);
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    for i in 0..8 {
+        input.edges.reverse();
+        let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+        let mut q = [b'A'; 512];
+        if i % 2 == 0 { q[0] = 0; } else { q.fill(255); }
+        let price = if i % 2 == 0 { 2 } else { 1024 };
+        assert_eq!(a.score(&q, &dag), Ok(price));
+        assert_eq!(a.align(&q, &dag), a.with_stride(&q, &dag, 31));
+    }
 }
