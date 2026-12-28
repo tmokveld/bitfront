@@ -171,36 +171,46 @@ impl Plan {
         Ok(Layout { nodes, columns, order })
     }
 
-    fn edges(&self, old: &[Edge]) -> Result<Vec<Edge>, Error> {
-        let from = [SOURCE].into_iter().chain(self.path.iter().copied());
-        let to = self.path.iter().copied().chain([SINK]);
-        let steps = from.zip(to);
-        let mut indices = reserved(plus(self.path.len(), 1)?)?;
-        let mut added = 0;
-        for step in steps.clone() {
-            let index = old.binary_search_by_key(&step, |e| (e.from, e.to)).ok();
-            if index.is_none() { added += 1; }
-            indices.push(index);
+    fn edges(&self, old: &[Edge], vertices: usize) -> Result<Vec<Edge>, Error> {
+        // A read visits each byte at most once. It contributes at most
+        // one outgoing step per stable ID. SOURCE can never be a target.
+        let mut step = reserved(plus(vertices, 1)?)?;
+        step.resize(vertices + 1, SOURCE);
+        let mut u = SOURCE;
+        for v in self.path.iter().copied().chain([SINK]) {
+            let next = step.get_mut(u).ok_or(InvalidGraph)?;
+            if *next != SOURCE || v == SOURCE { return Err(InvalidGraph); }
+            *next = v;
+            u = v;
         }
 
-        // A read visits each column at most once. Every new edge is
-        // distinct, including the single step of an empty read.
-        let mut edges = reserved(plus(old.len(), added)?)?;
-        edges.extend_from_slice(old);
-        for ((from, to), index) in steps.zip(indices) {
-            if let Some(i) = index {
-                edges[i].support = plus(edges[i].support, 1)?;
-            } else {
-                edges.push(Edge { from, to, support: 1 });
+        // The previous graph's edges are unique and sorted by (from, to).
+        // Count the overlap to size the new list exactly, then merge.
+        let common = old.iter().filter(|e| step[e.from] == e.to).count();
+        let count = plus(old.len() - common, plus(self.path.len(), 1)?)?;
+        let mut edges = reserved(count)?;
+        let mut i = 0;
+        for (from, to) in step.into_iter().enumerate() {
+            if to == SOURCE { continue; }
+            while i < old.len() && (old[i].from, old[i].to) < (from, to) {
+                edges.push(old[i]);
+                i += 1;
             }
+            let mut support = 1;
+            if i < old.len() && (old[i].from, old[i].to) == (from, to) {
+                support = plus(old[i].support, 1)?;
+                i += 1;
+            }
+            edges.push(Edge { from, to, support });
         }
-        if added != 0 { edges.sort_unstable_by_key(|e| (e.from, e.to)); }
+        edges.extend_from_slice(&old[i..]);
+        debug_assert_eq!(edges.len(), count);
         Ok(edges)
     }
 
     pub fn prepare(&self, old: &Layout, edges: &[Edge]) -> Result<(Layout, Vec<Edge>, Dag), Error> {
         let layout = self.layout(old)?;
-        let edges = self.edges(edges)?;
+        let edges = self.edges(edges, layout.nodes.len())?;
         layout.validate(&edges)?;
         let dag = Dag::dense(
             layout.nodes.len(), |id| layout.nodes[id - 1].node.byte,

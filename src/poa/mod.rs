@@ -105,7 +105,7 @@ impl Graph {
     /// alignment. It is used only if all omitted paths are strictly
     /// more expensive. Otherwise alignment restarts on the entire graph.
     /// In addition to alignment, rebuilding the prepared DAG and support
-    /// takes O((V + E) log(V + E)) time and O(V + E) temporary space
+    /// takes O(V + E) time and O(V + E) temporary space
     /// for the resulting V byte nodes and E edges. Appending one path
     /// descriptor costs amortized O(1), or O(R) when the list of R read
     /// descriptors grows. Existing paths themselves are never copied.

@@ -23,7 +23,7 @@ fn acyclic_nodes_can_induce_a_column_cycle() {
     // 0 -> 0. Each would still have an acyclic byte graph.
     for from in [2, 1] {
         let plan = Plan { path: vec![from, 3], fresh: vec![], before: vec![] };
-        let edges = plan.edges(&g.edges).unwrap();
+        let edges = plan.edges(&g.edges, g.layout.nodes.len()).unwrap();
         let nodes = g.dag().nodes().collect::<Vec<_>>();
         let arcs = edges.iter().map(|e| (e.from, e.to)).collect::<Vec<_>>();
         Dag::new(&nodes, &arcs).unwrap();
@@ -40,6 +40,7 @@ fn invalid_proposals_never_change_the_graph() {
     for plan in [
         Plan { path: vec![5], fresh: vec![(0, 0)], before: vec![4] }, // invalid rank
         Plan { path: vec![5], fresh: vec![(0, 2)], before: vec![] }, // invalid column
+        Plan { path: vec![1, 2, 1], fresh: vec![], before: vec![] }, // repeated source
         Plan { path: vec![1, 0], fresh: vec![], before: vec![] }, // invalid ID
         Plan { path: vec![1, 2], fresh: vec![(0, 0)], before: vec![] }, // disconnected byte
     ] {
@@ -84,5 +85,35 @@ fn reject_exhausted_ids_dimensions_and_invalid_penalties() {
     assert!(matches!(Plan::new(usize::MAX), Err(InputTooLong)));
     for (x, o, e) in [(0, 1, 1), (1, 0, 0)] {
         assert!(matches!(Aligner::new(x, o, e), Err(Error::InvalidPenalties)));
+    }
+}
+
+#[test]
+fn merge_counts_in_stable_id_order() {
+    use std::collections::BTreeMap;
+    // IDs on the backbone deliberately decrease, then increase. Cover
+    // every recombination of these steps as old and new paths.
+    let route = [5, 3, 1, 6, 2, 4];
+    let path = |mask: usize| route.iter().enumerate()
+        .filter_map(|(i, &v)| (mask >> i & 1 != 0).then_some(v)).collect::<Vec<usize>>();
+    let record = |counts: &mut BTreeMap<_, _>, walk: &[usize]| {
+        let full = [&[SOURCE][..], walk, &[SINK]].concat();
+        for pair in full.windows(2) {
+            *counts.entry((pair[0], pair[1])).or_insert(0usize) += 1;
+        }
+    };
+    let list = |counts: &BTreeMap<(usize, usize), usize>| counts.iter()
+        .map(|(&(from, to), &support)| Edge { from, to, support }).collect::<Vec<_>>();
+    for i in 0..64 {
+        let mut counts = BTreeMap::new();
+        record(&mut counts, &route);
+        record(&mut counts, &path(i));
+        let old = list(&counts);
+        for j in 0..64 {
+            let plan = Plan { path: path(j), fresh: vec![], before: vec![] };
+            let mut expected = counts.clone();
+            record(&mut expected, &plan.path);
+            assert_eq!(plan.edges(&old, 6).unwrap(), list(&expected));
+        }
     }
 }
