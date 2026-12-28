@@ -53,7 +53,12 @@ impl Dag {
         {
             return Err(InvalidGraph);
         }
+        // A public snapshot may also be numbered consecutively, even
+        // when labels arrive in arbitrary order. Still validate both
+        // endpoints, including the two reserved IDs in the wrong place.
+        let dense = by_id.iter().enumerate().all(|(i, n)| n.0 == i + 1);
         let slot = |id| {
+            if dense { return (1..sink).contains(&id).then_some(id).ok_or(InvalidGraph); }
             by_id.binary_search_by_key(&id, |n| n.0).map(|i| i + 1).map_err(|_| InvalidGraph)
         };
 
