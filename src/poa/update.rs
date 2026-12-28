@@ -202,8 +202,8 @@ impl Plan {
         let layout = self.layout(old)?;
         let edges = self.edges(edges)?;
         layout.validate(&edges)?;
-        let dag = Dag::prepare(
-            layout.nodes.iter().enumerate().map(|(i, v)| (i + 1, v.node.byte)),
+        let dag = Dag::dense(
+            layout.nodes.len(), |id| layout.nodes[id - 1].node.byte,
             edges.iter().map(|e| (e.from, e.to)),
         )?;
         Ok((layout, edges, dag))

@@ -43,18 +43,10 @@ impl Dag {
     /// cycles, no complete path, or nodes outside every complete path.
     /// [`Error::InputTooLong`] if required storage cannot be accommodated.
     pub fn new(nodes: &[(usize, u8)], edges: &[(usize, usize)]) -> Result<Self, Error> {
-        Self::prepare(nodes.iter().copied(), edges.iter().copied())
-    }
-
-    // POA can supply its stable IDs without materializing two more lists.
-    pub(crate) fn prepare(
-        nodes: impl ExactSizeIterator<Item = (usize, u8)>,
-        edges: impl ExactSizeIterator<Item = (usize, usize)>,
-    ) -> Result<Self, Error> {
         let count = nodes.len().checked_add(2).ok_or(Error::InputTooLong)?;
         let sink = count - 1;
         let mut by_id = reserved(nodes.len())?;
-        by_id.extend(nodes);
+        by_id.extend_from_slice(nodes);
         by_id.sort_unstable_by_key(|n| n.0);
         if by_id.iter().any(|n| matches!(n.0, SOURCE | SINK))
             || by_id.windows(2).any(|w| w[0].0 == w[1].0)
@@ -70,7 +62,7 @@ impl Dag {
         let mut arcs = reserved(edges.len())?;
         let mut ends = counts(count)?;
         let mut outgoing = counts(count)?;
-        for (a, b) in edges {
+        for &(a, b) in edges {
             let from = if a == SOURCE { 0 } else { slot(a)? };
             let to = if b == SINK { sink } else { slot(b)? };
             arcs.push((to, from));
@@ -78,13 +70,63 @@ impl Dag {
             outgoing[from] += 1;
         }
         arcs.sort_unstable();
-        if arcs.windows(2).any(|w| w[0] == w[1])
-            || ends[1..].contains(&0) || outgoing[..sink].contains(&0)
-        {
+        if arcs.windows(2).any(|w| w[0] == w[1]) { return Err(InvalidGraph); }
+        for i in 1..count { ends[i] += ends[i - 1]; }
+        Self::build(ends, outgoing, |v| by_id[v - 1], |i| arcs[i].1)
+    }
+
+    // The progressive builder already has contiguous IDs 1..=vertices
+    // and sorted edges. Counting by destination preserves source order
+    // within each bucket, including edges into the sink. Reject any
+    // violation instead of creating a different physical predecessor order.
+    pub(crate) fn dense(
+        vertices: usize, byte: impl Fn(usize) -> u8,
+        edges: impl ExactSizeIterator<Item = (usize, usize)> + Clone,
+    ) -> Result<Self, Error> {
+        let count = vertices.checked_add(2).ok_or(Error::InputTooLong)?;
+        let sink = count - 1;
+        let mut ends = counts(count)?;
+        let mut outgoing = counts(count)?;
+        let slot = |v| if v == SINK { sink } else { v };
+        let mut last = None;
+        for (u, v) in edges.clone() {
+            if u > vertices || v == SOURCE || (v > vertices && v != SINK)
+                || last.is_some_and(|prev| prev >= (u, v))
+            {
+                return Err(InvalidGraph);
+            }
+            last = Some((u, v));
+            outgoing[u] += 1;
+            ends[slot(v)] += 1;
+        }
+
+        // Start at each list's first slot. After the second pass each
+        // cursor denotes its exclusive end, just as in the general builder.
+        let mut start = 0;
+        for n in &mut ends {
+            let size = *n;
+            *n = start;
+            start += size;
+        }
+        let mut parents = counts(edges.len())?;
+        for (u, v) in edges {
+            let next = &mut ends[slot(v)];
+            parents[*next] = u;
+            *next += 1;
+        }
+        Self::build(ends, outgoing, |v| (v, byte(v)), |i| parents[i])
+    }
+
+    fn build(
+        ends: Vec<usize>, mut outgoing: Vec<usize>,
+        node: impl Fn(usize) -> (usize, u8), parent: impl Fn(usize) -> usize,
+    ) -> Result<Self, Error> {
+        let count = ends.len();
+        let sink = count - 1;
+        if ends.windows(2).any(|w| w[0] == w[1]) || outgoing[..sink].contains(&0) {
             return Err(InvalidGraph);
         }
-        for i in 1..count { ends[i] += ends[i - 1]; }
-        let incoming = |v: usize| &arcs[ends[v - 1]..ends[v]];
+        let incoming = |v: usize| (ends[v - 1]..ends[v]).map(&parent);
 
         // Kahn's algorithm from the sink. In a DAG with a unique root
         // and leaf, every vertex is on a complete path between them.
@@ -94,7 +136,7 @@ impl Dag {
         while let Some(&v) = order.get(head) {
             head += 1;
             if v == 0 { continue; }
-            for &(_, p) in incoming(v) {
+            for p in incoming(v) {
                 outgoing[p] -= 1;
                 if outgoing[p] == 0 { order.push(p); }
             }
@@ -105,14 +147,14 @@ impl Dag {
         let mut rank = outgoing;
         for (r, &slot) in order.iter().enumerate() { rank[slot] = r; }
         let mut dag = Self {
-            nodes: reserved(by_id.len())?,
+            nodes: reserved(count - 2)?,
             offsets: reserved(count)?,
-            predecessors: reserved(arcs.len())?,
+            predecessors: reserved(ends[sink])?,
         };
         dag.offsets.push(0);
         for &v in &order[1..] {
-            if v != sink { dag.nodes.push(by_id[v - 1]); }
-            for &(_, p) in incoming(v) { dag.predecessors.push(rank[p]); }
+            if v != sink { dag.nodes.push(node(v)); }
+            for p in incoming(v) { dag.predecessors.push(rank[p]); }
             dag.offsets.push(dag.predecessors.len());
         }
         Ok(dag)
@@ -196,4 +238,45 @@ impl Dag {
             self.predecessors[ends[0]..ends[1]].reverse();
         }
     }
+}
+
+#[test]
+fn dense_adjacency_matches_public_preparation() {
+    let labels = [(1, 255), (2, 0), (3, 255)];
+    // Includes cycles, disconnected slots, sources that can stop early
+    // and all directed edges between incomparable IDs.
+    for n in 0..=labels.len() {
+        let choices = (0..=n).flat_map(|u| {
+            (1..=n).chain([SINK]).map(move |v| (u, v))
+        }).collect::<Vec<_>>();
+        for mask in 0..1usize << choices.len() {
+            let edges = choices.iter().copied().enumerate()
+                .filter_map(|(i, e)| (mask >> i & 1 != 0).then_some(e)).collect::<Vec<_>>();
+            let expected = Dag::new(&labels[..n], &edges);
+            let actual = Dag::dense(n, |v| labels[v - 1].1, edges.iter().copied());
+            match (actual, expected) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(a.nodes, b.nodes);
+                    assert_eq!(a.offsets, b.offsets);
+                    assert_eq!(a.predecessors, b.predecessors);
+                }
+                (Err(InvalidGraph), Err(InvalidGraph)) => {}
+                mismatch => panic!("{edges:?} {mismatch:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn dense_slots_and_edge_order_are_checked() {
+    for extra in [(SOURCE, 1), (SOURCE, 2), (2, SINK), (1, SOURCE), (SINK, 1)] {
+        let mut edges = [(SOURCE, 1), (1, SINK), extra];
+        edges.sort_unstable();
+        assert!(matches!(Dag::dense(1, |_| 0, edges.into_iter()), Err(InvalidGraph)));
+    }
+    let reversed = [(1, SINK), (SOURCE, 1)];
+    assert!(matches!(Dag::dense(1, |_| 0, reversed.into_iter()), Err(InvalidGraph)));
+    assert!(matches!(
+        Dag::dense(usize::MAX, |_| 0, std::iter::empty()), Err(Error::InputTooLong)
+    ));
 }
