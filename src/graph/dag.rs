@@ -70,9 +70,11 @@ impl Dag {
             outgoing[from] += 1;
         }
         arcs.sort_unstable();
-        if arcs.windows(2).any(|w| w[0] == w[1]) { return Err(InvalidGraph); }
+        if arcs.windows(2).any(|w| w[0] == w[1]) || ends[1..].contains(&0) {
+            return Err(InvalidGraph);
+        }
         for i in 1..count { ends[i] += ends[i - 1]; }
-        Self::build(ends, outgoing, |v| by_id[v - 1], |i| arcs[i].1)
+        Self::build(ends, outgoing, |v| by_id[v - 1], &arcs, |e| e.1)
     }
 
     // The progressive builder already has contiguous IDs 1..=vertices
@@ -100,6 +102,8 @@ impl Dag {
             ends[slot(v)] += 1;
         }
 
+        if ends[1..].contains(&0) { return Err(InvalidGraph); }
+
         // Start at each list's first slot. After the second pass each
         // cursor denotes its exclusive end, just as in the general builder.
         let mut start = 0;
@@ -114,19 +118,17 @@ impl Dag {
             parents[*next] = u;
             *next += 1;
         }
-        Self::build(ends, outgoing, |v| (v, byte(v)), |i| parents[i])
+        Self::build(ends, outgoing, |v| (v, byte(v)), &parents, |&p| p)
     }
 
-    fn build(
-        ends: Vec<usize>, mut outgoing: Vec<usize>,
-        node: impl Fn(usize) -> (usize, u8), parent: impl Fn(usize) -> usize,
+    fn build<T>(
+        ends: Vec<usize>, mut outgoing: Vec<usize>, node: impl Fn(usize) -> (usize, u8),
+        arcs: &[T], parent: impl Fn(&T) -> usize,
     ) -> Result<Self, Error> {
         let count = ends.len();
         let sink = count - 1;
-        if ends.windows(2).any(|w| w[0] == w[1]) || outgoing[..sink].contains(&0) {
-            return Err(InvalidGraph);
-        }
-        let incoming = |v: usize| (ends[v - 1]..ends[v]).map(&parent);
+        if outgoing[..sink].contains(&0) { return Err(InvalidGraph); }
+        let incoming = |v: usize| arcs[ends[v - 1]..ends[v]].iter().map(&parent);
 
         // Kahn's algorithm from the sink. In a DAG with a unique root
         // and leaf, every vertex is on a complete path between them.

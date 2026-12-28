@@ -76,16 +76,18 @@ impl Layout {
         let mut query = read.iter().copied();
         let mut previous = None;
         for run in &hit.runs {
-            for _ in 0..run.len {
-                if run.op == Op::Insert {
-                    // Even a deleted vertex anchors a preceding insertion.
-                    let rank = match walk.peek() {
-                        Some(&id) => self.rank(id)?,
-                        None => self.order.len(),
-                    };
+            if run.op == Op::Insert {
+                // Even a deleted vertex anchors the entire insertion.
+                let rank = match walk.peek() {
+                    Some(&id) => self.rank(id)?,
+                    None => self.order.len(),
+                };
+                for _ in 0..run.len {
                     plan.insert(self, query.next().ok_or(InvalidGraph)?, rank)?;
-                    continue;
                 }
+                continue;
+            }
+            for _ in 0..run.len {
                 let id = walk.next().ok_or(InvalidGraph)?;
                 let node = self.node(id).ok_or(InvalidGraph)?;
                 let rank = self.columns[node.column].rank;
@@ -126,7 +128,18 @@ impl Layout {
 }
 
 impl Plan {
-    pub fn new(len: usize, inserts: usize, changes: usize) -> Result<Self, Error> {
+    // The first read has only fresh vertices in consecutive columns,
+    // all inserted at offset zero in the empty old layout.
+    pub fn seed(read: &[u8]) -> Result<Self, Error> {
+        let n = read.len();
+        let mut plan = Self::new(n, n, 0)?;
+        plan.path.extend(1..=n);
+        plan.fresh.extend(read.iter().enumerate().map(|(i, &byte)| (byte, i)));
+        plan.before.resize(n, 0);
+        Ok(plan)
+    }
+
+    fn new(len: usize, inserts: usize, changes: usize) -> Result<Self, Error> {
         // Each insertion needs a column and a vertex. Mismatches can
         // reuse existing vertices, so their extra space is optional.
         let max = plus(inserts, changes)?;
@@ -149,7 +162,7 @@ impl Plan {
         Ok(())
     }
 
-    pub fn insert(&mut self, old: &Layout, byte: u8, rank: usize) -> Result<(), Error> {
+    fn insert(&mut self, old: &Layout, byte: u8, rank: usize) -> Result<(), Error> {
         let column = plus(old.columns.len(), self.before.len())?;
         self.before.try_reserve(1)?;
         self.before.push(rank);
