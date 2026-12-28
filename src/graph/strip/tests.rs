@@ -5,8 +5,9 @@ use crate::graph::{Aligner, SINK, SOURCE, tests::oracle::Input};
 // can hide a bad narrow answer or an unnecessary refusal.
 pub(in crate::graph) fn both_widths(p: Prices, dag: &Dag, q: &[u8], want: &Alignment) {
     let path = Some(want.score);
-    let byte = attempt::<u8>(p, dag, q, path, path).unwrap().unwrap();
-    let word = attempt::<u16>(p, dag, q, path, None).unwrap().unwrap();
+    let mut cache = Vec::new();
+    let byte = attempt::<u8>(p, dag, q, path, path, &mut cache).unwrap().unwrap();
+    let word = attempt::<u16>(p, dag, q, path, None, &mut cache).unwrap().unwrap();
     assert_eq!(byte.hit.as_ref(), Some(want));
     assert_eq!(word.hit.as_ref(), Some(want));
 }
@@ -120,8 +121,8 @@ fn ceilings_are_exclusive_and_retries_are_exact() {
         let q = vec![b'A'; n + 13];
         let want = compare(&input, &q, (2, 5, 1));
         assert_eq!(want.score, n);
-        let byte = attempt::<u8>(p, &dag, &q, Some(n), None).unwrap();
-        let word = attempt::<u16>(p, &dag, &q, Some(n), None).unwrap();
+        let byte = attempt::<u8>(p, &dag, &q, Some(n), None, &mut Vec::new()).unwrap();
+        let word = attempt::<u16>(p, &dag, &q, Some(n), None, &mut Vec::new()).unwrap();
         assert_eq!(byte.and_then(|a| a.hit).as_ref(), (n < 240).then_some(&want));
         assert_eq!(word.and_then(|a| a.hit).as_ref(), (n < 65_528).then_some(&want));
     }
@@ -180,4 +181,73 @@ fn shifted_rows_and_uneven_refills() {
         assert_eq!(a.score(&q, &dag), Ok(want.score));
         assert_eq!(a.align(&q, &dag), Ok(want));
     }
+}
+
+#[test]
+fn packed_reservation_limit_and_refusal() {
+    let max = KEEP_BYTES / size_of::<State<u16>>();
+    let mut kept = vec![];
+    let mut spill = vec![];
+    storage(&mut kept, &mut spill, max - 1).unwrap();
+    storage(&mut kept, &mut spill, max).unwrap();
+    assert_eq!(kept.capacity(), max);
+    assert_eq!(spill.capacity(), 0);
+    storage(&mut kept, &mut spill, max + 1).unwrap();
+    assert_eq!((kept.capacity(), spill.capacity()), (max, max + 1));
+    let mut failed = Vec::new();
+    assert_eq!(storage(&mut kept, &mut failed, usize::MAX), Err(Error::InputTooLong));
+    assert_eq!(failed.capacity(), 0);
+    assert_eq!(storage(&mut kept, &mut failed, 9).unwrap().len(), 9);
+    assert_eq!(kept.capacity(), max);
+}
+
+#[test]
+fn reuse_across_widths_and_placements() {
+    let chain = |n| {
+        let input = Input::chain(&vec![b'Z'; n]);
+        Dag::new(&input.nodes, &input.edges).unwrap()
+    };
+    let small = chain(128);
+    let medium = chain(384);
+    let outlier = chain(12_000);
+    let mut worker = Aligner::new(2, 5, 1).unwrap();
+    let mut reference = Aligner::new(2, 5, 1).unwrap();
+    let warm = worker.align(&[b'Z'; 127], &small).unwrap();
+    let capacity = worker.packed.capacity();
+    assert!(capacity > 0);
+
+    // Neither a byte trial nor a full word retry on this input fits
+    // the retention cap. The old allocation is still usable afterwards.
+    let q = [b'Z'; 63];
+    assert_eq!(worker.align_at_most(&q, &outlier, 100), Ok(None));
+    let long = worker.align(&q, &outlier).unwrap();
+    assert_eq!(long.score, 12_000 - q.len() + 5);
+    assert!(long.walk.iter().copied().eq(1..=12_000));
+    assert_eq!(worker.packed.capacity(), capacity);
+    assert_eq!(worker.align(&[b'Z'; 127], &small), Ok(warm));
+    assert_eq!(worker.packed.capacity(), capacity);
+
+    for (i, (g, n, byte)) in [
+        (&medium, 384, 0), (&small, 128, b'Z'), (&medium, 47, 255),
+        (&medium, 381, b'Z'), (&small, 190, 0), (&small, 128, b'Z'),
+    ].into_iter().enumerate() {
+        let q = vec![byte; n];
+        let want = reference.with_stride(&q, g, 9).unwrap();
+        worker.packed.fill([0, u16::MAX, i as u16]);
+        assert_eq!(worker.score(&q, g), Ok(want.score));
+        worker.packed.fill([0; 3]);
+        assert_eq!(worker.align_at_most(&q, g, want.score), Ok(Some(want)));
+        assert!(worker.packed.capacity() * size_of::<State<u16>>() <= KEEP_BYTES);
+        assert_eq!(worker.scratch.capacity(), 0);
+        if i == 2 {
+            assert_eq!(worker.align_prefix(&q, g), reference.align_prefix(&q, g));
+            assert_eq!(worker.packed.capacity(), 0);
+            assert!(worker.scratch.capacity() > 0);
+            assert_eq!(worker.score_infix(&q, g), reference.score_infix(&q, g));
+            assert_eq!(worker.packed.capacity(), 0);
+        }
+    }
+    assert_eq!(worker.score(b"Z", &small), Ok(132));
+    assert_eq!(worker.packed.capacity(), 0);
+    assert!(worker.scratch.capacity() * size_of::<Cell>() <= KEEP_BYTES);
 }

@@ -43,7 +43,7 @@ impl Aligner {
     pub fn score_prefix_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
-        self.prices.score(Ends::Prefix, query, dag, k, &mut self.scratch)
+        self.prices.score(Ends::Prefix, query, dag, k, self.wide())
     }
 
     /// Align the whole query to any prefix of a source-to-sink path.
@@ -83,7 +83,7 @@ impl Aligner {
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Placement>, Error> {
         let stride = trace::spacing::<1>(query.len(), dag.width());
-        self.prices.place(Ends::Prefix, query, dag, k, &mut self.scratch, stride)
+        self.prices.place(Ends::Prefix, query, dag, k, self.wide(), stride)
     }
 
     /// Minimum cost against an interval of one legal path, without
@@ -104,7 +104,7 @@ impl Aligner {
     pub fn score_infix_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
-        self.prices.score(Ends::Infix, query, dag, k, &mut self.scratch)
+        self.prices.score(Ends::Infix, query, dag, k, self.wide())
     }
 
     /// Align the whole query to a contiguous interval of a single
@@ -144,6 +144,6 @@ impl Aligner {
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Placement>, Error> {
         let stride = trace::spacing::<1>(query.len(), dag.width());
-        self.prices.place(Ends::Infix, query, dag, k, &mut self.scratch, stride)
+        self.prices.place(Ends::Infix, query, dag, k, self.wide(), stride)
     }
 }

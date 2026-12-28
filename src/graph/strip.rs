@@ -1,7 +1,8 @@
 //! One-line global alignment in query strips. Read a narrow computation
 //! only on a strict hit. A failed trial never decides a cutoff miss.
 
-use super::{Alignment, Cell, Dag, Ends, Error, Prices, reserved, scalar::Row, trace::Cursor};
+use super::scalar::{KEEP_BYTES, Row};
+use super::{Aligner, Alignment, Cell, Dag, Ends, Error, Prices, reserved, trace::Cursor};
 use std::ops::Range;
 use wide::bytemuck::{Pod, cast_slice_mut};
 
@@ -215,8 +216,29 @@ pub(super) struct Answer {
     pub hit: Option<Alignment>,
 }
 
+// A byte solve and its word retry share this backing allocation. Grow
+// with slack only on repeated small increases. A refusal to allocate
+// extra capacity must not prevent an exact reservation.
+fn storage<'a>(
+    cache: &'a mut Vec<State<u16>>, spill: &'a mut Vec<State<u16>>, words: usize,
+) -> Result<&'a mut [State<u16>], Error> {
+    let max = KEEP_BYTES / size_of::<State<u16>>();
+    let buffer = if words <= max { cache } else { spill };
+    if buffer.capacity() < words {
+        let old = buffer.capacity();
+        let room = (old + old / 4).min(max).max(words);
+        *buffer = Vec::new();
+        if room == words || buffer.try_reserve_exact(room).is_err() {
+            buffer.try_reserve_exact(words)?;
+        }
+    }
+    if buffer.len() < words { buffer.resize(words, [0; 3]); }
+    Ok(&mut buffer[..words])
+}
+
 fn attempt<T: Lane>(
     prices: Prices, dag: &Dag, query: &[u8], path: Option<usize>, budget: Option<usize>,
+    cache: &mut Vec<State<u16>>,
 ) -> Result<Option<Answer>, Error> {
     let Some(fees) = Fees::<T>::new(prices) else { return Ok(None) };
     let Some(mut limit) = fees.limit() else { return Ok(None) };
@@ -245,9 +267,9 @@ fn attempt<T: Lane>(
     // Only byte and word lanes. The backing array has alignment for
     // both. All offsets fit once the combined reservation succeeds.
     let words = count.checked_mul(size_of::<T>()).ok_or(Error::InputTooLong)?.div_ceil(2);
-    let mut buffer = reserved(words)?;
-    buffer.resize(words, [0u16; 3]);
-    let cells: &mut [State<T>] = cast_slice_mut(&mut buffer);
+    let mut spill = Vec::new();
+    let buffer = storage(cache, &mut spill, words)?;
+    let cells: &mut [State<T>] = cast_slice_mut(buffer);
     let (borders, tiles) = cells[..count].split_at_mut(dag.width() + rows * pitch);
     Table {
         dag, query, fees, envelope, limit, groups, saved, pitch, borders, tiles: cast_slice_mut(tiles),
@@ -259,14 +281,18 @@ pub(super) fn eligible(p: Prices, dag: &Dag, m: usize) -> bool {
 }
 
 // A path limit requests traceback only for a qualifying hit. No limit
-// here means score only. An inconclusive attempt releases its storage
-// before the next precision or the unrestricted wide solver.
-pub(super) fn solve(p: Prices, dag: &Dag, q: &[u8], path: Option<usize>) -> Option<Answer> {
+// here means score only. Outliers drop before the next attempt.
+pub(super) fn solve(a: &mut Aligner, dag: &Dag, q: &[u8], path: Option<usize>) -> Option<Answer> {
+    let p = a.prices;
     if !eligible(p, dag, q.len()) { return None; }
+    a.scratch = Vec::new();
     let trial = if q.len() < 2048 {
-        attempt::<u8>(p, dag, q, path, (q.len() >= 128).then_some(usize::MAX))
+        let budget = (q.len() >= 128).then_some(usize::MAX);
+        attempt::<u8>(p, dag, q, path, budget, &mut a.packed)
     } else {
-        attempt::<u16>(p, dag, q, path, Some(q.len() / 8))
+        attempt::<u16>(p, dag, q, path, Some(q.len() / 8), &mut a.packed)
     };
-    trial.ok().flatten().or_else(|| attempt::<u16>(p, dag, q, path, None).ok().flatten())
+    trial.ok().flatten().or_else(|| {
+        attempt::<u16>(p, dag, q, path, None, &mut a.packed).ok().flatten()
+    })
 }
