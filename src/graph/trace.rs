@@ -112,6 +112,21 @@ impl<const N: usize> Prices<N> {
     }
 }
 
+impl Cursor<1> {
+    // In a successful compact solve a long walk usually has a similar
+    // length to the query, and the number of runs follows the score.
+    // Cap the hints for sparse alignments and expensive single gaps.
+    // If refused, try the ordinary fallible growth as steps are emitted.
+    pub fn for_strip(len: usize, score: usize, rank: usize) -> Self {
+        let mut cursor = Self::new(len, score, rank);
+        let walk = len.saturating_add(score).min(rank).min(4096);
+        let runs = score.saturating_add(1).min(2 * walk + 1).min(128);
+        let _ = cursor.path.walk.try_reserve_exact(walk);
+        let _ = cursor.path.runs.try_reserve_exact(runs);
+        cursor
+    }
+}
+
 impl<const N: usize> Cursor<N> {
     pub fn new(len: usize, score: usize, rank: usize) -> Self {
         let path = Alignment { score, query: 0..len, walk: Vec::new(), runs: Vec::new() };

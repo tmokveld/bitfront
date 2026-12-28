@@ -189,7 +189,7 @@ impl<T: Lane> Table<'_, T> {
         if path.is_none_or(|k| score > k) {
             return Ok(Some(Answer { score, hit: None }));
         }
-        let mut cursor = Cursor::new(self.query.len(), score, rank);
+        let mut cursor = Cursor::for_strip(self.query.len(), score, rank);
         for slab in (0..self.saved).rev() {
             let first = slab * self.groups;
             let stop = count.min(first + self.groups);

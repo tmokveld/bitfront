@@ -63,7 +63,15 @@ impl Layout {
     }
 
     pub fn plan(&self, read: &[u8], hit: &Alignment) -> Result<Plan, Error> {
-        let mut plan = Plan::new(read.len())?;
+        let (mut inserts, mut changes) = (0, 0);
+        for run in &hit.runs {
+            match run.op {
+                Op::Insert => inserts = plus(inserts, run.len)?,
+                Op::Mismatch => changes = plus(changes, run.len)?,
+                _ => {}
+            }
+        }
+        let mut plan = Plan::new(read.len(), inserts, changes)?;
         let mut walk = hit.walk.iter().copied().peekable();
         let mut query = read.iter().copied();
         let mut previous = None;
@@ -118,8 +126,18 @@ impl Layout {
 }
 
 impl Plan {
-    pub fn new(len: usize) -> Result<Self, Error> {
-        Ok(Self { path: reserved(len)?, fresh: Vec::new(), before: Vec::new() })
+    pub fn new(len: usize, inserts: usize, changes: usize) -> Result<Self, Error> {
+        // Each insertion needs a column and a vertex. Mismatches can
+        // reuse existing vertices, so their extra space is optional.
+        let max = plus(inserts, changes)?;
+        if max > len { return Err(InvalidGraph); }
+        let path = reserved(len)?;
+        let before = reserved(inserts)?;
+        let fresh = match reserved(max) {
+            Err(_) if changes != 0 => reserved(inserts)?,
+            result => result?,
+        };
+        Ok(Self { path, fresh, before })
     }
 
     // Each push to path consumes one query byte. The whole path is reserved.

@@ -82,7 +82,9 @@ fn reject_exhausted_ids_dimensions_and_invalid_penalties() {
     assert_eq!(next_id(SINK - 2, 1), Err(InputTooLong));
     assert_eq!(next_id(SINK, 1), Err(InputTooLong));
     assert_eq!(plus(usize::MAX, 1), Err(InputTooLong));
-    assert!(matches!(Plan::new(usize::MAX), Err(InputTooLong)));
+    assert!(matches!(Plan::new(usize::MAX, 0, 0), Err(InputTooLong)));
+    assert!(matches!(Plan::new(3, 2, 2), Err(InvalidGraph)));
+    assert!(matches!(Plan::new(3, usize::MAX, 1), Err(InputTooLong)));
     for (x, o, e) in [(0, 1, 1), (1, 0, 0)] {
         assert!(matches!(Aligner::new(x, o, e), Err(Error::InvalidPenalties)));
     }

@@ -80,7 +80,7 @@ impl Graph {
     /// Returns [`Error::InputTooLong`] if required storage cannot be accommodated.
     pub fn from_read(read: &[u8]) -> Result<Self, Error> {
         let layout = Layout::default();
-        let mut plan = Plan::new(read.len())?;
+        let mut plan = Plan::new(read.len(), read.len(), 0)?;
         for &byte in read { plan.insert(&layout, byte, 0)?; }
         let mut paths = reserved(1)?;
         let (layout, edges, dag) = plan.prepare(&layout, &[])?;
