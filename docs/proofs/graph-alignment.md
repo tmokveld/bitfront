@@ -141,6 +141,26 @@ Conversely, coverage cannot understate a full price by the retreat argument. If 
 
 Suppose one branch spells `AB` and another spells `A`. For the exact prefix `A` both first vertices tie. The smaller ID must win, even if it belongs to the branch visited last. A free transition can still reach a smaller end ID at the winning price. Drain that entire price, including new free transitions. For traceback, [save each strict advance](../../src/graph/wave/reach.rs) and read the earliest one covering the requested offset. In the `AA` example this preserves the pair at the second byte. A score needs no such history.
 
+### How wide should a diagonal table be?
+
+A window for winning walks can be too narrow for the events the queue actually visits. Align `CA` to an infix of `AA` at one per edit, with a cutoff of one. Inserting `C` and pairing the first `A` gives the preferred end. From the free start after the first `A` the trial can also delete the second `A` at price one. That [row-zero event](../../src/graph/wave/tests.rs) reaches diagonal $-2$ while draining the winning price. The event needs room even though traceback ignores that deletion.
+
+Let $S$ be the longest complete spelling, $T$ the total of the current segment and $K=\min(S,m)$. At row $i$, offset $j$ and price $w\le B$, put $P=i+T-j$. This counts the query bytes consumed plus the remaining graph capacity. Every arrival satisfies
+
+$$
+K-B-w\ \le\ P\ \le\ S+w.
+$$
+
+The source has $P=S$. Each retained free start has at least $m-B$ bytes left and at most $S$. A pair within a segment preserves $P$. An insertion raises it by one and a local deletion lowers it by one, each paying at least one. Closing a gap leaves it unchanged. Stepping back one position on the same diagonal for a clip also preserves it. A jump cannot raise $P$. If accepted, its new row and price satisfy $P\ge m-(B-w)$ by the crossing test. These cases cover launches that will later be discarded as well as the ones that advance a field.
+
+Substitute $w\le B$ to place the diagonal $i-j$ in
+
+$$
+[K-T-2B,\ S-T+B].
+$$
+
+This uses at most $\max(0,S-m)+3B+1$ slots. The [table](../../src/graph/wave/reach.rs) keeps the interval within the physical range from minus the segment length to $m$, taking that whole range when shorter. Under a tighter slot cap it can try a smaller window centered on the first arrival. A write outside the allocated window cancels the entire attempt. A read outside a successfully completed window finds no recorded advance, since all offsets covered by a record share its segment and diagonal.
+
 ## How SIMD strips reproduce the table
 
 The [packed kernel](../../src/graph/strip/kernel.rs) processes consecutive query rows at a vertex. Earlier vertices have already supplied the pair and deletion candidates. Take each predecessor minimum separately. The best completed price and the cheapest open deletion need not come from the same parent.
@@ -175,7 +195,7 @@ because $n+d\le r$. Retain the union across the strip, including equality. A pai
 
 ## What a failed trial means
 
-A drained wavefront through the caller's limit can establish a miss. A lower speculative limit cannot. Running out of work, representation space or storage during a trial discards the attempt. The next engine solves the original problem with the original cutoff. The wide calculation compares prices before narrowing, so an exact `usize::MAX` remains reportable. A cost above it is a miss for a bounded call and `ScoreOverflow` for an unbounded call.
+A drained wavefront through the caller's limit can establish a miss. A lower speculative limit cannot. A trial with a low price ceiling can also give up early if it has covered little of the query. Leading differences can fool this forecast. When the caller's cutoff is already within the trial ceiling, the worker skips the progress forecast and can certify a miss at that cutoff. Running out of work, representation space or storage during a trial discards the attempt. The next engine solves the original problem with the original cutoff. The wide calculation compares prices before narrowing, so an exact `usize::MAX` remains reportable. A cost above it is a miss for a bounded call and `ScoreOverflow` for an unbounded call.
 
 A progressive addition may also use a [column restriction](../../src/graph/restrict.rs) if every omitted path is strictly more expensive. The graph changes once after canonical recovery and checks on the proposed update. A failed addition does not change the graph. Each addition is exact for its current graph. The resulting multiple alignment can depend on read order.
 
@@ -183,7 +203,9 @@ A progressive addition may also use a [column restriction](../../src/graph/restr
 
 Number 768 identical bytes along a chain. Give it shortcuts from 32 to 289 and from 353 to 610. Each skips 256 bytes. A query of 512 copies can match globally at cost zero by taking **either** shortcut. When it reaches vertex 289 it has consumed 33 or 289 query bytes. Both arrivals can finish without edits.
 
-For global alignment, the last join chooses predecessor 353 over 609, so the preferred walk takes only the second shortcut. For prefix alignment, staying on the chain ends at ID 512, earlier than either shortcut solution. A narrow wavefront table can fail to fit both arrivals even when the caller allows no edits. [The test](../../src/graph/tests/adaptive.rs) checks the exact retry against a wider wavefront under both endpoint rules.
+For global alignment, the last join chooses predecessor 353 over 609, so the preferred walk takes only the second shortcut. For prefix alignment, staying on the chain ends at ID 512, earlier than either shortcut solution. The [diagonal interval](#how-wide-should-a-diagonal-table-be) has room for 257 diagonals even when the caller allows no edits.
+
+Now add eight more paths, each spelling a single `C` between source and sink. None can give an exact answer. Each adds a segment that shares the space available for the table. The smaller share at the join can no longer fit the two arrivals together. [The test](../../src/graph/tests/adaptive.rs) checks that a wavefront succeeds on the first graph and a retry agrees with a wider wavefront on the second, under both endpoint rules.
 
 ### An exact restart on a fork
 

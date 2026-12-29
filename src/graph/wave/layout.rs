@@ -120,6 +120,16 @@ impl<'a> Layout<'a> {
         Ok(Self { dag, segments, labels, ranks, positions, exits })
     }
 
+    // A single path normally borrows the DAG in rank order. With
+    // many free starts, repeated matching benefits from adjacent bytes.
+    pub fn pack_chain(&mut self) -> Result<(), Stop> {
+        if self.positions.is_empty() {
+            self.labels = reserved(self.dag.width() - 1)?;
+            self.labels.extend((1..self.dag.width()).map(|v| self.dag.byte(v)));
+        }
+        Ok(())
+    }
+
     pub fn position(&self, v: usize) -> (u16, u16) {
         if self.positions.is_empty() { (u16::from(v != 0), v as u16) } else { self.positions[v] }
     }
@@ -155,7 +165,7 @@ impl<'a> Layout<'a> {
     // Never read across a branch, a stop or the work limit.
     pub fn matches(&self, part: Segment, j: u16, q: &[u8]) -> usize {
         let n = usize::from(part.len - j).min(q.len());
-        if self.positions.is_empty() {
+        if self.labels.is_empty() {
             let mut k = 0;
             while k < n && q[k] == self.dag.byte(j as usize + k + 1) { k += 1; }
             k

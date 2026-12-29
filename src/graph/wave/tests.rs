@@ -7,17 +7,22 @@ const LIMITS: Limits = Limits {
     slots: 8192, queued: 32768, records: 32768,
 };
 
+fn tails(dag: &Dag) -> Vec<usize> {
+    // Compute remaining lengths independently of the compacted segments.
+    let mut remaining = vec![0; dag.width()];
+    for v in (1..dag.width()).rev() {
+        for &u in dag.incoming(v) { remaining[u] = remaining[u].max(1 + remaining[v]); }
+    }
+    remaining
+}
+
 fn fields<const N: usize, const F: usize>(req: Request<'_, N>, ceilings: &[u16]) {
     let Request { dag, prices, query, ends, .. } = req;
     let free = ends == Ends::Infix;
     let mut prev = vec![Cell::DEAD; dag.width()];
     let mut next = prev.clone();
     let layout = Layout::new(dag).unwrap();
-    // Compute remaining lengths independently of the compacted segments.
-    let mut remaining = vec![0; dag.width()];
-    for v in (1..dag.width()).rev() {
-        for &u in dag.incoming(v) { remaining[u] = remaining[u].max(1 + remaining[v]); }
-    }
+    let remaining = tails(dag);
     for &ceiling in ceilings {
         for full in [false, true] {
             // Also require every prefix through the original ceiling.
@@ -26,7 +31,7 @@ fn fields<const N: usize, const F: usize>(req: Request<'_, N>, ceilings: &[u16])
             let price = if full { ceiling + query.len() as u16 } else { ceiling };
             let limits = Limits { price, ..LIMITS };
             let need = if full { 0 } else { required(req, price) };
-            let mut reach = Reach::<F>::new(&layout, limits, 1, query.len(), free).unwrap();
+            let mut reach = Reach::<F>::new(&layout, limits, query.len(), free).unwrap();
             let end = collect::<N, F, true>(req, limits, &layout, &mut reach, need).unwrap();
             let cap = u128::from(ceiling).min(end.map_or(u128::MAX, |(w, _)| w as u128));
             ends.start(prices, dag, &mut prev);
@@ -100,12 +105,45 @@ fn a_blocked_tip_still_offers_the_previous_gap() {
         let layout = Layout::new(&dag).unwrap();
         let req = Request { prices, ends: Ends::Global, dag: &dag, query, cutoff: 6 };
         let limits = Limits { price: 6, ..LIMITS };
-        let mut reach = Reach::<3>::new(&layout, limits, 1, query.len(), false).unwrap();
+        let mut reach = Reach::<3>::new(&layout, limits, query.len(), false).unwrap();
         let end = collect::<1, 3, true>(req, limits, &layout, &mut reach, 0).unwrap();
         assert_eq!(end, Some((6, text.len())));
         // Only a clip from (2,2) through (1,1) can offer this field at six.
         let here: Cell<1> = reach.row(i).at(j);
         assert_eq!(if i > j { here.insert[0] } else { here.delete[0] }, 6);
+    }
+}
+
+#[test]
+fn diagonal_windows_separate_keys_on_both_sides_of_a_join() {
+    let mut g = Input::chain(&[b'A'; 27]);
+    g.edges.extend([(S, T), (S, 17), (2, 12), (9, 21), (19, T)]);
+    g.nodes.extend([(T - 3, 1), (T - 2, 2)]);
+    g.edges.extend([(4, T - 3), (T - 3, T - 2), (T - 2, 23)]);
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let layout = Layout::new(&dag).unwrap();
+    let remaining = tails(&dag);
+    let longest = remaining[S];
+    for m in [0, 1, 12, 26, 27, 28, 58] {
+        for price in [0, 1, 2, 7, 18, 4095] {
+            let mut reach = Reach::<3>::new(&layout, Limits { price, ..LIMITS }, m, true).unwrap();
+            let lower = m.min(longest).saturating_sub(2 * usize::from(price));
+            let upper = longest + usize::from(price);
+            let mut keys = vec![None; LIMITS.slots];
+            let mut slots = std::collections::BTreeMap::new();
+            for (v, &tail) in remaining.iter().enumerate() {
+                let (s, j) = layout.position(v);
+                for i in (0..=m).rev() {
+                    // Allow even losing arrivals, on either edge of
+                    // the interval. Compute tails on the raw byte DAG.
+                    if !(lower..=upper).contains(&(i + tail)) { continue; }
+                    let key = (s, i as i32 - i32::from(j));
+                    let at = reach.slot(s, i as u16, j).unwrap();
+                    assert_eq!(*slots.entry(key).or_insert(at), at);
+                    assert_eq!(*keys[at].get_or_insert(key), key);
+                }
+            }
+        }
     }
 }
 

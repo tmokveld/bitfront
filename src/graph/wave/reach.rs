@@ -21,8 +21,7 @@ struct Band {
 
 pub(super) struct Reach<'a, const F: usize> {
     layout: &'a Layout<'a>,
-    // Centre a speculative interval at the first arrival in each segment.
-    // A write outside the interval refuses the whole attempt.
+    // A write outside a segment's interval refuses the entire attempt.
     bands: Vec<Band>,
     // Score uses height + 1. Trace uses a one-based link into advances.
     heads: Vec<[u32; F]>,
@@ -32,23 +31,35 @@ pub(super) struct Reach<'a, const F: usize> {
 }
 
 impl<'a, const F: usize> Reach<'a, F> {
-    pub fn new(layout: &'a Layout<'a>, l: Limits, extend: u16, m: usize, free: bool) -> Result<Self, Stop> {
+    pub fn new(layout: &'a Layout<'a>, l: Limits, m: usize, free: bool) -> Result<Self, Stop> {
         let count = layout.segments.len();
-        let radius = 2 * usize::from(l.price / extend);
-        let pitch = if free {
-            // Infix starts span the whole chain. Require all diagonals
-            // up front, including the isolated source.
-            usize::MAX
-        } else {
-            (l.slots / count).min((2 * radius + 1).max(5))
-        };
+        // For row i, local offset j and segment total T, the quantity
+        // i + T - j starts between min(m, total) - B and total, where
+        // B is the capped price. A jump checks the new deficit. Inside
+        // a segment matches and clips preserve the quantity, while
+        // each paid gap byte moves it by one. Even losing events fit
+        // [min(m, total) - 2B, total + B] before the slot cap.
+        let total = usize::from(layout.segments[0].longest);
+        let budget = usize::from(l.price);
+        let span = total.saturating_sub(m) + 3 * budget + 1;
+        let pitch = (l.slots / count).min(span);
         if pitch == 0 { return Err(Stop::Width); }
         let mut bands = super::reserved(count)?;
         let mut base = 0;
         for part in &layout.segments {
             let all = m + usize::from(part.len) + 1;
             let width = all.min(pitch);
-            let first = if width == all { -i32::from(part.len) } else { i32::MIN };
+            let low = -i32::from(part.len);
+            let first = if width == all {
+                low
+            } else if pitch == span {
+                let start = m.min(total) as i32 - i32::from(part.longest) - 2 * budget as i32;
+                start.clamp(low, m as i32 + 1 - width as i32)
+            } else {
+                // Too little space to guarantee coverage. Center a
+                // smaller interval on this segment's first arrival.
+                i32::MIN
+            };
             bands.push(Band { first, base, width });
             // Each addition is at most m + u16::MAX + 1 and the
             // preceding total never exceeds the checked slot cap.

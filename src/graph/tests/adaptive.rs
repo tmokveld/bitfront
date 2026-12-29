@@ -143,36 +143,46 @@ fn two_distant_arrivals_can_both_win_at_zero_cost() {
     // At the first join the two arrivals are 256 diagonals
     // apart. Neither can be discarded on the basis of remaining length.
     g.edges.extend([(32, 289), (353, 610)]);
-    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
-    let q = [b'A'; 512];
-    let mut one = Aligner::new(2, 5, 1).unwrap();
-    let a = Gap { open: 0, extend: 3 };
-    let b = Gap { open: 4, extend: 1 };
-    let mut two = TwoPieceAligner::new(6, a, b).unwrap();
-    for (force, route) in [
-        (Force::Auto, Route { wave: Some(Err(Stop::Width)), strips: true, engine: Some(Engine::Strips) }),
-        (Force::Wave, wave(true)),
-    ] {
+    let check = |dag: &Dag, force, route| {
+        let q = [b'A'; 512];
+        let mut one = Aligner::new(2, 5, 1).unwrap();
+        let a = Gap { open: 0, extend: 3 };
+        let b = Gap { open: 4, extend: 1 };
+        let mut two = TwoPieceAligner::new(6, a, b).unwrap();
         one.core.control.force = force;
         two.core.control.force = force;
-        assert_eq!(one.score_prefix_at_most(&q, &dag, 0), Ok(Some(0)));
+        assert_eq!(one.score_prefix_at_most(&q, dag, 0), Ok(Some(0)));
         assert_eq!(one.core.control.last, route);
-        let hit = one.align_prefix_at_most(&q, &dag, 0).unwrap().unwrap();
+        let hit = one.align_prefix_at_most(&q, dag, 0).unwrap().unwrap();
         assert_eq!(one.core.control.last, route);
         // With a free suffix the smaller end is 512 on the chain.
         assert_eq!((hit.start, hit.end, hit.alignment.score), (S, 512, 0));
         assert!(hit.alignment.walk.iter().copied().eq(1..=512));
 
-        assert_eq!(two.score_at_most(&q, &dag, 0), Ok(Some(0)));
+        assert_eq!(two.score_at_most(&q, dag, 0), Ok(Some(0)));
         assert_eq!(two.core.control.last, route);
-        let hit = two.align_at_most(&q, &dag, 0).unwrap().unwrap();
+        let hit = two.align_at_most(&q, dag, 0).unwrap().unwrap();
         assert_eq!(two.core.control.last, route);
         // Globally the second shortcut wins at the last join. The
         // predecessor with ID 353 takes priority over 609.
         assert_eq!(hit.score, 0);
         assert!(hit.walk.iter().copied().eq((1..=353).chain(610..=768)));
         assert_eq!(hit.runs.iter().map(|r| (r.op, r.len)).collect::<Vec<_>>(), [(M, 512)]);
+    };
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    check(&dag, Force::Auto, wave(true));
+
+    // Eight additional walks spelling C cannot affect either answer.
+    // They reduce the slot share below the distance between arrivals.
+    for z in 1..=8 {
+        g.nodes.push((T - z, b'C'));
+        g.edges.extend([(S, T - z), (T - z, T)]);
     }
+    let narrow = Dag::new(&g.nodes, &g.edges).unwrap();
+    check(&narrow, Force::Auto, Route {
+        wave: Some(Err(Stop::Width)), strips: true, engine: Some(Engine::Strips),
+    });
+    check(&narrow, Force::Wave, wave(true));
 }
 
 #[test]
@@ -233,18 +243,17 @@ fn a_costly_prefix_can_fool_the_forecast_but_not_the_cutoff() {
     let mut a = Aligner::new(2, 5, 1).unwrap();
     let want = a.with_stride(&q, &dag, 19).unwrap();
     assert_eq!(want.score, 12);
-    let retry = Route {
-        wave: Some(Err(Stop::Progress)), strips: true, engine: Some(Engine::Strips),
-    };
-    for k in [11, 12, 13, usize::MAX] {
+    // At small caller limits the trial can certify even a miss.
+    // Larger limits keep the forecast and retry the original request.
+    for k in [6, 11, 12, 13, 50, usize::MAX] {
+        let expected = if k <= 13 { wave(k >= 12) } else {
+            Route { wave: Some(Err(Stop::Progress)), strips: true, engine: Some(Engine::Strips) }
+        };
         assert_eq!(a.score_at_most(&q, &dag, k), Ok((k >= 12).then_some(12)));
-        assert_eq!(a.core.control.last, retry);
+        assert_eq!(a.core.control.last, expected);
         assert_eq!(a.align_at_most(&q, &dag, k).unwrap().as_ref(), (k >= 12).then_some(&want));
-        assert_eq!(a.core.control.last, retry);
+        assert_eq!(a.core.control.last, expected);
     }
-    // Draining a smaller caller horizon is already decisive.
-    assert_eq!(a.align_at_most(&q, &dag, 6), Ok(None));
-    assert_eq!(a.core.control.last, wave(false));
 }
 
 #[test]
@@ -381,6 +390,37 @@ fn free_ends_and_interior_starts_on_a_paid_branch() {
                 exhausted(&a.core.control.last);
             }
         }
+    }
+}
+
+#[test]
+fn a_paid_gap_inside_a_short_infix_with_several_forks() {
+    let text = (0..408).map(|i| (73 * i % 251) as u8).collect::<Vec<_>>();
+    let mut g = Input::chain(&text);
+    let mut q = text[11..393].to_vec();
+    // More than five independent bubbles. The spelling and the walk
+    // disagree with the original chain at every one of them.
+    for j in 0..8 {
+        let v = 37 + 48 * j;
+        let id = T - 1 - j;
+        g.nodes.push((id, 252));
+        g.edges.extend([(v - 1, id), (id, v + 1)]);
+        q[v - 1 - 11] = 252;
+    }
+    q.splice(184..184, [254, 255]);
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let mut wide = Aligner::new(2, 5, 1).unwrap();
+    wide.core.control.force = Force::Wide;
+    let want = wide.align_infix(&q, &dag).unwrap();
+    assert_eq!((want.start, want.end, want.alignment.score), (11, 393, 7));
+    assert_eq!(want.alignment.walk.iter().filter(|&&v| v > 408).count(), 8);
+    for k in [6, 7, 8, usize::MAX] {
+        assert_eq!(a.score_infix_at_most(&q, &dag, k), Ok((k >= 7).then_some(7)));
+        assert_eq!(a.core.control.last, wave(k >= 7));
+        let got = a.align_infix_at_most(&q, &dag, k).unwrap();
+        assert_eq!(got.as_ref(), (k >= 7).then_some(&want));
+        assert_eq!(a.core.control.last, wave(k >= 7));
     }
 }
 

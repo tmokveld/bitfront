@@ -75,14 +75,14 @@ fn limits<const N: usize>(req: Request<'_, N>, trace: bool) -> Option<Limits> {
         return None;
     }
     if !ends.anchored() {
-        // Each surviving start needs its own diagonal. Limit speculative
-        // layers even after the length test. Each segment still reserves
-        // a full query's worth of slots, so avoid likely refusals.
-        if m < 1024 || p.mismatch > 4 || extra > 5 { return None; }
+        // A single cheap gap can expose many candidate origins.
+        // Keep a low price limit and a separate cap on match work.
+        if p.mismatch > 4 { return None; }
+        let price = (m / 64).clamp(8, 32) as u16;
         let work = ((m as u64 * w as u64) / if trace { 24 } else { 48 })
             .min(200_000) as usize;
         return Some(Limits {
-            price: 4, probe: None, work, comparisons: 16 * (m + work),
+            price, probe: Some((price / 3).max(4)), work, comparisons: 16 * (m + work),
             slots: (w * 16).min(256 * 1024),
             queued: work.min(128 * 1024), records: work.min(128 * 1024),
         });

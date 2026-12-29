@@ -204,10 +204,11 @@ fn collect<const N: usize, const F: usize, const TRACE: bool>(
         }
         if let Some(v) = terminal { return Ok(Some((price as usize, v))); }
         if queue.pending == 0 { break; }
-        // After roughly one third of the trial price, prefer a restart
-        // if no state covers a third of the query. An expensive prefix
-        // can fool this forecast. It never rules out an alignment.
-        if l.probe == Some(price) && price < l.price && progress < m / 3 {
+        // An internal start may still pay a gap near the beginning.
+        // A costly prefix can fool either forecast. The only consequence
+        // is a restart at the original limit.
+        let need = if ends.anchored() { m / 3 } else { m / 8 };
+        if l.probe == Some(price) && price < l.price && progress < need {
             return Err(Stop::Progress);
         }
     }
@@ -226,13 +227,15 @@ pub(super) fn attempt<const N: usize, const F: usize, const TRACE: bool>(
     {
         return Err(Stop::Size);
     }
-    // A small cutoff need not mean a small spread of path lengths
-    // entering a join. Size the window from the trial allowance, then
-    // apply the inclusive caller limit to all actual launches.
-    let layout = Layout::new(dag)?;
-    let extend = p.extend.into_iter().fold(u128::from(l.price) + 1, u128::min) as u16;
-    let mut reach = Reach::<F>::new(&layout, l, extend, q.len(), !ends.anchored())?;
-    l.price = cutoff.min(l.price as usize) as u16;
+    // A caller's own small limit can settle a miss. Suppress the
+    // progress forecast there, keeping all work and storage limits.
+    if cutoff <= usize::from(l.price) {
+        l.price = cutoff as u16;
+        l.probe = None;
+    }
+    let mut layout = Layout::new(dag)?;
+    if !ends.anchored() { layout.pack_chain()?; }
+    let mut reach = Reach::<F>::new(&layout, l, q.len(), !ends.anchored())?;
     let minimum = required(req, l.price);
     let Some((score, rank)) = collect::<N, F, TRACE>(req, l, &layout, &mut reach, minimum)? else {
         return if cutoff == l.price as usize { Ok(None) } else { Err(Stop::Price) };

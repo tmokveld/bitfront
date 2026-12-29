@@ -27,6 +27,8 @@
 //! At a jump between chains, each unavoidable insertion still costs at
 //! least one, on either gap line. The trial checks the remaining spelling
 //! after that jump, including when the jump itself was a free match.
+//! It also uses those lengths and the smaller of the caller's cutoff
+//! and its trial limit to size the diagonal tables.
 //!
 //! The worker can also start directly with SIMD strips. If a wavefront
 //! exceeds its trial budget, the worker drops it and starts dynamic
