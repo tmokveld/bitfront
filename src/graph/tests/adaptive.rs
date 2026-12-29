@@ -49,24 +49,50 @@ fn paid_branch_completes_global_score_and_canonical_walk() {
 fn a_failed_wave_retries_the_original_request_and_worker() {
     let (dag, q) = fork(512);
     let mut a = Aligner::new(2, 5, 1).unwrap();
-    let hard = [255; 512];
-    let want = a.with_stride(&hard, &dag, 13).unwrap();
-    let retry = |r: &Route| {
-        assert!(matches!(r.wave, Some(Err(Stop::Price | Stop::Work))), "{r:?}");
-        assert!(r.strips);
-        assert_eq!(r.engine, Some(Engine::Strips));
-    };
-    for k in [want.score - 1, want.score, usize::MAX] {
-        assert_eq!(a.score_at_most(&hard, &dag, k), Ok((k >= want.score).then_some(want.score)));
-        retry(&a.core.control.last);
-        assert_eq!(a.align_at_most(&hard, &dag, k).unwrap().as_ref(), (k >= want.score).then_some(&want));
-        retry(&a.core.control.last);
+    for prefix in [0, 256] {
+        let mut hard = q.clone();
+        hard[prefix..].fill(255);
+        let want = a.with_stride(&hard, &dag, 13).unwrap();
+        let retry = |r: &Route| {
+            if prefix == 0 {
+                assert_eq!(r.wave, Some(Err(Stop::Progress)));
+                assert!(r.strips);
+                assert_eq!(r.engine, Some(Engine::Strips));
+            } else { exhausted(r); }
+        };
+        for k in [want.score - 1, want.score, want.score + 1, usize::MAX] {
+            assert_eq!(a.score_at_most(&hard, &dag, k), Ok((k >= want.score).then_some(want.score)));
+            retry(&a.core.control.last);
+            assert_eq!(a.align_at_most(&hard, &dag, k).unwrap().as_ref(), (k >= want.score).then_some(&want));
+            retry(&a.core.control.last);
+        }
     }
     assert_eq!(a.score(&q, &dag), Ok(2));
     assert_eq!(a.core.control.last, wave(true));
     let (short, q) = fork(64);
     assert_eq!(a.score(&q, &short), Ok(2));
     assert_eq!(a.core.control.last, Route { wave: None, strips: true, engine: Some(Engine::Strips) });
+}
+
+#[test]
+fn a_costly_prefix_can_fool_the_forecast_but_not_the_cutoff() {
+    let (dag, mut q) = fork(512);
+    q[..5].fill(255);
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let want = a.with_stride(&q, &dag, 19).unwrap();
+    assert_eq!(want.score, 12);
+    let retry = Route {
+        wave: Some(Err(Stop::Progress)), strips: true, engine: Some(Engine::Strips),
+    };
+    for k in [11, 12, 13, usize::MAX] {
+        assert_eq!(a.score_at_most(&q, &dag, k), Ok((k >= 12).then_some(12)));
+        assert_eq!(a.core.control.last, retry);
+        assert_eq!(a.align_at_most(&q, &dag, k).unwrap().as_ref(), (k >= 12).then_some(&want));
+        assert_eq!(a.core.control.last, retry);
+    }
+    // Draining a smaller caller horizon is already decisive.
+    assert_eq!(a.align_at_most(&q, &dag, 6), Ok(None));
+    assert_eq!(a.core.control.last, wave(false));
 }
 
 #[test]
@@ -154,7 +180,7 @@ fn direct(r: &Route) {
 }
 
 fn exhausted(r: &Route) {
-    assert!(matches!(r.wave, Some(Err(Stop::Price | Stop::Work | Stop::History))), "{r:?}");
+    assert!(matches!(r.wave, Some(Err(Stop::Price | Stop::Work | Stop::Queue | Stop::History))), "{r:?}");
     assert!(r.strips);
     assert_eq!(r.engine, Some(Engine::Strips));
 }
@@ -191,10 +217,11 @@ fn free_ends_and_interior_starts_on_a_paid_branch() {
                 check(&a.core.control.last, k >= 2);
             }
             if n == 192 { continue; }
-            let hard = vec![255; q.len()];
+            let mut hard = q.to_vec();
+            hard[q.len() / 2..].fill(255);
             let other = path(&mut wide, &hard, &dag).unwrap();
             let cost = other.alignment.score;
-            for k in [cost - 1, cost, usize::MAX] {
+            for k in [cost - 1, cost, cost + 1, usize::MAX] {
                 assert_eq!(limited(&mut a, &hard, &dag, k), Ok((k >= cost).then_some(cost)));
                 exhausted(&a.core.control.last);
                 let result = bounded(&mut a, &hard, &dag, k).unwrap();
@@ -234,10 +261,11 @@ fn both_gap_lines_pay_and_the_same_worker_restarts_in_strips() {
             check(&a.core.control.last, k >= 21);
         }
         if n == 192 { continue; }
-        let hard = vec![255; n];
+        let mut hard = q.clone();
+        hard[n / 2..].fill(255);
         let other = wide.align(&hard, &dag).unwrap();
         let cost = other.score;
-        for k in [cost - 1, cost, usize::MAX] {
+        for k in [cost - 1, cost, cost + 1, usize::MAX] {
             assert_eq!(a.score_at_most(&hard, &dag, k), Ok((k >= cost).then_some(cost)));
             exhausted(&a.core.control.last);
             assert_eq!(a.align_at_most(&hard, &dag, k).unwrap().as_ref(), (k >= cost).then_some(&other));

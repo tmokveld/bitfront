@@ -20,6 +20,7 @@ fn del(f: usize) -> u16 { 2 + 2 * f as u16 }
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     pub price: u16,
+    pub probe: Option<u16>,
     pub work: usize,
     pub comparisons: usize,
     pub slots: usize,
@@ -29,7 +30,7 @@ pub(super) struct Limits {
 
 // None of these is a statement about the optimum or the caller's cutoff.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Stop { Size, Price, Work, Width, Queue, History, Allocation }
+pub(crate) enum Stop { Size, Price, Progress, Work, Width, Queue, History, Allocation }
 
 impl From<TryReserveError> for Stop {
     fn from(_: TryReserveError) -> Self { Self::Allocation }
@@ -113,6 +114,7 @@ fn collect<const N: usize, const F: usize, const TRACE: bool>(
         queue.send(0, Event { s, i: 0, j, field: H })?;
     }
 
+    let mut progress = 0;
     for price in 0..=l.price {
         let mut terminal = None;
         // Free pairs on exits and gap closures add to this same bucket.
@@ -130,6 +132,7 @@ fn collect<const N: usize, const F: usize, const TRACE: bool>(
                 i += matched as u16;
                 j += matched as u16;
             }
+            progress = progress.max(i);
             reach.record::<TRACE>(slot, field, j, price)?;
             let mut offer = |s, i, j, field, charge| {
                 if price + charge <= l.price {
@@ -183,6 +186,12 @@ fn collect<const N: usize, const F: usize, const TRACE: bool>(
         }
         if let Some(v) = terminal { return Ok(Some((price as usize, v))); }
         if queue.pending == 0 { break; }
+        // After roughly one third of the trial price, prefer a restart
+        // if no state covers a third of the query. An expensive prefix
+        // can fool this forecast. It never rules out an alignment.
+        if l.probe == Some(price) && price < l.price && progress < m / 3 {
+            return Err(Stop::Progress);
+        }
     }
     Ok(None)
 }

@@ -62,30 +62,41 @@ fn limits<const N: usize>(req: Request<'_, N>, trace: bool) -> Option<Limits> {
     let Request { prices: p, ends, dag, query, .. } = req;
     let m = query.len();
     let w = dag.width();
+    // Every rank (including the sink, excluding the source) has a parent.
+    let extra = dag.edge_count() - w;
     if !(384..65535).contains(&m) || w > 65535 || !(m / 2..=2 * m + 1).contains(&w)
-        || dag.edge_count() - w > w / 32 || p.mismatch > 32
+        || extra > w / 32 || p.mismatch > 32
         || p.first.iter().any(|&f| f > 32) || p.extend.iter().any(|&e| e > 8)
     {
         return None;
     }
     if !ends.anchored() {
         // Every possible start is a distinct initial diagonal. Limit
-        // speculative layers and require room to pay for the first one.
-        if m < 1024 || p.mismatch > 4 { return None; }
+        // speculative layers. Each additional segment needs another
+        // query's worth of slots, so avoid building likely refusals.
+        if m < 1024 || p.mismatch > 4 || extra > 5 { return None; }
         let work = ((m as u64 * w as u64) / if trace { 24 } else { 48 })
             .min(200_000) as usize;
         return Some(Limits {
-            price: 4, work, comparisons: 16 * (m + work), slots: (w * 16).min(256 * 1024),
+            price: 4, probe: None, work, comparisons: 16 * (m + work),
+            slots: (w * 16).min(256 * 1024),
             queued: work.min(128 * 1024), records: work.min(128 * 1024),
         });
+    }
+    // A large size disparity with few alternatives favors the masked
+    // strip solver. The number of byte nodes is only a length proxy.
+    if N == 1 && ends == Ends::Global && m.abs_diff(w - 1) > m / 16 + extra {
+        return None;
     }
     // A fraction of the estimated strip work, including reconstruction.
     // This is a trial budget, independent of the unknown optimal price.
     let span = if m < 2048 { 304 } else { 64 + m / 8 };
     let work = ((m as u64 * w.min(span) as u64) / if trace { 64 } else { 128 })
         .min(200_000) as usize;
+    let x = p.mismatch as u16;
+    let price = ((work.isqrt() / 2 + 4).min(192) as u16).max(x);
     Some(Limits {
-        price: (work.isqrt() / 2 + 4).min(192) as u16,
+        price, probe: Some((price / 3).max(x)),
         work, comparisons: 16 * (m + work), slots: (w * 4).min(128 * 1024),
         queued: work.min(32 * 1024), records: work.min(128 * 1024),
     })
@@ -112,7 +123,7 @@ impl<const N: usize, const F: usize> Worker<N, F> {
             self.control.last = Route::default();
             match self.control.force {
                 Force::Wave => return Some(Limits {
-                    price: 4095, work: 2_000_000, comparisons: 16 << 20,
+                    price: 4095, probe: None, work: 2_000_000, comparisons: 16 << 20,
                     slots: 1 << 20, queued: 1 << 20, records: 1 << 20,
                 }),
                 Force::Strips | Force::Wide => return None,

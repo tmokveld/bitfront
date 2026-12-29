@@ -168,6 +168,7 @@ fn malformed_graphs() {
 // Let the progressive tests inspect each individual read, without
 // changing any public API or enabling a process-wide switch.
 pub(crate) use super::adaptive::{Engine, Force};
+pub(crate) use super::wave::Stop;
 
 impl Aligner {
     pub(crate) fn force(&mut self, force: Force) { self.core.control.force = force; }

@@ -3,7 +3,7 @@ use crate::affine::Gap;
 use crate::graph::{Cell, Dag, Prices, scalar::Row, tests::oracle::{Input, S, T}};
 
 const LIMITS: Limits = Limits {
-    price: 200, work: 200_000, comparisons: 1 << 20,
+    price: 200, probe: None, work: 200_000, comparisons: 1 << 20,
     slots: 8192, queued: 32768, records: 32768,
 };
 

@@ -181,14 +181,15 @@ fn failed_attempts_do_not_shift_ids_or_lose_an_endpoint() {
 
 #[test]
 fn adaptive_stream_preserves_every_prefix_and_failed_addition() {
-    use crate::graph::tests::{Engine, Force};
+    use crate::graph::tests::{Engine, Force, Stop};
 
     let base = (0..512).map(|j| (j * 71 % 251) as u8).collect::<Vec<_>>();
     let mut fork = base.clone();
     fork[128] = 252;
     let mut edits = fork.clone();
     edits[384] = 253;
-    let hard = [255; 512];
+    let mut hard = fork.clone();
+    hard[256..].fill(255);
     let reads: &[&[u8]] = &[&base, &fork, &edits, &fork, &hard, &base[..120], &edits];
 
     let mut table = Table::first(&base);
@@ -219,7 +220,8 @@ fn adaptive_stream_preserves_every_prefix_and_failed_addition() {
                 assert_eq!(route.engine, Some(Engine::Wave));
             }
             4 => {
-                assert!(matches!(route.wave, Some(Err(_))), "{route:?}");
+                assert!(matches!(route.wave, Some(Err(Stop::Price | Stop::Work))), "{route:?}");
+                assert!(route.strips);
                 assert_eq!(route.engine, Some(Engine::Strips));
             }
             5 => {
