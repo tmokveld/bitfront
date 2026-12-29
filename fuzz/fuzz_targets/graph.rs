@@ -1,6 +1,6 @@
 #![no_main]
 
-use bitfront::{affine::Gap, graph::{Aligner, Dag, Error, TwoPieceAligner}};
+use bitfront::{affine::Gap, graph::{Aligner, Dag, DagBuilder, Error, TwoPieceAligner}};
 use bitfront_fuzz::affine_oracle::{Costs, global_score};
 use bitfront_fuzz::graph_oracle::{
     Input, Model, Path, S, T, cheapest, fixed_price, minimum, replay, replay_costs,
@@ -190,6 +190,51 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
     assert_eq!(path.as_ref(), (price <= k).then_some(&expected));
 }
 
+// Compare arbitrary sequence connections against a byte-level graph.
+// The raw walk enumerator rejects cycles, including disconnected cycles.
+fn segments(labels: &[u8], cuts: u8, raw: &[u8], empty: bool) {
+    let mut b = DagBuilder::new();
+    let mut input = Input::new(labels, &[]);
+    let mut pieces = Vec::new();
+    let mut left = 0;
+    for right in 1..=labels.len() {
+        if right == labels.len() || cuts >> (right - 1) & 1 != 0 {
+            let part = b.sequence(&labels[left..right]);
+            assert_eq!(part.ids(), left + 1..right + 1);
+            pieces.push((part, left + 1, right));
+            input.edges.extend((left + 1..right).map(|i| (i, i + 1)));
+            left = right;
+        }
+    }
+    if empty { b.allow_empty(); }
+    if empty || pieces.is_empty() { input.edges.push((S, T)); }
+    if !pieces.is_empty() {
+        for pair in raw.chunks_exact(2).take(32) {
+            let (a, _, last) = pieces[usize::from(pair[0]) % pieces.len()];
+            let (z, first, _) = pieces[usize::from(pair[1]) % pieces.len()];
+            b.connect(a, z);
+            input.edges.push((last, first));
+        }
+    }
+    for v in 1..=labels.len() {
+        if !input.edges.iter().any(|e| e.1 == v) { input.edges.push((S, v)); }
+        if !input.edges.iter().any(|e| e.0 == v) { input.edges.push((v, T)); }
+    }
+    let result = b.build().map_err(Error::from);
+    if input.paths().is_none() {
+        assert_eq!(result.unwrap_err(), Error::InvalidGraph);
+        return;
+    }
+    let dag = result.unwrap();
+    let mut edges = dag.edges().collect::<Vec<_>>();
+    let mut nodes = dag.nodes().collect::<Vec<_>>();
+    nodes.sort_unstable();
+    edges.sort_unstable();
+    input.edges.sort_unstable();
+    assert_eq!(nodes, input.nodes);
+    assert_eq!(edges, input.edges);
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&[flags, count, x, o, e], bytes)) = data.split_first_chunk::<5>() else { return };
     if flags == 253 && bytes.len() >= 8 {
@@ -226,6 +271,7 @@ fuzz_target!(|data: &[u8]| {
     let n = usize::from(count % 9).min(bytes.len());
     let (labels, rest) = bytes.split_at(n);
     let (q, raw) = rest.split_at(usize::from(flags >> 4).min(rest.len()));
+    segments(labels, x, raw, flags & 1 != 0);
     let arbitrary = flags & 3 == 0;
     let mut g = if arbitrary {
         Input::new(labels, &[])

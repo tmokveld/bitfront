@@ -5,6 +5,26 @@ use super::{Aligner, Alignment, Dag, Error};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ends { Global, Prefix, Infix }
 
+/// A position between graph bytes on a particular path.
+/// See [`Placement::cuts`] for the two boundaries of an alignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cut {
+    /// Before the first byte on the path.
+    Source,
+    /// Immediately after the byte with this stable vertex ID.
+    After(usize),
+}
+
+impl Cut {
+    /// The stable ID used by [`Placement::start`] and [`Placement::end`].
+    pub fn id(self) -> usize {
+        match self {
+            Self::Source => super::SOURCE,
+            Self::After(id) => id,
+        }
+    }
+}
+
 /// An owned alignment between two cuts on one legal graph path.
 ///
 /// A cut is named by the stable ID immediately **before** it, or by
@@ -13,6 +33,7 @@ pub(super) enum Ends { Global, Prefix, Infix }
 /// `SOURCE` and ends at `3`. The infix covering just the second byte
 /// starts at `9` and ends at `3`. IDs are not offsets. Replay the charged
 /// bytes with [`alignment.walk`](Alignment::walk), including deletions.
+/// Use [`cuts`](Self::cuts) to distinguish the source from a byte ID.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Placement {
     /// Cut before the charged walk. Always the source for a prefix.
@@ -22,6 +43,33 @@ pub struct Placement {
     pub end: usize,
     /// The entire query aligned to just the charged bytes of this path.
     pub alignment: Alignment,
+}
+
+impl Placement {
+    /// The positions before and after the charged walk, in path order.
+    /// They are equal when the alignment consumes no graph bytes.
+    ///
+    /// ```
+    /// use bitfront::{CigarFormat, graph::{Aligner, Cut, DagBuilder}};
+    /// let mut b = DagBuilder::new();
+    /// let tail = b.sequence(b"CG");
+    /// let head = b.sequence(b"A");
+    /// b.connect(head, tail);
+    /// let dag = b.build()?;
+    /// let hit = Aligner::new(2, 5, 1)?.align_infix(b"C", &dag)?;
+    /// assert_eq!(hit.cuts(), (Cut::After(3), Cut::After(1)));
+    /// assert_eq!(hit.cigar(CigarFormat::Extended).to_string(), "1=");
+    /// # Ok::<(), bitfront::graph::Error>(())
+    /// ```
+    pub fn cuts(&self) -> (Cut, Cut) {
+        let cut = |id| if id == super::SOURCE { Cut::Source } else { Cut::After(id) };
+        (cut(self.start), cut(self.end))
+    }
+
+    /// Format just the charged walk, omitting both free flanks.
+    pub fn cigar(&self, format: crate::CigarFormat) -> crate::Cigar<'_> {
+        self.alignment.cigar(format)
+    }
 }
 
 impl Aligner {

@@ -157,3 +157,76 @@ fn snapshot_supports_two_piece_queries_without_changing_the_builder() -> Result<
     assert_eq!(TwoPieceAligner::new(4, long, short)?.align(b"AC", &saved)?, hit);
     Ok(())
 }
+
+#[test]
+fn batch_and_incremental_graphs_agree_including_empty_reads() -> Result<(), Error> {
+    let mut a = Aligner::new(2, 5, 1)?;
+    for reads in [
+        vec![b"AC".to_vec(), b"AGC".to_vec(), b"AC".to_vec()],
+        vec![vec![], b"\0-\xff".to_vec(), b"\0\xff".to_vec(), vec![]],
+        vec![vec![]],
+    ] {
+        let from_refs = Graph::from_reads(&reads, &mut a)?;
+        let mut incremental = Graph::from_read(&reads[0])?;
+        for read in &reads[1..] {
+            let old = a.align(read, incremental.dag())?;
+            let added = incremental.add_with_path(&mut a, read)?;
+            assert_eq!(added.alignment, old);
+            assert_eq!(added.read_path.len(), read.len());
+            let path = added.read_path.to_vec();
+            assert_eq!(incremental.paths().next_back(), Some(path.as_slice()));
+            assert!(path.iter().map(|&id| incremental.node(id).unwrap().byte).eq(read.iter().copied()));
+        }
+        let from_owned = Graph::from_reads(reads, &mut a)?;
+        for g in [from_refs, from_owned] {
+            assert!(g.paths().eq(incremental.paths()));
+            assert_eq!(g.edges(), incremental.edges());
+            assert_eq!(g.columns(), incremental.columns());
+            assert_eq!(g.consensus()?, incremental.consensus()?);
+            assert!(g.dag().nodes().eq(incremental.dag().nodes()));
+            assert!(g.dag().edges().eq(incremental.dag().edges()));
+            for (v, _) in g.dag().nodes() { assert_eq!(g.node(v), incremental.node(v)); }
+            assert!(g.msa().zip(incremental.msa()).all(|(r, s)| r.eq(s)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn batch_stops_at_first_error_and_add_with_path_preserves_the_graph() -> Result<(), Error> {
+    let mut a = Aligner::new(1, usize::MAX, 1)?;
+    assert_eq!(Graph::from_reads(std::iter::empty::<&[u8]>(), &mut a).unwrap_err(), Error::InvalidGraph);
+    let mut reads = [b"".as_slice(), b"A", b"unused"].into_iter();
+    assert_eq!(Graph::from_reads(&mut reads, &mut a).unwrap_err(), Error::ScoreOverflow);
+    assert_eq!(reads.next(), Some(b"unused".as_slice()));
+    let mut g = Graph::from_reads([b"", b""], &mut a)?;
+    let before = g.consensus()?;
+    assert_eq!(g.add_with_path(&mut a, b"X").unwrap_err(), Error::ScoreOverflow);
+    assert_eq!(g.consensus()?, before);
+    assert_eq!(g.paths().len(), 2);
+    assert_eq!(g.edges()[0].support, 2);
+
+    let mut normal = Aligner::new(2, 5, 1)?;
+    let added = g.add_with_path(&mut normal, b"AG")?;
+    assert_eq!(added.alignment.cigar(CigarFormat::Extended).to_string(), "2I");
+    assert!(added.alignment.walk.is_empty());
+    assert_eq!(added.read_path, [1, 2]);
+    assert_eq!(g.paths().len(), 3);
+    assert_eq!(g.node(1).unwrap().support, 1);
+    assert_eq!(a.score(b"AG", g.dag())?, 0);
+    Ok(())
+}
+
+#[test]
+fn borrowed_path_and_previous_walk_differ_on_deleted_bytes() -> Result<(), Error> {
+    let mut a = Aligner::new(2, 5, 1)?;
+    let mut g = Graph::from_read(b"AA")?;
+    let change = g.add_with_path(&mut a, b"A")?;
+    assert_eq!(change.alignment.cigar(CigarFormat::Extended).to_string(), "1D1=");
+    assert_eq!(change.alignment.walk, [1, 2]);
+    assert_eq!(change.read_path, [2]);
+    assert_eq!(g.paths().len(), 2);
+    assert_eq!(g.node(1).unwrap().support, 1);
+    assert_eq!(g.node(2).unwrap().support, 2);
+    Ok(())
+}

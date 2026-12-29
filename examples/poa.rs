@@ -1,5 +1,5 @@
 //! Run with `cargo run --example poa --no-default-features`.
-use bitfront::{graph::{Aligner, Error, SINK, SOURCE}, poa::Graph};
+use bitfront::{CigarFormat, graph::{Aligner, Error, SINK, SOURCE}, poa::Graph};
 
 fn main() -> Result<(), Error> {
     let reads: &[&[u8]] = &[b"AC", b"AGC", b"AC"];
@@ -7,8 +7,10 @@ fn main() -> Result<(), Error> {
     let mut aligner = Aligner::new(2, 5, 1)?;
     let first = graph.snapshot()?;
     for &read in &reads[1..] {
-        let hit = graph.add(&mut aligner, read)?;
-        println!("cost {} on the previous walk {:?}", hit.score, hit.walk);
+        let added = graph.add_with_path(&mut aligner, read)?;
+        let hit = added.alignment;
+        println!("cost {} ({}) on the previous walk {:?}, recorded path {:?}",
+            hit.score, hit.cigar(CigarFormat::Extended), hit.walk, added.read_path);
     }
 
     assert_eq!(aligner.score(b"AGC", &first)?, 6);

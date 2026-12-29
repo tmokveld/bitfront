@@ -9,7 +9,9 @@
 //! length `n > 0`. [`TwoPieceAligner`] takes the cheaper of two such
 //! prices for each whole gap in a global alignment.
 //!
-//! Prepare once, then reuse the [`Aligner`] on this or another [`Dag`].
+//! Use [`DagBuilder`] to connect sequences, or [`Dag::new`] for explicit
+//! byte IDs and edges. Prepare once, then reuse the [`Aligner`] on this
+//! or another [`Dag`].
 //!
 //! # Automatic alignment
 //!
@@ -56,6 +58,7 @@ use crate::Run;
 use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod adaptive;
+mod builder;
 mod dag;
 mod placement;
 mod pieces;
@@ -68,10 +71,11 @@ mod wave;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use builder::{BuildError, DagBuilder, Segment};
 pub use dag::Dag;
 pub(crate) use dag::reserved;
 pub use pieces::TwoPieceAligner;
-pub use placement::Placement;
+pub use placement::{Cut, Placement};
 use placement::Ends;
 use scalar::{Cell, Prices};
 
@@ -123,6 +127,14 @@ pub struct Alignment {
     pub walk: Vec<usize>,
     /// Coalesced edits in forward order. See [`crate::Cigar::from_runs`].
     pub runs: Vec<Run>,
+}
+
+impl Alignment {
+    /// Format the edits against the charged walk, including deleted nodes.
+    /// The CIGAR records lengths and operations. Keep the walk for graph IDs.
+    pub fn cigar(&self, format: crate::CigarFormat) -> crate::Cigar<'_> {
+        crate::Cigar::from_runs(&self.runs, format)
+    }
 }
 
 /// Single-piece affine penalties and reusable scratch, independent of the graph.

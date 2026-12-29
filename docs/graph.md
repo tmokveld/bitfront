@@ -4,7 +4,39 @@ Use [`bitfront::graph`](../src/graph/mod.rs) when several reference sequences sh
 
 ## Prepare two alternatives
 
-The paths below spell `ACT` and `AGT`. The two alternatives share the same first and last bytes. Assign each byte its own ID and supply the edges to both unlabelled endpoints.
+Use `DagBuilder` to join sequences. This graph spells `ACTT` and `AGTT`. The paths share the first byte and the last two.
+
+```rust
+use bitfront::{CigarFormat, graph::{Aligner, Cut, DagBuilder}};
+
+fn main() -> Result<(), bitfront::graph::Error> {
+    let mut b = DagBuilder::new();
+    let head = b.sequence(b"A");
+    let c = b.sequence(b"C");
+    let g = b.sequence(b"G");
+    let tail = b.sequence(b"TT");
+    b.connect(head, c);
+    b.connect(head, g);
+    b.connect(c, tail);
+    b.connect(g, tail);
+    let dag = b.build()?;
+
+    let mut a = Aligner::new(2, 5, 1)?;
+    assert_eq!(tail.ids(), 4..6);
+    assert_eq!(a.align(b"AGTT", &dag)?.walk, [1, 3, 4, 5]);
+    let hit = a.align_infix(b"GT", &dag)?;
+    assert_eq!(hit.cuts(), (Cut::After(1), Cut::After(4)));
+    assert_eq!(hit.alignment.walk, [3, 4]);
+    assert_eq!(hit.cigar(CigarFormat::Extended).to_string(), "2=");
+    Ok(())
+}
+```
+
+Each call to `sequence` copies a nonempty slice and assigns consecutive IDs in call order, starting at 1. A connection leads from the last byte of one sequence to the first of another. Paths start at sequences with no incoming connections and finish at those with no outgoing connections. Unconnected sequences are alternatives. Use `allow_empty()` for an extra empty path. With no sequences the graph spells only the empty string. The builder reports errors at `build()`, including repeated connections, cycles, empty sequences and handles from a different builder.
+
+## Supply explicit IDs and endpoints
+
+Use `Dag::new` for custom IDs or to enter or leave a branch in the middle. Here the two paths spell `ACT` and `AGT`.
 
 ```rust
 use bitfront::graph::{Aligner, Dag, SINK, SOURCE};
@@ -28,7 +60,7 @@ fn main() -> Result<(), bitfront::graph::Error> {
 }
 ```
 
-`Dag::new` checks the directed acyclic graph and owns a copy. IDs can be sparse. Reserve `SOURCE` and `SINK`. Every byte must lie on a complete path. A direct `(SOURCE, SINK)` edge allows a complete empty spelling. Duplicate edges, duplicate IDs, cycles and dangling endpoints yield `Error::InvalidGraph`. The order of the inputs does not affect the answer.
+`Dag::new` checks the directed acyclic graph and owns a copy. IDs can be sparse. Reserve `SOURCE` and `SINK`. Every byte must lie on a complete path. A direct `(SOURCE, SINK)` edge allows a complete empty spelling. Duplicate edges, duplicate IDs, cycles and dangling endpoints yield `Error::InvalidGraph`. The order of the inputs does not affect the answer. Use `Dag::new_detailed` on the same inputs for a specific `BuildError` such as `UnknownId(77)` or `Cycle(30)`. The latter names a vertex on a cycle.
 
 ## Read the result
 
@@ -42,7 +74,9 @@ Every mode consumes the whole query. The graph can follow any legal path, includ
 
 For a limit, append `_at_most` and pass the inclusive cutoff last. A qualifying answer has the same cost and tie choices as the unbounded call. `Ok(None)` means the optimum exceeds the cutoff. An unbounded price above `usize::MAX` gives `Error::ScoreOverflow`. The exact maximum is representable.
 
-A global `Alignment` contains the score, query range, walk and edit runs. Prefix and infix return a `Placement` with that alignment and two **cut IDs**. The start names the vertex immediately before the charged walk, or `SOURCE`. The end names the last consumed vertex. An empty walk has equal cuts. Use the walk to replay the edits. Subtracting the IDs tells you nothing about length.
+A global `Alignment` contains the score, query range, walk and edit runs. Prefix and infix return a `Placement` with that alignment and two **cut IDs**. The start names the vertex immediately before the charged walk, or `SOURCE`. The end names the last consumed vertex. An empty walk has equal cuts. `placement.cuts()` gives these boundaries as `Cut::Source` or `Cut::After(id)`. A walk can end at a numerically smaller ID than its start. Use `walk.len()` to count the graph bytes consumed.
+
+Both result types provide `.cigar(CigarFormat::Extended)` for `=`, `X`, `I` and `D`, or `CigarFormat::Standard` to combine matches and mismatches into `M`. The CIGAR covers the charged walk. Keep the IDs to replay it on a graph.
 
 | Operation | Consumes query | Consumes a walk ID |
 | --- | --- | --- |
@@ -74,7 +108,22 @@ fn main() -> Result<(), bitfront::graph::Error> {
 
 ## Grow the graph
 
-Start with one read, then call `Graph::add` with the single-line worker. It aligns globally to the current graph and records the new path once. The returned walk refers to the graph **before** the addition. The new read path includes its inserted bytes and skips deleted bytes. A failed addition leaves the graph unchanged.
+For an ordered batch, `Graph::from_reads` takes any iterator of reads. Provide at least one read. A read may be empty. The first read seeds the graph. Each subsequent read is added in order using the same worker.
+
+```rust
+use bitfront::{graph::Aligner, poa::Graph};
+
+fn main() -> Result<(), bitfront::graph::Error> {
+    let mut a = Aligner::new(2, 5, 1)?;
+    let reads = [b"AC".as_slice(), b"AGC", b"AC"];
+    let g = Graph::from_reads(reads, &mut a)?;
+    assert_eq!(g.consensus()?.sequence, b"AC");
+    assert_eq!(g.paths().len(), 3);
+    Ok(())
+}
+```
+
+For incremental use, start with one read, then call `Graph::add` with the single-line worker. It aligns globally to the current graph and records the new path once. The returned walk refers to the graph **before** the addition. The new read path includes its inserted bytes and skips deleted bytes. `Graph::add_with_path` gives you both in one call. Its `read_path` borrows the graph until you finish using it. A failed addition leaves the graph unchanged.
 
 ```rust
 use bitfront::{graph::Aligner, poa::Graph};
@@ -83,9 +132,9 @@ fn main() -> Result<(), bitfront::graph::Error> {
     let mut g = Graph::from_read(b"ACT")?;
     let before = g.snapshot()?;
     let mut a = Aligner::new(2, 5, 1)?;
-    let hit = g.add(&mut a, b"AT")?;
-    assert_eq!(hit.walk, [1, 2, 3]);
-    assert_eq!(g.paths().last().unwrap(), [1, 3]);
+    let added = g.add_with_path(&mut a, b"AT")?;
+    assert_eq!(added.alignment.walk, [1, 2, 3]);
+    assert_eq!(added.read_path, [1, 3]);
     assert_eq!(a.score(b"AT", &before)?, 6);
     assert_eq!(a.score(b"AT", g.dag())?, 0);
     let rows: Vec<Vec<_>> = g.msa().map(Iterator::collect).collect();
@@ -104,4 +153,4 @@ A wavefront follows cheap edits and exact matches along chains. Packed dynamic p
 
 In every mode the wavefront also checks the [remaining length after a jump](proofs/graph-alignment.md#can-a-free-match-lead-to-an-unaffordable-jump) between chains. The same lengths help [size the diagonal tables](proofs/graph-alignment.md#how-wide-should-a-diagonal-table-be). Even a zero cutoff can need several diagonals when paths have different lengths.
 
-For `m` query bytes, `V` byte vertices and `E` edges, preparation with `Dag::new` costs O((V + E) log(V + E)) time once. Alignment takes O((m + 1)(V + E)) time in the worst case. Dynamic programming uses O(V + 1) working space for scores and O((V + 1)(1 + √m)) for traceback, plus the owned answer. A wavefront trial has bounded temporary tables and prepares chains in O(V + E) time and space on eligible graphs. Each worker retains at most 2 MiB of requested cell storage between calls. Temporary tables and the returned alignment can need more.
+For `m` query bytes, `V` byte vertices and `E` edges, preparation with `Dag::new` or `DagBuilder` costs O((V + E) log(V + E)) time and O(V + E) space once. Alignment takes O((m + 1)(V + E)) time in the worst case. Dynamic programming uses O(V + 1) working space for scores and O((V + 1)(1 + √m)) for traceback, plus the owned answer. A wavefront trial has bounded temporary tables and prepares chains in O(V + E) time and space on eligible graphs. Each worker retains at most 2 MiB of requested cell storage between calls. Temporary tables and the returned alignment can need more.

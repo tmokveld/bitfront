@@ -73,6 +73,7 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     if reads.is_empty() { return; }
+    let mut overflow = false;
     let mut g = Graph::from_read(reads[0]).unwrap();
     let mut table = reference::Table::first(reads[0]);
     for (i, &read) in reads.iter().enumerate() {
@@ -85,8 +86,17 @@ fuzz_target!(|data: &[u8]| {
                 placement(&mut a, &saved, &state, read, model, flags & 8 != 0);
             }
             let cost = a.score(read, &saved);
-            let hit = match g.add(&mut a, read) {
+            let result = if flags & 16 == 0 {
+                g.add(&mut a, read)
+            } else {
+                g.add_with_path(&mut a, read).map(|added| {
+                    assert_eq!(added.read_path.len(), read.len());
+                    added.alignment
+                })
+            };
+            let hit = match result {
                 Err(Error::ScoreOverflow) => {
+                    overflow = true;
                     assert_eq!(cost, Err(Error::ScoreOverflow));
                     if let Some((price, ..)) = expected { assert!(price > usize::MAX as u128); }
                     assert_eq!(check::observe(&g, &reads[..i]), state);
@@ -120,5 +130,11 @@ fuzz_target!(|data: &[u8]| {
         let actual = check::observe(&g, &reads[..=i]);
         assert_eq!(actual, table.state());
         assert_eq!(a.score_at_most(read, g.dag(), 0), Ok(Some(0)));
+    }
+    let batch = Graph::from_reads(&reads, &mut a);
+    if overflow {
+        assert_eq!(batch.unwrap_err(), Error::ScoreOverflow);
+    } else {
+        assert_eq!(check::observe(&batch.unwrap(), &reads), table.state());
     }
 });

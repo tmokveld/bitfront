@@ -4,7 +4,11 @@
 //! aligns one read exactly to the current DAG. The multiple alignment depends
 //! on input order and has no global optimality guarantee. Supply reads in the
 //! intended order and orientation. Every byte is literal, including a dash.
+//! Use [`Graph::from_reads`] for a batch or [`Graph::add_with_path`] to
+//! see how the new path differs from the alignment to the old graph.
 //! [Consensus](Graph::consensus) selects a supported path separately.
+//! It can combine parts of different reads. Support counts are
+//! observations, without any confidence calibration.
 //!
 //! ```
 //! use bitfront::{graph::Aligner, poa::Graph};
@@ -58,6 +62,15 @@ pub struct Edge {
     pub support: usize,
 }
 
+/// Both results of [`Graph::add_with_path`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Addition<'a> {
+    /// The owned alignment to the previous graph. Its walk includes deletions.
+    pub alignment: Alignment,
+    /// The newly recorded path, one node ID per read byte, including insertions.
+    pub read_path: &'a [usize],
+}
+
 /// One or more reads in insertion order, with a prepared alignment target.
 ///
 /// With V byte nodes and E edges, storage is O(V + E) plus the input
@@ -87,9 +100,41 @@ impl Graph {
         Ok(Self { layout, edges, dag, paths })
     }
 
+    /// Build a graph in input order. Seed with the first read and call
+    /// [`add`](Self::add) once for each subsequent read, using the same
+    /// aligner. The iterator is consumed once. Empty reads are valid.
+    ///
+    /// ```
+    /// use bitfront::{graph::Aligner, poa::Graph};
+    /// let mut a = Aligner::new(2, 5, 1)?;
+    /// let reads = [b"AC".as_slice(), b"AGC", b"AC"];
+    /// let g = Graph::from_reads(reads, &mut a)?;
+    /// assert_eq!(g.consensus()?.sequence, b"AC");
+    /// assert_eq!(g.paths().len(), 3);
+    /// # Ok::<(), bitfront::graph::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidGraph`] if there are no reads. On a failure
+    /// of [`from_read`](Self::from_read) or [`add`](Self::add), stops at the
+    /// first error and drops the partial graph. The aligner remains usable.
+    pub fn from_reads<I>(reads: I, aligner: &mut Aligner) -> Result<Self, Error>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<[u8]>,
+    {
+        let mut reads = reads.into_iter();
+        let mut graph = Self::from_read(reads.next().ok_or(Error::InvalidGraph)?.as_ref())?;
+        for read in reads {
+            graph.add(aligner, read.as_ref())?;
+        }
+        Ok(graph)
+    }
+
     /// Align the entire read against the **previous** graph. The result
     /// follows [`Aligner::align`], including its documented tie order.
     /// The new read's own path is the last entry of [`paths`](Self::paths).
+    /// To get both results together, use [`add_with_path`](Self::add_with_path).
     ///
     /// Matches reuse nodes. A mismatch reuses or creates the required byte
     /// in the same column. Insertions get fresh columns before the next
@@ -123,6 +168,28 @@ impl Graph {
         })?;
         self.record(read, &hit)?;
         Ok(hit)
+    }
+
+    /// Add one read and return both the alignment to the previous graph
+    /// and a borrowed view of the path recorded for this read. Copy the
+    /// path if you need to keep it across another addition.
+    ///
+    /// ```
+    /// use bitfront::{graph::Aligner, poa::Graph};
+    /// let mut a = Aligner::new(2, 5, 1)?;
+    /// let mut g = Graph::from_read(b"AC")?;
+    /// let added = g.add_with_path(&mut a, b"AGC")?;
+    /// assert_eq!(added.alignment.walk, [1, 2]);
+    /// assert_eq!(added.read_path, [1, 3, 2]);
+    /// # Ok::<(), bitfront::graph::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Same errors and unchanged-on-error guarantee as [`add`](Self::add).
+    pub fn add_with_path(&mut self, aligner: &mut Aligner, read: &[u8]) -> Result<Addition<'_>, Error> {
+        let index = self.paths.len();
+        let alignment = self.add(aligner, read)?;
+        Ok(Addition { alignment, read_path: &self.paths[index] })
     }
 
     // Only the immediately preceding alignment of this graph may be used.

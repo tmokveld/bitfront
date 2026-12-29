@@ -91,7 +91,7 @@ The cutoff is inclusive. A distance above the limit returns `Ok(None)`. Use [`in
 
 #### Align reads to a graph
 
-The Rust module [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md) aligns the whole query to a path through a byte-labelled DAG. Use `align` for a complete path, `align_prefix` for a prefix, or `align_infix` for any contiguous interval. Prefix and infix placements give both boundary IDs and the walk, including deletions. For global alignment with two gap penalties, `graph::TwoPieceAligner` charges the cheaper line for each whole gap.
+The Rust module [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md) aligns the whole query to a path through a byte-labelled DAG. Connect sequences with `DagBuilder`, or use `Dag::new` for explicit IDs and edges. Use `align` for a complete path, `align_prefix` for a prefix, or `align_infix` for any contiguous interval. Prefix and infix placements give both boundary IDs and the walk, including deletions. For global alignment with two gap penalties, `graph::TwoPieceAligner` charges the cheaper line for each whole gap.
 
 Both graph workers [choose an algorithm for each query](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md). Long reads with few branches can finish by wavefront alignment. Other requests can go straight to SIMD dynamic programming. If a trial runs out of work or storage, the worker retries the original problem, using wide scalar prices when needed. The same tie order and inclusive cutoff apply throughout. Use the corresponding `score` methods when you only need the cost.
 
@@ -102,16 +102,13 @@ use bitfront::{graph::Aligner, poa::Graph};
 
 fn main() -> Result<(), bitfront::graph::Error> {
     let mut a = Aligner::new(2, 5, 1)?;
-    let mut g = Graph::from_read(b"AC")?;
-    assert_eq!(a.score(b"AGC", g.dag())?, 6);
-    g.add(&mut a, b"AGC")?;
+    let reads = [b"AC".as_slice(), b"AGC", b"AC"];
+    let g = Graph::from_reads(reads, &mut a)?;
     let rows: Vec<Vec<_>> = g.msa().map(Iterator::collect).collect();
     assert_eq!(rows[0], [Some(b'A'), None, Some(b'C')]);
-    // Both edges into C have one traversal. The path through G
-    // has more accumulated support before C.
     let path = g.consensus()?;
-    assert_eq!(path.sequence, b"AGC");
-    assert_eq!(path.edge_support, [2, 1, 1, 2]);
+    assert_eq!(path.sequence, b"AC");
+    assert_eq!(path.edge_support, [3, 2, 3]);
     Ok(())
 }
 ```
