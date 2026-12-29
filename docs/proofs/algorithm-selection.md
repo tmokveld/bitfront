@@ -77,7 +77,7 @@ The sum of the two furthest reaches is useful for estimating work, but the posit
 
 The [decision to switch](../../src/dispatch.rs) needs no such proof. It can suggest a first band for Myers, but cannot discard a competing path. An unsuccessful search through 64 edits establishes at most that the distance exceeds 64. With an inclusive caller cutoff of 81, the search must still consider 65 through 81. A prediction alone rules out no scores at all.
 
-The same distinction applies to [proposed partitions](certified-partitions.md) and [narrow corridors](exact-corridors.md): when a proof fails, Bitfront retains the original cutoff. Tied optimal paths can differ between algorithms.
+Bitfront also retains the original cutoff when it cannot certify [proposed partitions](certified-partitions.md) or [narrow corridors](exact-corridors.md). Pairwise solvers can choose different tied optimal paths. The [graph solvers](graph-alignment.md) must agree on the walk as well, because the next read can depend on the choice.
 
 ## Which solver should try the displaced diagonals?
 

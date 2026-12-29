@@ -66,6 +66,27 @@ fn every_live_line_before_and_after_a_join() {
 }
 
 #[test]
+fn a_blocked_tip_still_offers_the_previous_gap() {
+    let prices = Prices::new(2, [Gap { open: 5, extend: 1 }]).unwrap();
+    for (text, query, i, j) in [
+        (b"AAA".as_slice(), b"AA".as_slice(), 2, 1),
+        (b"AA", b"AAA", 1, 2),
+    ] {
+        let input = Input::chain(text);
+        let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+        let layout = Layout::new(&dag).unwrap();
+        let req = Request { prices, ends: Ends::Global, dag: &dag, query, cutoff: 6 };
+        let limits = Limits { price: 6, ..LIMITS };
+        let mut reach = Reach::<3>::new(&layout, limits, 1, query.len(), false).unwrap();
+        let end = collect::<1, 3, true>(req, limits, &layout, &mut reach, 0).unwrap();
+        assert_eq!(end, Some((6, text.len())));
+        // Only a clip from (2,2) through (1,1) can offer this field at six.
+        let here: Cell<1> = reach.row(i).at(j);
+        assert_eq!(if i > j { here.insert[0] } else { here.delete[0] }, 6);
+    }
+}
+
+#[test]
 fn infix_starts_match_every_raw_suffix_through_four_bytes() {
     use crate::graph::tests::exhaustive::ordered;
     let mut valid = 0;

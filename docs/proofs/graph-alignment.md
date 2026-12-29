@@ -6,6 +6,23 @@ Align a query `A` globally to the path `AA`. With free matches, either deletion 
 
 This distinction matters when [adding a read](../../src/poa/mod.rs). The paired node gains support. Two equally cheap answers can change which node the next read encounters. The [graph worker](../../src/graph/adaptive.rs) can choose a different algorithm for each read, so each algorithm must preserve the same backward decisions.
 
+```rust
+use bitfront::{Op, graph::Aligner, poa::Graph};
+
+fn main() -> Result<(), bitfront::graph::Error> {
+    let mut g = Graph::from_read(b"AA")?;
+    let mut a = Aligner::new(2, 5, 1)?;
+    let hit = g.add(&mut a, b"A")?;
+    assert_eq!(hit.score, 6);
+    assert_eq!(hit.walk, [1, 2]);
+    assert_eq!((hit.runs[0].op, hit.runs[1].op), (Op::Delete, Op::Match));
+    assert_eq!(g.paths().last().unwrap(), [2]);
+    assert_eq!(g.node(1).unwrap().support, 1);
+    assert_eq!(g.node(2).unwrap().support, 2);
+    Ok(())
+}
+```
+
 ## Cuts and prices
 
 A cut names the last graph byte consumed, or the source before the first byte. A cut can start or end the charged part of a path. The sink has no byte. Let $i$ count query bytes consumed and let $v$ name the cut.
@@ -93,6 +110,15 @@ The result bounds the price in the full problem at every legal earlier offset co
 
 **Which moves still need launching?** A pair from an earlier offset stays within the coverage of the later tip. A gap move from the tip covers earlier moves of that kind on the neighboring diagonal. At the last query row the tip cannot insert. At a segment end it cannot delete another byte within the segment. In each blocked direction, launch also from the immediately preceding legal diagonal point, if one exists. This covers all earlier launches in that direction. At a boundary send the actual outgoing moves to **every** successor. A tip with an open gap must also be able to close it at zero charge.
 
+For example, charge $5+n$ per gap and compare `AA` with `AAA`. Both global alignments below cost six. Only $H$ is reachable at the source before the first query byte. After two free matches, $H$ is at $(i,j)=(2,2)$.
+
+| Query | Graph | Blocked move | Offer from $(1,1)$ |
+| --- | --- | --- | --- |
+| `AA` | `AAA` | The query is finished, so the tip cannot insert. | $I(2,1)=6$ |
+| `AAA` | `AA` | The segment is finished, so the tip cannot delete. | $D(1,2)=6$ |
+
+These are prices of prefixes. Neither is the completed answer. A solver that drops them could still report six on both examples. The [field tests](../../src/graph/wave/tests.rs) check that an unfiltered trial represents both offers. A segment's first byte has no earlier byte **in that segment**. A clip must never invent a predecessor at local offset zero.
+
 **Why filtering starts still preserves ties.** A removed start can have cheap prefixes. We need exact prefix prices only where they could complete within the drained price. For this argument give each cell a reserve. Use the same insertion bound as above for the remaining query, with one change. Inside an insertion the opening was already paid, so reserve only $de$. The implementation applies the filter only at starts.
 
 For a step $x\to y$ of cost $c$, its reserves satisfy $R(x)\le c+R(y)$. Pairing consumes one byte on each side. Deleting reduces the remaining graph capacity. Inserting reduces the deficit by at most one and pays the opening if needed. Closing a gap cannot lower the reserve. At every whole-query end the reserve is zero.
@@ -115,6 +141,10 @@ $$
 
 To see why one extra comparison is enough, consider switching from line $g$ to line $f$ inside an insertion. If $e_g\le e_f$, postpone the switch to the last byte. Otherwise use $f$ from the beginning of the run inside the group. If the run entered across the border, the border's $H$ is no greater than the incoming paid price on $g$, and opening $f$ there costs no more than switching later. This accounts for every possible opening. Carry the corrected fields across group and checkpoint boundaries.
 
+**A losing field can still change.** Align `AXXXXXX` globally to the single vertex `A`. Charge 31 for a mismatch and use lines $a(n)=3n$ and $b(n)=4+n$ for nonempty gaps. All seven rows fit in one register. At the vertex, $P_1=0$ and $P_i=4+i+3$ for $2\le i\le7$. The latter pays for inserting the query prefix at the source and deleting the vertex.
+
+At row seven the raw scan for $a$ offers 18 from row one. Its best offer is 16 from row six. Line $b$ gives the winning 10. But $H(6)=9$ by matching `A` and inserting five bytes on $b$. Opening $a$ from there gives $9+3=12$. The [register test](../../src/graph/strip/tests.rs) checks the corrected 12 even though the final score stays 10. It checks both line orders and both lane widths.
+
 With lane maximum $T$ and $N$ lanes, subtracting a bias from a saturated value can leave as little as $T-(N-1)\max_f e_f$. Accept only a price **strictly below** that value. Nonnegative future charges cannot turn a clipped high price into an accepted winner. For unit extension the largest accepted scores are 239 for sixteen byte lanes and 65,527 for eight halfword lanes. Unsupported fees or inconclusive trials lead to a wider calculation.
 
 ### The global length mask
@@ -135,6 +165,12 @@ A drained wavefront through the caller's limit can establish a miss. A lower spe
 
 A progressive addition may also use a [column restriction](../../src/graph/restrict.rs) if every omitted path is strictly more expensive. The graph changes once after canonical recovery and checks on the proposed update. A failed addition does not change the graph. Each addition is exact for its current graph. The resulting multiple alignment can depend on read order.
 
+### A zero cutoff can still need distant diagonals
+
+Number 768 identical bytes along a chain. Give it shortcuts from 32 to 289 and from 353 to 610. Each skips 256 bytes. A query of 512 copies can match globally at cost zero by taking **either** shortcut. When it reaches vertex 289 it has consumed 33 or 289 query bytes. Both arrivals can finish without edits.
+
+For global alignment, the last join chooses predecessor 353 over 609, so the preferred walk takes only the second shortcut. For prefix alignment, staying on the chain ends at ID 512, earlier than either shortcut solution. A narrow wavefront table can fail to fit both arrivals even when the caller allows no edits. [The test](../../src/graph/tests/adaptive.rs) checks the exact retry against a wider wavefront under both endpoint rules.
+
 ### An exact restart on a fork
 
 Take a 512-byte chain with IDs 1 through 512 and byte $73i\bmod 251$ at zero-based index $i$. Add a parallel byte 252 with ID `SINK − 1` at index 170. Both paths still have 512 bytes. Charge two for a mismatch and $5+n$ for a nonempty gap.
@@ -148,6 +184,16 @@ Take a 512-byte chain with IDs 1 through 512 and byte $73i\bmod 251$ at zero-bas
 For each row let $h$ count query bytes absent from the entire graph. Any global alignment with $t$ insertions has exactly $t$ deletions. It pays for at least $\max(0,h-t)$ mismatches and $2t$ gap bytes, so its total is at least $2h$. Pairing every byte on the indicated path achieves this. In the last row both paths tie. Recovery at the join uses the smaller predecessor ID, 171.
 
 The [route tests](../../src/graph/tests/adaptive.rs) require both score and traceback to finish by wavefront on the first query. On the second, a long match gives the trial reason to keep searching before it runs out of budget. On the third, an early progress check declines the trial. Both retries finish in SIMD strips. On the second query a cutoff of 511 must miss, while 512 must recover the parallel branch. The trial's own smaller budget cannot distinguish those answers.
+
+## How much work can a trial add?
+
+Let $V$ count byte vertices, $E$ edges and $m$ query bytes. A [trial](../../src/graph/adaptive.rs) has separate limits on prices, queue entries, outgoing edges examined, byte comparisons, diagonal slots and trace records. The trial can stop for any of these reasons. No caller has to predict the optimum.
+
+The queue groups events by price. Let $c$ be the largest single charge after clipping charges greater than the budget to the budget plus one. While draining price $w$, all outstanding prices lie in $[w,w+c]$. A ring with more than $c$ buckets keeps those prices distinct. A free move goes into the current bucket. An empty bucket alone tells us nothing about larger prices.
+
+Preparation takes $O(V+E)$ time and space. Apart from matches and edge scans, each removal takes constant amortized work. Buckets and the trace log grow geometrically until their last permitted reservation. There are at most two gap lines. Each diagonal slot has three or five field heads. Score calls store heights. Trace calls follow at most 64 strict advances per head. During recovery, a graph-consuming step moves to a smaller rank. Repeated insertions at one rank stay in the paid insertion state and need no further edge scan until the gap opens. If two consecutive insertions could form separately opened runs, a single line could cover both at no greater cost. That line would offer an extension, which wins the tie. Thus recovery adds $O(m+V+E)$ time, including the checks for tied predecessors.
+
+A full dynamic program takes $O((m+1)(V+E))$ time. Scores keep a fixed number of rows. For a long traceback, saving a border about every $\sqrt m$ rows and reconstructing one group at a time needs $O((V+1)(1+\sqrt m))$ cells. Each group is recomputed at most once. The temporary wavefront tables are released before a retry. The worker keeps at most 2 MiB of requested cell storage between calls. This limit excludes the graph, temporary allocations and the returned answer.
 
 ## Check the examples and boundaries
 

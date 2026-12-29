@@ -404,6 +404,32 @@ fn abrupt_score_changes_on_one_worker() {
 }
 
 #[test]
+fn losing_insertion_can_reopen_from_the_other_line() {
+    use crate::affine::Gap;
+    fn check<T: Lane>(dag: &Dag, gaps: [Gap; 2], want: [usize; 5]) {
+        let fees = Fees::<T, 2>::new(Prices::new(31, gaps).unwrap()).unwrap();
+        let mut cells = [[T::TOP; 5]; 2];
+        fees.start(Ends::Global, dag, &mut cells);
+        let border = Border { first: 0, cells: &cells };
+        let mut tiles = [[[T::TOP; STRIP]; 5]; 2];
+        T::fill(fees, dag, b"AXXXXXX", border, &mut tiles, 0..2);
+        // H at row six is 9. Opening the steep line there gives
+        // 12 at row seven. Its independent scan would give 16.
+        let earlier: usize = tiles[1][H][5].into();
+        assert_eq!(earlier, 9);
+        let row: [usize; 5] = tiles[1].map(|field| field[6].into());
+        assert_eq!(row, want);
+    }
+    let dag = Dag::new(&[(1, b'A')], &[(SOURCE, 1), (1, SINK)]).unwrap();
+    let a = Gap { open: 0, extend: 3 };
+    let b = Gap { open: 4, extend: 1 };
+    for (gaps, want) in [([a, b], [10, 12, 14, 10, 16]), ([b, a], [10, 10, 16, 12, 14])] {
+        check::<u8>(&dag, gaps, want);
+        check::<u16>(&dag, gaps, want);
+    }
+}
+
+#[test]
 fn paid_fields_across_crossovers_saturation_and_free_borders() {
     use crate::affine::Gap;
     let text = (0..153).map(|i| (i * 37 % 11) as u8).collect::<Vec<_>>();

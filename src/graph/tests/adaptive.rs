@@ -111,6 +111,47 @@ fn distant_arrivals_at_one_join_refuse_the_whole_trial() {
 }
 
 #[test]
+fn two_distant_arrivals_can_both_win_at_zero_cost() {
+    use crate::affine::Gap;
+    use crate::graph::TwoPieceAligner;
+    let mut g = Input::chain(&[b'A'; 768]);
+    // Each jump skips 256 bytes. Taking exactly one spells the query.
+    // At the first join the two arrivals are 256 diagonals
+    // apart. Neither can be discarded on the basis of remaining length.
+    g.edges.extend([(32, 289), (353, 610)]);
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let q = [b'A'; 512];
+    let mut one = Aligner::new(2, 5, 1).unwrap();
+    let a = Gap { open: 0, extend: 3 };
+    let b = Gap { open: 4, extend: 1 };
+    let mut two = TwoPieceAligner::new(6, a, b).unwrap();
+    for (force, route) in [
+        (Force::Auto, Route { wave: Some(Err(Stop::Width)), strips: true, engine: Some(Engine::Strips) }),
+        (Force::Wave, wave(true)),
+    ] {
+        one.core.control.force = force;
+        two.core.control.force = force;
+        assert_eq!(one.score_prefix_at_most(&q, &dag, 0), Ok(Some(0)));
+        assert_eq!(one.core.control.last, route);
+        let hit = one.align_prefix_at_most(&q, &dag, 0).unwrap().unwrap();
+        assert_eq!(one.core.control.last, route);
+        // With a free suffix the smaller end is 512 on the chain.
+        assert_eq!((hit.start, hit.end, hit.alignment.score), (S, 512, 0));
+        assert!(hit.alignment.walk.iter().copied().eq(1..=512));
+
+        assert_eq!(two.score_at_most(&q, &dag, 0), Ok(Some(0)));
+        assert_eq!(two.core.control.last, route);
+        let hit = two.align_at_most(&q, &dag, 0).unwrap().unwrap();
+        assert_eq!(two.core.control.last, route);
+        // Globally the second shortcut wins at the last join. The
+        // predecessor with ID 353 takes priority over 609.
+        assert_eq!(hit.score, 0);
+        assert!(hit.walk.iter().copied().eq((1..=353).chain(610..=768)));
+        assert_eq!(hit.runs.iter().map(|r| (r.op, r.len)).collect::<Vec<_>>(), [(M, 512)]);
+    }
+}
+
+#[test]
 fn fees_fit_but_the_winning_price_needs_wide_rows() {
     use crate::affine::Gap;
     use crate::graph::{Ends, TwoPieceAligner, adaptive::Worker};

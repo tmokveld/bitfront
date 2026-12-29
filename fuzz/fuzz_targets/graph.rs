@@ -145,8 +145,8 @@ fn adaptive(mode: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
     assert_eq!(solve(1), expected);
     assert_eq!(solve(33), expected);
 
-    // Exercise an independent score-only request on both sides of
-    // the optimum, including small bounds that change infix seeding.
+    // Reuse the worker for a full bounded recovery after the score.
+    // Small bounds can change the set of infix starts.
     let price = expected.2.score;
     let k = match limit % 4 {
         0 => price.saturating_sub(1),
@@ -155,14 +155,26 @@ fn adaptive(mode: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
         _ => usize::from(limit >> 2),
     };
     let mut one = Aligner::new(2, 5, 1).unwrap();
-    let score = match mode {
-        0 => one.score_at_most(&q, &dag, k),
-        1 => one.score_prefix_at_most(&q, &dag, k),
-        2 => one.score_infix_at_most(&q, &dag, k),
-        _ => TwoPieceAligner::new(6, Gap { open: 0, extend: 3 }, Gap { open: 4, extend: 1 })
-            .unwrap().score_at_most(&q, &dag, k),
+    let (score, path) = match mode {
+        0 => (
+            one.score_at_most(&q, &dag, k),
+            one.align_at_most(&q, &dag, k).unwrap().map(|hit| (S, T, hit)),
+        ),
+        1 => (
+            one.score_prefix_at_most(&q, &dag, k),
+            one.align_prefix_at_most(&q, &dag, k).unwrap().map(|p| (p.start, p.end, p.alignment)),
+        ),
+        2 => (
+            one.score_infix_at_most(&q, &dag, k),
+            one.align_infix_at_most(&q, &dag, k).unwrap().map(|p| (p.start, p.end, p.alignment)),
+        ),
+        _ => {
+            let mut dual = TwoPieceAligner::new(6, Gap { open: 0, extend: 3 }, Gap { open: 4, extend: 1 }).unwrap();
+            (dual.score_at_most(&q, &dag, k), dual.align_at_most(&q, &dag, k).unwrap().map(|hit| (S, T, hit)))
+        }
     };
     assert_eq!(score.unwrap(), (price <= k).then_some(price));
+    assert_eq!(path.as_ref(), (price <= k).then_some(&expected));
 }
 
 fuzz_target!(|data: &[u8]| {
