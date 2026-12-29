@@ -1,25 +1,32 @@
 use super::*;
-use crate::graph::{Aligner, SINK, SOURCE, tests::oracle::Input};
+use crate::graph::{Aligner, Alignment, SINK, SOURCE, tests::oracle::Input};
 
 // Called on the script enumeration panel. No dispatch and no retry
 // can hide a bad narrow answer or an unnecessary refusal.
 pub(in crate::graph) fn both_widths(p: Prices, dag: &Dag, q: &[u8], want: &Alignment) {
     let path = Some(want.score);
     let mut cache = Vec::new();
-    let byte = attempt::<u8>(p, dag, q, path, path, &mut cache).unwrap().unwrap();
-    let word = attempt::<u16>(p, dag, q, path, None, &mut cache).unwrap().unwrap();
-    assert_eq!(byte.hit.as_ref(), Some(want));
-    assert_eq!(word.hit.as_ref(), Some(want));
+    let req = Request { prices: p, ends: Ends::Global, query: q, dag, cutoff: want.score };
+    let byte = attempt::<u8, 1, 3>(req, path, path, &mut cache).unwrap().unwrap();
+    let word = attempt::<u16, 1, 3>(req, path, None, &mut cache).unwrap().unwrap();
+    assert_eq!(byte.hit.as_ref().map(|p| &p.alignment), Some(want));
+    assert_eq!(word.hit.as_ref().map(|p| &p.alignment), Some(want));
+}
+
+fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
+    scatter::<T, 1, 3>(input, q, p, k, Ends::Global);
 }
 
 // Scatter through the original outgoing arcs in query-major order.
-// Permit no incoming step at a masked destination. Keep all three
-// fields even at vertices which never occur on a minimum walk.
-fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
+// Permit no incoming step at a masked destination. Keep every paid
+// field even at vertices which never occur on a minimum walk.
+fn scatter<T: Lane, const N: usize, const F: usize>(
+    input: &Input, q: &[u8], p: Prices<N>, k: Option<usize>, ends: Ends,
+) {
     let mut dag = Dag::new(&input.nodes, &input.edges).unwrap();
     dag.reverse_incoming();
     let w = dag.width();
-    let c = Fees::<T>::new(p).unwrap();
+    let c = Fees::<T, N>::new(p).unwrap();
     let cap = c.limit().unwrap() as u128 + 1;
     let mut next = vec![vec![]; w];
     let rank = |id| (0..w).find(|&v| dag.id(v) == id).unwrap();
@@ -30,22 +37,31 @@ fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
     let span = |j: usize| mask.as_ref().map_or(0..w, |b| {
         b.span(j * STRIP + 1, q.len().min((j + 1) * STRIP))
     });
-    let dead = [u128::MAX / 2; 3];
+    let dead = [u128::MAX / 2; F];
     let mut rows = vec![vec![dead; w]; q.len() + 1];
     rows[0][0][H] = 0;
     for i in 0..=q.len() {
         let active = if i == 0 { 0..w } else { span((i - 1) / STRIP) };
         for v in 0..w {
             if !active.contains(&v) { rows[i][v] = dead; continue; }
-            let [h, ins, del] = rows[i][v];
-            let best = h.min(ins).min(del);
+            let free = i == 0 && ends == Ends::Infix;
+            let here = rows[i][v];
+            let best = if free { 0 } else { *here.iter().min().unwrap() };
             rows[i][v][H] = best;
             if i < q.len() {
-                rows[i + 1][v][I] = (best + p.first[0]).min(ins + p.extend[0]);
+                for f in 0..N {
+                    let k = 1 + 2 * f;
+                    rows[i + 1][v][k] = (best + p.first[f]).min(here[k] + p.extend[f]);
+                }
             }
             for &u in &next[v] {
-                let d = &mut rows[i][u][D];
-                *d = (*d).min(best + p.first[0]).min(del + p.extend[0]);
+                if !free {
+                    for f in 0..N {
+                        let k = 2 + 2 * f;
+                        let d = &mut rows[i][u][k];
+                        *d = (*d).min(best + p.first[f]).min(here[k] + p.extend[f]);
+                    }
+                }
                 if i < q.len() {
                     let pair = &mut rows[i + 1][u][H];
                     let fee = if q[i] == dag.byte(u) { 0 } else { p.mismatch };
@@ -55,9 +71,9 @@ fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
         }
     }
 
-    let mut border = vec![[T::default(); 3]; w];
-    c.start(&dag, &mut border);
-    let mut tiles = vec![[[T::default(); STRIP]; 3]; w];
+    let mut border = vec![[T::default(); F]; w];
+    c.start(ends, &dag, &mut border);
+    let mut tiles = vec![[[T::default(); STRIP]; F]; w];
     for (j, part) in q.chunks(STRIP).enumerate() {
         let active = span(j);
         let base = Border { first: 0, cells: &border };
@@ -65,13 +81,17 @@ fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
         for row in 0..=part.len() {
             let view = Layer { border: base, tiles: &tiles, lo: active.start, hi: active.end, row };
             for (v, expected) in rows[j * STRIP + row].iter().enumerate() {
-                let a = view.at(v);
-                let prices = [a.best, a.insert[0], a.delete[0]].map(|x| x.min(cap));
+                let a: Cell<N> = view.at(v);
+                let mut prices = [a.best.min(cap); F];
+                for f in 0..N {
+                    prices[1 + 2 * f] = a.insert[f].min(cap);
+                    prices[2 + 2 * f] = a.delete[f].min(cap);
+                }
                 let want = expected.map(|x| x.min(cap));
                 assert_eq!(prices, want, "strip {j}, row {row}, rank {v}, cap {cap}");
             }
         }
-        border.fill([T::TOP; 3]);
+        border.fill([T::TOP; F]);
         for (v, tile) in active.zip(&tiles) {
             border[v] = std::array::from_fn(|f| tile[f][STRIP - 1]);
         }
@@ -85,7 +105,7 @@ fn hidden_fields_and_partial_strips() {
     input.edges.extend([(SOURCE, 6), (32, 61), (11, 17), (240, SINK)]);
     for n in [1, 8, 15, 16, 17, 63, 64, 65, 129, 251, 256] {
         for (x, o, e) in [(1, 0, 1), (249, 4, 7), (2, 5, 1), (255, 238, 17), (40, 238, 16)] {
-            let p = Aligner::new(x, o, e).unwrap().prices;
+            let p = Aligner::new(x, o, e).unwrap().core.prices;
             if e < 17 { fields::<u8>(&input, &q[..n], p, None); }
             fields::<u16>(&input, &q[..n], p, None);
         }
@@ -94,11 +114,11 @@ fn hidden_fields_and_partial_strips() {
     // through the join, even when the first parent has another price.
     let mut join = Input::chain(&[0; 128]);
     join.edges.extend([(3, 128), (16, 125), (126, SINK)]);
-    let hard = Aligner::new(100, 5, 1).unwrap().prices;
+    let hard = Aligner::new(100, 5, 1).unwrap().core.prices;
     fields::<u8>(&join, &[255; 145], hard, None);
     fields::<u16>(&join, &[255; 145], hard, None);
 
-    let p = Aligner::new(5, 2, 1).unwrap().prices;
+    let p = Aligner::new(5, 2, 1).unwrap().core.prices;
     for budget in [0, 1, 31, 32, 88, 239] {
         fields::<u8>(&input, &q[..251], p, Some(budget));
         fields::<u16>(&input, &q, p, Some(budget));
@@ -112,7 +132,7 @@ fn consecutive_edges_across_moving_spans() {
     let q: Vec<_> = (0..273).map(|i| (i * 73) as u8).collect();
     let mut input = Input::chain(&q);
     input.edges.extend([(62, 65), (124, 130), (191, 194), (249, 258)]);
-    let p = Aligner::new(3, 1, 1).unwrap().prices;
+    let p = Aligner::new(3, 1, 1).unwrap().core.prices;
     for budget in [0, 2, 17] {
         fields::<u8>(&input, &q, p, Some(budget));
         fields::<u16>(&input, &q, p, Some(budget));
@@ -146,15 +166,16 @@ fn compare(input: &Input, q: &[u8], (x, o, e): (usize, usize, usize)) -> Alignme
 fn ceilings_are_exclusive_and_retries_are_exact() {
     let input = Input::chain(&[b'A'; 18]);
     let dag = Dag::new(&input.nodes, &input.edges).unwrap();
-    let p = Aligner::new(2, 5, 1).unwrap().prices;
+    let p = Aligner::new(2, 5, 1).unwrap().core.prices;
     for n in [239, 240, 255, 256, 65_527, 65_528, 65_535, 65_536] {
         let q = vec![b'A'; n + 13];
         let want = compare(&input, &q, (2, 5, 1));
         assert_eq!(want.score, n);
-        let byte = attempt::<u8>(p, &dag, &q, Some(n), None, &mut Vec::new()).unwrap();
-        let word = attempt::<u16>(p, &dag, &q, Some(n), None, &mut Vec::new()).unwrap();
-        assert_eq!(byte.and_then(|a| a.hit).as_ref(), (n < 240).then_some(&want));
-        assert_eq!(word.and_then(|a| a.hit).as_ref(), (n < 65_528).then_some(&want));
+        let req = Request { prices: p, ends: Ends::Global, query: &q, dag: &dag, cutoff: n };
+        let byte = attempt::<u8, 1, 3>(req, Some(n), None, &mut Vec::new()).unwrap();
+        let word = attempt::<u16, 1, 3>(req, Some(n), None, &mut Vec::new()).unwrap();
+        assert_eq!(byte.and_then(|a| a.hit).map(|p| p.alignment).as_ref(), (n < 240).then_some(&want));
+        assert_eq!(word.and_then(|a| a.hit).map(|p| p.alignment).as_ref(), (n < 65_528).then_some(&want));
     }
     for fees in [(255, 239, 16), (256, 238, 17), (65_535, 0, 9_362), (65_536, 0, 9_363)] {
         compare(&input, &[b'A'; 24], fees);
@@ -191,8 +212,8 @@ fn refills<T: Lane>(dag: &Dag, q: &[u8], p: Prices, want: &Alignment) {
         let answer = Table {
             dag, query: q, fees, envelope: Some(mask), limit: want.score,
             groups, saved, pitch, borders: &mut borders, tiles: &mut tiles,
-        }.solve(p, Some(want.score)).unwrap().unwrap();
-        assert_eq!(answer.hit.as_ref(), Some(want));
+        }.solve(Ends::Global, p, Some(want.score)).unwrap().unwrap();
+        assert_eq!(answer.hit.as_ref().map(|p| &p.alignment), Some(want));
     }
 }
 
@@ -206,8 +227,8 @@ fn shifted_rows_and_uneven_refills() {
     for n in [447, 448, 449, 500, 508] {
         let q = [&seq[..123], &[0xff; 19], &seq[123..n]].concat();
         let want = a.with_stride(&q, &dag, 17).unwrap();
-        refills::<u8>(&dag, &q, a.prices, &want);
-        refills::<u16>(&dag, &q, a.prices, &want);
+        refills::<u8>(&dag, &q, a.core.prices, &want);
+        refills::<u16>(&dag, &q, a.core.prices, &want);
         assert_eq!(a.score(&q, &dag), Ok(want.score));
         assert_eq!(a.align(&q, &dag), Ok(want));
     }
@@ -239,8 +260,8 @@ fn reverse_matches_stop_at_joins_and_open_gaps() {
         [&seq[..191], &seq[256..]].concat(),
     ] {
         let want = a.with_stride(&q, &dag, 13).unwrap();
-        refills::<u8>(&dag, &q, a.prices, &want);
-        refills::<u16>(&dag, &q, a.prices, &want);
+        refills::<u8>(&dag, &q, a.core.prices, &want);
+        refills::<u16>(&dag, &q, a.core.prices, &want);
         assert_eq!(a.align(&q, &dag), Ok(want));
     }
 }
@@ -248,7 +269,7 @@ fn reverse_matches_stop_at_joins_and_open_gaps() {
 #[test]
 fn packed_reservation_limit_and_refusal() {
     let max = KEEP_BYTES / size_of::<State<u16>>();
-    let mut kept = vec![];
+    let mut kept = Vec::<State<u16>>::new();
     let mut spill = vec![];
     storage(&mut kept, &mut spill, max - 1).unwrap();
     storage(&mut kept, &mut spill, max).unwrap();
@@ -274,8 +295,9 @@ fn reuse_across_widths_and_placements() {
     let outlier = chain(12_000);
     let mut worker = Aligner::new(2, 5, 1).unwrap();
     let mut reference = Aligner::new(2, 5, 1).unwrap();
+    reference.core.control.force = super::super::adaptive::Force::Wide;
     let warm = worker.align(&[b'Z'; 127], &small).unwrap();
-    let capacity = worker.packed.capacity();
+    let capacity = worker.core.packed.capacity();
     assert!(capacity > 0);
 
     // Neither a byte trial nor a full word retry on this input fits
@@ -285,9 +307,9 @@ fn reuse_across_widths_and_placements() {
     let long = worker.align(&q, &outlier).unwrap();
     assert_eq!(long.score, 12_000 - q.len() + 5);
     assert!(long.walk.iter().copied().eq(1..=12_000));
-    assert_eq!(worker.packed.capacity(), capacity);
+    assert_eq!(worker.core.packed.capacity(), capacity);
     assert_eq!(worker.align(&[b'Z'; 127], &small), Ok(warm));
-    assert_eq!(worker.packed.capacity(), capacity);
+    assert_eq!(worker.core.packed.capacity(), capacity);
 
     for (i, (g, n, byte)) in [
         (&medium, 384, 0), (&small, 128, b'Z'), (&medium, 47, 255),
@@ -295,23 +317,24 @@ fn reuse_across_widths_and_placements() {
     ].into_iter().enumerate() {
         let q = vec![byte; n];
         let want = reference.with_stride(&q, g, 9).unwrap();
-        worker.packed.fill([0, u16::MAX, i as u16]);
+        worker.core.packed.fill([0, u16::MAX, i as u16]);
         assert_eq!(worker.score(&q, g), Ok(want.score));
-        worker.packed.fill([0; 3]);
+        worker.core.packed.fill([0; 3]);
         assert_eq!(worker.align_at_most(&q, g, want.score), Ok(Some(want)));
-        assert!(worker.packed.capacity() * size_of::<State<u16>>() <= KEEP_BYTES);
-        assert_eq!(worker.scratch.capacity(), 0);
+        assert!(worker.core.packed.capacity() * size_of::<State<u16>>() <= KEEP_BYTES);
+        assert_eq!(worker.core.scratch.capacity(), 0);
         if i == 2 {
             assert_eq!(worker.align_prefix(&q, g), reference.align_prefix(&q, g));
-            assert_eq!(worker.packed.capacity(), 0);
-            assert!(worker.scratch.capacity() > 0);
+            assert!(worker.core.packed.capacity() > 0);
+            assert_eq!(worker.core.scratch.capacity(), 0);
             assert_eq!(worker.score_infix(&q, g), reference.score_infix(&q, g));
-            assert_eq!(worker.packed.capacity(), 0);
+            assert!(worker.core.packed.capacity() > 0);
+            assert_eq!(worker.core.scratch.capacity(), 0);
         }
     }
     assert_eq!(worker.score(b"Z", &small), Ok(132));
-    assert_eq!(worker.packed.capacity(), 0);
-    assert!(worker.scratch.capacity() * size_of::<Cell>() <= KEEP_BYTES);
+    assert_eq!(worker.core.packed.capacity(), 0);
+    assert!(worker.core.scratch.capacity() * size_of::<Cell>() <= KEEP_BYTES);
 }
 
 #[test]
@@ -377,5 +400,29 @@ fn abrupt_score_changes_on_one_worker() {
         let price = if i % 2 == 0 { 2 } else { 1024 };
         assert_eq!(a.score(&q, &dag), Ok(price));
         assert_eq!(a.align(&q, &dag), a.with_stride(&q, &dag, 31));
+    }
+}
+
+#[test]
+fn paid_fields_across_crossovers_saturation_and_free_borders() {
+    use crate::affine::Gap;
+    let text = (0..153).map(|i| (i * 37 % 11) as u8).collect::<Vec<_>>();
+    let mut input = Input::chain(&text);
+    input.edges.extend([(SOURCE, 17), (3, 28), (61, 68), (103, 138), (139, SINK)]);
+    let q = [&text[11..31], &[255; 78], &text[31..146]].concat();
+    for n in [17, 64, 65, 127, q.len()] {
+        for (x, o, e, a, b) in [
+            (4, 0, 3, 4, 1), (21, 4, 1, 0, 3), (1, 0, 2, 0, 2),
+            (31, 0, 1, 5, 7), (245, 238, 16, 226, 15), (240, 2, 7, 4, 8),
+        ] {
+            let p = Prices::new(x, [Gap { open: o, extend: e }, Gap { open: a, extend: b }]).unwrap();
+            scatter::<u8, 2, 5>(&input, &q[..n], p, None, Ends::Global);
+            scatter::<u16, 2, 5>(&input, &q[..n], p, None, Ends::Global);
+        }
+        for ends in [Ends::Prefix, Ends::Infix] {
+            let p = Prices::new(13, [Gap { open: 3, extend: 2 }]).unwrap();
+            scatter::<u8, 1, 3>(&input, &q[..n], p, None, ends);
+            scatter::<u16, 1, 3>(&input, &q[..n], p, None, ends);
+        }
     }
 }

@@ -178,3 +178,63 @@ fn failed_attempts_do_not_shift_ids_or_lose_an_endpoint() {
         assert_eq!(observe(&g, &reads[..=i]), observe(&clean, &reads[..=i]));
     }
 }
+
+#[test]
+fn adaptive_stream_preserves_every_prefix_and_failed_addition() {
+    use crate::graph::tests::{Engine, Force};
+
+    let base = (0..512).map(|j| (j * 71 % 251) as u8).collect::<Vec<_>>();
+    let mut fork = base.clone();
+    fork[128] = 252;
+    let mut edits = fork.clone();
+    edits[384] = 253;
+    let hard = [255; 512];
+    let reads: &[&[u8]] = &[&base, &fork, &edits, &fork, &hard, &base[..120], &edits];
+
+    let mut table = Table::first(&base);
+    let mut automatic = Graph::from_read(&base).unwrap();
+    let mut scalar = Graph::from_read(&base).unwrap();
+    let mut packed = Graph::from_read(&base).unwrap();
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let mut wide = Aligner::new(2, 5, 1).unwrap();
+    let mut strips = Aligner::new(2, 5, 1).unwrap();
+    wide.force(Force::Wide);
+    strips.force(Force::Strips);
+    let mut costly = Aligner::new(1, usize::MAX, 1).unwrap();
+    let mut old = observe(&automatic, &reads[..1]);
+    for (i, &read) in reads.iter().enumerate().skip(1) {
+        let snapshot_before = automatic.snapshot().unwrap();
+        assert_eq!(automatic.add(&mut costly, &[0; 19]), Err(Error::ScoreOverflow));
+        assert_eq!(observe(&automatic, &reads[..i]), old);
+        assert_eq!(costly.score(&base, automatic.dag()), Ok(0));
+        let hit = automatic.add(&mut a, read).unwrap();
+        assert_eq!(scalar.add(&mut wide, read).unwrap(), hit);
+        assert_eq!(wide.route().engine, Some(Engine::Wide));
+        assert_eq!(packed.add(&mut strips, read).unwrap(), hit);
+        assert_eq!(strips.route().engine, Some(Engine::Strips));
+        let route = a.route();
+        match i {
+            1..=3 => {
+                assert_eq!(route.wave, Some(Ok(true)));
+                assert_eq!(route.engine, Some(Engine::Wave));
+            }
+            4 => {
+                assert!(matches!(route.wave, Some(Err(_))), "{route:?}");
+                assert_eq!(route.engine, Some(Engine::Strips));
+            }
+            5 => {
+                assert_eq!(route.wave, None);
+                assert_eq!(route.engine, Some(Engine::Strips));
+            }
+            _ => {}
+        }
+        let text = old.input().spell(&hit.walk);
+        assert_eq!(oracle::replay(read, &text, STANDARD, &hit.runs), hit.score as u128);
+        snapshot(&snapshot_before, &old);
+        table.record(read, &hit.walk, &hit.runs);
+        old = observe(&automatic, &reads[..=i]);
+        assert_eq!(old, table.state());
+        assert_eq!(old, observe(&scalar, &reads[..=i]));
+        assert_eq!(old, observe(&packed, &reads[..=i]));
+    }
+}

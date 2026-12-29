@@ -30,13 +30,17 @@ impl Aligner {
     ) -> Result<Alignment, Error> {
         // The packed global solver has its own strict length trial
         // and unrestricted retry in the original rank order.
-        if !super::strip::eligible(self.prices, dag, query.len())
+        #[cfg(test)]
+        if self.core.control.force != super::adaptive::Force::Auto {
+            return self.align(query, dag);
+        }
+        if !super::strip::eligible(self.core.prices, dag, query.len())
             && eligible(query.len(), dag.nodes().len(), dag.edge_count(), columns)
             && let Ok(Some(hit)) = self.trial(query, dag, columns, HALF_WIDTH, column)
         {
             #[cfg(test)]
             {
-                self.control.last = super::adaptive::Route {
+                self.core.control.last = super::adaptive::Route {
                     engine: Some(super::adaptive::Engine::Columns), ..Default::default()
                 };
             }
@@ -60,7 +64,7 @@ impl Aligner {
         }
         let band = Band::new(dag, query.len(), &levels, width)?;
         drop(levels);
-        band.solve(self.prices, query, spacing::<1>(query.len(), band.width))
+        band.solve(self.core.prices, query, spacing::<1>(query.len(), band.width))
     }
 }
 

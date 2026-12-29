@@ -107,11 +107,7 @@ pub struct Alignment {
 /// cell storage between calls. Temporary and returned buffers are separate.
 /// Reuse is valid after hits, misses and errors.
 pub struct Aligner {
-    prices: Prices,
-    control: adaptive::Control,
-    // Only one representation can own an allocation between calls.
-    scratch: Vec<Cell>,
-    packed: Vec<[u16; 3]>,
+    core: adaptive::Worker<1, 3>,
 }
 
 impl Aligner {
@@ -121,12 +117,7 @@ impl Aligner {
     /// Returns [`Error::InvalidPenalties`] for zero mismatch or extension.
     pub fn new(mismatch: usize, open: usize, extend: usize) -> Result<Self, Error> {
         let prices = Prices::new(mismatch, [crate::affine::Gap { open, extend }])?;
-        Ok(Self { prices, control: adaptive::Control::default(), scratch: Vec::new(), packed: Vec::new() })
-    }
-
-    fn wide(&mut self) -> &mut Vec<Cell> {
-        self.packed = Vec::new();
-        &mut self.scratch
+        Ok(Self { core: adaptive::Worker::new(prices) })
     }
 
     /// Minimum global cost, without building a path.
@@ -146,10 +137,7 @@ impl Aligner {
     pub fn score_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
-        if let std::ops::ControlFlow::Break(answer) = self.global::<false>(dag, query, k) {
-            return Ok(answer.map(|a| a.score));
-        }
-        self.prices.score(Ends::Global, query, dag, k, self.wide())
+        self.core.score(Ends::Global, query, dag, k)
     }
 
     /// One optimal global alignment, owned independently of the graph.
@@ -176,11 +164,7 @@ impl Aligner {
     pub fn align_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Alignment>, Error> {
-        if let std::ops::ControlFlow::Break(answer) = self.global::<true>(dag, query, k) {
-            return Ok(answer.and_then(|a| a.hit));
-        }
-        let stride = trace::spacing::<1>(query.len(), dag.width());
-        self.prices.align(query, dag, k, self.wide(), stride)
+        Ok(self.core.place(Ends::Global, query, dag, k)?.map(|p| p.alignment))
     }
 }
 
@@ -189,7 +173,7 @@ impl Aligner {
     pub(crate) fn with_stride(
         &mut self, query: &[u8], dag: &Dag, stride: usize,
     ) -> Result<Alignment, Error> {
-        self.prices.align(query, dag, usize::MAX, self.wide(), stride)?
+        self.core.prices.align(query, dag, usize::MAX, self.core.wide(), stride)?
             .ok_or(Error::ScoreOverflow)
     }
 }

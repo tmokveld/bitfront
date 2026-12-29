@@ -1,8 +1,8 @@
 //! Whole-query placements with an uncharged graph suffix.
 
-use super::{Aligner, Alignment, Dag, Error, trace};
+use super::{Aligner, Alignment, Dag, Error};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ends { Global, Prefix, Infix }
 
 /// An owned alignment between two cuts on one legal graph path.
@@ -43,7 +43,7 @@ impl Aligner {
     pub fn score_prefix_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
-        self.prices.score(Ends::Prefix, query, dag, k, self.wide())
+        self.core.score(Ends::Prefix, query, dag, k)
     }
 
     /// Align the whole query to any prefix of a source-to-sink path.
@@ -82,8 +82,7 @@ impl Aligner {
     pub fn align_prefix_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Placement>, Error> {
-        let stride = trace::spacing::<1>(query.len(), dag.width());
-        self.prices.place(Ends::Prefix, query, dag, k, self.wide(), stride)
+        self.core.place(Ends::Prefix, query, dag, k)
     }
 
     /// Minimum cost against an interval of one legal path, without
@@ -104,7 +103,7 @@ impl Aligner {
     pub fn score_infix_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
-        self.prices.score(Ends::Infix, query, dag, k, self.wide())
+        self.core.score(Ends::Infix, query, dag, k)
     }
 
     /// Align the whole query to a contiguous interval of a single
@@ -143,7 +142,6 @@ impl Aligner {
     pub fn align_infix_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Placement>, Error> {
-        let stride = trace::spacing::<1>(query.len(), dag.width());
-        self.prices.place(Ends::Infix, query, dag, k, self.wide(), stride)
+        self.core.place(Ends::Infix, query, dag, k)
     }
 }

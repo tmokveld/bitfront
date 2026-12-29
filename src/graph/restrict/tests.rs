@@ -87,7 +87,7 @@ fn check(input: &Input, q: &[u8], fees: Model, width: usize) -> [usize; 4] {
     let mut prev = vec![DEAD; b.width];
     let mut row = prev.clone();
     for i in 0..=m {
-        b.fill(a.prices, q, i, &prev, &mut row);
+        b.fill(a.core.prices, q, i, &prev, &mut row);
         for u in b.rows[i].clone() {
             let cell = b.row(i, &row).at(u);
             let [pair, ins, del] = reference.prices[i][u];
@@ -96,7 +96,7 @@ fn check(input: &Input, q: &[u8], fees: Model, width: usize) -> [usize; 4] {
             // must not conceal a missed edge or an overcharged extension.
             let mut one = vec![DEAD; b.width];
             one[u - b.rows[i].start] = cell;
-            let floor = b.exits(a.prices, q, i, &one);
+            let floor = b.exits(a.core.prices, q, i, &one);
             assert_eq!(floor, reference.exits[i][u], "{input:?} {q:?} {fees:?} {u} {i}");
             counts[1] += usize::from(floor < INF);
         }
@@ -105,7 +105,7 @@ fn check(input: &Input, q: &[u8], fees: Model, width: usize) -> [usize; 4] {
     let exact = a.align(q, &dag).unwrap();
     let floor = reference.exits.iter().flatten().copied().min().unwrap();
     for stride in 1..=m.max(1) {
-        let found = b.solve(a.prices, q, stride).unwrap();
+        let found = b.solve(a.core.prices, q, stride).unwrap();
         if floor > exact.score as u128 {
             assert_eq!(found.as_ref(), Some(&exact));
             counts[2] += 1;
@@ -156,11 +156,11 @@ fn an_equal_exit_can_hide_the_lowest_id() {
     let levels = [0].into_iter().chain(g.nodes().map(|(id, _)| id)).collect::<Vec<_>>();
     let narrow = Band::new(&g, 1, &levels, 0).unwrap();
     assert!(!narrow.rows[1].contains(&1) && narrow.rows[1].contains(&3));
-    assert_eq!(narrow.solve(a.prices, b"A", 1), Ok(None));
+    assert_eq!(narrow.solve(a.core.prices, b"A", 1), Ok(None));
     let full = a.align(b"A", &g).unwrap();
     assert_eq!(full.walk, [1]);
     let wide = Band::new(&g, 1, &levels, 1).unwrap();
-    assert_eq!(wide.solve(a.prices, b"A", 1), Ok(Some(full)));
+    assert_eq!(wide.solve(a.core.prices, b"A", 1), Ok(Some(full)));
 }
 
 #[test]
@@ -171,9 +171,9 @@ fn extremes_and_refused_hints() {
     let mut a = Aligner::new(z, z - 1, 1).unwrap();
     let expected = a.align(b"A", &only).unwrap();
     assert_eq!(expected.score, z);
-    assert_eq!(band.solve(a.prices, b"A", 1), Ok(Some(expected)));
+    assert_eq!(band.solve(a.core.prices, b"A", 1), Ok(Some(expected)));
     let too_much = Aligner::new(z, z, 1).unwrap();
-    assert_eq!(band.solve(too_much.prices, b"A", 1), Ok(None));
+    assert_eq!(band.solve(too_much.core.prices, b"A", 1), Ok(None));
     assert!(matches!(Band::new(&only, z, &[0], 1), Err(Error::InputTooLong)));
 
     let q = vec![b'A'; 512];
@@ -213,7 +213,7 @@ fn gaps_through_saved_rows_and_wide_joins() {
         let levels = [0].into_iter().chain(g.nodes().map(|(id, _)| id)).collect::<Vec<_>>();
         let band = Band::new(&g, q.len(), &levels, 16).unwrap();
         for stride in 1..=q.len().max(1) {
-            assert_eq!(band.solve(worker.prices, q, stride).unwrap().as_ref(), Some(&full));
+            assert_eq!(band.solve(worker.core.prices, q, stride).unwrap().as_ref(), Some(&full));
         }
     }
     let mut nodes = vec![(T - 1, b'C')];
@@ -228,7 +228,7 @@ fn gaps_through_saved_rows_and_wide_joins() {
     let mut levels = vec![0];
     for (id, _) in dag.nodes() { levels.push(if id == T - 1 { 2 } else { 1 }); }
     let band = Band::new(&dag, 2, &levels, 0).unwrap();
-    assert_eq!(band.solve(worker.prices, b"AC", 1), Ok(Some(full)));
+    assert_eq!(band.solve(worker.core.prices, b"AC", 1), Ok(Some(full)));
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn reversed_physical_ids() {
     let band = Band::new(&dag, 2, &levels, 3).unwrap();
     assert_eq!(band.graph.id(1), 9);
     let a = Aligner::new(2, 5, 1).unwrap();
-    let hit = band.solve(a.prices, b"AC", 1).unwrap().unwrap();
+    let hit = band.solve(a.core.prices, b"AC", 1).unwrap().unwrap();
     assert_eq!(hit.walk, [1, 3]);
 }
 

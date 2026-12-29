@@ -24,23 +24,23 @@ fn paid_branch_completes_global_score_and_canonical_walk() {
     let (dag, q) = fork(512);
     let mut a = Aligner::new(2, 5, 1).unwrap();
     assert_eq!(a.score(&q, &dag), Ok(2));
-    assert_eq!(a.control.last, wave(true));
+    assert_eq!(a.core.control.last, wave(true));
     let hit = a.align(&q, &dag).unwrap();
-    assert_eq!(a.control.last, wave(true));
+    assert_eq!(a.core.control.last, wave(true));
     assert_eq!(hit.walk[q.len() / 3], T - 1);
     assert_eq!(hit.score, 2);
     for (force, engine) in [
         (Force::Auto, Engine::Wave), (Force::Wave, Engine::Wave),
         (Force::Strips, Engine::Strips), (Force::Wide, Engine::Wide),
     ] {
-        a.control.force = force;
+        a.core.control.force = force;
         for k in [1, 2, 3, usize::MAX] {
             assert_eq!(a.score_at_most(&q, &dag, k), Ok((k >= 2).then_some(2)));
-            assert_eq!(a.control.last.engine, Some(engine));
-            if engine == Engine::Wave { assert_eq!(a.control.last, wave(k >= 2)); }
+            assert_eq!(a.core.control.last.engine, Some(engine));
+            if engine == Engine::Wave { assert_eq!(a.core.control.last, wave(k >= 2)); }
             assert_eq!(a.align_at_most(&q, &dag, k).unwrap().as_ref(), (k >= 2).then_some(&hit));
-            assert_eq!(a.control.last.engine, Some(engine));
-            if engine == Engine::Wave { assert_eq!(a.control.last, wave(k >= 2)); }
+            assert_eq!(a.core.control.last.engine, Some(engine));
+            if engine == Engine::Wave { assert_eq!(a.core.control.last, wave(k >= 2)); }
         }
     }
 }
@@ -58,15 +58,15 @@ fn a_failed_wave_retries_the_original_request_and_worker() {
     };
     for k in [want.score - 1, want.score, usize::MAX] {
         assert_eq!(a.score_at_most(&hard, &dag, k), Ok((k >= want.score).then_some(want.score)));
-        retry(&a.control.last);
+        retry(&a.core.control.last);
         assert_eq!(a.align_at_most(&hard, &dag, k).unwrap().as_ref(), (k >= want.score).then_some(&want));
-        retry(&a.control.last);
+        retry(&a.core.control.last);
     }
     assert_eq!(a.score(&q, &dag), Ok(2));
-    assert_eq!(a.control.last, wave(true));
+    assert_eq!(a.core.control.last, wave(true));
     let (short, q) = fork(64);
     assert_eq!(a.score(&q, &short), Ok(2));
-    assert_eq!(a.control.last, Route { wave: None, strips: true, engine: Some(Engine::Strips) });
+    assert_eq!(a.core.control.last, Route { wave: None, strips: true, engine: Some(Engine::Strips) });
 }
 
 #[test]
@@ -76,28 +76,28 @@ fn progressive_additions_reconsider_the_current_dag() {
     let mut g = Graph::from_read(&read).unwrap();
     read[128] = b'C';
     assert_eq!(g.add(&mut a, &read).unwrap().score, 2);
-    assert_eq!(a.control.last, wave(true));
+    assert_eq!(a.core.control.last, wave(true));
     read[384] = b'G';
     let want = a.with_stride(&read, g.dag(), 23).unwrap();
     assert_eq!(g.add(&mut a, &read), Ok(want));
-    assert_eq!(a.control.last, wave(true));
+    assert_eq!(a.core.control.last, wave(true));
     assert_eq!(g.paths().len(), 3);
     assert_eq!(g.paths().last().unwrap()[128], 513);
     assert_eq!(g.node(513).unwrap().support, 2);
     let hard = [b'T'; 512];
     let want = a.with_stride(&hard, g.dag(), 23).unwrap();
     assert_eq!(g.add(&mut a, &hard), Ok(want));
-    assert_eq!(a.control.last.engine, Some(Engine::Strips));
+    assert_eq!(a.core.control.last.engine, Some(Engine::Strips));
     assert_eq!(g.paths().len(), 4);
 }
 
 #[test]
 fn a_wave_must_recover_prices_instead_of_the_first_greedy_parent() {
     let mut a = Aligner::new(2, 5, 1).unwrap();
-    a.control.force = Force::Wave;
+    a.core.control.force = Force::Wave;
     let mut g = Graph::from_read(b"AA").unwrap();
     let hit = g.add(&mut a, b"A").unwrap();
-    assert_eq!(a.control.last, wave(true));
+    assert_eq!(a.core.control.last, wave(true));
     assert_eq!(hit.runs.iter().map(|run| run.op).collect::<Vec<_>>(), [D, M]);
     assert_eq!(g.paths().last().unwrap(), [2]);
 
@@ -112,8 +112,136 @@ fn a_wave_must_recover_prices_instead_of_the_first_greedy_parent() {
         for _ in 0..2 {
             let want = a.with_stride(q, &dag, 1).unwrap();
             assert_eq!(a.align(q, &dag), Ok(want));
-            assert_eq!(a.control.last, wave(true));
+            assert_eq!(a.core.control.last, wave(true));
             dag.reverse_incoming();
+        }
+    }
+}
+
+// The callers have already checked these answers against enumeration
+// of whole spelled walks and every edit script. Require actual completion
+// on each engine, so an exact fallback cannot hide a broken attempt.
+pub(super) fn engines<const N: usize, const F: usize>(
+    core: &mut crate::graph::adaptive::Worker<N, F>, ends: crate::graph::Ends,
+    dag: &Dag, q: &[u8], cuts: (usize, usize), want: &crate::graph::Alignment,
+) {
+    for (force, engine) in [
+        (Force::Wave, Engine::Wave), (Force::Strips, Engine::Strips), (Force::Wide, Engine::Wide),
+    ] {
+        core.control.force = force;
+        let price = want.score;
+        let check = |r: &Route, hit: bool| {
+            assert_eq!(r.engine, Some(engine), "{force:?} {r:?} {q:?} {dag:?}");
+            if engine == Engine::Wave { assert_eq!(r, &wave(hit)); }
+        };
+        let limits = [price, price.saturating_sub(1), price.saturating_add(1), usize::MAX];
+        let count = if dag.width() <= 3 { limits.len() } else { 1 };
+        for &k in &limits[..count] {
+            assert_eq!(core.score(ends, q, dag, k), Ok((k >= price).then_some(price)));
+            check(&core.control.last, k >= price);
+            let result = core.place(ends, q, dag, k).unwrap();
+            check(&core.control.last, k >= price);
+            assert_eq!(result.as_ref().map(|p| &p.alignment), (k >= price).then_some(want),
+                       "{force:?} {q:?} {dag:?}");
+            if let Some(p) = result { assert_eq!((p.start, p.end), cuts); }
+        }
+    }
+    core.control.force = Force::Auto;
+}
+
+fn direct(r: &Route) {
+    assert_eq!(r, &Route { wave: None, strips: true, engine: Some(Engine::Strips) });
+}
+
+fn exhausted(r: &Route) {
+    assert!(matches!(r.wave, Some(Err(Stop::Price | Stop::Work | Stop::History))), "{r:?}");
+    assert!(r.strips);
+    assert_eq!(r.engine, Some(Engine::Strips));
+}
+
+#[test]
+fn free_ends_and_interior_starts_on_a_paid_branch() {
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let mut wide = Aligner::new(2, 5, 1).unwrap();
+    wide.core.control.force = Force::Wide;
+    for (score, path, limited, bounded, start) in [
+        (Aligner::score_prefix as fn(&mut Aligner, &[u8], &Dag) -> _,
+         Aligner::align_prefix as fn(&mut Aligner, &[u8], &Dag) -> _,
+         Aligner::score_prefix_at_most as fn(&mut Aligner, &[u8], &Dag, usize) -> _,
+         Aligner::align_prefix_at_most as fn(&mut Aligner, &[u8], &Dag, usize) -> _, 0),
+        (Aligner::score_infix, Aligner::align_infix,
+         Aligner::score_infix_at_most, Aligner::align_infix_at_most, 17),
+    ] {
+        for n in [1536, 192] {
+            let (dag, text) = fork(n);
+            let end = n - 33;
+            let q = &text[start..end];
+            let want = path(&mut wide, q, &dag).unwrap();
+            assert_eq!((want.start, want.end, want.alignment.score), (start, end, 2));
+            assert!(want.alignment.walk.contains(&(T - 1)));
+            let check = |r: &Route, hit| if n == 192 { direct(r) } else { assert_eq!(r, &wave(hit)) };
+            assert_eq!(score(&mut a, q, &dag), Ok(2));
+            check(&a.core.control.last, true);
+            assert_eq!(path(&mut a, q, &dag).unwrap(), want);
+            check(&a.core.control.last, true);
+            for k in [1, 2, 3] {
+                assert_eq!(limited(&mut a, q, &dag, k), Ok((k >= 2).then_some(2)));
+                check(&a.core.control.last, k >= 2);
+                assert_eq!(bounded(&mut a, q, &dag, k).unwrap().as_ref(), (k >= 2).then_some(&want));
+                check(&a.core.control.last, k >= 2);
+            }
+            if n == 192 { continue; }
+            let hard = vec![255; q.len()];
+            let other = path(&mut wide, &hard, &dag).unwrap();
+            let cost = other.alignment.score;
+            for k in [cost - 1, cost, usize::MAX] {
+                assert_eq!(limited(&mut a, &hard, &dag, k), Ok((k >= cost).then_some(cost)));
+                exhausted(&a.core.control.last);
+                let result = bounded(&mut a, &hard, &dag, k).unwrap();
+                assert_eq!(result.as_ref(), (k >= cost).then_some(&other));
+                exhausted(&a.core.control.last);
+            }
+        }
+    }
+}
+
+#[test]
+fn both_gap_lines_pay_and_the_same_worker_restarts_in_strips() {
+    use crate::affine::Gap;
+    use crate::graph::TwoPieceAligner;
+    let short = Gap { open: 0, extend: 3 };
+    let long = Gap { open: 4, extend: 1 };
+    let mut a = TwoPieceAligner::new(6, short, long).unwrap();
+    let mut wide = TwoPieceAligner::new(6, long, short).unwrap();
+    wide.core.control.force = Force::Wide;
+    for n in [1536, 192] {
+        let (dag, mut q) = fork(n);
+        q.splice(n / 2..n / 2, [255; 8]);
+        q.insert(n / 6, 255);
+        let want = wide.align(&q, &dag).unwrap();
+        assert_eq!(want.score, 3 + 12 + 6);
+        assert!(want.walk.contains(&(T - 1)));
+        assert!(Aligner::new(6, 0, 3).unwrap().score(&q, &dag).unwrap() > want.score);
+        let check = |r: &Route, hit| if n == 192 { direct(r) } else { assert_eq!(r, &wave(hit)) };
+        assert_eq!(a.score(&q, &dag), Ok(21));
+        check(&a.core.control.last, true);
+        assert_eq!(a.align(&q, &dag).unwrap(), want);
+        check(&a.core.control.last, true);
+        for k in [20, 21, 22] {
+            assert_eq!(a.score_at_most(&q, &dag, k), Ok((k >= 21).then_some(21)));
+            check(&a.core.control.last, k >= 21);
+            assert_eq!(a.align_at_most(&q, &dag, k).unwrap().as_ref(), (k >= 21).then_some(&want));
+            check(&a.core.control.last, k >= 21);
+        }
+        if n == 192 { continue; }
+        let hard = vec![255; n];
+        let other = wide.align(&hard, &dag).unwrap();
+        let cost = other.score;
+        for k in [cost - 1, cost, usize::MAX] {
+            assert_eq!(a.score_at_most(&hard, &dag, k), Ok((k >= cost).then_some(cost)));
+            exhausted(&a.core.control.last);
+            assert_eq!(a.align_at_most(&hard, &dag, k).unwrap().as_ref(), (k >= cost).then_some(&other));
+            exhausted(&a.core.control.last);
         }
     }
 }

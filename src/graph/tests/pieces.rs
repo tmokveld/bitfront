@@ -24,7 +24,7 @@ fn check(
 ) {
     let price = usize::try_from(best.price).ok();
     assert_eq!(a.score(q, dag), price.ok_or(Error::ScoreOverflow));
-    assert_eq!(a.scratch.len(), 2 * dag.width());
+    assert_eq!(a.core.scratch.len(), 2 * dag.width());
     let Some(price) = price else {
         assert_eq!(a.score_at_most(q, dag, usize::MAX), Ok(None));
         assert_eq!(a.align(q, dag), Err(Error::ScoreOverflow));
@@ -40,8 +40,14 @@ fn check(
         assert_eq!(a.score_at_most(q, dag, k), Ok((k >= price).then_some(price)));
         assert_eq!(a.align_at_most(q, dag, k).unwrap().as_ref(), (k >= price).then_some(&hit));
     }
+    if dag.width() <= 5 && q.len() <= 4 && costs.mismatch <= 15
+        && costs.gaps.iter().all(|&(o, e)| o <= 8 && e <= 3)
+    {
+        let end = hit.walk.last().copied().unwrap_or(S);
+        super::adaptive::engines(&mut a.core, crate::graph::Ends::Global, dag, q, (S, end), &hit);
+    }
     for stride in 1..=q.len().max(1) {
-        let other = a.prices.align(q, dag, price, &mut a.scratch, stride);
+        let other = a.core.prices.align(q, dag, price, &mut a.core.scratch, stride);
         assert_eq!(other.unwrap().as_ref(), Some(&hit), "stride {stride}");
     }
 }
@@ -189,9 +195,9 @@ fn unpriced_or_unaddressable_inputs() {
     let mut a = worker(CROSS, false);
     let mut spill = Vec::new();
     for (w, h) in [(usize::MAX, 2), (isize::MAX as usize / size_of::<Cell<2>>() + 1, 1)] {
-        assert!(matches!(scalar::storage(&mut a.scratch, &mut spill, w, h), Err(Error::InputTooLong)));
+        assert!(matches!(scalar::storage(&mut a.core.scratch, &mut spill, w, h), Err(Error::InputTooLong)));
     }
-    assert_eq!((a.scratch.capacity(), spill.capacity()), (0, 0));
+    assert_eq!((a.core.scratch.capacity(), spill.capacity()), (0, 0));
 }
 
 #[test]
@@ -258,12 +264,12 @@ fn losing_open_line_must_cross_joins_and_checkpoints() {
                    [(M, 233), (op, 337), (M, 231)]);
         assert_eq!(replay_costs(q, &g.spell(&hit.walk), CROSS, &hit.runs), 345);
         for stride in [1, 2, 11, 23, 233, 234, 337, q.len()] {
-            let other = a.prices.align(q, &dag, 345, &mut a.scratch, stride);
+            let other = a.core.prices.align(q, &dag, 345, &mut a.core.scratch, stride);
             assert_eq!(other.unwrap().as_ref(), Some(&hit));
         }
         assert_eq!(a.align_at_most(q, &dag, 344), Ok(None));
         assert_eq!(a.score(q, &dag), Ok(345));
-        assert!(a.scratch.capacity() * size_of::<Cell<2>>() <= scalar::KEEP_BYTES);
+        assert!(a.core.scratch.capacity() * size_of::<Cell<2>>() <= scalar::KEEP_BYTES);
     }
     let empty = Dag::new(&[], &[(S, T)]).unwrap();
     assert_eq!(a.align(b"", &empty).unwrap().score, 0);

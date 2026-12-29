@@ -238,3 +238,76 @@ fn maximum_price_with_insertion_and_deletion_at_slab_boundaries() {
         ]);
     }
 }
+
+fn whole_cases(seed: u64, count: usize) {
+    use super::whole::{Reference, replay};
+    use crate::affine::Gap;
+    use crate::graph::{Ends, TwoPieceAligner, adaptive::{Engine, Force}};
+
+    fn compare<const N: usize, const F: usize>(
+        core: &mut crate::graph::adaptive::Worker<N, F>, ends: Ends, q: &[u8], dag: &Dag,
+        want: &crate::graph::Placement,
+    ) {
+        let price = want.alignment.score;
+        for (force, engine) in [
+            (Force::Auto, None), (Force::Wide, Some(Engine::Wide)),
+            (Force::Wave, Some(Engine::Wave)), (Force::Strips, Some(Engine::Strips)),
+        ] {
+            core.control.force = force;
+            for k in [price.saturating_sub(1), price, price + 1, usize::MAX] {
+                let check = |got| if let Some(e) = engine { assert_eq!(got, Some(e), "{force:?}") };
+                assert_eq!(core.score(ends, q, dag, k), Ok((k >= price).then_some(price)));
+                check(core.control.last.engine);
+                let result = core.place(ends, q, dag, k).unwrap();
+                assert_eq!(result.as_ref(), (k >= price).then_some(want), "{force:?} {q:?} {dag:?}");
+                check(core.control.last.engine);
+            }
+        }
+        core.control.force = Force::Auto;
+    }
+
+    let mut random = Random(seed);
+    for trial in 0..count {
+        let n = 16 + random.below(47);
+        let m = [24, 31, 32, 47, 63, 64, 65, 77, 127, 129][trial % 10];
+        let alphabet = [1, 2, 4, 10, 256][random.below(5)];
+        let density = [0, 1, 5, 20][random.below(4)];
+        let mut g = random.graph(n, alphabet, density);
+        let sparse = |id| match id { S | T => id, _ => T - id * 1327 };
+        for (id, _) in &mut g.nodes { *id = sparse(*id); }
+        for (a, b) in &mut g.edges { *a = sparse(*a); *b = sparse(*b); }
+        random.shuffle(&mut g.nodes);
+        random.shuffle(&mut g.edges);
+        let q = random.text(m, alphabet);
+        let reference = Reference::new(&g);
+        let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
+        if trial % 2 == 0 { dag.reverse_incoming(); }
+        let mismatch = [1, 4, 7, 21][random.below(4)];
+        let lines = [
+            [(0, 3), (4, 1)], [(1, 2), (1, 2)], [(9, 1), (0, 4)],
+            [(3, 2), (12, 2)], [(7, 5), (4, 6)], [(0, 1), (0, 1)],
+        ][random.below(6)];
+        let [(o, e), (a, b)] = lines;
+        let mut one = Aligner::new(mismatch, o, e).unwrap();
+        let mut two = TwoPieceAligner::new(mismatch,
+            Gap { open: o, extend: e }, Gap { open: a, extend: b }).unwrap();
+        for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
+            let costs = pair::Costs { mismatch, gaps: &lines[..1] };
+            let want = reference.solve(&q, ends, costs);
+            replay(&g, &q, costs, ends, &want);
+            compare(&mut one.core, ends, &q, &dag, &want);
+        }
+        let costs = pair::Costs { mismatch, gaps: &lines };
+        let want = reference.solve(&q, Ends::Global, costs);
+        replay(&g, &q, costs, Ends::Global, &want);
+        compare(&mut two.core, Ends::Global, &q, &dag, &want);
+    }
+    eprintln!("whole gap reference seed {seed:#x}, {count} DAGs, four objectives");
+}
+
+#[test]
+fn whole_runs_and_cuts() { whole_cases(0xb3a9_c497_0f12_c656, if cfg!(debug_assertions) { 6 } else { 40 }); }
+
+#[test]
+#[ignore = "independent whole-run prices and stable keys on larger DAGs"]
+fn extended_whole_runs_and_cuts() { whole_cases(0x7cc2_3aa4_5453_1715, 800); }

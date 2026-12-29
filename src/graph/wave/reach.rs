@@ -2,7 +2,7 @@
 //! and field. Recovery needs the first price to reach each offset. A
 //! parent chosen during greedy extension would lose canonical ties.
 
-use super::{D, H, I, Layout, Limits, Stop, filled};
+use super::{H, Layout, Limits, Stop, del, filled, ins};
 use crate::graph::scalar::{Cell, INF, Row};
 
 #[derive(Clone, Copy)]
@@ -19,22 +19,29 @@ struct Band {
     width: usize,
 }
 
-pub(super) struct Reach<'a> {
+pub(super) struct Reach<'a, const F: usize> {
     layout: &'a Layout<'a>,
     // Centre a speculative interval at the first arrival in each segment.
     // A write outside the interval refuses the whole attempt.
     bands: Vec<Band>,
     // Score uses height + 1. Trace uses a one-based link into advances.
-    heads: Vec<[u32; 3]>,
+    heads: Vec<[u32; F]>,
     advances: Vec<Advance>,
     cap: usize,
+    free: bool,
 }
 
-impl<'a> Reach<'a> {
-    pub fn new(layout: &'a Layout<'a>, l: Limits, extend: u16, m: usize) -> Result<Self, Stop> {
+impl<'a, const F: usize> Reach<'a, F> {
+    pub fn new(layout: &'a Layout<'a>, l: Limits, extend: u16, m: usize, free: bool) -> Result<Self, Stop> {
         let count = layout.segments.len();
         let radius = 2 * usize::from(l.price / extend);
-        let pitch = (l.slots / count).min((2 * radius + 1).max(5));
+        let pitch = if free {
+            // Infix starts span the whole chain. Require all diagonals
+            // up front, including the isolated source.
+            usize::MAX
+        } else {
+            (l.slots / count).min((2 * radius + 1).max(5))
+        };
         if pitch == 0 { return Err(Stop::Width); }
         let mut bands = super::reserved(count)?;
         let mut base = 0;
@@ -43,11 +50,14 @@ impl<'a> Reach<'a> {
             let width = all.min(pitch);
             let first = if width == all { -i32::from(part.len) } else { i32::MIN };
             bands.push(Band { first, base, width });
-            base += width; // At most count * pitch, bounded by l.slots.
+            // Each addition is at most m + u16::MAX + 1 and the
+            // preceding total never exceeds the checked slot cap.
+            base += width;
+            if base > l.slots { return Err(Stop::Width); }
         }
         Ok(Self {
-            layout, bands, heads: filled(base, [0; 3])?,
-            advances: Vec::new(), cap: l.records,
+            layout, bands, heads: filled(base, [0; F])?,
+            advances: Vec::new(), cap: l.records, free,
         })
     }
 
@@ -104,14 +114,14 @@ impl<'a> Reach<'a> {
         price
     }
 
-    pub fn row(&self, i: usize) -> Layer<'_> { Layer(Some((self, i))) }
+    pub fn row(&self, i: usize) -> Layer<'_, F> { Layer(Some((self, i))) }
 }
 
 #[derive(Default, Clone, Copy)]
-pub(super) struct Layer<'a>(Option<(&'a Reach<'a>, usize)>);
+pub(super) struct Layer<'a, const F: usize>(Option<(&'a Reach<'a, F>, usize)>);
 
-impl Row for Layer<'_> {
-    fn at(self, v: usize) -> Cell {
+impl<const N: usize, const F: usize> Row<N> for Layer<'_, F> {
+    fn at(self, v: usize) -> Cell<N> {
         let Some((r, i)) = self.0 else { return Cell::DEAD; };
         let (s, j) = r.layout.position(v);
         let band = &r.bands[s as usize];
@@ -121,8 +131,12 @@ impl Row for Layer<'_> {
         let heads = r.heads[band.base + offset];
         Cell {
             best: r.price(heads[H as usize], j),
-            insert: [if i == 0 { INF } else { r.price(heads[I as usize], j) }],
-            delete: [if v == 0 { INF } else { r.price(heads[D as usize], j) }],
+            insert: std::array::from_fn(|f| {
+                if i == 0 { INF } else { r.price(heads[ins(f) as usize], j) }
+            }),
+            delete: std::array::from_fn(|f| {
+                if v == 0 || (r.free && i == 0) { INF } else { r.price(heads[del(f) as usize], j) }
+            }),
         }
     }
 }

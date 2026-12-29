@@ -1,8 +1,8 @@
 //! Compact only forced adjacencies. A second exit (including a stop) or
 //! a second parent makes a boundary even between consecutive byte ranks.
 
-use super::{Dag, Stop, filled};
-use crate::graph::reserved;
+use super::{Stop, filled};
+use crate::graph::{Dag, reserved};
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Segment {

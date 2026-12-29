@@ -2,17 +2,20 @@
 //! (segment, query prefix - local offset, field), never an absolute
 //! distance from the source. All work and storage are local to one try.
 
-use super::{Dag, Error, Prices, reserved, strip::Answer, trace::Cursor};
+use super::{Ends, Error, adaptive::{Answer, Request}, reserved, trace::Cursor};
 use layout::Layout;
 use reach::Reach;
 use std::collections::TryReserveError;
 
 mod layout;
 mod reach;
+#[cfg(test)]
+mod tests;
 
 const H: u16 = 0;
-const I: u16 = 1;
-const D: u16 = 2;
+// H is shared. An open gap can only extend on its original line.
+fn ins(f: usize) -> u16 { 1 + 2 * f as u16 }
+fn del(f: usize) -> u16 { 2 + 2 * f as u16 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -89,18 +92,26 @@ impl Queue {
     }
 }
 
-fn collect<const TRACE: bool>(
-    dag: &Dag, q: &[u8], p: Prices, l: Limits, layout: &Layout<'_>, reach: &mut Reach<'_>,
+fn collect<const N: usize, const F: usize, const TRACE: bool>(
+    req: Request<'_, N>, l: Limits, layout: &Layout<'_>, reach: &mut Reach<'_, F>,
 ) -> Result<Option<(usize, usize)>, Stop> {
+    let Request { dag, query: q, ends, prices: p, .. } = req;
     let m = q.len() as u16;
     // A fee above the horizon can never be used. Even the largest
     // temporary sum below is at most 2 * 4095 + 1.
     let narrow = |fee: u128| fee.min(u128::from(l.price) + 1) as u16;
-    let (x, first, extend) = (narrow(p.mismatch), narrow(p.first[0]), narrow(p.extend[0]));
-    let mut queue = Queue::new(x.max(first), l)?;
+    let (x, first, extend) = (narrow(p.mismatch), p.first.map(narrow), p.extend.map(narrow));
+    let mut queue = Queue::new(first.into_iter().fold(x, u16::max), l)?;
     let mut arcs = l.work;
     let mut comparisons = l.comparisons;
-    queue.send(0, Event { s: 0, i: 0, j: 0, field: H })?;
+    // Every allowed cut is a zero-cost origin, including cuts inside
+    // chains. On an infix the paid row-zero deletions can only extend
+    // along that row or close back into a zero.
+    let starts = if ends.anchored() { 1 } else { dag.width() };
+    for v in 0..starts {
+        let (s, j) = layout.position(v);
+        queue.send(0, Event { s, i: 0, j, field: H })?;
+    }
 
     for price in 0..=l.price {
         let mut terminal = None;
@@ -125,39 +136,46 @@ fn collect<const TRACE: bool>(
                     queue.send(price + charge, Event { s, i, j, field })
                 } else { Ok(()) }
             };
+            let exits = if j == part.len && field % 2 == 0 {
+                let edges = layout.exits(part);
+                arcs = arcs.checked_sub(edges.len()).ok_or(Stop::Work)?;
+                edges
+            } else { &[] };
             if field != H {
                 offer(s, i, j, H, 0)?;
-            } else {
-                if i == m && j == part.len && part.stop {
+            } else if i == m {
+                if ends != Ends::Global || (j == part.len && part.stop) {
                     let v = layout.rank(part, j);
                     if terminal.is_none_or(|u| dag.id(v) < dag.id(u)) { terminal = Some(v); }
                 }
-                if i < m && j < part.len { offer(s, i + 1, j + 1, H, x)?; }
+            } else if j < part.len {
+                offer(s, i + 1, j + 1, H, x)?;
+            } else {
+                for &next in exits {
+                    let fee = if q[i as usize] == layout.first(next) { 0 } else { x };
+                    offer(next, i + 1, 1, H, fee)?;
+                }
             }
             // A blocked tip can hide the last legal launch one diagonal
             // step earlier. Clips stay within real offsets. I cannot
             // retreat to query row zero, D cannot retreat to the source.
-            let gap = if field == H { first } else { extend };
-            if field != D {
-                if i < m {
-                    offer(s, i + 1, j, I, gap)?;
-                } else if j > 1 && i > u16::from(field == I) {
-                    offer(s, i, j - 1, I, gap)?;
+            for f in 0..N {
+                let gap = if field == H { first[f] } else { extend[f] };
+                if field == H || field == ins(f) {
+                    if i < m {
+                        offer(s, i + 1, j, ins(f), gap)?;
+                    } else if j > 1 && i > u16::from(field == ins(f)) {
+                        offer(s, i, j - 1, ins(f), gap)?;
+                    }
                 }
-            }
-            if field != I {
-                if j < part.len {
-                    offer(s, i, j + 1, D, gap)?;
-                } else {
-                    if i > 0 && j > 1 { offer(s, i - 1, j, D, gap)?; }
-                    let exits = layout.exits(part);
-                    arcs = arcs.checked_sub(exits.len()).ok_or(Stop::Work)?;
-                    for &next in exits {
-                        // An open deletion crosses even a multi-parent join.
-                        offer(next, i, 1, D, gap)?;
-                        if field == H && i < m {
-                            let fee = if q[i as usize] == layout.first(next) { 0 } else { x };
-                            offer(next, i + 1, 1, H, fee)?;
+                if field == H || field == del(f) {
+                    if j < part.len {
+                        offer(s, i, j + 1, del(f), gap)?;
+                    } else {
+                        if i > 0 && j > 1 { offer(s, i - 1, j, del(f), gap)?; }
+                        for &next in exits {
+                            // Open deletions cross even multi-parent joins.
+                            offer(next, i, 1, del(f), gap)?;
                         }
                     }
                 }
@@ -172,27 +190,31 @@ fn collect<const TRACE: bool>(
 // Ok(None) is reserved for a *drained* inclusive caller limit. Every
 // refusal, even during the winning price, drops the complete attempt.
 #[inline(never)]
-pub(super) fn attempt<const TRACE: bool>(
-    dag: &Dag, q: &[u8], p: Prices, cutoff: usize, mut l: Limits,
+pub(super) fn attempt<const N: usize, const F: usize, const TRACE: bool>(
+    req: Request<'_, N>, mut l: Limits,
 ) -> Result<Option<Answer>, Stop> {
+    let Request { dag, query: q, prices: p, ends, cutoff } = req;
     if q.len() >= u16::MAX as usize || l.price > 4095 || l.records > 1 << 20
         || l.slots > 1 << 20 || l.queued > 1 << 20
     {
         return Err(Stop::Size);
     }
-    l.price = cutoff.min(l.price as usize) as u16;
+    // A small cutoff need not mean a small spread of path lengths
+    // entering a join. Size the window from the trial allowance, then
+    // apply the inclusive caller limit to all actual launches.
     let layout = Layout::new(dag)?;
-    let extend = p.extend[0].min(u128::from(l.price) + 1) as u16;
-    let mut reach = Reach::new(&layout, l, extend, q.len())?;
-    let Some((score, rank)) = collect::<TRACE>(dag, q, p, l, &layout, &mut reach)? else {
+    let extend = p.extend.into_iter().fold(u128::from(l.price) + 1, u128::min) as u16;
+    let mut reach = Reach::<F>::new(&layout, l, extend, q.len(), !ends.anchored())?;
+    l.price = cutoff.min(l.price as usize) as u16;
+    let Some((score, rank)) = collect::<N, F, TRACE>(req, l, &layout, &mut reach)? else {
         return if cutoff == l.price as usize { Ok(None) } else { Err(Stop::Price) };
     };
     let hit = if TRACE {
         // The same ordered cursor as full DP. An entry missing above the
         // drained price cannot attain a step of this optimal suffix.
-        let mut cursor = Cursor::for_strip(q.len(), score, rank);
-        cursor.trace(p, dag, q, true, |i| reach.row(i))?;
-        Some(cursor.finish())
+        let mut cursor = Cursor::for_compact(q.len(), score, rank);
+        cursor.trace(p, dag, q, ends.anchored(), |i| reach.row(i))?;
+        Some(cursor.placement(dag, rank))
     } else { None };
     Ok(Some(Answer { score, hit }))
 }

@@ -12,6 +12,7 @@ mod pieces;
 pub(crate) mod scripts;
 mod scoring;
 mod traceback;
+mod whole;
 
 const STANDARD: Model = (2, 5, 1);
 const EXPENSIVE: Model = (15, 5, 1);
@@ -162,4 +163,14 @@ fn malformed_graphs() {
         assert!(g.paths().is_none(), "{g:?}");
         assert_eq!(Dag::new(&g.nodes, &g.edges).unwrap_err(), Error::InvalidGraph, "{g:?}");
     }
+}
+
+// Let the progressive tests inspect each individual read, without
+// changing any public API or enabling a process-wide switch.
+pub(crate) use super::adaptive::{Engine, Force};
+
+impl Aligner {
+    pub(crate) fn force(&mut self, force: Force) { self.core.control.force = force; }
+
+    pub(crate) fn route(&self) -> &super::adaptive::Route { &self.core.control.last }
 }

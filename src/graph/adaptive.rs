@@ -1,7 +1,7 @@
 //! Reconsider every query, including the next read on a changing graph.
 //! Heuristics can refuse work but never authorize a miss or choose a walk.
 
-use super::{Aligner, Dag, Prices, strip::{self, Answer}, wave::{self, Limits}};
+use super::{Cell, Dag, Ends, Error, Placement, Prices, strip, trace, wave::{self, Limits}};
 use std::ops::ControlFlow::{self, Break, Continue};
 
 #[cfg(test)]
@@ -25,23 +25,59 @@ pub(crate) struct Route {
     pub engine: Option<Engine>,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub(super) struct Control {
-    #[cfg(test)]
     pub force: Force,
-    #[cfg(test)]
     pub last: Route,
 }
 
+// N gap lines, F stored fields. Only one representation owns an
+// allocation between calls. A wavefront is always local to one attempt.
+pub(super) struct Worker<const N: usize, const F: usize> {
+    pub prices: Prices<N>,
+    pub scratch: Vec<Cell<N>>,
+    pub packed: Vec<[u16; F]>,
+    #[cfg(test)]
+    pub control: Control,
+}
+
+pub(super) struct Answer {
+    pub score: usize,
+    pub hit: Option<Placement>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Request<'a, const N: usize> {
+    pub prices: Prices<N>,
+    pub ends: Ends,
+    pub dag: &'a Dag,
+    pub query: &'a [u8],
+    pub cutoff: usize,
+}
+
 // Too many independent segments or too little work per query makes even
-// building a layout costly. The edge excess is available in constant time.
-fn limits(p: Prices, dag: &Dag, m: usize, trace: bool) -> Option<Limits> {
+// building a layout costly. Edge excess is available in constant time.
+fn limits<const N: usize>(req: Request<'_, N>, trace: bool) -> Option<Limits> {
+    let Request { prices: p, ends, dag, query, .. } = req;
+    let m = query.len();
     let w = dag.width();
     if !(384..65535).contains(&m) || w > 65535 || !(m / 2..=2 * m + 1).contains(&w)
-        || dag.edge_count() - w > w / 32 || p.mismatch > 32 || p.first[0] > 32
-        || p.extend[0] > 8
+        || dag.edge_count() - w > w / 32 || p.mismatch > 32
+        || p.first.iter().any(|&f| f > 32) || p.extend.iter().any(|&e| e > 8)
     {
         return None;
+    }
+    if !ends.anchored() {
+        // Every possible start is a distinct initial diagonal. Limit
+        // speculative layers and require room to pay for the first one.
+        if m < 1024 || p.mismatch > 4 { return None; }
+        let work = ((m as u64 * w as u64) / if trace { 24 } else { 48 })
+            .min(200_000) as usize;
+        return Some(Limits {
+            price: 4, work, comparisons: 16 * (m + work), slots: (w * 16).min(256 * 1024),
+            queued: work.min(128 * 1024), records: work.min(128 * 1024),
+        });
     }
     // A fraction of the estimated strip work, including reconstruction.
     // This is a trial budget, independent of the unknown optimal price.
@@ -55,12 +91,26 @@ fn limits(p: Prices, dag: &Dag, m: usize, trace: bool) -> Option<Limits> {
     })
 }
 
-impl Control {
-    fn plan(&mut self, p: Prices, dag: &Dag, m: usize, trace: bool) -> Option<Limits> {
+impl<const N: usize, const F: usize> Worker<N, F> {
+    pub fn new(prices: Prices<N>) -> Self {
+        const { assert!((N == 1 || N == 2) && F == 1 + 2 * N); }
+        Self {
+            prices, scratch: Vec::new(), packed: Vec::new(),
+            #[cfg(test)]
+            control: Control::default(),
+        }
+    }
+
+    pub fn wide(&mut self) -> &mut Vec<Cell<N>> {
+        self.packed = Vec::new();
+        &mut self.scratch
+    }
+
+    fn plan(&mut self, req: Request<'_, N>, trace: bool) -> Option<Limits> {
         #[cfg(test)]
         {
-            self.last = Route::default();
-            match self.force {
+            self.control.last = Route::default();
+            match self.control.force {
                 Force::Wave => return Some(Limits {
                     price: 4095, work: 2_000_000, comparisons: 16 << 20,
                     slots: 1 << 20, queued: 1 << 20, records: 1 << 20,
@@ -69,16 +119,12 @@ impl Control {
                 Force::Auto => {}
             }
         }
-        limits(p, dag, m, trace)
+        limits(req, trace)
     }
-}
 
-impl Aligner {
-    pub(super) fn global<const TRACE: bool>(
-        &mut self, dag: &Dag, q: &[u8], k: usize,
-    ) -> ControlFlow<Option<Answer>> {
-        if let Some(l) = self.control.plan(self.prices, dag, q.len(), TRACE) {
-            let trial = wave::attempt::<TRACE>(dag, q, self.prices, k, l);
+    fn fast<const TRACE: bool>(&mut self, req: Request<'_, N>) -> ControlFlow<Option<Answer>> {
+        if let Some(l) = self.plan(req, TRACE) {
+            let trial = wave::attempt::<N, F, TRACE>(req, l);
             #[cfg(test)]
             { self.control.last.wave = Some(trial.as_ref().map(Option::is_some).map_err(|&s| s)); }
             if let Ok(answer) = trial {
@@ -87,18 +133,42 @@ impl Aligner {
                 return Break(answer);
             }
         }
+        let selected = strip::eligible(req.prices, req.dag, req.query.len());
         #[cfg(test)]
-        if self.control.force == Force::Wide {
-            self.control.last.engine = Some(Engine::Wide);
-            return Continue(());
-        }
-        if let Some(answer) = strip::solve(self, dag, q, TRACE.then_some(k)) {
+        let selected = match self.control.force {
+            Force::Wide => false,
+            Force::Strips => true,
+            _ => selected,
+        };
+        if selected {
+            self.scratch = Vec::new();
             #[cfg(test)]
-            { self.control.last.engine = Some(Engine::Strips); }
-            return Break((answer.score <= k).then_some(answer));
+            { self.control.last.strips = true; }
+            if let Some(answer) = strip::solve(req, TRACE, &mut self.packed) {
+                #[cfg(test)]
+                { self.control.last.engine = Some(Engine::Strips); }
+                return Break((answer.score <= req.cutoff).then_some(answer));
+            }
         }
         #[cfg(test)]
         { self.control.last.engine = Some(Engine::Wide); }
         Continue(())
+    }
+
+    pub fn score(
+        &mut self, ends: Ends, query: &[u8], dag: &Dag, cutoff: usize,
+    ) -> Result<Option<usize>, Error> {
+        let req = Request { prices: self.prices, ends, query, dag, cutoff };
+        if let Break(answer) = self.fast::<false>(req) { return Ok(answer.map(|a| a.score)); }
+        self.prices.score(ends, query, dag, cutoff, self.wide())
+    }
+
+    pub fn place(
+        &mut self, ends: Ends, query: &[u8], dag: &Dag, cutoff: usize,
+    ) -> Result<Option<Placement>, Error> {
+        let req = Request { prices: self.prices, ends, query, dag, cutoff };
+        if let Break(answer) = self.fast::<true>(req) { return Ok(answer.and_then(|a| a.hit)); }
+        let stride = trace::spacing::<N>(query.len(), dag.width());
+        self.prices.place(ends, query, dag, cutoff, self.wide(), stride)
     }
 }

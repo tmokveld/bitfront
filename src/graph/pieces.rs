@@ -1,6 +1,6 @@
 //! Global alignment with a choice of price for each whole gap.
 
-use super::{Alignment, Cell, Dag, Ends, Error, Prices, trace};
+use super::{Alignment, Dag, Ends, Error, Prices, adaptive::Worker};
 use crate::affine::Gap;
 
 /// Reusable global aligner with two affine gap penalties.
@@ -28,8 +28,7 @@ use crate::affine::Gap;
 /// # Ok::<(), bitfront::graph::Error>(())
 /// ```
 pub struct TwoPieceAligner {
-    pub(super) prices: Prices<2>,
-    pub(super) scratch: Vec<Cell<2>>,
+    pub(super) core: Worker<2, 5>,
 }
 
 impl TwoPieceAligner {
@@ -41,7 +40,7 @@ impl TwoPieceAligner {
     /// zero extension on either line, even if the other line is cheaper.
     pub fn new(mismatch: usize, first: Gap, second: Gap) -> Result<Self, Error> {
         let prices = Prices::new(mismatch, [first, second])?;
-        Ok(Self { prices, scratch: Vec::new() })
+        Ok(Self { core: Worker::new(prices) })
     }
 
     /// Minimum global cost without constructing a path.
@@ -61,7 +60,7 @@ impl TwoPieceAligner {
     pub fn score_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
-        self.prices.score(Ends::Global, query, dag, k, &mut self.scratch)
+        self.core.score(Ends::Global, query, dag, k)
     }
 
     /// One owned alignment of the entire query to a complete graph path.
@@ -85,7 +84,6 @@ impl TwoPieceAligner {
     pub fn align_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Alignment>, Error> {
-        let stride = trace::spacing::<2>(query.len(), dag.width());
-        self.prices.align(query, dag, k, &mut self.scratch, stride)
+        Ok(self.core.place(Ends::Global, query, dag, k)?.map(|p| p.alignment))
     }
 }

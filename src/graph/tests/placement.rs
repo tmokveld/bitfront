@@ -20,7 +20,7 @@ fn check(
     let trace = if infix { Aligner::align_infix_at_most } else { Aligner::align_prefix_at_most };
     let price = usize::try_from(script.price).ok();
     assert_eq!(score(worker, q, dag), price.ok_or(Error::ScoreOverflow));
-    assert_eq!(worker.scratch.len(), 2 * dag.width());
+    assert_eq!(worker.core.scratch.len(), 2 * dag.width());
     let Some(cost) = price else {
         assert_eq!(bounded(worker, q, dag, usize::MAX), Ok(None));
         assert_eq!(align(worker, q, dag), Err(Error::ScoreOverflow));
@@ -39,8 +39,11 @@ fn check(
         assert_eq!(bounded(worker, q, dag, k), Ok((k >= cost).then_some(cost)));
         assert_eq!(trace(worker, q, dag, k).unwrap().as_ref(), expected);
     }
+    if dag.width() <= 5 && q.len() <= 4 && model.0 <= 15 && model.1 <= 5 && model.2 == 1 {
+        super::adaptive::engines(&mut worker.core, ends, dag, q, (span.start, span.end()), path);
+    }
     for stride in 1..=q.len().max(1) {
-        let other = worker.prices.place(ends, q, dag, cost, &mut worker.scratch, stride);
+        let other = worker.core.prices.place(ends, q, dag, cost, &mut worker.core.scratch, stride);
         assert_eq!(other.unwrap().as_ref(), Some(&hit), "stride {stride} {model:?} {q:?} {dag:?}");
     }
 }
@@ -254,7 +257,7 @@ fn prefix_maximum_across_slabs_and_a_long_free_suffix() {
         let dag = Dag::new(&g.nodes, &g.edges).unwrap();
         let mut a = Aligner::new(usize::MAX, usize::MAX - 16, 1).unwrap();
         assert_eq!(a.score_prefix(&query, &dag), Ok(usize::MAX));
-        assert_eq!(a.scratch.len(), 2 * dag.width());
+        assert_eq!(a.core.scratch.len(), 2 * dag.width());
         assert_eq!(a.align(&query, &dag), Err(Error::ScoreOverflow));
         assert_eq!(a.align_prefix_at_most(&query, &dag, usize::MAX - 1), Ok(None));
         let hit = a.align_prefix(&query, &dag).unwrap();
@@ -264,10 +267,10 @@ fn prefix_maximum_across_slabs_and_a_long_free_suffix() {
             crate::Run { op: M, len: 112 }, crate::Run { op: I, len: 16 }, crate::Run { op: M, len: 112 },
         ]);
         for stride in [1, 16, 120, 239, 240] {
-            let same = a.prices.place(Ends::Prefix, &query, &dag, usize::MAX, &mut a.scratch, stride);
+            let same = a.core.prices.place(Ends::Prefix, &query, &dag, usize::MAX, &mut a.core.scratch, stride);
             assert_eq!(same.unwrap().as_ref(), Some(&hit));
         }
-        assert_eq!(a.scratch.len(), retained * dag.width());
+        assert_eq!(a.core.scratch.len(), retained * dag.width());
         assert_eq!(a.score_prefix(b"", &dag), Ok(0));
     }
 }
@@ -353,7 +356,7 @@ fn infix_rebuilds_the_free_start_and_keeps_paid_deletions_at_a_save() {
         crate::Run { op: M, len: 112 }, crate::Run { op: D, len: 16 }, crate::Run { op: M, len: 112 },
     ]);
     for stride in [1, 14, 111, 112, 113, 224] {
-        let same = a.prices.place(Ends::Infix, &query, &dag, usize::MAX, &mut a.scratch, stride);
+        let same = a.core.prices.place(Ends::Infix, &query, &dag, usize::MAX, &mut a.core.scratch, stride);
         assert_eq!(same.unwrap().as_ref(), Some(&hit));
     }
     // Only an actual bypass permits skipping the sixteen charged bytes.

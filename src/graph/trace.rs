@@ -52,6 +52,7 @@ pub(super) fn history<'a, const N: usize>(
 }
 
 impl<const N: usize> Prices<N> {
+    #[cfg(test)]
     pub(super) fn align(
         self, query: &[u8], dag: &Dag, k: usize, scratch: &mut Vec<Cell<N>>, stride: usize,
     ) -> Result<Option<Alignment>, Error> {
@@ -94,9 +95,7 @@ impl<const N: usize> Prices<N> {
             let to_source = block == 0 && ends.anchored();
             cursor.trace(self, dag, part, to_source, |i| &table[i * width..][..width])?;
         }
-        Ok(Some(Placement {
-            start: dag.id(cursor.rank), end: dag.id(rank), alignment: cursor.finish(),
-        }))
+        Ok(Some(cursor.placement(dag, rank)))
     }
 
     // The first row already holds the exact layer just before this block.
@@ -112,12 +111,12 @@ impl<const N: usize> Prices<N> {
     }
 }
 
-impl Cursor<1> {
+impl<const N: usize> Cursor<N> {
     // In a successful compact solve a long walk usually has a similar
     // length to the query, and the number of runs follows the score.
     // Cap the hints for sparse alignments and expensive single gaps.
     // If refused, try the ordinary fallible growth as steps are emitted.
-    pub fn for_strip(len: usize, score: usize, rank: usize) -> Self {
+    pub fn for_compact(len: usize, score: usize, rank: usize) -> Self {
         let mut cursor = Self::new(len, score, rank);
         let walk = len.saturating_add(score).min(rank).min(4096);
         let runs = score.saturating_add(1).min(2 * walk + 1).min(128);
@@ -125,9 +124,11 @@ impl Cursor<1> {
         let _ = cursor.path.runs.try_reserve_exact(runs);
         cursor
     }
-}
 
-impl<const N: usize> Cursor<N> {
+    pub fn placement(self, dag: &Dag, end: usize) -> Placement {
+        Placement { start: dag.id(self.rank), end: dag.id(end), alignment: self.finish() }
+    }
+
     pub fn new(len: usize, score: usize, rank: usize) -> Self {
         let path = Alignment { score, query: 0..len, walk: Vec::new(), runs: Vec::new() };
         Self { path, rank, state: State::Best }
