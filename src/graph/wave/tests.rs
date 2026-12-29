@@ -100,6 +100,28 @@ fn infix_starts_match_every_raw_suffix_through_four_bytes() {
 }
 
 #[test]
+fn exit_and_terminal_order_on_unequal_arms() {
+    // The two spellings are AB and A. Only AB can finish the infix at
+    // zero. Both A cuts can finish the prefix, with ID 1 preferred.
+    let input = Input::new(b"AAB", &[(S, 1), (1, 3), (3, T), (S, 2), (2, T)]);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let prices = Prices::new(2, [Gap { open: 5, extend: 1 }]).unwrap();
+    for order in [[S, 1, 2, 3], [S, 2, 1, 3]] {
+        let levels = (0..dag.width()).map(|v| order[dag.id(v)]).collect::<Vec<_>>();
+        let (graph, _) = dag.by_level(&levels).unwrap();
+        for (ends, query, walk) in [
+            (Ends::Infix, b"AB".as_slice(), [1, 3].as_slice()),
+            (Ends::Prefix, b"A", &[1]),
+        ] {
+            let req = Request { prices, ends, dag: &graph, query, cutoff: 0 };
+            let hit = attempt::<1, 3, true>(req, LIMITS).unwrap().unwrap().hit.unwrap();
+            assert_eq!((hit.start, hit.end, hit.alignment.score), (S, *walk.last().unwrap(), 0));
+            assert_eq!(hit.alignment.walk, walk);
+        }
+    }
+}
+
+#[test]
 fn filtered_advances_cover_affordable_suffixes() {
     let mut g = Input::chain(b"ABABABAAAAA");
     g.edges.extend([(S, T), (3, T), (1, 5), (6, 8)]);

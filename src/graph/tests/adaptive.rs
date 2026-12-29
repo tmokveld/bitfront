@@ -279,6 +279,7 @@ fn both_gap_lines_pay_and_the_same_worker_restarts_in_strips() {
         assert_eq!(want.score, 3 + 12 + 6);
         assert!(want.walk.contains(&(T - 1)));
         assert!(Aligner::new(6, 0, 3).unwrap().score(&q, &dag).unwrap() > want.score);
+        assert!(Aligner::new(6, 4, 1).unwrap().score(&q, &dag).unwrap() > want.score);
         let check = |r: &Route, hit| if n == 192 { direct(r) } else { assert_eq!(r, &wave(hit)) };
         assert_eq!(a.score(&q, &dag), Ok(21));
         check(&a.core.control.last, true);
