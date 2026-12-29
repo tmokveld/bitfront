@@ -68,6 +68,17 @@ assert hit.cigar == "3=1D3="
 
 Use `locate` for a score and ranges without a path. For a stream of reads, [`align_iter` and `distance_iter`](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#stream-independent-pairs) preserve input order and return `None` for each cutoff miss.
 
+For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads.
+
+```python
+import bitfront
+
+a = bitfront.GraphAligner(2, 5, 1)
+g = bitfront.PoaGraph.from_reads(["AC", "AGC", "AC"], a)
+assert g.consensus().sequence == b"AC"
+assert a.align("AGC", g).walk == [1, 3, 2]
+```
+
 ### Rust API
 
 With Rust 1.91.1 or newer, run `cargo add bitfront`. To omit the CLI dependencies, use `cargo add bitfront --no-default-features`. Both builds expose the full [library API](https://docs.rs/bitfront).

@@ -21,7 +21,7 @@ content-type = "text/markdown"
 text = """
 # Bitfront
 
-Exact pairwise alignment and approximate search for byte sequences and ASCII strings.
+Align pairs and graphs or search byte sequences and ASCII strings.
 Install with `uv add bitfront` or `python -m pip install bitfront`.
 
 ```python
@@ -33,11 +33,15 @@ assert hit.stats.matches == 6
 
 reads = iter(["ACGT", b"ACT", "TTTT"])
 assert list(bitfront.distance_iter(reads, reference="ACGT", max_distance=1)) == [0, 1, None]
+
+a = bitfront.GraphAligner(2, 5, 1)
+g = bitfront.PoaGraph.from_reads(["AC", "AGC", "AC"], a)
+assert g.consensus().sequence == b"AC"
 ```
 
 The Rust implementation selects the algorithm automatically. See the
 [Python guide](https://github.com/tmokveld/bitfront/blob/main/docs/python.md)
-for streaming, path statistics, affine gap penalties, local alignment and record search.
+for streaming, path statistics, affine gap penalties, local alignment, graph construction, consensus and record search.
 """
 
 [project.urls]

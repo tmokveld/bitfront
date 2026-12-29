@@ -2,7 +2,7 @@
 
 Install with `python -m pip install bitfront` or `uv add bitfront` on standard CPython 3.11 or newer. To build from a checkout, run `python -m pip install ./bitfront-py` from the repository root with Rust 1.91.1 or newer.
 
-The x86-64 wheels hold two builds and use the AVX2 one when the processor supports it. Set `BITFRONT_BASELINE=1` before starting Python to use the other. Scores are the same, but the choice among tied alignments can differ. A build from source targets the oldest processors unless you set `RUSTFLAGS="-C target-cpu=native"`.
+The x86-64 wheels hold two builds and use the AVX2 one when the processor supports it. Set `BITFRONT_BASELINE=1` before starting Python to use the other. Scores are the same. Pairwise tie choices can differ. Graph tie choices are stable. A build from source targets the oldest processors unless you set `RUSTFLAGS="-C target-cpu=native"`.
 
 Use `bytes` for arbitrary data, including NULs, or ASCII `str`. You can mix the two. Encode other text yourself: coordinates count **bytes**, not Unicode characters. Pairwise alignment compares bytes literally, including case. Ranges are zero-based and exclude the end.
 
@@ -94,6 +94,71 @@ assert (s.query_coverage, s.target_coverage) == (6 / 9, 7 / 10)
 
 Ratios are fractions, or `None` for a zero denominator. An empty local optimum between two nonempty strings has zero coverage on each side and undefined identity.
 
+## Align reads to a graph
+
+Use a `DagBuilder` to connect sequences. This graph spells `ACTT` and `AGTT`. The builder assigns an ID to each byte in call order, starting at 1. Every root and leaf connects to its respective endpoint automatically.
+
+```python
+import bitfront as bf
+
+b = bf.DagBuilder()
+head = b.sequence("A")
+c = b.sequence("C")
+g = b.sequence(b"G")
+tail = b.sequence("TT")
+for middle in (c, g):
+    b.connect(head, middle)
+    b.connect(middle, tail)
+dag = b.build()
+
+a = bf.GraphAligner(2, 5, 1)
+assert tail.ids == [4, 5]
+assert a.score("AGTC", dag, max_score=1) is None
+bounded = a.align("AGTC", dag, max_score=2)
+assert bounded is not None and bounded.cigar == "3=1X"
+hit = a.align("GT", dag, mode="infix")
+assert (hit.start_cut, hit.end_cut, hit.walk) == (1, 4, [3, 4])
+assert (hit.query, hit.cigar) == ((0, 2), "2=")
+```
+
+- `sequence` takes nonempty bytes or ASCII text. Call `allow_empty()` to include a direct empty path. With no sequences, the empty path is the only one. `build()` consumes the builder and reports invalid connections or sequences as `ValueError`.
+- To specify IDs and edges directly, use `Dag(nodes, edges)`. Both inputs can be iterators. Nodes are pairs of ID and integer byte value. Edges are pairs of IDs, including the edges from `Dag.SOURCE` and to `Dag.SINK`. `dag.nodes()` and `dag.edges()` return copies in this format.
+- `GraphAligner(mismatch, gap_open, gap_extend)` aligns the entire query. Choose `"global"` for a complete path, `"prefix"` for any prefix or `"infix"` for an interval. The default is global. For global calls, `second_gap=(open, extend)` takes the cheaper price for each whole gap. `score` skips traceback. Both methods return `None` above the inclusive `max_score`.
+- `GraphAlignment.walk` lists the graph IDs consumed by the alignment, including deletions. Its `cigar` describes the edits against this walk. `start_cut` and `end_cut` name the ID immediately before each boundary, or `Dag.SOURCE` before the first byte. They can decrease numerically along a path. Use `len(hit.walk)` for the graph length. See the [tie rules and examples](graph.md#read-the-result).
+
+## Build a multiple alignment
+
+`PoaGraph.from_reads(reads, aligner)` consumes a nonempty iterable once, in order. Empty reads are valid. To grow a graph incrementally, seed it with `PoaGraph(read)`. Each addition aligns one whole read globally with a single gap penalty. Pass a `PoaGraph` directly to `score` or `align`, or keep an independent frozen target with `snapshot()`.
+
+```python
+import bitfront as bf
+
+a = bf.GraphAligner(2, 5, 1)
+g = bf.PoaGraph.from_reads(["AC", b"AGC", "AC"], a)
+consensus = g.consensus()
+assert consensus.sequence == b"AC"
+assert consensus.edge_support == [3, 2, 3]
+assert list(g.msa()) == [[65, None, 67], [65, 71, 67], [65, None, 67]]
+
+g = bf.PoaGraph("AA")
+old = g.snapshot()
+added = g.add(a, "A")
+assert added.alignment.walk == [1, 2]  # includes the deleted A
+assert added.read_path == [2]          # one ID per read byte
+assert a.score("A", old) == 6
+assert a.score("A", g) == 0
+```
+
+`add` returns a `PoaAddition` containing the alignment to the **previous graph** and a copy of the newly recorded read path. `paths()` copies all recorded paths. `node(id)` returns the integer `byte`, stable `column` ID and read `support`, or `None` for an endpoint or unknown ID. `edges()` gives triples of predecessor ID, successor ID and count. `columns()` lists the column IDs in alignment order. `msa()` streams one row at a time in read order. A gap is `None` and a dash is the byte 45. Finish iterating before adding another read. A change during iteration raises `RuntimeError` on the next pending row.
+
+Each alignment is exact. The multiple alignment depends on read order. `consensus()` uses [edge support](graph.md#grow-the-graph) and can combine parts of different reads. Its `sequence` is always `bytes`. The result owns its `walk`, `edge_support` and `total_support`, including counts for the endpoint transitions. These counts have no confidence calibration.
+
+Invalid topology, penalties or modes raise `ValueError`. An unbounded optimum beyond the platform's unsigned integer range raises `OverflowError`. With `max_score`, a true score above that limit gives `None` even if it would overflow. A storage failure can still raise an error. If an addition fails, the graph keeps its previous reads. An exception from an input iterator stops `from_reads` without returning a partial graph.
+
+The graph stores all read paths. Calling `paths()` copies those paths again. Streaming `msa()` materializes one row at a time. A pending iterator keeps its graph alive until the last row, an error or the iterator's release.
+
+Graph computations release the GIL. Calls sharing a `GraphAligner` serialize access to its scratch space. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
+
 ## Search independent records
 
 `Searcher` compiles a panel once. `search_iter(records, *, batch_size=1024, batch_bytes=1048576)` yields a flat stream of `Hit` objects. Unlike pairwise streams, a record can yield zero or many results. `text_index` counts **all** records from zero, including misses, without resetting between batches. Record boundaries never join sequences.
@@ -113,6 +178,8 @@ Hits follow record order, then `pattern_index`, forward (`"+"`) before reverse (
 `max_distance` must be smaller than every pattern length. By default, `alphabet="iupac"` matches intersecting DNA codes on both strands, ignoring case, with `max_n_frac=0.2` limiting the fraction of target `N`s in a match. Use `alphabet="dna"` for A/C/G/T patterns or `alphabet="literal"` for case-sensitive forward matching. Override with `reverse_complement=` or `ignore_case=True` for literal case folding. The [reporting modes](search.md#choosing-which-hits-to-report) are `minima` (default), `best`, `all` and `alignments`.
 
 ## Pull limits, workers and errors
+
+The following details apply to pairwise and search streams.
 
 - Creating an iterator validates options and obtains the input iterator. It pulls records only when you ask for a result. Each batch stops at `batch_size` records or once it reaches `batch_bytes` input bytes, whichever comes first. Both controls must be positive. Pair bytes include both sequences, except a shared reference. A record is never split and can exceed the byte target. Empty records still count toward `batch_size`.
 - The Python caller pulls and validates each batch. Native alignment and search release the GIL and use the Rayon worker pool. Set `RAYON_NUM_THREADS=1` before starting Python for a single worker, or choose another positive worker count. There is no background reader or queue of future batches. Use `batch_size=1` to minimize read-ahead. One `next()` on a search iterator may scan many batches of misses before it can return a hit.

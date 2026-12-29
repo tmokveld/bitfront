@@ -56,9 +56,9 @@ pub(super) fn local_error(error: local::AffineError) -> PyErr {
     }
 }
 
-// Acquire and release only inside pair's detached closure. Calls sharing an
+// Acquire and release only inside a detached closure. Calls sharing an
 // aligner can wait for its scratch space without holding up Python threads.
-fn workspace<T>(mutex: &Mutex<T>) -> PyResult<MutexGuard<'_, T>> {
+pub(super) fn workspace<T>(mutex: &Mutex<T>) -> PyResult<MutexGuard<'_, T>> {
     mutex
         .lock()
         .map_err(|_| PyRuntimeError::new_err("alignment workspace poisoned"))

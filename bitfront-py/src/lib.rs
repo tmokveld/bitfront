@@ -1,9 +1,12 @@
-//! Python owns the inputs for the duration of a call. Only immutable slices,
-//! not Python handles, cross into detached computations and Rayon workers.
+//! Python owns borrowed inputs for each call. Detached computations and
+//! Rayon workers use immutable byte slices and Rust data. Shared graph
+//! updates and aligner workspaces lock only while detached.
 #![forbid(unsafe_code)]
 
 mod aligner;
+mod graph;
 mod pairwise;
+mod poa;
 mod search;
 mod stream;
 
@@ -211,6 +214,15 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AlignmentStats>()?;
     m.add_class::<aligner::AffineAligner>()?;
     m.add_class::<aligner::LocalAligner>()?;
+    m.add_class::<graph::Dag>()?;
+    m.add_class::<graph::DagBuilder>()?;
+    m.add_class::<graph::DagSegment>()?;
+    m.add_class::<graph::GraphAligner>()?;
+    m.add_class::<graph::GraphAlignment>()?;
+    m.add_class::<poa::Consensus>()?;
+    m.add_class::<poa::PoaAddition>()?;
+    m.add_class::<poa::PoaGraph>()?;
+    m.add_class::<poa::PoaNode>()?;
     m.add_class::<search::Searcher>()?;
     m.add_class::<search::Hit>()?;
     m.add_function(wrap_pyfunction!(pairwise::distance, m)?)?;

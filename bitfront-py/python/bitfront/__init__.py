@@ -1,12 +1,21 @@
-"""Adaptive pairwise alignment and approximate search on bytes or ASCII strings."""
+"""Align pairs and graphs or search byte sequences and ASCII strings."""
 
 from ._native import (
     AffineAligner,
     Alignment,
     AlignmentStats,
+    Consensus,
+    Dag,
+    DagBuilder,
+    DagSegment,
+    GraphAligner,
+    GraphAlignment,
     Hit,
     LocalAligner,
     Location,
+    PoaAddition,
+    PoaGraph,
+    PoaNode,
     Searcher,
     __version__,
     align,
@@ -24,8 +33,9 @@ from ._native import (
 )
 
 __all__ = [
-    "AffineAligner", "Alignment", "AlignmentStats", "Hit", "LocalAligner",
-    "Location", "Searcher", "__version__", "align", "align_iter", "align_many",
+    "AffineAligner", "Alignment", "AlignmentStats", "Consensus", "Dag", "DagBuilder",
+    "DagSegment", "GraphAligner", "GraphAlignment", "Hit", "LocalAligner", "Location",
+    "PoaAddition", "PoaGraph", "PoaNode", "Searcher", "__version__", "align", "align_iter", "align_many",
     "distance", "distance_iter", "distance_many", "local_align", "local_align_iter",
     "local_locate", "local_score", "local_score_iter", "locate",
 ]

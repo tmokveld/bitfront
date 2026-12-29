@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.91.1"
 publish = false
 license = "MIT"
-description = "Exact pairwise alignment and approximate sequence search in Python"
+description = "Pairwise alignment, graph alignment and approximate sequence search in Python"
 repository = "https://github.com/tmokveld/bitfront"
 
 [lib]
