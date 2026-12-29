@@ -157,7 +157,7 @@ $$
 m-A\le i+t\le L+A,\qquad A=\left\lfloor (m+r-S)/2\right\rfloor
 $$
 
-because $n+d\le r$. Retain the union across the strip, including equality. A pair into its first row reads the previous border even outside the new span. Every affordable walk survives, including ties. The implementation checks the rank order of the lengths before using binary search.
+because $n+d\le r$. Retain the union across the strip, including equality. A pair into its first row reads the previous border even outside the new span. Every affordable walk survives, including ties. Binary search for the active ranks requires the longest remaining lengths to be nonincreasing. A topological order alone need not have that property. For instance, [a one-byte branch](../../src/graph/strip/tests.rs) can precede the first byte of a 128-byte branch. Their remaining lengths are zero and 127. The worker checks the order and can retry on the full width.
 
 ## What a failed trial means
 

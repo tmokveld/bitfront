@@ -52,6 +52,8 @@ A global `Alignment` contains the score, query range, walk and edit runs. Prefix
 
 For equal costs, the smallest end ID wins. Walking backwards, prefer a pair, then a deletion, then an insertion. Within a gap, extend before opening. Break remaining graph ties by the smallest predecessor ID. This includes the starting cut of an infix.
 
+For example, let `AYX` have IDs `601`, `SINK - 1` and `1` in that order. Align `AX` with mismatch six and gap `5 + n`. Ending after any byte can cost six, so both placements [end at ID 1](../src/graph/tests/placement.rs). A prefix matches `A`, deletes `Y` and matches `X`. An infix starts after `601` and pairs `A` with `Y`. At the middle byte that pair wins the tie against a deletion.
+
 ## Choose a gap penalty
 
 `Aligner::new(2, 5, 1)` charges two per mismatch and `5 + n` per nonempty gap of length `n`. Opening can be free. A mismatch and each extension must cost at least one. For global alignment, `TwoPieceAligner` charges the cheaper of two formulas for each whole run. In this example an isolated extra byte costs three and a run of eight costs twelve.

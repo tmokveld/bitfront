@@ -122,6 +122,20 @@ fn prefix_respects_real_edges_and_stable_cuts() {
 }
 
 #[test]
+fn the_last_byte_can_have_the_first_end_id() {
+    // AX against AYX can end after A, Y or X for six. Use sparse
+    // IDs on this single path. ID 1 wins even at the last offset.
+    let g = Input {
+        nodes: vec![(601, b'A'), (T - 1, b'Y'), (1, b'X')],
+        edges: vec![(S, 601), (601, T - 1), (T - 1, 1), (1, T)],
+    };
+    example(&g, b"AX", (6, 5, 1), 6, &[601, T - 1, 1], &[M, D, M]);
+    // An infix can instead pair A with Y. The pair beats a deletion
+    // at that cut, leaving 601 just outside the charged walk.
+    expect(Mode::Infix, &g, b"AX", (6, 5, 1), (6, 601, &[T - 1, 1], &[X, M]));
+}
+
+#[test]
 fn prefix_prices_at_the_word_limit() {
     let max = usize::MAX;
     let g = Input::chain(b"A");

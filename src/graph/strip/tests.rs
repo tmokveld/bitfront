@@ -285,6 +285,36 @@ fn packed_reservation_limit_and_refusal() {
 }
 
 #[test]
+fn a_topological_order_can_still_require_unmasked_strips() {
+    use crate::graph::adaptive::{Engine, Route};
+    let mut g = Input::chain(&[b'A'; 128]);
+    g.nodes.push((129, b'Y'));
+    g.edges.extend([(SOURCE, 129), (129, SINK)]);
+    let original = Dag::new(&g.nodes, &g.edges).unwrap();
+    // Put the one-byte arm first. Its remaining length is zero.
+    // The next rank can still consume another 127 graph bytes.
+    let level = (0..original.width()).map(|v| match original.id(v) {
+        SOURCE => 0, 129 => 1, id => id + 1,
+    }).collect::<Vec<_>>();
+    let (dag, _) = original.by_level(&level).unwrap();
+    assert_eq!((dag.id(1), dag.id(2)), (129, 1));
+    let mut q = [b'A'; 128];
+    q[64] = b'X';
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let want = a.align(&q, &original).unwrap();
+    assert_eq!(want.score, 2);
+    assert!(Envelope::new(&original, q.len(), 2).unwrap().is_some());
+    assert!(Envelope::new(&dag, q.len(), 2).unwrap().is_none());
+    let direct = Route { wave: None, strips: true, engine: Some(Engine::Strips) };
+    for k in [1, 2, 3] {
+        assert_eq!(a.score_at_most(&q, &dag, k), Ok((k >= 2).then_some(2)));
+        assert_eq!(a.core.control.last, direct);
+        assert_eq!(a.align_at_most(&q, &dag, k).unwrap().as_ref(), (k >= 2).then_some(&want));
+        assert_eq!(a.core.control.last, direct);
+    }
+}
+
+#[test]
 fn reuse_across_widths_and_placements() {
     let chain = |n| {
         let input = Input::chain(&vec![b'Z'; n]);
