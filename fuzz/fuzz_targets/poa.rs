@@ -48,12 +48,29 @@ fuzz_target!(|data: &[u8]| {
     let mut a = Aligner::new(model.0, model.1, model.2).unwrap();
     let mut retry = Aligner::new(2, 5, 1).unwrap();
     let mut reads = Vec::new();
-    while let Some((&len, rest)) = bytes.split_first() {
-        let max = if flags & 128 != 0 { 17 } else { 5 };
-        let (read, tail) = rest.split_at((usize::from(len) % max).min(rest.len()));
-        reads.push(read);
-        if reads.len() == 8 { break; }
-        bytes = tail;
+    let stream;
+    let adaptive = flags == 253 && bytes.len() >= 4;
+    if adaptive {
+        let n = 384 + usize::from(bytes[0]);
+        let base: Vec<_> = bytes.iter().copied().cycle().take(n).collect();
+        let mut fork = base.clone();
+        fork[usize::from(bytes[1]) + 1] ^= 1;
+        let mut next = fork.clone();
+        next[n - 2] ^= 2;
+        if bytes[2] & 1 != 0 { next.splice(n / 2..n / 2, [bytes[3]; 7]); }
+        let mut hard = base.clone();
+        for byte in &mut hard { *byte ^= bytes[3] | 1; }
+        stream = [base, fork, next, hard];
+        reads.extend(stream.iter().map(Vec::as_slice));
+        reads.push(&stream[0][..64]);
+    } else {
+        while let Some((&len, rest)) = bytes.split_first() {
+            let max = if flags & 128 != 0 { 17 } else { 5 };
+            let (read, tail) = rest.split_at((usize::from(len) % max).min(rest.len()));
+            reads.push(read);
+            if reads.len() == 8 { break; }
+            bytes = tail;
+        }
     }
     if reads.is_empty() { return; }
     let mut g = Graph::from_read(reads[0]).unwrap();
@@ -82,6 +99,16 @@ fuzz_target!(|data: &[u8]| {
                         assert_eq!((hit.score as u128, &hit.walk, &hit.runs), (price, &ids, &runs));
                     }
                     assert_eq!(a.align(read, &saved).unwrap(), hit);
+                    if adaptive {
+                        // Check the actual read addition against a wide solve
+                        // on the previous snapshot, including all ties.
+                        let k = 65536;
+                        let mut wide = Aligner::new(k * model.0, k * model.1, k * model.2).unwrap();
+                        let mut scaled = wide.align(read, &saved).unwrap();
+                        assert_eq!(scaled.score, hit.score * k);
+                        scaled.score = hit.score;
+                        assert_eq!(scaled, hit);
+                    }
                     let text = state.input().spell(&hit.walk);
                     assert_eq!(oracle::replay(read, &text, model, &hit.runs), hit.score as u128);
                     hit

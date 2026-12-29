@@ -98,8 +98,60 @@ fn pieces(g: &Input, q: &[u8], costs: Costs<'_>, expected: Option<usize>) {
     }
 }
 
+// Scaling all fees by a positive constant preserves every path tie. A
+// factor of 65536 forces wide prices. These lengths keep even a complete
+// deletion and insertion representable on 32-bit targets.
+fn adaptive(mode: u8, count: u8, edits: u8, bytes: &[u8]) {
+    let n = (if mode == 2 { 1056 } else { 384 }) + usize::from(count);
+    let mut q: Vec<_> = bytes.iter().copied().cycle().take(n).collect();
+    let mut g = Input::chain(&q);
+    for j in 0..=usize::from(bytes[0] % 4) {
+        let v = (j + 1) * n / 5;
+        let id = T - 1 - j;
+        q[v] ^= 1;
+        g.nodes.push((id, q[v]));
+        g.edges.extend([(v, id), (id, v + 2)]);
+    }
+    if edits & 16 != 0 { g.edges.push((n / 4, n / 2)); }
+    if edits & 32 != 0 { g.edges.push((n - 7, T)); }
+    if mode == 1 || mode == 2 { q.truncate(n - 11); }
+    if mode == 2 { q.drain(..17); }
+    for (i, &b) in bytes.iter().take(usize::from(edits & 15)).enumerate() {
+        let at = (i * 97 + usize::from(b)) % q.len();
+        q[at] ^= b | 1;
+    }
+    if edits & 64 != 0 { q.splice(n / 3..n / 3, [bytes[1]; 8]); }
+    if edits & 128 != 0 { q.reverse(); }
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let solve = |scale| {
+        let mut a = Aligner::new(2 * scale, 5 * scale, scale).unwrap();
+        let (start, end, mut hit) = match mode {
+            0 => (S, T, a.align(&q, &dag).unwrap()),
+            1 | 2 => {
+                let p = if mode == 1 { a.align_prefix(&q, &dag) } else { a.align_infix(&q, &dag) }.unwrap();
+                (p.start, p.end, p.alignment)
+            }
+            _ => {
+                let mut dual = TwoPieceAligner::new(6 * scale, Gap { open: 0, extend: 3 * scale },
+                    Gap { open: 4 * scale, extend: scale }).unwrap();
+                (S, T, dual.align(&q, &dag).unwrap())
+            }
+        };
+        assert_eq!(hit.score % scale, 0);
+        hit.score /= scale;
+        (start, end, hit)
+    };
+    let expected = solve(65536);
+    assert_eq!(solve(1), expected);
+    assert_eq!(solve(33), expected);
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&[flags, count, x, o, e], bytes)) = data.split_first_chunk::<5>() else { return };
+    if flags == 253 && bytes.len() >= 8 {
+        adaptive(x % 4, count, e, bytes);
+        return;
+    }
     if flags == 255 && bytes.len() >= 8 {
         // Trigger automatic checkpointing and a partial final slab. Avoid
         // the exponential enumerator on a chain with a known single walk.
