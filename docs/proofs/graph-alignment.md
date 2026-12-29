@@ -1,0 +1,138 @@
+# Exact scores and reproducible walks on a graph
+
+Align a query `A` globally to the path `AA`. With free matches, either deletion gives the minimum. Matching immediately and deleting the second byte gives the right **score**. Bitfront deletes the first byte and matches the second. Walking backwards, a pair takes priority over a deletion.
+
+This distinction matters when [adding a read](../../src/poa/mod.rs). The paired node gains support. Two equally cheap answers can change which node the next read encounters. The [graph worker](../../src/graph/adaptive.rs) can choose a different algorithm for each read, so each algorithm must preserve the same backward decisions.
+
+## Cuts and prices
+
+A cut names the last graph byte consumed, or the source before the first byte. A cut can start or end the charged part of a path. The sink has no byte. Let $i$ count query bytes consumed and let $v$ name the cut.
+
+| Rust call | Allowed initial cuts | Allowed final cuts |
+| --- | --- | --- |
+| `align` | Source | Cuts with an edge to the sink |
+| `align_prefix` | Source | All cuts |
+| `align_infix` | All cuts | All cuts |
+
+All three consume the whole query. The `score` calls use the same choices. For a global alignment, `TwoPieceAligner` can charge either of two affine prices per gap.
+
+Write $H(i,v)$ for the cheapest prefix. Keep $I_f(i,v)$ for a query insertion and $D_f(i,v)$ for a graph deletion on each line $f$. Line $f$ charges $o_f+n e_f$ for $n>0$. Write $a_f=o_f+e_f$ for its first byte. A pair costs $c(i,v)$, zero on equal bytes and the mismatch fee otherwise. The [scalar calculation](../../src/graph/scalar.rs) takes the following minima over real incoming edges $u\to v$.
+
+$$
+\begin{aligned}
+I_f(i,v)&=\min\{H(i-1,v)+a_f,\ I_f(i-1,v)+e_f\},\\
+D_f(i,v)&=\min_{u\to v}\{H(i,u)+a_f,\ D_f(i,u)+e_f\},\\
+H(i,v)&=\min\{\min_{u\to v} H(i-1,u)+c(i,v),\
+                \min_f I_f(i,v),\ \min_f D_f(i,v)\}.
+\end{aligned}
+$$
+
+Missing moves have infinite cost. Each allowed initial cut offers zero at row zero. With a free start, a paid deletion along that row can only extend along it or return to an already free cut. The table can leave those deletion fields absent. A later row always has to pay for graph bytes it deletes.
+
+Closing a gap returns to $H$ for free. This permits opposite gaps in succession. Splitting one uninterrupted gap between lines cannot beat the cheapest whole line. Among the pieces, take one with minimum extension. Using it for the whole gap costs at most the sum of the extensions and needs only its own opening. A line that is expensive now can still win later. For instance, $3n$ wins at length one, ties $4+n$ at two, and loses at eight.
+
+The [backward cursor](../../src/graph/trace.rs) takes the smallest stable end ID among ties. It tests pairs before deletions before insertions. Within a gap it considers all tying lines and tests extensions before openings. Otherwise tied graph steps use the smallest predecessor ID. This includes the predecessor just **outside** an infix. Topological order and the order of the edge list have no vote.
+
+## Which infix starts can be skipped?
+
+Consider this graph. Both paths spell `ACG`.
+
+```text
+          9 A
+        /     \
+source         3 C ── 7 G ── sink
+        \     /
+          5 A
+```
+
+An exact infix `CG` must start after `5` or `9`. Both cuts have room for two bytes. Only one byte remains after `3`, and none after `7`. The source has space, so the length test keeps it even though its next byte is wrong. Backward recovery chooses `5`, giving cuts `(5, 7)` and walk `[3, 7]`.
+
+```rust
+use bitfront::graph::{Aligner, Dag, SINK, SOURCE};
+
+fn main() -> Result<(), bitfront::graph::Error> {
+    let dag = Dag::new(
+        &[(9, b'A'), (3, b'C'), (7, b'G'), (5, b'A')],
+        &[(SOURCE, 9), (9, 3), (SOURCE, 5), (5, 3), (3, 7), (7, SINK)],
+    )?;
+    let mut a = Aligner::new(2, 5, 1)?;
+    let hit = a.align_infix_at_most(b"CG", &dag, 0)?.unwrap();
+    assert_eq!((hit.start, hit.end), (5, 7));
+    assert_eq!(hit.alignment.walk, [3, 7]);
+    Ok(())
+}
+```
+
+This short input illustrates the answer. The wavefront trial is for longer queries.
+
+**Claim.** With a query of length $m$, let $B$ be the smaller of the trial price limit and the caller's inclusive cutoff. If at most $L(v)$ more graph bytes can follow cut $v$, retain it whenever
+
+$$
+L(v) \ \ge\ m-\left\lfloor\frac{\max(0,B-o)}{e}\right\rfloor .
+$$
+
+**Proof.** At least $d=\max(0,m-L(v))$ query bytes must be inserted. With one affine line, the least possible charge for them is zero if $d=0$ and $o+de$ otherwise. Splitting them cannot save an opening. The displayed test is exactly the condition for this lower bound to be affordable. For $m=6$, $L=4$, $o=5$ and $e=1$, a budget of six excludes the cut and seven keeps it. No complete alignment through $B$ loses its start, even on equality. Free ends can leave any suffix unconsumed, so a long continuation forces no deletions.
+
+The [segment layout](../../src/graph/wave/layout.rs) joins adjacent bytes only when the predecessor has one exit and the successor one parent. An edge to the sink counts as an exit. The source is an empty segment. Each jump enters the first byte of a later segment even when ranks from different segments interleave. In reverse segment order, add the segment length to the largest successor total, using zero for no successors. Subtract the local offset already consumed to get $L(v)$. Each byte step decreases this bound by at least one. Parallel alternatives contribute their maximum, never their sum.
+
+## How a wavefront covers earlier positions
+
+The [wavefront](../../src/graph/wave.rs) drains prices in increasing order. Within a segment, let $j$ count its consumed bytes. For each diagonal $i-j$ store the furthest offset reached, separately for $H$ and each paid gap field. A match can advance $H$ at zero cost. Stops, joins and forks remain explicit. A deletion crossing a segment boundary keeps its line and can extend across a join.
+
+**Why an earlier offset costs no more.** First consider an alignment of two nonempty prefixes. Remove the last byte of each. If the last step is a pair, remove it. If the last step is a gap, shorten that gap by one and inspect the step just before the run. A pair there can give up its other byte and contribute its remaining byte to the gap, keeping the run length unchanged. An opposite gap there can itself shorten by one. Empty runs disappear and merging adjacent gaps cannot raise the price. Thus the shorter prefixes admit a price no higher. On an empty side just shorten the other side.
+
+Apply this argument along the particular graph spelling that attained $H$. Inside a segment, the preceding cut is forced. If a free placement has consumed no graph bytes, move its starting cut back too. For an open insertion, move the opening back one diagonal step and reapply the same run on the same line. If it opened at query row zero, shorten the run instead. For a deletion, move the opening to its own predecessor, prepend that edge and omit the final edge. If the run started at the source, just shorten it. Each move requires a legal earlier field. A paid insertion needs a query byte and a paid deletion needs a graph byte. This proves the price bound in the full problem for every legal earlier offset covered by a tip.
+
+**Which moves still need launching?** A pair from an earlier offset stays within the coverage of the later tip. A gap move from the tip covers earlier moves of that kind on the neighboring diagonal. At the last query row the tip cannot insert. At a segment end it cannot delete another byte within the segment. In each blocked direction, launch also from the immediately preceding legal diagonal point, if one exists. This covers all earlier launches in that direction. At a boundary send the actual outgoing moves to **every** successor.
+
+**Why filtering starts still preserves ties.** A removed start can have cheap prefixes. We need exact prefix prices only where they could complete within the drained price. For this argument give each cell a reserve. Use the same insertion bound as above for the remaining query, with one change. Inside an insertion the opening was already paid, so reserve only $de$. The implementation applies the filter only at starts.
+
+For a step $x\to y$ of cost $c$, its reserves satisfy $R(x)\le c+R(y)$. Pairing consumes one byte on each side. Deleting reduces the remaining graph capacity. Inserting reduces the deficit by at most one and pays the opening if needed. Closing a gap cannot lower the reserve. At every whole-query end the reserve is zero.
+
+Suppose $H$ or a paid field at $y$ has price $p$ and $p+R(y)$ is within the drained price. Every attaining predecessor has price $p-c$ and passes the same test. Induction backwards reaches a retained start. Forward expansion therefore covers each such field at its exact price. Conversely, a covered field cannot understate its full price by the earlier-offset argument. If a saved predecessor appears to tie, its full price is at most that offer, so it too passes the reserve test and is exact. Thus every incoming equality used in recovery agrees in both directions.
+
+A free transition can still reach a smaller end ID at the winning price. Drain that entire price, including new free transitions. For traceback, [save each strict advance](../../src/graph/wave/reach.rs) and read the earliest one covering the requested offset. In the `AA` example this preserves the pair at the second byte. A score needs no such history.
+
+## How SIMD strips reproduce the table
+
+The [packed kernel](../../src/graph/strip/kernel.rs) processes consecutive query rows at a vertex. Earlier vertices have already supplied the pair and deletion candidates. Take each predecessor minimum separately. The best completed price and the cheapest open deletion need not come from the same parent.
+
+Write $P_i$ for the minimum of the pair and deletion offers. Insertions depend on earlier lanes. For one line, an opening from $P_j$ offers $P_j+o+(i-j)e$ at $i>j$. Bias every offer to the end of the register, take running minima and subtract the unused extensions in each lane. Include the incoming insertion from the preceding group. Shifts by 1, 2, 4 and, for sixteen lanes, 8 double the covered distance each time. No live lane depends on the padding after the last query byte.
+
+For two lines, scan each separately starting with the correct incoming price. Call the results $U_f(i)$. The minimum of $P_i$ and these raw prices gives $H(i)$ because an uninterrupted gap cannot improve by switching lines. But a losing paid field can be too expensive. Restore it with
+
+$$
+I_f(i)=\min\{U_f(i), H(i-1)+a_f\}.
+$$
+
+To see why one extra comparison is enough, consider switching from line $g$ to line $f$ inside an insertion. If $e_g\le e_f$, postpone the switch to the last byte. Otherwise use $f$ from the beginning of the run inside the group. If the run entered across the border, the border's $H$ is no greater than the incoming paid price on $g$, and opening $f$ there costs no more than switching later. This accounts for every possible opening. Carry the corrected fields across group and checkpoint boundaries.
+
+With lane maximum $T$ and $N$ lanes, subtracting a bias from a saturated value can leave as little as $T-(N-1)\max_f e_f$. Accept only a price **strictly below** that value. Nonnegative future charges cannot turn a clipped high price into an accepted winner. For unit extension the largest accepted scores are 239 for sixteen byte lanes and 65,527 for eight halfword lanes. Unsupported fees or inconclusive trials lead to a wider calculation.
+
+### The global length mask
+
+Only one-line global strips use the [length mask](../../src/graph/strip/envelope.rs). Let $r=\lfloor k/e\rfloor$ for the strip budget $k$. A path within that budget uses at most $r$ gap bytes. Let $[S,L]$ bound complete spelling lengths and $[s,t]$ bound lengths remaining at a cut. A stop offers zero even when there are also outgoing bytes. Suppose $n$ gap bytes have been used by row $i$ and at least $d$ more are needed.
+
+Concatenating a prefix with either extreme suffix gives $i+t\le L+n$, $i+s\ge S-n$ and $t-s\le L-S$. Also $i+t\ge m-d$ and $i+s\le m+d$. Adding the two lower bounds, and using $2(i+t)=(i+t)+(i+s)+(t-s)$ for the upper bound, yields
+
+$$
+m-A\le i+t\le L+A,\qquad A=\left\lfloor (m+r-S)/2\right\rfloor
+$$
+
+because $n+d\le r$. Retain the union across the strip, including equality. A pair into its first row reads the previous border even outside the new span. Every affordable walk survives, including ties. The implementation checks the rank order of the lengths before using binary search.
+
+## What a failed trial means
+
+A drained wavefront through the caller's limit can establish a miss. A lower speculative limit cannot. Running out of work, representation space or storage during a trial discards the attempt. The next engine solves the original problem with the original cutoff. The wide calculation compares prices before narrowing, so an exact `usize::MAX` remains reportable. A cost above it is a miss for a bounded call and `ScoreOverflow` for an unbounded call.
+
+A progressive addition may also use a [column restriction](../../src/graph/restrict.rs) if every omitted path is strictly more expensive. The graph changes once after canonical recovery and checks on the proposed update. A failed addition does not change the graph. Each addition is exact for its current graph. The resulting multiple alignment can depend on read order.
+
+## Check the examples and boundaries
+
+Run these from the Bitfront repository. The optimized suite includes exhaustive small graphs, independent whole-gap scripts, cutoff neighbors, route checks on branching graphs, partial strips, open fields at joins and progressive state after each read.
+
+```sh
+cargo +1.91.1 test --locked --release --lib -- graph:: poa:: --include-ignored
+cargo +1.91.1 test --locked --no-default-features --test poa
+cargo +1.91.1 run --locked --no-default-features --example poa
+```

@@ -15,6 +15,7 @@ A path costing three edits proves that three suffice. To prove that three are **
 | [When does the longest exact match win a local alignment?](local-alignment.md) | Three extra matches just pay for a gap. A fourth makes the gapped path better. |
 | [Can a seed filter or a window boundary hide a hit?](lossless-search.md) | An eleven-byte hit needs ten bytes of history. Three overlapping hits follow it, even if the filter stops early. |
 | [How can traceback cross a gap without reopening it?](traceback.md) | The formula that wins on a ten-byte gap loses on both five-byte halves. Checkpoint replay and bidirectional splits recover the whole run. |
+| [How can two algorithms return the same graph walk?](graph-alignment.md) | Either byte in `AA` can match a query `A`. Earliest prices recover the preferred deletion. A length test skips impossible starts without losing a tie. |
 | [Why switch algorithms at the same edit distance?](algorithm-selection.md) | Move the same 81 edits and compare how far a wavefront gets before Bitfront decides whether to continue. |
 | [When do these checks save time or space?](measurements.md) | Four expensive requests account for most of the recovery time saved by a prefix price table. Other panels expose the cost of unsuccessful checks. |
 
@@ -23,4 +24,4 @@ The [measurements](measurements.md) identify the compared revisions,
 exercise both fresh and reused workspaces and include commands for
 the corresponding regression tests.
 
-The examples use literal byte comparisons. Run the short checks with the [CLI](../cli.md#aligning-two-strings). They illustrate the mathematics; the choice of algorithm also depends on input size, scoring, cutoff and whether you request a path. See the [benchmark methodology](../benchmarks.md) and [GitHub Actions results](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml) for performance measurements.
+The examples use literal byte comparisons. Run the short pairwise checks with the [CLI](../cli.md#aligning-two-strings). The graph examples use the Rust API. They illustrate the mathematics; the choice of algorithm also depends on input size, scoring, cutoff and whether you request a path. See the [benchmark methodology](../benchmarks.md) and [GitHub Actions results](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml) for performance measurements.
