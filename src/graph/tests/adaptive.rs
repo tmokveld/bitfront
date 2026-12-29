@@ -1,4 +1,4 @@
-use super::{Aligner, Dag, Input, D, M, S, T};
+use super::{Aligner, Dag, Input, D, I, M, S, T};
 use crate::graph::adaptive::{Engine, Force, Route};
 use crate::graph::wave::Stop;
 use crate::poa::Graph;
@@ -53,6 +53,12 @@ fn a_failed_wave_retries_the_original_request_and_worker() {
         let mut hard = q.clone();
         hard[prefix..].fill(255);
         let want = a.with_stride(&hard, &dag, 13).unwrap();
+        // Every unavailable byte needs a mismatch or an insertion.
+        // Both graph paths have the same length as the query, so each
+        // insertion also requires a deletion.
+        assert_eq!(want.score, 2 * (q.len() - prefix));
+        let fork_id = if prefix == 0 { q.len() / 3 + 1 } else { T - 1 };
+        assert_eq!(want.walk[q.len() / 3], fork_id);
         let retry = |r: &Route| {
             if prefix == 0 {
                 assert_eq!(r.wave, Some(Err(Stop::Progress)));
@@ -70,8 +76,89 @@ fn a_failed_wave_retries_the_original_request_and_worker() {
     assert_eq!(a.score(&q, &dag), Ok(2));
     assert_eq!(a.core.control.last, wave(true));
     let (short, q) = fork(64);
+    let want = a.with_stride(&q, &short, 7).unwrap();
     assert_eq!(a.score(&q, &short), Ok(2));
-    assert_eq!(a.core.control.last, Route { wave: None, strips: true, engine: Some(Engine::Strips) });
+    direct(&a.core.control.last);
+    assert_eq!(a.align(&q, &short).unwrap(), want);
+    direct(&a.core.control.last);
+    for k in [1, 2, 3] {
+        assert_eq!(a.score_at_most(&q, &short, k), Ok((k >= 2).then_some(2)));
+        direct(&a.core.control.last);
+        assert_eq!(a.align_at_most(&q, &short, k).unwrap().as_ref(), (k >= 2).then_some(&want));
+        direct(&a.core.control.last);
+    }
+}
+
+#[test]
+fn distant_arrivals_at_one_join_refuse_the_whole_trial() {
+    let q = [b'A'; 512];
+    let mut g = Input::chain(&q);
+    g.edges.push((32, 481));
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let want = a.with_stride(&q, &dag, 19).unwrap();
+    assert_eq!(want.score, 0);
+    assert!(want.walk.iter().copied().eq(1..=q.len()));
+    // Two exact matches enter the same graph suffix
+    // hundreds of diagonals apart even with no edit budget.
+    let retry = Route { wave: Some(Err(Stop::Width)), strips: true, engine: Some(Engine::Strips) };
+    for k in [0, usize::MAX] {
+        assert_eq!(a.score_at_most(&q, &dag, k), Ok(Some(0)));
+        assert_eq!(a.core.control.last, retry);
+        assert_eq!(a.align_at_most(&q, &dag, k).unwrap().as_ref(), Some(&want));
+        assert_eq!(a.core.control.last, retry);
+    }
+}
+
+#[test]
+fn fees_fit_but_the_winning_price_needs_wide_rows() {
+    use crate::affine::Gap;
+    use crate::graph::{Ends, TwoPieceAligner, adaptive::Worker};
+    fn check<const N: usize, const F: usize>(
+        worker: &mut Worker<N, F>, dag: &Dag, ends: Ends,
+    ) {
+        // Each paid byte differs. In a free-end mode the whole query
+        // can be inserted at the source. Global needs both gaps.
+        let gap = 65_534 + 64;
+        let price = if ends == Ends::Global { 2 * gap } else { gap };
+        let wide = Route { wave: None, strips: true, engine: Some(Engine::Wide) };
+        for k in [price - 1, price, price + 1, usize::MAX] {
+            let want = (k >= price).then_some(price);
+            assert_eq!(worker.score(ends, &[255; 64], dag, k), Ok(want));
+            assert_eq!(worker.control.last, wide);
+            let hit = worker.place(ends, &[255; 64], dag, k).unwrap();
+            assert_eq!(worker.control.last, wide);
+            assert_eq!(hit.map(|p| p.alignment.score), want);
+        }
+    }
+    let (dag, _) = fork(64);
+    let mut one = Aligner::new(65_535, 65_534, 1).unwrap();
+    for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
+        check(&mut one.core, &dag, ends);
+    }
+    let a = Gap { open: 65_534, extend: 1 };
+    let b = Gap { open: 65_530, extend: 2 };
+    let mut two = TwoPieceAligner::new(65_535, a, b).unwrap();
+    check(&mut two.core, &dag, Ends::Global);
+}
+
+#[test]
+#[ignore = "extended release check through all three engines"]
+fn wavefront_then_strips_then_wide_in_one_call() {
+    let n = 4096;
+    let (dag, _) = fork(n);
+    let q = vec![255; n];
+    // No equal pair and every complete walk has n bytes. Two opposing
+    // gaps cost 65,536, cheaper than pairing any of their bytes.
+    let mut a = Aligner::new(32, 0, 8).unwrap();
+    let retry = Route { wave: Some(Err(Stop::Progress)), strips: true, engine: Some(Engine::Wide) };
+    assert_eq!(a.score_at_most(&q, &dag, 65_535), Ok(None));
+    assert_eq!(a.core.control.last, retry);
+    let hit = a.align_at_most(&q, &dag, 65_536).unwrap().unwrap();
+    assert_eq!(a.core.control.last, retry);
+    assert_eq!(hit.score, 65_536);
+    assert!(hit.walk.iter().copied().eq(1..=n));
+    assert_eq!(hit.runs.iter().map(|r| (r.op, r.len)).collect::<Vec<_>>(), [(I, n), (D, n)]);
 }
 
 #[test]

@@ -101,7 +101,7 @@ fn pieces(g: &Input, q: &[u8], costs: Costs<'_>, expected: Option<usize>) {
 // Scaling all fees by a positive constant preserves every path tie. A
 // factor of 65536 forces wide prices. These lengths keep even a complete
 // deletion and insertion representable on 32-bit targets.
-fn adaptive(mode: u8, count: u8, edits: u8, bytes: &[u8]) {
+fn adaptive(mode: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
     let n = (if mode == 2 { 1056 } else { 384 }) + usize::from(count);
     let mut q: Vec<_> = bytes.iter().copied().cycle().take(n).collect();
     let mut g = Input::chain(&q);
@@ -144,12 +144,31 @@ fn adaptive(mode: u8, count: u8, edits: u8, bytes: &[u8]) {
     let expected = solve(65536);
     assert_eq!(solve(1), expected);
     assert_eq!(solve(33), expected);
+
+    // Exercise an independent score-only request on both sides of
+    // the optimum, including small bounds that change infix seeding.
+    let price = expected.2.score;
+    let k = match limit % 4 {
+        0 => price.saturating_sub(1),
+        1 => price,
+        2 => price + 1,
+        _ => usize::from(limit >> 2),
+    };
+    let mut one = Aligner::new(2, 5, 1).unwrap();
+    let score = match mode {
+        0 => one.score_at_most(&q, &dag, k),
+        1 => one.score_prefix_at_most(&q, &dag, k),
+        2 => one.score_infix_at_most(&q, &dag, k),
+        _ => TwoPieceAligner::new(6, Gap { open: 0, extend: 3 }, Gap { open: 4, extend: 1 })
+            .unwrap().score_at_most(&q, &dag, k),
+    };
+    assert_eq!(score.unwrap(), (price <= k).then_some(price));
 }
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[flags, count, x, o, e], bytes)) = data.split_first_chunk::<5>() else { return };
     if flags == 253 && bytes.len() >= 8 {
-        adaptive(x % 4, count, e, bytes);
+        adaptive(x % 4, count, e, o, bytes);
         return;
     }
     if flags == 255 && bytes.len() >= 8 {

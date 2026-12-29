@@ -114,6 +114,12 @@ fn exit_and_terminal_order_on_unequal_arms() {
             (Ends::Prefix, b"A", &[1]),
         ] {
             let req = Request { prices, ends, dag: &graph, query, cutoff: 0 };
+            if ends == Ends::Prefix {
+                // The source and the first terminal fit. Refusing the
+                // last tie must invalidate even a score-zero endpoint.
+                let small = Limits { records: 2, ..LIMITS };
+                assert_eq!(attempt::<1, 3, true>(req, small).err(), Some(Stop::History));
+            }
             let hit = attempt::<1, 3, true>(req, LIMITS).unwrap().unwrap().hit.unwrap();
             assert_eq!((hit.start, hit.end, hit.alignment.score), (S, *walk.last().unwrap(), 0));
             assert_eq!(hit.alignment.walk, walk);
@@ -239,4 +245,27 @@ fn last_representable_vertex_and_query_length() {
     let bigger = make(m + 1);
     let wider = Request { dag: &bigger, ..req };
     assert_eq!(attempt::<1, 3, false>(wider, LIMITS).err(), Some(Stop::Size));
+}
+
+#[test]
+fn maximum_source_degree_counts_the_empty_path() {
+    // Every byte forms its own chain. Source outdegree and segment
+    // count both reach u16::MAX. Stable IDs stay full width.
+    let n = usize::from(u16::MAX) - 1;
+    let nodes = (T - n..T).map(|id| (id, b'A')).collect::<Vec<_>>();
+    let mut edges = vec![(S, T)];
+    for &(id, _) in &nodes { edges.extend([(S, id), (id, T)]); }
+    let dag = Dag::new(&nodes, &edges).unwrap();
+    let prices = Prices::new(2, [Gap { open: 3, extend: 1 }]).unwrap();
+    let req = Request { prices, ends: Ends::Global, dag: &dag, query: b"A", cutoff: 0 };
+    let limits = Limits {
+        price: 0, slots: 3 * (n + 1), queued: n, records: n + 1, work: n + 1, ..LIMITS
+    };
+    let hit = attempt::<1, 3, true>(req, limits).unwrap().unwrap().hit.unwrap();
+    assert_eq!((hit.start, hit.end, hit.alignment.score), (S, T - n, 0));
+    assert_eq!(hit.alignment.walk, [T - n]);
+    let empty = Request { query: b"", ..req };
+    let hit = attempt::<1, 3, true>(empty, limits).unwrap().unwrap().hit.unwrap();
+    assert_eq!((hit.start, hit.end, hit.alignment.score), (S, S, 0));
+    assert!(hit.alignment.walk.is_empty());
 }

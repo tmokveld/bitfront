@@ -18,11 +18,13 @@ impl Random {
 // Large streams can have exponentially many walks. Check the one-path
 // starting price independently, then replay and apply every chosen script
 // to the dense reference. Keep a second graph with forced trace spacing.
-fn layouts(reads: &[&[u8]], model: Model, random: &mut Random) {
+fn layouts(reads: &[&[u8]], model: Model, random: &mut Random) -> usize {
     let (x, o, e) = model;
     let mut a = Aligner::new(x, o, e).unwrap();
     let mut g = Graph::from_read(reads[0]).unwrap();
     let mut forced = Graph::from_read(reads[0]).unwrap();
+    let mut check = construction::alternatives(reads[0], model);
+    let mut retries = 0;
     let mut table = Table::first(reads[0]);
     let mut old = observe(&g, &reads[..1]);
     for (i, &read) in reads.iter().enumerate().skip(1) {
@@ -53,11 +55,13 @@ fn layouts(reads: &[&[u8]], model: Model, random: &mut Random) {
         table.record(read, &hit.walk, &hit.runs);
         old = observe(&g, &reads[..=i]);
         assert_eq!(old, observe(&forced, &reads[..=i]));
+        retries += check(&reads[..=i], &hit, &old);
         assert_eq!(old, table.state());
     }
+    retries
 }
 
-fn campaign(seed: u64, small: usize, large: usize) {
+fn campaign(seed: u64, small: usize, large: usize) -> usize {
     let mut rng = Random(seed);
     for i in 0..small {
         let alphabet = [1, 2, 4, 256][rng.pick(4)];
@@ -68,6 +72,7 @@ fn campaign(seed: u64, small: usize, large: usize) {
         let model = [STANDARD, MODELS[1], MODELS[2], (3, 0, 2), (4, 1, 3)][i % 5];
         construction::compare(&refs, model);
     }
+    let mut retries = 0;
     for i in 0..large {
         let n = 8 + rng.pick(85);
         let alphabet = [1, 2, 4, 256][rng.pick(4)];
@@ -87,17 +92,22 @@ fn campaign(seed: u64, small: usize, large: usize) {
         }
         rng.shuffle(&mut reads);
         let refs: Vec<_> = reads.iter().map(Vec::as_slice).collect();
-        layouts(&refs, MODELS[i % MODELS.len()], &mut rng);
+        retries += layouts(&refs, MODELS[i % MODELS.len()], &mut rng);
     }
-    eprintln!("seed {seed:#x}, {small} enumerated and {large} forced-layout streams");
+    eprintln!("seed {seed:#x}, {small} enumerated and {large} forced-layout streams, {retries} trace retries");
+    retries
 }
 
 #[test]
-fn random_streams() { campaign(0x4f83_ccaa_036e_991d, 160, 6); }
+fn random_streams() { assert_eq!(campaign(0x4f83_ccaa_036e_991d, 160, 6), 0); }
 
 #[test]
 #[ignore = "extended progressive script, storage and recovery checks"]
-fn extended_streams() { campaign(0xd91f_ef36_1717_c381, 20_000, 400); }
+fn extended_streams() {
+    // Even a forced wavefront observes the depth cap. A steep mismatch
+    // fee produces long histories on five first additions in this set.
+    assert!(campaign(0xd91f_ef36_1717_c381, 20_000, 400) <= 5);
+}
 
 #[test]
 fn full_alphabet_in_one_column_and_a_join_of_degree_257() {
@@ -132,7 +142,8 @@ fn literal_repeats_and_nested_deletions() {
     let inner = [&chain[..30], &chain[51..]].concat();
     let outer = [&chain[..11], &chain[93..]].concat();
     let wide = [b"ACT".as_slice(), &[42; 131], b"TG"].concat();
-    layouts(&[&chain, &inner, &outer, b"ACGT", b"", &wide, b"TT", &chain], STANDARD, &mut rng);
+    let reads = [&chain[..], &inner, &outer, b"ACGT", b"", &wide, b"TT", &chain];
+    assert_eq!(layouts(&reads, STANDARD, &mut rng), 0);
     // Make both bypass positions unambiguous with unique flanks.
     let mut g = Graph::from_read(&all).unwrap();
     for (lo, hi) in [(80, 100), (20, 180)] {
@@ -150,7 +161,8 @@ fn long_chains_alternating_workspaces_and_bypasses() {
     let mut insertion = chain.clone();
     insertion.splice(399..399, [b'X'; 257]);
     let homopolymer = [b'A'; 511];
-    layouts(&[&chain, &insertion, b"A", &homopolymer, b"", &chain, b"-"], STANDARD, &mut rng);
+    let reads = [&chain[..], &insertion, b"A", &homopolymer, b"", &chain, b"-"];
+    assert!(layouts(&reads, STANDARD, &mut rng) <= 2);
     let text = (0..40_000).map(|_| rng.pick(256) as u8).collect::<Vec<_>>();
     let mut g = Graph::from_read(&text).unwrap();
     let mut a = Aligner::new(2, 5, 1).unwrap();

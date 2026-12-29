@@ -32,7 +32,7 @@ Missing moves have infinite cost. Each allowed initial cut offers zero at row ze
 
 Closing a gap returns to $H$ for free. This permits opposite gaps in succession. Splitting one uninterrupted gap between lines cannot beat the cheapest whole line. Among the pieces, take one with minimum extension. Using it for the whole gap costs at most the sum of the extensions and needs only its own opening. A line that is expensive now can still win later. For instance, $3n$ wins at length one, ties $4+n$ at two, and loses at eight.
 
-The [backward cursor](../../src/graph/trace.rs) takes the smallest stable end ID among ties. It tests pairs before deletions before insertions. Within a gap it considers all tying lines and tests extensions before openings. Otherwise tied graph steps use the smallest predecessor ID. This includes the predecessor just **outside** an infix. Topological order and the order of the edge list have no vote.
+First choose the smallest stable end ID among ties. The [backward cursor](../../src/graph/trace.rs) then tests pairs before deletions before insertions. Within a gap it considers all tying lines and tests extensions before openings. Otherwise tied graph steps use the smallest predecessor ID. This includes the predecessor just **outside** an infix. Topological order and the order of the edge list have no vote.
 
 ## Which infix starts can be skipped?
 
@@ -69,7 +69,7 @@ This short input illustrates the answer. The wavefront trial is for longer queri
 **Claim.** With a query of length $m$, let $B$ be the smaller of the trial price limit and the caller's inclusive cutoff. If at most $L(v)$ more graph bytes can follow cut $v$, retain it whenever
 
 $$
-L(v) \ \ge\ m-\left\lfloor\frac{\max(0,B-o)}{e}\right\rfloor .
+L(v) \ \ge\ \max\left(0, m-\left\lfloor\frac{\max(0,B-o)}{e}\right\rfloor\right).
 $$
 
 **Proof.** At least $d=\max(0,m-L(v))$ query bytes must be inserted. With one affine line, the least possible charge for them is zero if $d=0$ and $o+de$ otherwise. Splitting them cannot save an opening. The displayed test is exactly the condition for this lower bound to be affordable. For $m=6$, $L=4$, $o=5$ and $e=1$, a budget of six excludes the cut and seven keeps it. No complete alignment through $B$ loses its start, even on equality. Free ends can leave any suffix unconsumed, so a long continuation forces no deletions.
@@ -82,9 +82,16 @@ The [wavefront](../../src/graph/wave.rs) drains prices in increasing order. With
 
 **Why an earlier offset costs no more.** First consider an alignment of two nonempty prefixes. Remove the last byte of each. If the last step is a pair, remove it. If the last step is a gap, shorten that gap by one and inspect the step just before the run. A pair there can give up its other byte and contribute its remaining byte to the gap, keeping the run length unchanged. An opposite gap there can itself shorten by one. Empty runs disappear and merging adjacent gaps cannot raise the price. Thus the shorter prefixes admit a price no higher. On an empty side just shorten the other side.
 
-Apply this argument along the particular graph spelling that attained $H$. Inside a segment, the preceding cut is forced. If a free placement has consumed no graph bytes, move its starting cut back too. For an open insertion, move the opening back one diagonal step and reapply the same run on the same line. If it opened at query row zero, shorten the run instead. For a deletion, move the opening to its own predecessor, prepend that edge and omit the final edge. If the run started at the source, just shorten it. Each move requires a legal earlier field. A paid insertion needs a query byte and a paid deletion needs a graph byte. This proves the price bound in the full problem for every legal earlier offset covered by a tip.
+Apply this argument along the particular graph spelling that attained $H$. Inside a segment, the preceding cut is forced. If a free placement has consumed no graph bytes, move its starting cut back too.
 
-**Which moves still need launching?** A pair from an earlier offset stays within the coverage of the later tip. A gap move from the tip covers earlier moves of that kind on the neighboring diagonal. At the last query row the tip cannot insert. At a segment end it cannot delete another byte within the segment. In each blocked direction, launch also from the immediately preceding legal diagonal point, if one exists. This covers all earlier launches in that direction. At a boundary send the actual outgoing moves to **every** successor.
+For an open gap, keep its price line. Consider only a retreat to a legal earlier field. In particular an insertion still needs a query byte and a deletion still needs a graph byte. In the free-start case, shortening a graph prefix that contains no charged steps means moving the starting cut to an incoming predecessor. A non-source cut always has one.
+
+- For an insertion, move its opening back one query byte and one graph byte using the prefix argument. Reapply the same run. If the gap opened at query row zero, shorten the insertion by one and shorten the preceding graph prefix by one.
+- For a deletion, move the opening back the same way. Prepend the last edge of the old graph prefix to the deletion and omit its final edge. If the run started at the source, shorten the deletion by one and shorten the preceding query prefix by one. When the opening is at query row zero and follows graph bytes, shorten that preceding graph prefix alone.
+
+The result bounds the price in the full problem at every legal earlier offset covered by a tip.
+
+**Which moves still need launching?** A pair from an earlier offset stays within the coverage of the later tip. A gap move from the tip covers earlier moves of that kind on the neighboring diagonal. At the last query row the tip cannot insert. At a segment end it cannot delete another byte within the segment. In each blocked direction, launch also from the immediately preceding legal diagonal point, if one exists. This covers all earlier launches in that direction. At a boundary send the actual outgoing moves to **every** successor. A tip with an open gap must also be able to close it at zero charge.
 
 **Why filtering starts still preserves ties.** A removed start can have cheap prefixes. We need exact prefix prices only where they could complete within the drained price. For this argument give each cell a reserve. Use the same insertion bound as above for the remaining query, with one change. Inside an insertion the opening was already paid, so reserve only $de$. The implementation applies the filter only at starts.
 
@@ -127,6 +134,20 @@ because $n+d\le r$. Retain the union across the strip, including equality. A pai
 A drained wavefront through the caller's limit can establish a miss. A lower speculative limit cannot. Running out of work, representation space or storage during a trial discards the attempt. The next engine solves the original problem with the original cutoff. The wide calculation compares prices before narrowing, so an exact `usize::MAX` remains reportable. A cost above it is a miss for a bounded call and `ScoreOverflow` for an unbounded call.
 
 A progressive addition may also use a [column restriction](../../src/graph/restrict.rs) if every omitted path is strictly more expensive. The graph changes once after canonical recovery and checks on the proposed update. A failed addition does not change the graph. Each addition is exact for its current graph. The resulting multiple alignment can depend on read order.
+
+### An exact restart on a fork
+
+Take a 512-byte chain with IDs 1 through 512 and byte $73i\bmod 251$ at zero-based index $i$. Add a parallel byte 252 with ID `SINK − 1` at index 170. Both paths still have 512 bytes. Charge two for a mismatch and $5+n$ for a nonempty gap.
+
+| Query | Optimum | Choice at the fork |
+| --- | ---: | --- |
+| Follow the parallel byte and replace byte 341 by 253 | 2 | Parallel branch |
+| Keep the first 256 bytes of that query and fill the rest with 255 | 512 | Parallel branch |
+| Fill all 512 bytes with 255 | 1,024 | Original chain |
+
+For each row let $h$ count query bytes absent from the entire graph. Any global alignment with $t$ insertions has exactly $t$ deletions. It pays for at least $\max(0,h-t)$ mismatches and $2t$ gap bytes, so its total is at least $2h$. Pairing every byte on the indicated path achieves this. In the last row both paths tie. Recovery at the join uses the smaller predecessor ID, 171.
+
+The [route tests](../../src/graph/tests/adaptive.rs) require both score and traceback to finish by wavefront on the first query. On the second, a long match gives the trial reason to keep searching before it runs out of budget. On the third, an early progress check declines the trial. Both retries finish in SIMD strips. On the second query a cutoff of 511 must miss, while 512 must recover the parallel branch. The trial's own smaller budget cannot distinguish those answers.
 
 ## Check the examples and boundaries
 

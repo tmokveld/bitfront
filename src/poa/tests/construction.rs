@@ -1,9 +1,46 @@
-use super::{MODELS, Model, S, STANDARD, T, Table, check::{observe, snapshot}, streams};
-use crate::{Op, Run, graph::{Aligner, Dag, Error}, poa::{Edge, Graph}};
+use super::{MODELS, Model, S, STANDARD, State, T, Table, check::{observe, snapshot}, streams};
+use crate::{Op, Run, graph::{Aligner, Alignment, Dag, Error}, poa::{Edge, Graph}};
 
 fn worker((x, o, e): Model) -> Aligner { Aligner::new(x, o, e).unwrap() }
 
+// Each forced solver owns the entire stream. A wrong tie can change
+// the next graph even when every reported score was correct. Count
+// trace retries separately. Scores must finish on the selected route.
+pub(super) fn alternatives(
+    seed: &[u8], model: Model,
+) -> impl FnMut(&[&[u8]], &Alignment, &State) -> usize {
+    use crate::graph::tests::{Engine, Force, Stop};
+    let mut streams = [
+        (Force::Wave, Engine::Wave), (Force::Strips, Engine::Strips), (Force::Wide, Engine::Wide),
+    ].map(|(force, engine)| {
+        let mut aligner = worker(model);
+        aligner.force(force);
+        (Graph::from_read(seed).unwrap(), aligner, engine)
+    });
+    move |reads, hit, expected| {
+        let read = reads.last().unwrap();
+        let mut retries = 0;
+        for (graph, aligner, engine) in &mut streams {
+            assert_eq!(aligner.score(read, graph.dag()), Ok(hit.score));
+            assert_eq!(aligner.route().engine, Some(*engine), "{:?}", aligner.route());
+            let actual = graph.add(aligner, read).unwrap();
+            let route = aligner.route();
+            if *engine == Engine::Wave && route.wave == Some(Err(Stop::History)) {
+                assert!(route.strips);
+                assert_eq!(route.engine, Some(Engine::Strips));
+                retries += 1;
+            } else {
+                assert_eq!(route.engine, Some(*engine), "{route:?}");
+            }
+            assert_eq!(actual, *hit);
+            assert_eq!(observe(graph, reads), *expected);
+        }
+        retries
+    }
+}
+
 pub(super) fn compare(reads: &[&[u8]], model: Model) {
+    let mut check = alternatives(reads[0], model);
     let mut table = Table::first(reads[0]);
     let mut g = Graph::from_read(reads[0]).unwrap();
     let mut a = worker(model);
@@ -31,8 +68,9 @@ pub(super) fn compare(reads: &[&[u8]], model: Model) {
             assert_eq!(observe(&g, &reads[..i]), before);
             assert_eq!(g.add(&mut a, read).unwrap(), hit);
             snapshot(&old, &before);
-            assert_eq!(a.align_at_most(read, &old, price).unwrap(), Some(hit));
             table.record(read, &walk, &runs);
+            assert_eq!(check(&reads[..=i], &hit, &table.state()), 0);
+            assert_eq!(a.align_at_most(read, &old, price).unwrap(), Some(hit));
         }
         let state = observe(&g, &reads[..=i]);
         assert_eq!(state, table.state(), "{reads:?} {i} {model:?}");
