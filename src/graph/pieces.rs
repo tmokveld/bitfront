@@ -11,8 +11,10 @@ use crate::affine::Gap;
 /// from insertion to deletion or vice versa starts a new run.
 ///
 /// This worker has the same time and space bounds as [`Aligner`](super::Aligner).
-/// It keeps five prices per cell and retains up to 2 MiB of requested cell
-/// storage between calls. Reuse is valid after hits, misses and errors.
+/// The wavefront and SIMD strips both track each open gap price
+/// separately. Dynamic programming keeps five prices per cell. The worker
+/// retains up to 2 MiB of requested cell storage between calls and can
+/// be reused after hits, misses and errors.
 /// Progressive [read addition](crate::poa::Graph::add) uses one line.
 ///
 /// ```

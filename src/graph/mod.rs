@@ -11,6 +11,23 @@
 //!
 //! Prepare once, then reuse the [`Aligner`] on this or another [`Dag`].
 //!
+//! # Automatic alignment
+//!
+//! Both workers choose an algorithm on each call. For long queries on
+//! sparsely branching graphs, a wavefront can follow consecutive matches
+//! along chains and carry open gaps through joins. It processes costs in
+//! increasing order, including all ties at the winning cost. Score calls
+//! keep only the active reaches. Traceback uses the first cost to reach
+//! each position to recover the same walk as dynamic programming.
+//!
+//! The worker can also start directly with SIMD strips. If a wavefront
+//! exceeds its trial budget, the worker drops it and starts dynamic
+//! programming with the original cutoff. Wide scalar prices handle
+//! unsupported or inconclusive packed computations. A bounded call
+//! returns `Ok(None)` only once the optimum is known to exceed the
+//! inclusive limit. Insufficient storage for the required computation
+//! returns [`Error::InputTooLong`].
+//!
 //! ```
 //! use bitfront::graph::{Aligner, Dag, SINK, SOURCE};
 //! // The two complete spellings are AC and C.
@@ -100,12 +117,17 @@ pub struct Alignment {
 
 /// Single-piece affine penalties and reusable scratch, independent of the graph.
 ///
-/// With `m` query bytes, `V` byte vertices and `E` edges, the current solver
-/// takes O((m + 1)(V + E)) time. Scores use O(V + 1) space. Traceback uses
-/// O((V + 1)(1 + √m)) working space plus the owned result. Larger problems
-/// recompute from checkpoints. The worker retains up to 2 MiB of requested
-/// cell storage between calls. Temporary and returned buffers are separate.
-/// Reuse is valid after hits, misses and errors.
+/// With `m` query bytes, `V` byte vertices and `E` edges, worst-case time
+/// is O((m + 1)(V + E)). Dynamic programming uses O(V + 1) working space
+/// for scores and O((V + 1)(1 + √m)) for traceback plus the owned result.
+/// Larger traces recompute from checkpoints.
+///
+/// Preparing a wavefront trial takes O(V + E) time and temporary space.
+/// The worker tries it only on graphs with E = O(V + 1).
+/// The queue, diagonal tables and optional trace records have fixed caps.
+/// The worker retains up to 2 MiB of requested cell storage between calls.
+/// Temporary and returned buffers are separate. Reuse is valid after hits,
+/// misses and errors.
 pub struct Aligner {
     core: adaptive::Worker<1, 3>,
 }

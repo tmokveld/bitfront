@@ -100,9 +100,12 @@ impl Graph {
     ///
     /// The same ordered reads and penalties produce the same paths, IDs
     /// and rows. The optimal walk can combine parts of several prior reads.
-    /// For some inputs, current column positions guide a restricted
-    /// alignment. It is used only if all omitted paths are strictly
-    /// more expensive. Otherwise alignment restarts on the entire graph.
+    /// Each addition reconsiders the current DAG and read. The aligner
+    /// can finish by wavefront alignment, use SIMD strips directly or
+    /// restart with dynamic programming. Current column positions can
+    /// also guide a restricted alignment if all omitted paths can be
+    /// proved strictly more expensive. Only the final walk updates the
+    /// graph, once.
     /// In addition to alignment, rebuilding the prepared DAG and support
     /// takes O(V + E) time and O(V + E) temporary space
     /// for the resulting V byte nodes and E edges. Appending one path
