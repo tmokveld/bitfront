@@ -91,7 +91,7 @@ The cutoff is inclusive. A distance above the limit returns `Ok(None)`. Use [`in
 
 #### Align reads to a graph
 
-The Rust module `bitfront::graph` aligns the whole query to a path through a byte-labelled DAG. Use `align` for a complete path, `align_prefix` for a prefix, or `align_infix` for any contiguous interval. Prefix and infix placements give both boundary IDs and the walk, including deletions. For global alignment with two gap penalties, `graph::TwoPieceAligner` charges the cheaper line for each whole gap.
+The Rust module [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md) aligns the whole query to a path through a byte-labelled DAG. Use `align` for a complete path, `align_prefix` for a prefix, or `align_infix` for any contiguous interval. Prefix and infix placements give both boundary IDs and the walk, including deletions. For global alignment with two gap penalties, `graph::TwoPieceAligner` charges the cheaper line for each whole gap.
 
 Both graph workers [choose an algorithm for each query](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md). Long reads with few branches can finish by wavefront alignment. Other requests can go straight to SIMD dynamic programming. If a trial runs out of work or storage, the worker retries the original problem, using wide scalar prices when needed. The same tie order and inclusive cutoff apply throughout. Use the corresponding `score` methods when you only need the cost.
 

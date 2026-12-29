@@ -20,6 +20,8 @@ Import `Alignment`, `Location`, `Run`, `Op`, `Cigar`, `CigarFormat` and `Error` 
 
 For [affine gap penalties](#affine-gap-penalties), create a reusable `bitfront::affine::Aligner` with `new` or `two_piece`. Pass the alignment mode to `score`, `locate`, `summary` or `align`.
 
+For a target with alternative paths, see [graph alignment and progressive read addition](graph.md).
+
 The [alignment proofs](proofs/README.md) explain when Bitfront can establish an optimum without searching the full grid and how it handles inconclusive checks.
 
 For [searching records in Rust](search.md), compile patterns with `bitfront::search::Searcher::new(patterns, k, options)`. Use `search` for one record, `search_many` for a batch or `contains` for a yes/no answer. The default searches both strands with IUPAC matching. Use `Options::literal()` for case-sensitive bytes.

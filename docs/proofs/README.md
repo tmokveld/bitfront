@@ -24,4 +24,4 @@ The [measurements](measurements.md) identify the compared revisions,
 exercise both fresh and reused workspaces and include commands for
 the corresponding regression tests.
 
-The examples use literal byte comparisons. Run the short pairwise checks with the [CLI](../cli.md#aligning-two-strings). The graph examples use the Rust API. They illustrate the mathematics; the choice of algorithm also depends on input size, scoring, cutoff and whether you request a path. See the [benchmark methodology](../benchmarks.md) and [GitHub Actions results](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml) for performance measurements.
+The examples use literal byte comparisons. Run the short pairwise checks with the [CLI](../cli.md#aligning-two-strings). The graph examples use the Rust API. The choice of algorithm also depends on input size, scoring, cutoff and whether you request a path. See the [benchmark methodology](../benchmarks.md) and [GitHub Actions results](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml) for performance measurements.

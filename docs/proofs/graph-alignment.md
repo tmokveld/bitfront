@@ -1,5 +1,7 @@
 # Exact scores and reproducible walks on a graph
 
+[Graph alignment in Rust](../graph.md) shows how to prepare a graph and read the resulting walk.
+
 Align a query `A` globally to the path `AA`. With free matches, either deletion gives the minimum. Matching immediately and deleting the second byte gives the right **score**. Bitfront deletes the first byte and matches the second. Walking backwards, a pair takes priority over a deletion.
 
 This distinction matters when [adding a read](../../src/poa/mod.rs). The paired node gains support. Two equally cheap answers can change which node the next read encounters. The [graph worker](../../src/graph/adaptive.rs) can choose a different algorithm for each read, so each algorithm must preserve the same backward decisions.
@@ -22,8 +24,7 @@ $$
 \begin{aligned}
 I_f(i,v)&=\min\{H(i-1,v)+a_f,\ I_f(i-1,v)+e_f\},\\
 D_f(i,v)&=\min_{u\to v}\{H(i,u)+a_f,\ D_f(i,u)+e_f\},\\
-H(i,v)&=\min\{\min_{u\to v} H(i-1,u)+c(i,v),\
-                \min_f I_f(i,v),\ \min_f D_f(i,v)\}.
+H(i,v)&=\min\{\min_{u\to v} \bigl(H(i-1,u)+c(i,v)\bigr),\ \min_f I_f(i,v),\ \min_f D_f(i,v)\}.
 \end{aligned}
 $$
 
@@ -91,7 +92,7 @@ For a step $x\to y$ of cost $c$, its reserves satisfy $R(x)\le c+R(y)$. Pairing 
 
 Suppose $H$ or a paid field at $y$ has price $p$ and $p+R(y)$ is within the drained price. Every attaining predecessor has price $p-c$ and passes the same test. Induction backwards reaches a retained start. Forward expansion therefore covers each such field at its exact price. Conversely, a covered field cannot understate its full price by the earlier-offset argument. If a saved predecessor appears to tie, its full price is at most that offer, so it too passes the reserve test and is exact. Thus every incoming equality used in recovery agrees in both directions.
 
-A free transition can still reach a smaller end ID at the winning price. Drain that entire price, including new free transitions. For traceback, [save each strict advance](../../src/graph/wave/reach.rs) and read the earliest one covering the requested offset. In the `AA` example this preserves the pair at the second byte. A score needs no such history.
+Suppose one branch spells `AB` and another spells `A`. For the exact prefix `A` both first vertices tie. The smaller ID must win, even if it belongs to the branch visited last. A free transition can still reach a smaller end ID at the winning price. Drain that entire price, including new free transitions. For traceback, [save each strict advance](../../src/graph/wave/reach.rs) and read the earliest one covering the requested offset. In the `AA` example this preserves the pair at the second byte. A score needs no such history.
 
 ## How SIMD strips reproduce the table
 
@@ -111,7 +112,7 @@ With lane maximum $T$ and $N$ lanes, subtracting a bias from a saturated value c
 
 ### The global length mask
 
-Only one-line global strips use the [length mask](../../src/graph/strip/envelope.rs). Let $r=\lfloor k/e\rfloor$ for the strip budget $k$. A path within that budget uses at most $r$ gap bytes. Let $[S,L]$ bound complete spelling lengths and $[s,t]$ bound lengths remaining at a cut. A stop offers zero even when there are also outgoing bytes. Suppose $n$ gap bytes have been used by row $i$ and at least $d$ more are needed.
+Only one-line global strips use the [length mask](../../src/graph/strip/envelope.rs). Let $r=\lfloor k/e\rfloor$ for the strip budget $k$. A path within that budget uses at most $r$ gap bytes. Let $[S,L]$ give the minimum and maximum complete spelling lengths. Write $[s,t]$ for the corresponding extremes after a cut. A stop offers zero even when there are also outgoing bytes. Suppose $n$ gap bytes have been used by row $i$. The remaining query length $m-i$ lies at distance $d=\max(0,m-i-t,i+s-m)$ from $[s,t]$, so at least $d$ more gap bytes are needed.
 
 Concatenating a prefix with either extreme suffix gives $i+t\le L+n$, $i+s\ge S-n$ and $t-s\le L-S$. Also $i+t\ge m-d$ and $i+s\le m+d$. Adding the two lower bounds, and using $2(i+t)=(i+t)+(i+s)+(t-s)$ for the upper bound, yields
 
