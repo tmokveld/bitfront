@@ -239,6 +239,8 @@ For large global affine alignments, a quick search in a narrow band can also [ru
 
 Bitfront’s affine wavefront implementation draws on [WFA2-lib](https://github.com/Marco-Sola-Lab/WFA2-lib) and can combine [BiWFA](https://doi.org/10.1093/bioinformatics/btad074) with [Singletrack](https://doi.org/10.1093/bioinformatics/btag183) to [reconstruct a path even when the two searches meet inside a gap](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/traceback.md). For **local alignment**, Bitfront adapts [lWFA](https://doi.org/10.64898/2026.11.23.768503) and can switch to SIMD Smith–Waterman when it encounters long flanks or many edits. Switching algorithms preserves the optimal score, though tied optima can yield different paths.
 
+For **graph alignment**, the choice of path matters when the next read will use the same graph. A global alignment of `A` to a path spelling `AA` can match either vertex at the same cost. Bitfront [breaks ties backwards](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md), so both the wavefront and SIMD algorithms match the second vertex and delete the first.
+
 ## Documentation
 
 - [CLI](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md): input formats, output schemas, exit codes and resource limits
