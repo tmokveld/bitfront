@@ -34,6 +34,12 @@ impl Aligner {
             && eligible(query.len(), dag.nodes().len(), dag.edge_count(), columns)
             && let Ok(Some(hit)) = self.trial(query, dag, columns, HALF_WIDTH, column)
         {
+            #[cfg(test)]
+            {
+                self.control.last = super::adaptive::Route {
+                    engine: Some(super::adaptive::Engine::Columns), ..Default::default()
+                };
+            }
             return Ok(hit);
         }
         // Release all speculative storage before retrying, including on

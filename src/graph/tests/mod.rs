@@ -3,6 +3,7 @@ use crate::affine::tests::oracle as affine_oracle;
 use crate::Op::{self, Delete as D, Insert as I, Match as M, Mismatch as X};
 use oracle::{Input, Model, S, T, minimum, replay, whole_gaps};
 
+mod adaptive;
 mod differential;
 pub(super) mod exhaustive;
 pub(crate) mod oracle;

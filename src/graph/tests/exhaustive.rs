@@ -87,6 +87,8 @@ fn panel(through: usize) {
             strings.iter().map(|t| scripts::tiny(q, t, model)).collect::<Vec<_>>()
         }).collect::<Vec<_>>();
         let mut worker = Aligner::new(model.0, model.1, model.2).unwrap();
+        let mut wave = Aligner::new(model.0, model.1, model.2).unwrap();
+        wave.control.force = crate::graph::adaptive::Force::Wave;
         let mut pairwise = affine::Aligner::new(model.0, model.1, model.2).unwrap();
         let mut total = 0;
         for n in 0..=through {
@@ -109,6 +111,12 @@ fn panel(through: usize) {
                         let hit = traceback::check(&mut worker, &dag, &g, q, model, Some(price)).unwrap();
                         assert_eq!(hit.walk, walk.ids, "{q:?} {g:?} {model:?}");
                         assert_eq!(hit.runs, runs, "{q:?} {g:?} {model:?}");
+                        if through == 4 || n <= 2 {
+                            assert_eq!(wave.score(q, &dag), Ok(price));
+                            assert_eq!(wave.control.last.wave, Some(Ok(true)));
+                            assert_eq!(wave.align(q, &dag).unwrap(), hit);
+                            assert_eq!(wave.control.last.wave, Some(Ok(true)));
+                        }
                         if !q.is_empty() && (through == 4 || n <= 2) {
                             // Ignore the small-input dispatch threshold.
                             super::super::strip::tests::both_widths(worker.prices, &dag, q, &hit);

@@ -284,7 +284,14 @@ pub(super) fn eligible(p: Prices, dag: &Dag, m: usize) -> bool {
 // here means score only. Outliers drop before the next attempt.
 pub(super) fn solve(a: &mut Aligner, dag: &Dag, q: &[u8], path: Option<usize>) -> Option<Answer> {
     let p = a.prices;
-    if !eligible(p, dag, q.len()) { return None; }
+    let try_strips = eligible(p, dag, q.len());
+    #[cfg(test)]
+    let try_strips = {
+        let selected = try_strips || !q.is_empty() && a.control.force == super::adaptive::Force::Strips;
+        a.control.last.strips = selected;
+        selected
+    };
+    if !try_strips { return None; }
     a.scratch = Vec::new();
     let trial = if q.len() < 2048 {
         let budget = (q.len() >= 128).then_some(usize::MAX);

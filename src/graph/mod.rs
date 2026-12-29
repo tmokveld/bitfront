@@ -28,6 +28,7 @@
 use crate::Run;
 use std::{collections::TryReserveError, fmt, ops::Range};
 
+mod adaptive;
 mod dag;
 mod placement;
 mod pieces;
@@ -35,6 +36,7 @@ mod restrict;
 mod scalar;
 mod strip;
 mod trace;
+mod wave;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -106,6 +108,7 @@ pub struct Alignment {
 /// Reuse is valid after hits, misses and errors.
 pub struct Aligner {
     prices: Prices,
+    control: adaptive::Control,
     // Only one representation can own an allocation between calls.
     scratch: Vec<Cell>,
     packed: Vec<[u16; 3]>,
@@ -118,7 +121,7 @@ impl Aligner {
     /// Returns [`Error::InvalidPenalties`] for zero mismatch or extension.
     pub fn new(mismatch: usize, open: usize, extend: usize) -> Result<Self, Error> {
         let prices = Prices::new(mismatch, [crate::affine::Gap { open, extend }])?;
-        Ok(Self { prices, scratch: Vec::new(), packed: Vec::new() })
+        Ok(Self { prices, control: adaptive::Control::default(), scratch: Vec::new(), packed: Vec::new() })
     }
 
     fn wide(&mut self) -> &mut Vec<Cell> {
@@ -143,8 +146,8 @@ impl Aligner {
     pub fn score_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<usize>, Error> {
-        if let Some(answer) = strip::solve(self, dag, query, None) {
-            return Ok((answer.score <= k).then_some(answer.score));
+        if let std::ops::ControlFlow::Break(answer) = self.global::<false>(dag, query, k) {
+            return Ok(answer.map(|a| a.score));
         }
         self.prices.score(Ends::Global, query, dag, k, self.wide())
     }
@@ -173,8 +176,8 @@ impl Aligner {
     pub fn align_at_most(
         &mut self, query: &[u8], dag: &Dag, k: usize,
     ) -> Result<Option<Alignment>, Error> {
-        if let Some(answer) = strip::solve(self, dag, query, Some(k)) {
-            return Ok(answer.hit);
+        if let std::ops::ControlFlow::Break(answer) = self.global::<true>(dag, query, k) {
+            return Ok(answer.and_then(|a| a.hit));
         }
         let stride = trace::spacing::<1>(query.len(), dag.width());
         self.prices.align(query, dag, k, self.wide(), stride)
