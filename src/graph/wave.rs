@@ -93,8 +93,20 @@ impl Queue {
     }
 }
 
+// A complete infix must insert every query byte beyond the longest
+// remaining spelling. One nonempty gap is the cheapest way to pay for
+// those bytes. This applies to starts only, before any opening is paid.
+fn required<const N: usize>(req: Request<'_, N>, price: u16) -> u16 {
+    if req.ends.anchored() || N != 1 { return 0; }
+    let p = req.prices;
+    let open = p.first[0] - p.extend[0];
+    // A positive extension bounds the quotient by the trial price.
+    let inserts = u128::from(price).saturating_sub(open) / p.extend[0];
+    (req.query.len() as u16).saturating_sub(inserts as u16)
+}
+
 fn collect<const N: usize, const F: usize, const TRACE: bool>(
-    req: Request<'_, N>, l: Limits, layout: &Layout<'_>, reach: &mut Reach<'_, F>,
+    req: Request<'_, N>, l: Limits, layout: &Layout<'_>, reach: &mut Reach<'_, F>, minimum: u16,
 ) -> Result<Option<(usize, usize)>, Stop> {
     let Request { dag, query: q, ends, prices: p, .. } = req;
     let m = q.len() as u16;
@@ -105,13 +117,11 @@ fn collect<const N: usize, const F: usize, const TRACE: bool>(
     let mut queue = Queue::new(first.into_iter().fold(x, u16::max), l)?;
     let mut arcs = l.work;
     let mut comparisons = l.comparisons;
-    // Every allowed cut is a zero-cost origin, including cuts inside
-    // chains. On an infix the paid row-zero deletions can only extend
-    // along that row or close back into a zero.
-    let starts = if ends.anchored() { 1 } else { dag.width() };
-    for v in 0..starts {
-        let (s, j) = layout.position(v);
-        queue.send(0, Event { s, i: 0, j, field: H })?;
+    let mut start = |s, j| queue.send(0, Event { s, i: 0, j, field: H });
+    if ends.anchored() {
+        start(0, 0)?;
+    } else {
+        layout.infix_starts(minimum, start)?;
     }
 
     let mut progress = 0;
@@ -215,12 +225,14 @@ pub(super) fn attempt<const N: usize, const F: usize, const TRACE: bool>(
     let extend = p.extend.into_iter().fold(u128::from(l.price) + 1, u128::min) as u16;
     let mut reach = Reach::<F>::new(&layout, l, extend, q.len(), !ends.anchored())?;
     l.price = cutoff.min(l.price as usize) as u16;
-    let Some((score, rank)) = collect::<N, F, TRACE>(req, l, &layout, &mut reach)? else {
+    let minimum = required(req, l.price);
+    let Some((score, rank)) = collect::<N, F, TRACE>(req, l, &layout, &mut reach, minimum)? else {
         return if cutoff == l.price as usize { Ok(None) } else { Err(Stop::Price) };
     };
     let hit = if TRACE {
-        // The same ordered cursor as full DP. An entry missing above the
-        // drained price cannot attain a step of this optimal suffix.
+        // The full DP cursor tests incoming equalities at affordable
+        // suffixes. An omitted start cannot attain any such equality,
+        // even when the missing prefix itself would have been cheap.
         let mut cursor = Cursor::for_compact(q.len(), score, rank);
         cursor.trace(p, dag, q, ends.anchored(), |i| reach.row(i))?;
         Some(cursor.placement(dag, rank))

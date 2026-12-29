@@ -15,7 +15,8 @@ fn fields<const N: usize, const F: usize>(req: Request<'_, N>) {
     for price in [0, 1, 5, 17, 60, 200] {
         let limits = Limits { price, ..LIMITS };
         let mut reach = Reach::<F>::new(&layout, LIMITS, 1, query.len(), ends == Ends::Infix).unwrap();
-        let end = collect::<N, F, true>(req, limits, &layout, &mut reach).unwrap();
+        // Without filtering, the entire prefix table must agree.
+        let end = collect::<N, F, true>(req, limits, &layout, &mut reach, 0).unwrap();
         let cap = end.map_or(price as u128, |(cost, _)| cost as u128) + 1;
         ends.start(prices, dag, &mut prev);
         for i in 0..=query.len() {
@@ -62,6 +63,112 @@ fn every_live_line_before_and_after_a_join() {
             });
         }
     }
+}
+
+#[test]
+fn infix_starts_match_every_raw_suffix_through_four_bytes() {
+    use crate::graph::tests::exhaustive::ordered;
+    let mut valid = 0;
+    for n in 0..=4 {
+        ordered(n, |g| {
+            let Some(paths) = g.paths() else { return; };
+            valid += 1;
+            let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+            let layout = Layout::new(&dag).unwrap();
+            for minimum in 0..=n + 1 {
+                // All cuts of each complete walk, with their actual
+                // remaining lengths. No topological order or compaction.
+                let mut want = vec![false; n + 1];
+                for path in &paths {
+                    for (i, v) in [S].into_iter().chain(path.ids.iter().copied()).enumerate() {
+                        want[v] |= path.ids.len() - i >= minimum;
+                    }
+                }
+                let mut got = vec![false; n + 1];
+                layout.infix_starts(minimum as u16, |s, j| {
+                    let v = layout.rank(layout.segments[s as usize], j);
+                    assert_eq!(layout.position(v), (s, j));
+                    assert!(!got[dag.id(v)]);
+                    got[dag.id(v)] = true;
+                    Ok(())
+                }).unwrap();
+                assert_eq!(got, want, "{g:?}, need {minimum}");
+            }
+        });
+    }
+    assert_eq!(valid, 3481);
+}
+
+#[test]
+fn filtered_advances_cover_affordable_suffixes() {
+    let mut g = Input::chain(b"ABABABAAAAA");
+    g.edges.extend([(S, T), (3, T), (1, 5), (6, 8)]);
+    g.nodes.extend([(T - 1, b'A'), (T - 3, b'B')]);
+    g.edges.extend([(2, T - 3), (T - 3, T - 1), (T - 1, 9)]);
+    let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    dag.reverse_incoming();
+    let layout = Layout::new(&dag).unwrap();
+    let mut remaining = vec![0; dag.width()];
+    for v in (1..dag.width()).rev() {
+        for &u in dag.incoming(v) { remaining[u] = remaining[u].max(1 + remaining[v]); }
+    }
+    for (open, extend) in [(0, 3), (4, 1), (usize::MAX, 1), (0, usize::MAX)] {
+        let prices = Prices::new(2, [Gap { open, extend }]).unwrap();
+        for query in [b"".as_slice(), b"ABA", b"BCABAAA", b"ABABABAAAAAAAA"] {
+            for price in 0..=16 {
+                let req = Request { prices, ends: Ends::Infix, dag: &dag, query, cutoff: price as usize };
+                let limits = Limits { price, ..LIMITS };
+                let mut reach = Reach::<3>::new(&layout, limits, 1, query.len(), true).unwrap();
+                let need = required(req, price);
+                let end = collect::<1, 3, true>(req, limits, &layout, &mut reach, need).unwrap();
+                let limit = end.map_or(req.cutoff, |(score, _)| score) as u128;
+                let mut row = vec![Cell::DEAD; dag.width()];
+                let mut next = row.clone();
+                req.ends.start(prices, &dag, &mut row);
+                for i in 0..=query.len() {
+                    if i > 0 {
+                        prices.layer(&dag, Some((&row, query[i - 1])), &mut next);
+                        std::mem::swap(&mut row, &mut next);
+                    }
+                    for (v, want) in row.iter().enumerate() {
+                        let got: Cell<1> = reach.row(i).at(v);
+                        let d = (query.len() - i).saturating_sub(remaining[v]) as u128;
+                        let more = d * extend as u128;
+                        let fresh = if d == 0 { 0 } else { more + open as u128 };
+                        let check = |a: u128, b: u128, reserve| {
+                            assert!(a >= b, "row {i}, vertex {v}, price {price}");
+                            if b.saturating_add(reserve) <= limit {
+                                assert_eq!(a, b, "row {i}, vertex {v}, price {price}");
+                            }
+                        };
+                        check(got.best, want.best, fresh);
+                        check(got.delete[0], want.delete[0], fresh);
+                        check(got.insert[0], want.insert[0], more);
+                        if i == 0 {
+                            assert_eq!(got.best == 0, fresh <= u128::from(price));
+                        }
+                    }
+                }
+                assert_eq!(end, req.ends.finish(&dag, row.as_slice(), req.cutoff));
+            }
+        }
+    }
+}
+
+#[test]
+fn no_start_can_certify_only_the_actual_cutoff() {
+    let input = Input::chain(b"AAAA");
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let prices = Prices::new(2, [Gap { open: 5, extend: 1 }]).unwrap();
+    let req = Request { prices, ends: Ends::Infix, dag: &dag, query: b"AAAAZZ", cutoff: 6 };
+    let none = Limits { queued: 0, ..LIMITS };
+    // The caller's six rules out every cut without a single queue slot.
+    assert!(attempt::<1, 3, true>(req, none).unwrap().is_none());
+    let exact = Request { cutoff: 7, ..req };
+    assert_eq!(attempt::<1, 3, true>(exact, none).err(), Some(Stop::Queue));
+    assert_eq!(attempt::<1, 3, false>(exact, Limits { price: 6, ..none }).err(), Some(Stop::Price));
+    let hit = attempt::<1, 3, true>(exact, LIMITS).unwrap().unwrap().hit.unwrap();
+    assert_eq!((hit.start, hit.end, hit.alignment.score), (S, 4, 7));
 }
 
 #[test]

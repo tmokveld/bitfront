@@ -233,6 +233,36 @@ fn free_ends_and_interior_starts_on_a_paid_branch() {
 }
 
 #[test]
+fn mutually_exclusive_arms_do_not_count_as_room_for_an_infix() {
+    let n = 1152;
+    let mut query = vec![b'A'; n];
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let mut wide = Aligner::new(2, 5, 1).unwrap();
+    wide.core.control.force = Force::Wide;
+    query[n / 4] = b'X';
+    for len in [n - 64, n - 119] {
+        let mut g = Input::chain(&vec![b'A'; n]);
+        g.edges.push((32, n + 1));
+        for i in 1..=len {
+            g.nodes.push((n + i, b'A'));
+            if i > 1 { g.edges.push((n + i - 1, n + i)); }
+        }
+        g.edges.push((n + len, n - 31));
+        let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
+        dag.reverse_incoming();
+        let want = wide.align_infix(&query, &dag).unwrap();
+        assert_eq!((want.start, want.end, want.alignment.score), (S, n, 2));
+        for k in [1, 2, 3, usize::MAX] {
+            assert_eq!(a.score_infix_at_most(&query, &dag, k), Ok((k >= 2).then_some(2)));
+            assert_eq!(a.core.control.last, wave(k >= 2));
+            let hit = a.align_infix_at_most(&query, &dag, k).unwrap();
+            assert_eq!(hit.as_ref(), (k >= 2).then_some(&want));
+            assert_eq!(a.core.control.last, wave(k >= 2));
+        }
+    }
+}
+
+#[test]
 fn both_gap_lines_pay_and_the_same_worker_restarts_in_strips() {
     use crate::affine::Gap;
     use crate::graph::TwoPieceAligner;

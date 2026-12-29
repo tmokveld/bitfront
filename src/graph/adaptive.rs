@@ -71,9 +71,9 @@ fn limits<const N: usize>(req: Request<'_, N>, trace: bool) -> Option<Limits> {
         return None;
     }
     if !ends.anchored() {
-        // Every possible start is a distinct initial diagonal. Limit
-        // speculative layers. Each additional segment needs another
-        // query's worth of slots, so avoid building likely refusals.
+        // Each surviving start needs its own diagonal. Limit speculative
+        // layers even after the length test. Each segment still reserves
+        // a full query's worth of slots, so avoid likely refusals.
         if m < 1024 || p.mismatch > 4 || extra > 5 { return None; }
         let work = ((m as u64 * w as u64) / if trace { 24 } else { 48 })
             .min(200_000) as usize;

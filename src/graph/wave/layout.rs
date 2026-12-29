@@ -115,6 +115,29 @@ impl<'a> Layout<'a> {
         self.ranks[(part.base + j - 1) as usize] as usize
     }
 
+    // Each exit enters the first byte of a later segment. Its rank
+    // follows every rank of this segment, even if other chains interleave.
+    // Total includes the current segment. Offset j has spent j bytes.
+    pub fn infix_starts(
+        &self, required: u16, mut emit: impl FnMut(u16, u16) -> Result<(), Stop>,
+    ) -> Result<(), Stop> {
+        let mut total = filled(self.segments.len(), 0u16)?;
+        for (s, &part) in self.segments.iter().enumerate().rev() {
+            let mut suffix = 0;
+            for &child in self.exits(part) {
+                debug_assert!(usize::from(child) > s);
+                suffix = suffix.max(total[usize::from(child)]);
+            }
+            total[s] = part.len.checked_add(suffix).ok_or(Stop::Size)?;
+            let Some(last) = total[s].checked_sub(required) else { continue; };
+            // Only the isolated source owns a cut at offset zero.
+            for j in u16::from(s != 0)..=last.min(part.len) {
+                emit(s as u16, j)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn first(&self, s: u16) -> u8 {
         if self.positions.is_empty() { return self.dag.byte(1); }
         self.labels[self.segments[s as usize].base as usize]
