@@ -105,6 +105,28 @@ fn hidden_fields_and_partial_strips() {
     }
 }
 
+#[test]
+fn consecutive_edges_across_moving_spans() {
+    // Each shifted span starts with a chain edge from outside it.
+    // Nearby joins also need the tile from a nonconsecutive rank.
+    let q: Vec<_> = (0..273).map(|i| (i * 73) as u8).collect();
+    let mut input = Input::chain(&q);
+    input.edges.extend([(62, 65), (124, 130), (191, 194), (249, 258)]);
+    let p = Aligner::new(3, 1, 1).unwrap().prices;
+    for budget in [0, 2, 17] {
+        fields::<u8>(&input, &q, p, Some(budget));
+        fields::<u16>(&input, &q, p, Some(budget));
+    }
+    // Both children of the fork have the same sole parent. At
+    // least one of them must read a tile other than the last one.
+    let diamond = Input {
+        nodes: vec![(11, b'A'), (2, b'C'), (9, b'G'), (5, b'T')],
+        edges: vec![(SOURCE, 11), (11, 2), (11, 9), (2, 5), (9, 5), (5, SINK)],
+    };
+    fields::<u8>(&diamond, b"AGT", p, None);
+    fields::<u16>(&diamond, b"ACT", p, None);
+}
+
 fn compare(input: &Input, q: &[u8], (x, o, e): (usize, usize, usize)) -> Alignment {
     let mut dag = Dag::new(&input.nodes, &input.edges).unwrap();
     dag.reverse_incoming();
@@ -187,6 +209,38 @@ fn shifted_rows_and_uneven_refills() {
         refills::<u8>(&dag, &q, a.prices, &want);
         refills::<u16>(&dag, &q, a.prices, &want);
         assert_eq!(a.score(&q, &dag), Ok(want.score));
+        assert_eq!(a.align(&q, &dag), Ok(want));
+    }
+}
+
+#[test]
+fn reverse_matches_stop_at_joins_and_open_gaps() {
+    let seq: Vec<_> = (0..513).map(|i| ((i * 37) % 251) as u8).collect();
+    let mut input = Input::chain(&seq);
+    input.edges.extend([(13, 17), (185, 191), (255, 257), (380, 387), (469, SINK)]);
+    let mut dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    dag.reverse_incoming();
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let mut inserted = [255; 65];
+    // Row 128 looks like a match at the sole-parent rank 127.
+    // The open gap crossing that boundary must keep its first
+    // inserted byte instead of turning it into a pair.
+    inserted[0] = seq[126];
+    let split = [&seq[..127], &inserted, &seq[127..]].concat();
+    // Also cross a boundary at a join.
+    inserted[0] = seq[190];
+    let mut mid = seq.clone();
+    mid[193] ^= 1;
+    for q in [
+        seq.clone(), seq[1..].to_vec(), seq[..469].to_vec(), mid, split,
+        // Use the second incoming edge in physical order.
+        [&seq[..185], &seq[190..]].concat(),
+        [&seq[..191], &inserted, &seq[191..]].concat(),
+        [&seq[..191], &seq[256..]].concat(),
+    ] {
+        let want = a.with_stride(&q, &dag, 13).unwrap();
+        refills::<u8>(&dag, &q, a.prices, &want);
+        refills::<u16>(&dag, &q, a.prices, &want);
         assert_eq!(a.align(&q, &dag), Ok(want));
     }
 }

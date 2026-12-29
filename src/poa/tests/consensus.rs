@@ -19,6 +19,26 @@ fn check(g: &Graph, sequence: &[u8], walk: &[usize], support: &[usize]) {
 }
 
 #[test]
+fn tied_deletion_changes_the_next_vote_and_price() {
+    // AA then A can delete either A. The reverse pair wins, so the
+    // shorter read starts at vertex 2. Deleting the last A instead
+    // costs the new leading A its vote. With AAB as the third read
+    // that same change leaves no exact path for AB.
+    for n in [2, 385, 2049] {
+        let a = vec![b'A'; n + 1];
+        let g = build(&[(&a[..n], 1), (&a[..n - 1], 1), (&a, 1)]);
+        assert!(g.paths().nth(1).unwrap().iter().copied().eq(2..=n));
+        let result = g.consensus().unwrap();
+        assert_eq!(result.sequence, a);
+        assert_eq!(result.walk[0], n + 1);
+        assert!(result.walk[1..].iter().copied().eq(1..=n));
+    }
+    let g = build(&[(b"AA", 1), (b"A", 1), (b"AAB", 1)]);
+    let hit = Aligner::new(2, 5, 1).unwrap().align(b"AB", g.dag()).unwrap();
+    assert_eq!((hit.score, hit.walk), (0, vec![2, 3]));
+}
+
+#[test]
 fn long_minority_detour() {
     let g = build(&[(b"AC", 6), (b"AGTC", 4)]);
     for (from, to, support) in [(S, 1, 10), (1, 2, 6), (1, 3, 4), (3, 4, 4), (4, 2, 4), (2, T, 10)] {
