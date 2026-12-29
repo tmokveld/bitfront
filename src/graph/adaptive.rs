@@ -32,12 +32,16 @@ pub(super) struct Control {
     pub last: Route,
 }
 
-// N gap lines, F stored fields. Only one representation owns an
-// allocation between calls. A wavefront is always local to one attempt.
+// N gap lines, F stored fields. Changing representation releases the
+// previous allocation. A wavefront never needs either buffer.
+enum Scratch<const N: usize, const F: usize> {
+    Wide(Vec<Cell<N>>),
+    Packed(Vec<[u16; F]>),
+}
+
 pub(super) struct Worker<const N: usize, const F: usize> {
     pub prices: Prices<N>,
-    pub scratch: Vec<Cell<N>>,
-    pub packed: Vec<[u16; F]>,
+    scratch: Scratch<N, F>,
     #[cfg(test)]
     pub control: Control,
 }
@@ -106,15 +110,42 @@ impl<const N: usize, const F: usize> Worker<N, F> {
     pub fn new(prices: Prices<N>) -> Self {
         const { assert!((N == 1 || N == 2) && F == 1 + 2 * N); }
         Self {
-            prices, scratch: Vec::new(), packed: Vec::new(),
+            prices, scratch: Scratch::Wide(Vec::new()),
             #[cfg(test)]
             control: Control::default(),
         }
     }
 
     pub fn wide(&mut self) -> &mut Vec<Cell<N>> {
-        self.packed = Vec::new();
-        &mut self.scratch
+        if !matches!(self.scratch, Scratch::Wide(_)) {
+            self.scratch = Scratch::Wide(Vec::new());
+        }
+        let Scratch::Wide(cells) = &mut self.scratch else { unreachable!() };
+        cells
+    }
+
+    pub fn packed(&mut self) -> &mut Vec<[u16; F]> {
+        if !matches!(self.scratch, Scratch::Packed(_)) {
+            self.scratch = Scratch::Packed(Vec::new());
+        }
+        let Scratch::Packed(cells) = &mut self.scratch else { unreachable!() };
+        cells
+    }
+
+    #[cfg(test)]
+    pub fn capacities(&self) -> (usize, usize) {
+        match &self.scratch {
+            Scratch::Wide(cells) => (cells.capacity(), 0),
+            Scratch::Packed(cells) => (0, cells.capacity()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn wide_len(&self) -> usize {
+        match &self.scratch {
+            Scratch::Wide(cells) => cells.len(),
+            Scratch::Packed(_) => 0,
+        }
     }
 
     fn plan(&mut self, req: Request<'_, N>, trace: bool) -> Option<Limits> {
@@ -152,10 +183,9 @@ impl<const N: usize, const F: usize> Worker<N, F> {
             _ => selected,
         };
         if selected {
-            self.scratch = Vec::new();
             #[cfg(test)]
             { self.control.last.strips = true; }
-            if let Some(answer) = strip::solve(req, TRACE, &mut self.packed) {
+            if let Some(answer) = strip::solve(req, TRACE, self.packed()) {
                 #[cfg(test)]
                 { self.control.last.engine = Some(Engine::Strips); }
                 return Break((answer.score <= req.cutoff).then_some(answer));

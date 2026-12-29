@@ -98,11 +98,11 @@ fn two_score_rows_even_for_long_queries_and_no_retained_outlier() {
     let large = chain(40_000);
     let mut worker = Aligner::new(2, 5, 1).unwrap();
     check(&mut worker, &small, b"AAA", Some(0));
-    assert_eq!(worker.core.scratch.len(), 2 * small.width());
-    let capacity = worker.core.scratch.capacity();
+    assert_eq!(worker.core.wide_len(), 2 * small.width());
+    let capacity = worker.core.capacities();
     check(&mut worker, &small, &vec![b'A'; 4096], Some(4098));
-    assert_eq!(worker.core.scratch.capacity(), capacity);
+    assert_eq!(worker.core.capacities(), capacity);
     check(&mut worker, &large, b"A", Some(40_004));
-    assert_eq!(worker.core.scratch.capacity(), capacity);
+    assert_eq!(worker.core.capacities(), capacity);
     check(&mut worker, &small, b"", Some(8));
 }

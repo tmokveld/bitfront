@@ -20,6 +20,30 @@ fn wave(hit: bool) -> Route {
 }
 
 #[test]
+fn wavefronts_preserve_the_active_two_piece_cache() {
+    use crate::affine::Gap;
+    use crate::graph::TwoPieceAligner;
+
+    let short = Gap { open: 0, extend: 3 };
+    let long = Gap { open: 4, extend: 1 };
+    let mut a = TwoPieceAligner::new(6, short, long).unwrap();
+    let (dag, q) = fork(512);
+    for (n, expected) in [(8, Engine::Wide), (64, Engine::Strips), (8, Engine::Wide)] {
+        let (small, text) = fork(n);
+        assert_eq!(a.align(&text, &small).unwrap().score, 6);
+        assert_eq!(a.core.control.last.engine, Some(expected));
+        let kept = a.core.capacities();
+        assert_eq!((kept.0 > 0, kept.1 > 0), (n == 8, n == 64));
+        assert_eq!(a.score_at_most(&q, &dag, 5), Ok(None));
+        assert_eq!(a.core.control.last, wave(false));
+        assert_eq!(a.core.capacities(), kept);
+        assert_eq!(a.align(&q, &dag).unwrap().score, 6);
+        assert_eq!(a.core.control.last, wave(true));
+        assert_eq!(a.core.capacities(), kept);
+    }
+}
+
+#[test]
 fn paid_branch_completes_global_score_and_canonical_walk() {
     let (dag, q) = fork(512);
     let mut a = Aligner::new(2, 5, 1).unwrap();

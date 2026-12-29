@@ -9,7 +9,7 @@ pub(super) fn check(
         assert_eq!(worker.align(q, dag), Err(Error::ScoreOverflow));
         assert_eq!(worker.align_at_most(q, dag, usize::MAX), Ok(None));
         for stride in 1..=q.len().clamp(1, 4) {
-            assert_eq!(worker.core.prices.align(q, dag, usize::MAX, &mut worker.core.scratch, stride), Ok(None));
+            assert_eq!(worker.core.prices.align(q, dag, usize::MAX, worker.core.wide(), stride), Ok(None));
         }
         return None;
     };
@@ -27,10 +27,10 @@ pub(super) fn check(
     // include the full table and deliberately short final slabs.
     let mut compare = |stride| {
         if price > 0 {
-            assert_eq!(worker.core.prices.align(q, dag, price - 1, &mut worker.core.scratch, stride), Ok(None));
+            assert_eq!(worker.core.prices.align(q, dag, price - 1, worker.core.wide(), stride), Ok(None));
         }
         for k in price..=price.saturating_add(1) {
-            let other = worker.core.prices.align(q, dag, k, &mut worker.core.scratch, stride).unwrap();
+            let other = worker.core.prices.align(q, dag, k, worker.core.wide(), stride).unwrap();
             assert_eq!(other.as_ref(), Some(&path), "stride {stride} {model:?} {q:?} {g:?}");
         }
     };
@@ -67,26 +67,26 @@ fn checkpoints_and_active_rows_share_one_bounded_cache() {
     // Exercise the wide worker for all three sizes.
     let mut a = Aligner::new(usize::MAX, 5, 1).unwrap();
     let warm = a.align(b"A", &small).unwrap();
-    let before = a.core.scratch.capacity();
+    let before = a.core.capacities();
     let q = vec![b'A'; 400];
     let b = trace::spacing::<1>(q.len(), large.width());
     let rows = b + q.len().div_ceil(b);
     assert!(rows * large.width() * size_of::<Cell>() > KEEP_BYTES);
     assert_eq!(a.align_at_most(&q, &large, 1104), Ok(None));
-    assert_eq!(a.core.scratch.capacity(), before);
+    assert_eq!(a.core.capacities(), before);
     let long = a.align(&q, &large).unwrap();
     assert_eq!(long.score, 1105);
     assert!(long.walk.iter().copied().eq(1..=1500));
-    assert_eq!(a.core.scratch.capacity(), before);
+    assert_eq!(a.core.capacities(), before);
     assert_eq!(a.align(b"A", &small), Ok(warm));
     let hit = a.align(&q, &medium).unwrap();
     assert_eq!(hit.score, 205);
-    assert_eq!(a.core.scratch.len(), rows * medium.width());
-    assert!(a.core.scratch.capacity() * size_of::<Cell>() <= KEEP_BYTES);
-    let full = a.core.prices.align(&q, &medium, usize::MAX, &mut a.core.scratch, q.len());
+    assert_eq!(a.core.wide_len(), rows * medium.width());
+    assert!(a.core.capacities().0 * size_of::<Cell>() <= KEEP_BYTES);
+    let full = a.core.prices.align(&q, &medium, usize::MAX, a.core.wide(), q.len());
     assert_eq!(full, Ok(Some(hit)));
-    assert_eq!(a.core.scratch.len(), rows * medium.width());
+    assert_eq!(a.core.wide_len(), rows * medium.width());
     assert!(rows < q.len() / 2);
     assert_eq!(a.score(&q, &small), Ok(404));
-    assert_eq!(a.core.scratch.len(), 2 * small.width());
+    assert_eq!(a.core.wide_len(), 2 * small.width());
 }

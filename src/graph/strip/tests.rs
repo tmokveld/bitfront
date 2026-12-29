@@ -327,8 +327,8 @@ fn reuse_across_widths_and_placements() {
     let mut reference = Aligner::new(2, 5, 1).unwrap();
     reference.core.control.force = super::super::adaptive::Force::Wide;
     let warm = worker.align(&[b'Z'; 127], &small).unwrap();
-    let capacity = worker.core.packed.capacity();
-    assert!(capacity > 0);
+    let capacity = worker.core.capacities();
+    assert!(capacity.0 == 0 && capacity.1 > 0);
 
     // Neither a byte trial nor a full word retry on this input fits
     // the retention cap. The old allocation is still usable afterwards.
@@ -337,9 +337,9 @@ fn reuse_across_widths_and_placements() {
     let long = worker.align(&q, &outlier).unwrap();
     assert_eq!(long.score, 12_000 - q.len() + 5);
     assert!(long.walk.iter().copied().eq(1..=12_000));
-    assert_eq!(worker.core.packed.capacity(), capacity);
+    assert_eq!(worker.core.capacities(), capacity);
     assert_eq!(worker.align(&[b'Z'; 127], &small), Ok(warm));
-    assert_eq!(worker.core.packed.capacity(), capacity);
+    assert_eq!(worker.core.capacities(), capacity);
 
     for (i, (g, n, byte)) in [
         (&medium, 384, 0), (&small, 128, b'Z'), (&medium, 47, 255),
@@ -347,24 +347,24 @@ fn reuse_across_widths_and_placements() {
     ].into_iter().enumerate() {
         let q = vec![byte; n];
         let want = reference.with_stride(&q, g, 9).unwrap();
-        worker.core.packed.fill([0, u16::MAX, i as u16]);
+        worker.core.packed().fill([0, u16::MAX, i as u16]);
         assert_eq!(worker.score(&q, g), Ok(want.score));
-        worker.core.packed.fill([0; 3]);
+        worker.core.packed().fill([0; 3]);
         assert_eq!(worker.align_at_most(&q, g, want.score), Ok(Some(want)));
-        assert!(worker.core.packed.capacity() * size_of::<State<u16>>() <= KEEP_BYTES);
-        assert_eq!(worker.core.scratch.capacity(), 0);
+        let (wide, packed) = worker.core.capacities();
+        assert!(packed > 0 && packed * size_of::<State<u16>>() <= KEEP_BYTES);
+        assert_eq!(wide, 0);
         if i == 2 {
             assert_eq!(worker.align_prefix(&q, g), reference.align_prefix(&q, g));
-            assert!(worker.core.packed.capacity() > 0);
-            assert_eq!(worker.core.scratch.capacity(), 0);
+            assert!(matches!(worker.core.capacities(), (0, 1..)));
             assert_eq!(worker.score_infix(&q, g), reference.score_infix(&q, g));
-            assert!(worker.core.packed.capacity() > 0);
-            assert_eq!(worker.core.scratch.capacity(), 0);
+            assert!(matches!(worker.core.capacities(), (0, 1..)));
         }
     }
     assert_eq!(worker.score(b"Z", &small), Ok(132));
-    assert_eq!(worker.core.packed.capacity(), 0);
-    assert!(worker.core.scratch.capacity() * size_of::<Cell>() <= KEEP_BYTES);
+    let (wide, packed) = worker.core.capacities();
+    assert_eq!(packed, 0);
+    assert!(wide > 0 && wide * size_of::<Cell>() <= KEEP_BYTES);
 }
 
 #[test]
