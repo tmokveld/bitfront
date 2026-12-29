@@ -89,7 +89,7 @@ $$
 L(v) \ \ge\ \max\left(0, m-\left\lfloor\frac{\max(0,B-o)}{e}\right\rfloor\right).
 $$
 
-**Proof.** At least $d=\max(0,m-L(v))$ query bytes must be inserted. With one affine line, the least possible charge for them is zero if $d=0$ and $o+de$ otherwise. Splitting them cannot save an opening. The displayed test is exactly the condition for this lower bound to be affordable. For $m=6$, $L=4$, $o=5$ and $e=1$, a budget of six excludes the cut and seven keeps it. No complete alignment through $B$ loses its start, even on equality. Free ends can leave any suffix unconsumed, so a long continuation forces no deletions.
+**Proof.** At least $d=\max(0,m-L(v))$ query bytes must be inserted. For one affine line write $G(d)$ for the minimum charge for those insertions. It is zero if $d=0$ and $o+de$ otherwise. Splitting them cannot save an opening. The displayed test is exactly the condition for this lower bound to be affordable. For $m=6$, $L=4$, $o=5$ and $e=1$, a budget of six excludes the cut and seven keeps it. No complete alignment through $B$ loses its start, even on equality. Free ends can leave any suffix unconsumed, so a long continuation forces no deletions.
 
 The [segment layout](../../src/graph/wave/layout.rs) joins adjacent bytes only when the predecessor has one exit and the successor one parent. An edge to the sink counts as an exit. The source is an empty segment. Each jump enters the first byte of a later segment even when ranks from different segments interleave. In reverse segment order, add the segment length to the largest successor total, using zero for no successors. Subtract the local offset already consumed to get $L(v)$. Each byte step decreases this bound by at least one. Parallel alternatives contribute their maximum, never their sum.
 
@@ -108,7 +108,7 @@ For an open gap, keep its price line. Consider only a retreat to a legal earlier
 
 The result bounds the price in the full problem at every legal earlier offset covered by a tip.
 
-**Which moves still need launching?** A pair from an earlier offset stays within the coverage of the later tip. A gap move from the tip covers earlier moves of that kind on the neighboring diagonal. At the last query row the tip cannot insert. At a segment end it cannot delete another byte within the segment. In each blocked direction, launch also from the immediately preceding legal diagonal point, if one exists. This covers all earlier launches in that direction. At a boundary send the actual outgoing moves to **every** successor. A tip with an open gap must also be able to close it at zero charge.
+**Which moves still need launching?** A pair from an earlier offset stays within the coverage of the later tip. A gap move from the tip covers earlier moves of that kind on the neighboring diagonal. At the last query row the tip cannot insert. At a segment end it cannot delete another byte within the segment. In each blocked direction, launch also from the immediately preceding legal diagonal point, if one exists. This covers all earlier launches in that direction. At a boundary consider **every** successor, including the ones reached by deleting their first byte. A tip with an open gap must also be able to close it at zero charge.
 
 For example, charge $5+n$ per gap and compare `AA` with `AAA`. Both global alignments below cost six. Only $H$ is reachable at the source before the first query byte. After two free matches, $H$ is at $(i,j)=(2,2)$.
 
@@ -117,13 +117,27 @@ For example, charge $5+n$ per gap and compare `AA` with `AAA`. Both global align
 | `AA` | `AAA` | The query is finished, so the tip cannot insert. | $I(2,1)=6$ |
 | `AAA` | `AA` | The segment is finished, so the tip cannot delete. | $D(1,2)=6$ |
 
-These are prices of prefixes. Neither is the completed answer. A solver that drops them could still report six on both examples. The [field tests](../../src/graph/wave/tests.rs) check that an unfiltered trial represents both offers. A segment's first byte has no earlier byte **in that segment**. A clip must never invent a predecessor at local offset zero.
+These are prices of prefixes. Neither is the completed answer. A solver that drops them could still report six on both examples. The [field tests](../../src/graph/wave/tests.rs) check that a trial with room for these prefixes represents both offers. A segment's first byte has no earlier byte **in that segment**. A clip must never invent a predecessor at local offset zero.
 
-**Why filtering starts still preserves ties.** A removed start can have cheap prefixes. We need exact prefix prices only where they could complete within the drained price. For this argument give each cell a reserve. Use the same insertion bound as above for the remaining query, with one change. Inside an insertion the opening was already paid, so reserve only $de$. The implementation applies the filter only at starts.
+### Can a free match lead to an unaffordable jump?
 
-For a step $x\to y$ of cost $c$, its reserves satisfy $R(x)\le c+R(y)$. Pairing consumes one byte on each side. Deleting reduces the remaining graph capacity. Inserting reduces the deficit by at most one and pays the opening if needed. Closing a gap cannot lower the reserve. At every whole-query end the reserve is zero.
+Yes. Give a chain of 512 identical bytes an extra edge from 32 to 481. Suppose the query consists of 512 copies of that byte and the cutoff is zero. Starting at the source, a match across the shortcut reaches byte 481 after consuming 33 query bytes. Only 31 graph bytes remain. At least $512-33-31=448$ insertions would be needed. The ordinary walk through byte 480 can still finish at zero.
 
-Suppose $H$ or a paid field at $y$ has price $p$ and $p+R(y)$ is within the drained price. Every attaining predecessor has price $p-c$ and passes the same test. Induction backwards reaches a retained start. Forward expansion therefore covers each such field at its exact price. Conversely, a covered field cannot understate its full price by the earlier-offset argument. If a saved predecessor appears to tie, its full price is at most that offer, so it too passes the reserve test and is exact. Thus every incoming equality used in recovery agrees in both directions.
+When a move crosses into a new segment, use the destination **after** paying for the move. Write $i$ for the resulting query row, $v$ for the new cut and $w$ for the resulting price. The cut has already consumed the first byte of that segment. The worker can omit the arrival if
+
+$$
+ w+\max(0,m-i-L(v))>B.
+$$
+
+Every inserted byte costs at least one on either line, even if an opening was already paid. There is no opening in this test. A pair increments $i$. A deletion leaves $i$ unchanged and keeps its line. Equality stays in the search. The test is limited to actual crossings, where distant arrivals at a join might otherwise claim space needed by a useful path.
+
+**Why both filters preserve ties.** A removed start or arrival can have cheap prefixes. We need exact prefix prices wherever they could complete within the drained price. At a cell put $d=\max(0,m-i-L(v))$. For a global or prefix trial use $R=d$ as the remaining charge. For an infix use $R=G(d)$ in $H$ and $D$, and $R=de$ in $I$. In an insertion the opening was already paid. For example, after paying six to insert one byte at $5+n$, one more byte can cost just one. Charging for a new gap would lose that possibility.
+
+For a step $x\to y$ of cost $c$, the reserves satisfy $R(x)\le c+R(y)$. A pair consumes one byte on each side. A deletion reduces graph capacity. An insertion reduces the deficit by at most one and pays the opening if needed. Closing a gap cannot lower the reserve. At every whole-query end the reserve is zero.
+
+Suppose a field at $y$ has price $p$ and $p+R(y)$ is within the drained price. Every attaining predecessor $x$ has price $p-c$ and passes the corresponding test. Induction backwards reaches a retained start. Going forwards, the earlier-offset argument still supplies every ordinary and clipped departure within a segment. A crossing starts at the last byte of a segment or at the source. There is no later offset in that segment to hide it. The crossing test charges at most $R(y)$, even on an infix, so it permits that departure. Hence the collector covers the required field at its exact price.
+
+Conversely, coverage cannot understate a full price by the retreat argument. If a saved predecessor appears to tie, its true price is at most the saved price. It too passes the reserve test and is exact. Thus the incoming equalities used in recovery agree in both directions.
 
 Suppose one branch spells `AB` and another spells `A`. For the exact prefix `A` both first vertices tie. The smaller ID must win, even if it belongs to the branch visited last. A free transition can still reach a smaller end ID at the winning price. Drain that entire price, including new free transitions. For traceback, [save each strict advance](../../src/graph/wave/reach.rs) and read the earliest one covering the requested offset. In the `AA` example this preserves the pair at the second byte. A score needs no such history.
 

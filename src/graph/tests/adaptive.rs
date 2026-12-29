@@ -114,7 +114,7 @@ fn a_failed_wave_retries_the_original_request_and_worker() {
 }
 
 #[test]
-fn distant_arrivals_at_one_join_refuse_the_whole_trial() {
+fn an_unaffordable_shortcut_cannot_claim_the_window_at_a_join() {
     let q = [b'A'; 512];
     let mut g = Input::chain(&q);
     g.edges.push((32, 481));
@@ -123,14 +123,14 @@ fn distant_arrivals_at_one_join_refuse_the_whole_trial() {
     let want = a.with_stride(&q, &dag, 19).unwrap();
     assert_eq!(want.score, 0);
     assert!(want.walk.iter().copied().eq(1..=q.len()));
-    // Two exact matches enter the same graph suffix
-    // hundreds of diagonals apart even with no edit budget.
-    let retry = Route { wave: Some(Err(Stop::Width)), strips: true, engine: Some(Engine::Strips) };
+    // The shortcut also matches its next byte for free, but it leaves
+    // only 31 letters for 479 query bytes. It cannot finish within
+    // either budget. Only the long path needs a slot at this join.
     for k in [0, usize::MAX] {
         assert_eq!(a.score_at_most(&q, &dag, k), Ok(Some(0)));
-        assert_eq!(a.core.control.last, retry);
+        assert_eq!(a.core.control.last, wave(true));
         assert_eq!(a.align_at_most(&q, &dag, k).unwrap().as_ref(), Some(&want));
-        assert_eq!(a.core.control.last, retry);
+        assert_eq!(a.core.control.last, wave(true));
     }
 }
 

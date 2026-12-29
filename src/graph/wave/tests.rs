@@ -7,35 +7,57 @@ const LIMITS: Limits = Limits {
     slots: 8192, queued: 32768, records: 32768,
 };
 
-fn fields<const N: usize, const F: usize>(req: Request<'_, N>) {
+fn fields<const N: usize, const F: usize>(req: Request<'_, N>, ceilings: &[u16]) {
     let Request { dag, prices, query, ends, .. } = req;
+    let free = ends == Ends::Infix;
     let mut prev = vec![Cell::DEAD; dag.width()];
     let mut next = prev.clone();
     let layout = Layout::new(dag).unwrap();
-    for price in [0, 1, 5, 17, 60, 200] {
-        let limits = Limits { price, ..LIMITS };
-        let mut reach = Reach::<F>::new(&layout, LIMITS, 1, query.len(), ends == Ends::Infix).unwrap();
-        // Without filtering, the entire prefix table must agree.
-        let end = collect::<N, F, true>(req, limits, &layout, &mut reach, 0).unwrap();
-        let cap = end.map_or(price as u128, |(cost, _)| cost as u128) + 1;
-        ends.start(prices, dag, &mut prev);
-        for i in 0..=query.len() {
-            if i > 0 {
-                prices.layer(dag, Some((&prev, query[i - 1])), &mut next);
-                std::mem::swap(&mut prev, &mut next);
-            }
-            for (v, want) in prev.iter().enumerate() {
-                let got: Cell<N> = reach.row(i).at(v);
-                let check = |a: u128, b: u128| assert_eq!(a.min(cap), b.min(cap),
-                    "row {i}, vertex {}, ceiling {cap}", dag.id(v));
-                check(got.best, want.best);
-                for f in 0..N {
-                    check(got.insert[f], want.insert[f]);
-                    check(got.delete[f], want.delete[f]);
+    // Compute remaining lengths independently of the compacted segments.
+    let mut remaining = vec![0; dag.width()];
+    for v in (1..dag.width()).rev() {
+        for &u in dag.incoming(v) { remaining[u] = remaining[u].max(1 + remaining[v]); }
+    }
+    for &ceiling in ceilings {
+        for full in [false, true] {
+            // Also require every prefix through the original ceiling.
+            // Admit all starts and leave enough extra room to pay the
+            // largest possible unit reserve on any jump through it.
+            let price = if full { ceiling + query.len() as u16 } else { ceiling };
+            let limits = Limits { price, ..LIMITS };
+            let need = if full { 0 } else { required(req, price) };
+            let mut reach = Reach::<F>::new(&layout, limits, 1, query.len(), free).unwrap();
+            let end = collect::<N, F, true>(req, limits, &layout, &mut reach, need).unwrap();
+            let cap = u128::from(ceiling).min(end.map_or(u128::MAX, |(w, _)| w as u128));
+            ends.start(prices, dag, &mut prev);
+            for i in 0..=query.len() {
+                if i > 0 {
+                    prices.layer(dag, Some((&prev, query[i - 1])), &mut next);
+                    std::mem::swap(&mut prev, &mut next);
+                }
+                for (v, want) in prev.iter().enumerate() {
+                    let got: Cell<N> = reach.row(i).at(v);
+                    let d = (query.len() - i).saturating_sub(remaining[v]) as u128;
+                    let (fresh, paid) = if full || d == 0 { (0, 0) } else if free {
+                        let more = d * prices.extend[0];
+                        (more + (prices.first[0] - prices.extend[0]), more)
+                    } else { (d, d) };
+                    let check = |a: u128, b: u128, reserve| {
+                        assert!(a >= b, "row {i}, vertex {v}, price {price}");
+                        if b.saturating_add(reserve) <= cap {
+                            assert_eq!(a, b, "row {i}, vertex {v}, price {price}, full {full}");
+                        }
+                    };
+                    if i == 0 && free { assert_eq!(got.best == 0, fresh <= u128::from(price)); }
+                    check(got.best, want.best, fresh);
+                    for f in 0..N {
+                        check(got.insert[f], want.insert[f], paid);
+                        check(got.delete[f], want.delete[f], fresh);
+                    }
                 }
             }
+            assert_eq!(end, ends.finish(dag, prev.as_slice(), price as usize));
         }
-        assert_eq!(end, ends.finish(dag, prev.as_slice(), price as usize));
     }
 }
 
@@ -47,6 +69,7 @@ fn every_live_line_before_and_after_a_join() {
     g.edges.extend([(4, T - 1), (T - 1, 23)]);
     let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
     dag.reverse_incoming();
+    let prices = &[0, 1, 5, 17, 60, 200];
     for q in [&[0, 1, 1, 3, 2, 0, 3, 2, 3][..], &[7; 61], &[0; 37], b""] {
         let x = 13;
         let a = Gap { open: 0, extend: 3 };
@@ -54,13 +77,13 @@ fn every_live_line_before_and_after_a_join() {
         for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
             fields::<1, 3>(Request {
                 prices: Prices::new(x, [a]).unwrap(), ends, dag: &dag, query: q, cutoff: usize::MAX,
-            });
+            }, prices);
         }
         for lines in [[a, b], [b, a], [a, a]] {
             fields::<2, 5>(Request {
                 prices: Prices::new(x, lines).unwrap(), ends: Ends::Global,
                 dag: &dag, query: q, cutoff: usize::MAX,
-            });
+            }, prices);
         }
     }
 }
@@ -156,50 +179,13 @@ fn filtered_advances_cover_affordable_suffixes() {
     g.edges.extend([(2, T - 3), (T - 3, T - 1), (T - 1, 9)]);
     let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
     dag.reverse_incoming();
-    let layout = Layout::new(&dag).unwrap();
-    let mut remaining = vec![0; dag.width()];
-    for v in (1..dag.width()).rev() {
-        for &u in dag.incoming(v) { remaining[u] = remaining[u].max(1 + remaining[v]); }
-    }
+    let ceilings = (0..=16).collect::<Vec<_>>();
     for (open, extend) in [(0, 3), (4, 1), (usize::MAX, 1), (0, usize::MAX)] {
         let prices = Prices::new(2, [Gap { open, extend }]).unwrap();
         for query in [b"".as_slice(), b"ABA", b"BCABAAA", b"ABABABAAAAAAAA"] {
-            for price in 0..=16 {
-                let req = Request { prices, ends: Ends::Infix, dag: &dag, query, cutoff: price as usize };
-                let limits = Limits { price, ..LIMITS };
-                let mut reach = Reach::<3>::new(&layout, limits, 1, query.len(), true).unwrap();
-                let need = required(req, price);
-                let end = collect::<1, 3, true>(req, limits, &layout, &mut reach, need).unwrap();
-                let limit = end.map_or(req.cutoff, |(score, _)| score) as u128;
-                let mut row = vec![Cell::DEAD; dag.width()];
-                let mut next = row.clone();
-                req.ends.start(prices, &dag, &mut row);
-                for i in 0..=query.len() {
-                    if i > 0 {
-                        prices.layer(&dag, Some((&row, query[i - 1])), &mut next);
-                        std::mem::swap(&mut row, &mut next);
-                    }
-                    for (v, want) in row.iter().enumerate() {
-                        let got: Cell<1> = reach.row(i).at(v);
-                        let d = (query.len() - i).saturating_sub(remaining[v]) as u128;
-                        let more = d * extend as u128;
-                        let fresh = if d == 0 { 0 } else { more + open as u128 };
-                        let check = |a: u128, b: u128, reserve| {
-                            assert!(a >= b, "row {i}, vertex {v}, price {price}");
-                            if b.saturating_add(reserve) <= limit {
-                                assert_eq!(a, b, "row {i}, vertex {v}, price {price}");
-                            }
-                        };
-                        check(got.best, want.best, fresh);
-                        check(got.delete[0], want.delete[0], fresh);
-                        check(got.insert[0], want.insert[0], more);
-                        if i == 0 {
-                            assert_eq!(got.best == 0, fresh <= u128::from(price));
-                        }
-                    }
-                }
-                assert_eq!(end, req.ends.finish(&dag, row.as_slice(), req.cutoff));
-            }
+            fields::<1, 3>(Request {
+                prices, ends: Ends::Infix, dag: &dag, query, cutoff: usize::MAX,
+            }, &ceilings);
         }
     }
 }
@@ -289,4 +275,77 @@ fn maximum_source_degree_counts_the_empty_path() {
     let hit = attempt::<1, 3, true>(empty, limits).unwrap().unwrap().hit.unwrap();
     assert_eq!((hit.start, hit.end, hit.alignment.score), (S, S, 0));
     assert!(hit.alignment.walk.is_empty());
+}
+
+#[test]
+fn a_forced_insertion_can_spend_the_entire_budget_at_maximum_width() {
+    // Each complete spelling is short by one, including both tied
+    // alternatives. The jump reaches its first byte before we pay for X.
+    let n = usize::from(u16::MAX) - 2;
+    let mut q = vec![b'A'; n + 1];
+    let mut g = Input::chain(&q[..n]);
+    g.nodes.push((T - 1, b'A'));
+    g.edges.extend([(47, T - 1), (T - 1, 49), (32, 60000)]);
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    q[n - 1] = b'X';
+    let cheap = Gap { open: 0, extend: 1 };
+    let other = Gap { open: 0, extend: 3 };
+    let limits = Limits { price: 8, slots: 1 << 20, ..LIMITS };
+    let check = |hit: crate::graph::Placement| {
+        assert_eq!((hit.start, hit.end, hit.alignment.score), (S, n, 1));
+        assert!(hit.alignment.walk.iter().copied().eq(1..=n));
+        let runs = &hit.alignment.runs;
+        assert_eq!(runs.len(), 3);
+        assert_eq!((runs[0].len, runs[1].op, runs[1].len, runs[2].len),
+                   (n - 1, crate::Op::Insert, 1, 1));
+    };
+    for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
+        let prices = Prices::new(4, [cheap]).unwrap();
+        let req = Request { prices, ends, dag: &dag, query: &q, cutoff: 1 };
+        let zero = Request { cutoff: 0, ..req };
+        assert!(attempt::<1, 3, false>(zero, limits).unwrap().is_none());
+        check(attempt::<1, 3, true>(req, limits).unwrap().unwrap().hit.unwrap());
+    }
+    for order in [[cheap, other], [other, cheap]] {
+        let prices = Prices::new(4, order).unwrap();
+        let req = Request { prices, ends: Ends::Global, dag: &dag, query: &q, cutoff: 1 };
+        let zero = Request { cutoff: 0, ..req };
+        assert!(attempt::<2, 5, false>(zero, limits).unwrap().is_none());
+        check(attempt::<2, 5, true>(req, limits).unwrap().unwrap().hit.unwrap());
+    }
+}
+
+#[test]
+fn an_open_deletion_can_cross_a_join_at_the_cutoff() {
+    // Two X vertices lead to the same Y. Both Xs have to survive the
+    // fork, and both open deletions can extend across the join. The
+    // smaller stable predecessor wins even if it was visited second.
+    let mut g = Input::chain(b"AAAXYBBB");
+    g.nodes.push((T - 1, b'X'));
+    g.edges.extend([(3, T - 1), (T - 1, 5)]);
+    let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    fn check<const N: usize, const F: usize>(dag: &Dag, ends: Ends, gaps: [Gap; N], cutoff: usize) {
+        let prices = Prices::new(13, gaps).unwrap();
+        let req = Request { prices, ends, dag, query: b"AAABBB", cutoff };
+        let low = Request { cutoff: cutoff - 1, ..req };
+        assert!(attempt::<N, F, false>(low, LIMITS).unwrap().is_none());
+        let hit = attempt::<N, F, true>(req, LIMITS).unwrap().unwrap().hit.unwrap();
+        assert_eq!((hit.start, hit.end, hit.alignment.score), (S, 8, cutoff));
+        assert_eq!(hit.alignment.walk, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let runs = &hit.alignment.runs;
+        assert_eq!(runs.len(), 3);
+        assert_eq!((runs[1].op, runs[1].len), (crate::Op::Delete, 2));
+        fields::<N, F>(req, &[cutoff as u16 - 1, cutoff as u16]);
+    }
+    for _ in 0..2 {
+        for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
+            check::<1, 3>(&dag, ends, [Gap { open: 5, extend: 1 }], 7);
+        }
+        // The two charges tie for a run of length two.
+        let a = Gap { open: 0, extend: 3 };
+        let b = Gap { open: 4, extend: 1 };
+        check::<2, 5>(&dag, Ends::Global, [a, b], 6);
+        check::<2, 5>(&dag, Ends::Global, [b, a], 6);
+        dag.reverse_incoming();
+    }
 }

@@ -20,10 +20,13 @@
 //! keep only the active reaches. Traceback uses the first cost to reach
 //! each required position to recover the same walk as dynamic programming.
 //!
-//! An infix trial first computes how many bytes can follow each cut.
+//! The wavefront first computes how many bytes can follow each cut.
 //! If even the longest continuation is too short, the query needs
-//! insertions. The trial skips a start only when those insertions alone
-//! would exceed its budget. A start exactly on the limit stays eligible.
+//! insertions. For infix alignment, the trial skips a start only if those
+//! insertions alone would exceed its budget. Equality stays eligible.
+//! At a jump between chains, each unavoidable insertion still costs at
+//! least one, on either gap line. The trial checks the remaining spelling
+//! after that jump, including when the jump itself was a free match.
 //!
 //! The worker can also start directly with SIMD strips. If a wavefront
 //! exceeds its trial budget, the worker drops it and starts dynamic
@@ -128,7 +131,7 @@ pub struct Alignment {
 /// Larger traces recompute from checkpoints.
 ///
 /// Preparing a wavefront trial takes O(V + E) time and temporary space.
-/// This includes a reverse pass over compacted segments for an infix.
+/// This includes a reverse pass over compacted segments for every mode.
 /// The worker tries a wavefront only on graphs with E = O(V + 1).
 /// The queue, diagonal tables and optional trace records have fixed caps.
 /// The worker retains up to 2 MiB of requested cell storage between calls.

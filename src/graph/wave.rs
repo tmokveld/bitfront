@@ -144,10 +144,18 @@ fn collect<const N: usize, const F: usize, const TRACE: bool>(
             }
             progress = progress.max(i);
             reach.record::<TRACE>(slot, field, j, price)?;
-            let mut offer = |s, i, j, field, charge| {
-                if price + charge <= l.price {
-                    queue.send(price + charge, Event { s, i, j, field })
-                } else { Ok(()) }
+            let mut offer = |to, i: u16, j, field, charge| {
+                let paid = price + charge;
+                if paid > l.price { return Ok(()); }
+                if to != s {
+                    // After crossing a real edge, j includes the first
+                    // byte of the new segment. Even inside an open gap
+                    // each unavoidable insertion costs at least one on
+                    // either line. Never apply this test to a clip.
+                    let left = layout.segments[to as usize].longest - j;
+                    if (m - i).saturating_sub(left) > l.price - paid { return Ok(()); }
+                }
+                queue.send(paid, Event { s: to, i, j, field })
             };
             let exits = if j == part.len && field % 2 == 0 {
                 let edges = layout.exits(part);
@@ -231,8 +239,8 @@ pub(super) fn attempt<const N: usize, const F: usize, const TRACE: bool>(
     };
     let hit = if TRACE {
         // The full DP cursor tests incoming equalities at affordable
-        // suffixes. An omitted start cannot attain any such equality,
-        // even when the missing prefix itself would have been cheap.
+        // suffixes. No omitted start or crossing can attain such an
+        // equality, even if the prefix itself would have been cheap.
         let mut cursor = Cursor::for_compact(q.len(), score, rank);
         cursor.trace(p, dag, q, ends.anchored(), |i| reach.row(i))?;
         Some(cursor.placement(dag, rank))

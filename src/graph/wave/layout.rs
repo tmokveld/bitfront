@@ -9,6 +9,7 @@ pub(super) struct Segment {
     base: u16,
     pub len: u16,
     pub stop: bool,
+    pub longest: u16,
     first: u32,
     count: u16,
 }
@@ -24,6 +25,23 @@ pub(super) struct Layout<'a> {
 
 impl<'a> Layout<'a> {
     pub fn new(dag: &'a Dag) -> Result<Self, Stop> {
+        let mut layout = Self::compact(dag)?;
+        // Every exit enters the first byte of a later segment. Its
+        // rank follows all ranks in this segment, even if unrelated
+        // chains interleave. Include this segment in the total.
+        for s in (0..layout.segments.len()).rev() {
+            let part = layout.segments[s];
+            let mut suffix = 0;
+            for &child in layout.exits(part) {
+                debug_assert!(usize::from(child) > s);
+                suffix = suffix.max(layout.segments[usize::from(child)].longest);
+            }
+            layout.segments[s].longest = part.len.checked_add(suffix).ok_or(Stop::Size)?;
+        }
+        Ok(layout)
+    }
+
+    fn compact(dag: &'a Dag) -> Result<Self, Stop> {
         let width = dag.width();
         // Distinct edges bound every degree by width. The byte ranks,
         // offsets and sum of all lengths are at most width - 1.
@@ -115,21 +133,12 @@ impl<'a> Layout<'a> {
         self.ranks[(part.base + j - 1) as usize] as usize
     }
 
-    // Each exit enters the first byte of a later segment. Its rank
-    // follows every rank of this segment, even if other chains interleave.
-    // Total includes the current segment. Offset j has spent j bytes.
+    // The cut at offset j has already spent j bytes of the total.
     pub fn infix_starts(
         &self, required: u16, mut emit: impl FnMut(u16, u16) -> Result<(), Stop>,
     ) -> Result<(), Stop> {
-        let mut total = filled(self.segments.len(), 0u16)?;
-        for (s, &part) in self.segments.iter().enumerate().rev() {
-            let mut suffix = 0;
-            for &child in self.exits(part) {
-                debug_assert!(usize::from(child) > s);
-                suffix = suffix.max(total[usize::from(child)]);
-            }
-            total[s] = part.len.checked_add(suffix).ok_or(Stop::Size)?;
-            let Some(last) = total[s].checked_sub(required) else { continue; };
+        for (s, part) in self.segments.iter().enumerate().rev() {
+            let Some(last) = part.longest.checked_sub(required) else { continue; };
             // Only the isolated source owns a cut at offset zero.
             for j in u16::from(s != 0)..=last.min(part.len) {
                 emit(s as u16, j)?;
