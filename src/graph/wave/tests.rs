@@ -69,7 +69,7 @@ fn every_live_line_before_and_after_a_join() {
     g.edges.extend([(4, T - 1), (T - 1, 23)]);
     let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
     dag.reverse_incoming();
-    let prices = &[0, 1, 5, 17, 60, 200];
+    let ceilings = &[0, 1, 5, 17, 60, 200];
     for q in [&[0, 1, 1, 3, 2, 0, 3, 2, 3][..], &[7; 61], &[0; 37], b""] {
         let x = 13;
         let a = Gap { open: 0, extend: 3 };
@@ -77,13 +77,13 @@ fn every_live_line_before_and_after_a_join() {
         for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
             fields::<1, 3>(Request {
                 prices: Prices::new(x, [a]).unwrap(), ends, dag: &dag, query: q, cutoff: usize::MAX,
-            }, prices);
+            }, ceilings);
         }
         for lines in [[a, b], [b, a], [a, a]] {
             fields::<2, 5>(Request {
                 prices: Prices::new(x, lines).unwrap(), ends: Ends::Global,
                 dag: &dag, query: q, cutoff: usize::MAX,
-            }, prices);
+            }, ceilings);
         }
     }
 }
@@ -107,6 +107,25 @@ fn a_blocked_tip_still_offers_the_previous_gap() {
         let here: Cell<1> = reach.row(i).at(j);
         assert_eq!(if i > j { here.insert[0] } else { here.delete[0] }, 6);
     }
+}
+
+#[test]
+fn a_paid_deletion_from_a_free_start_fits_the_last_price() {
+    // From the cut after A, deleting the second A also costs one.
+    // Its event reaches diagonal -2 during the winning drain, even
+    // though row-zero deletions do not participate in infix recovery.
+    let g = Input::chain(b"AA");
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let prices = Prices::new(1, [Gap { open: 0, extend: 1 }]).unwrap();
+    let req = Request { dag: &dag, query: b"CA", prices, ends: Ends::Infix, cutoff: 1 };
+    let limits = Limits { price: 1, ..LIMITS };
+    let hit = attempt::<1, 3, true>(req, limits).unwrap().unwrap().hit.unwrap();
+    assert_eq!((hit.start, hit.end, hit.alignment.score), (S, 1, 1));
+    assert_eq!(hit.alignment.walk, [1]);
+    assert_eq!(hit.alignment.runs, [
+        crate::Run { op: crate::Op::Insert, len: 1 },
+        crate::Run { op: crate::Op::Match, len: 1 },
+    ]);
 }
 
 #[test]
@@ -291,6 +310,9 @@ fn a_forced_insertion_can_spend_the_entire_budget_at_maximum_width() {
     let cheap = Gap { open: 0, extend: 1 };
     let other = Gap { open: 0, extend: 3 };
     let limits = Limits { price: 8, slots: 1 << 20, ..LIMITS };
+    // At zero, allow just the source event. Even the first matching
+    // jump must account for the byte it just consumed.
+    let only_source = Limits { work: 1, ..limits };
     let check = |hit: crate::graph::Placement| {
         assert_eq!((hit.start, hit.end, hit.alignment.score), (S, n, 1));
         assert!(hit.alignment.walk.iter().copied().eq(1..=n));
@@ -303,14 +325,14 @@ fn a_forced_insertion_can_spend_the_entire_budget_at_maximum_width() {
         let prices = Prices::new(4, [cheap]).unwrap();
         let req = Request { prices, ends, dag: &dag, query: &q, cutoff: 1 };
         let zero = Request { cutoff: 0, ..req };
-        assert!(attempt::<1, 3, false>(zero, limits).unwrap().is_none());
+        assert!(attempt::<1, 3, false>(zero, only_source).unwrap().is_none());
         check(attempt::<1, 3, true>(req, limits).unwrap().unwrap().hit.unwrap());
     }
     for order in [[cheap, other], [other, cheap]] {
         let prices = Prices::new(4, order).unwrap();
         let req = Request { prices, ends: Ends::Global, dag: &dag, query: &q, cutoff: 1 };
         let zero = Request { cutoff: 0, ..req };
-        assert!(attempt::<2, 5, false>(zero, limits).unwrap().is_none());
+        assert!(attempt::<2, 5, false>(zero, only_source).unwrap().is_none());
         check(attempt::<2, 5, true>(req, limits).unwrap().unwrap().hit.unwrap());
     }
 }
