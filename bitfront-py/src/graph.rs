@@ -3,7 +3,7 @@
 
 use crate::{Span, aligner::workspace, poa::PoaGraph, sequence};
 use bitfront::{
-    CigarFormat,
+    CigarFormat, Op,
     affine::Gap,
     graph::{self, Error},
 };
@@ -158,7 +158,7 @@ impl DagBuilder {
     }
 }
 
-/// Whole query aligned to a walk. The cuts are IDs of preceding vertices or Dag.SOURCE.
+/// A charged query range aligned to a walk. Cuts identify preceding vertices or Dag.SOURCE.
 #[pyclass(module = "bitfront")]
 pub(super) struct GraphAlignment(graph::Placement);
 
@@ -185,7 +185,7 @@ impl GraphAlignment {
         (r.start, r.end)
     }
 
-    /// Cut immediately before the charged walk. Always Dag.SOURCE outside infix mode.
+    /// Cut immediately before the charged walk, Dag.SOURCE for an anchored graph start.
     #[getter]
     fn start_cut(&self) -> usize {
         self.0.start
@@ -203,6 +203,20 @@ impl GraphAlignment {
         &self.0.alignment.walk
     }
 
+    /// Coalesced (operation, length) pairs, using the extended CIGAR alphabet.
+    #[getter]
+    fn runs(&self) -> PyResult<Vec<(&'static str, usize)>> {
+        copy_items(self.0.alignment.runs.iter().map(|run| {
+            let op = match run.op {
+                Op::Match => "=",
+                Op::Mismatch => "X",
+                Op::Insert => "I",
+                Op::Delete => "D",
+            };
+            (op, run.len)
+        }))
+    }
+
     /// Extended CIGAR against the walk. I consumes only query, D only graph.
     #[getter]
     fn cigar<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyString>> {
@@ -218,16 +232,87 @@ enum Engine {
     Two(graph::TwoPieceAligner),
 }
 
-enum Request<'a> {
-    Global(&'a mut graph::Aligner),
-    Prefix(&'a mut graph::Aligner),
-    Infix(&'a mut graph::Aligner),
-    Two(&'a mut graph::TwoPieceAligner),
+// Acquire the graph first. Hold both locks only while Python is
+// detached, including when two workers share one progressive graph.
+fn on_graph<W: Send, T: Send>(
+    worker: &Mutex<W>,
+    query: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+    f: impl FnOnce(&mut W, &[u8], &graph::Dag) -> PyResult<T> + Send,
+) -> PyResult<T> {
+    let q = sequence(query)?;
+    let run = |d: &graph::Dag| {
+        let mut worker = workspace(worker)?;
+        f(&mut *worker, q, d)
+    };
+    let py = query.py();
+    if let Ok(d) = target.cast::<Dag>() {
+        let d = d.get();
+        py.detach(|| run(&d.0))
+    } else if let Ok(g) = target.cast::<PoaGraph>() {
+        g.get().read(py, |graph| run(graph.dag()))
+    } else {
+        Err(PyTypeError::new_err("expected a Dag or PoaGraph target"))
+    }
 }
 
-/// Minimize whole-query cost on a Dag or a PoaGraph.
+type FreeEnds = (usize, usize, usize, usize);
+
+enum Mode {
+    Global,
+    Prefix,
+    Infix,
+    Overlap(graph::FreeEnds),
+}
+
+fn objective(mode: Option<&str>, ends: Option<FreeEnds>) -> PyResult<Mode> {
+    match (mode, ends) {
+        (None, Some((query_prefix, query_suffix, graph_prefix, graph_suffix))) => {
+            Ok(Mode::Overlap(graph::FreeEnds {
+                query_prefix,
+                query_suffix,
+                graph_prefix,
+                graph_suffix,
+            }))
+        }
+        (Some(_), Some(_)) => Err(PyValueError::new_err("pass either mode or free_ends")),
+        (None | Some("global"), None) => Ok(Mode::Global),
+        (Some("prefix"), None) => Ok(Mode::Prefix),
+        (Some("infix"), None) => Ok(Mode::Infix),
+        _ => Err(PyValueError::new_err(
+            "expected global, prefix or infix mode, or explicit free_ends",
+        )),
+    }
+}
+
+fn overlap_error(error: graph::OverlapError) -> PyErr {
+    match error {
+        graph::OverlapError::InvalidFreeEnds => PyValueError::new_err(error.to_string()),
+        graph::OverlapError::Alignment(inner) => failure(inner),
+    }
+}
+
+// Both cost workers expose the same read-only alignment operations.
+macro_rules! cost_worker {
+    ($engine:expr, |$a:ident| $body:expr) => {
+        match $engine {
+            Engine::Single($a) => $body,
+            Engine::Two($a) => $body,
+        }
+    };
+}
+
+fn cost_result<T>(hit: Option<T>, max_score: Option<usize>) -> PyResult<Option<T>> {
+    if hit.is_none() && max_score.is_none() {
+        return Err(failure(Error::ScoreOverflow));
+    }
+    Ok(hit)
+}
+
+/// Minimize edit cost on a Dag or a PoaGraph.
 /// A gap of n bytes costs gap_open + n * gap_extend. With second_gap,
-/// use the cheaper penalty per whole gap, in global mode only.
+/// use the cheaper penalty for each whole gap. Pass mode for global,
+/// prefix or infix, or free_ends for a bounded overlap.
 #[pyclass(module = "bitfront", frozen)]
 pub(super) struct GraphAligner(Mutex<Engine>);
 
@@ -242,51 +327,6 @@ impl GraphAligner {
             Engine::Two(_) => Err(PyValueError::new_err(
                 "progressive alignment requires a single gap penalty",
             )),
-        }
-    }
-
-    fn solve<T: Send>(
-        &self,
-        query: &Bound<'_, PyAny>,
-        target: &Bound<'_, PyAny>,
-        mode: &str,
-        max_score: Option<usize>,
-        compute: impl FnOnce(Request<'_>, &[u8], &graph::Dag, usize) -> Result<Option<T>, Error> + Send,
-    ) -> PyResult<Option<T>> {
-        let q = sequence(query)?;
-        let run = |d: &graph::Dag| {
-            let mut worker = workspace(&self.0)?;
-            let request = match (mode, &mut *worker) {
-                ("global", Engine::Single(a)) => Request::Global(a),
-                ("prefix", Engine::Single(a)) => Request::Prefix(a),
-                ("infix", Engine::Single(a)) => Request::Infix(a),
-                ("global", Engine::Two(a)) => Request::Two(a),
-                ("prefix" | "infix", Engine::Two(_)) => {
-                    return Err(PyValueError::new_err(
-                        "second_gap requires global graph alignment",
-                    ));
-                }
-                _ => {
-                    return Err(PyValueError::new_err(
-                        "expected global, prefix or infix mode",
-                    ));
-                }
-            };
-            let answer =
-                compute(request, q, d, max_score.unwrap_or(usize::MAX)).map_err(failure)?;
-            if max_score.is_none() && answer.is_none() {
-                return Err(failure(Error::ScoreOverflow));
-            }
-            Ok(answer)
-        };
-        let py = query.py();
-        if let Ok(d) = target.cast::<Dag>() {
-            let d = d.get();
-            py.detach(|| run(&d.0))
-        } else if let Ok(g) = target.cast::<PoaGraph>() {
-            g.get().read(py, |graph| run(graph.dag()))
-        } else {
-            Err(PyTypeError::new_err("expected a Dag or PoaGraph target"))
         }
     }
 }
@@ -320,39 +360,124 @@ impl GraphAligner {
     }
 
     /// Minimum cost without traceback, or None above the inclusive max_score.
-    #[pyo3(signature = (query, target, *, mode="global", max_score=None))]
+    /// For overlap pass free_ends=(query_prefix, query_suffix, graph_prefix, graph_suffix).
+    #[pyo3(signature = (query, target, *, mode=None, max_score=None, free_ends=None))]
     fn score(
         &self,
         query: &Bound<'_, PyAny>,
         target: &Bound<'_, PyAny>,
-        mode: &str,
+        mode: Option<&str>,
         max_score: Option<usize>,
+        free_ends: Option<FreeEnds>,
     ) -> PyResult<Option<usize>> {
-        self.solve(query, target, mode, max_score, |r, q, d, k| match r {
-            Request::Global(a) => a.score_at_most(q, d, k),
-            Request::Prefix(a) => a.score_prefix_at_most(q, d, k),
-            Request::Infix(a) => a.score_infix_at_most(q, d, k),
-            Request::Two(a) => a.score_at_most(q, d, k),
+        let mode = objective(mode, free_ends)?;
+        let k = max_score.unwrap_or(usize::MAX);
+        on_graph(&self.0, query, target, |worker, q, d| {
+            let hit = cost_worker!(worker, |a| match mode {
+                Mode::Global => a.score_at_most(q, d, k).map_err(failure),
+                Mode::Prefix => a.score_prefix_at_most(q, d, k).map_err(failure),
+                Mode::Infix => a.score_infix_at_most(q, d, k).map_err(failure),
+                Mode::Overlap(f) => a.score_overlap_at_most(q, d, f, k).map_err(overlap_error),
+            })?;
+            cost_result(hit, max_score)
         })
     }
 
-    /// Canonical alignment with cut IDs, walk and CIGAR, or None above max_score.
-    #[pyo3(signature = (query, target, *, mode="global", max_score=None))]
+    /// Canonical charged query range, cut IDs, walk and edits, or None above max_score.
+    /// For overlap pass free_ends=(query_prefix, query_suffix, graph_prefix, graph_suffix).
+    #[pyo3(signature = (query, target, *, mode=None, max_score=None, free_ends=None))]
     fn align(
         &self,
         query: &Bound<'_, PyAny>,
         target: &Bound<'_, PyAny>,
-        mode: &str,
+        mode: Option<&str>,
         max_score: Option<usize>,
+        free_ends: Option<FreeEnds>,
     ) -> PyResult<Option<GraphAlignment>> {
-        self.solve(query, target, mode, max_score, |r, q, d, k| {
-            let answer = match r {
-                Request::Global(a) => a.align_at_most(q, d, k)?.map(GraphAlignment::global),
-                Request::Prefix(a) => a.align_prefix_at_most(q, d, k)?.map(GraphAlignment),
-                Request::Infix(a) => a.align_infix_at_most(q, d, k)?.map(GraphAlignment),
-                Request::Two(a) => a.align_at_most(q, d, k)?.map(GraphAlignment::global),
-            };
-            Ok(answer)
+        let mode = objective(mode, free_ends)?;
+        let k = max_score.unwrap_or(usize::MAX);
+        on_graph(&self.0, query, target, |worker, q, d| {
+            let hit = cost_worker!(worker, |a| match mode {
+                Mode::Global => a
+                    .align_at_most(q, d, k)
+                    .map_err(failure)?
+                    .map(GraphAlignment::global),
+                Mode::Prefix => a
+                    .align_prefix_at_most(q, d, k)
+                    .map_err(failure)?
+                    .map(GraphAlignment),
+                Mode::Infix => a
+                    .align_infix_at_most(q, d, k)
+                    .map_err(failure)?
+                    .map(GraphAlignment),
+                Mode::Overlap(f) => a
+                    .align_overlap_at_most(q, d, f, k)
+                    .map_err(overlap_error)?
+                    .map(GraphAlignment),
+            });
+            cost_result(hit, max_score)
+        })
+    }
+}
+
+/// Maximize similarity inside both the query and one graph spelling.
+/// A match earns reward. Mismatches and whole gaps subtract penalties.
+/// With second_gap use the cheaper line per run.
+#[pyclass(module = "bitfront", frozen)]
+pub(super) struct GraphLocalAligner(Mutex<graph::LocalAligner>);
+
+#[pymethods]
+impl GraphLocalAligner {
+    #[new]
+    #[pyo3(signature = (reward=2, mismatch=1, gap_open=0, gap_extend=2, *, second_gap=None))]
+    fn new(
+        reward: usize,
+        mismatch: usize,
+        gap_open: usize,
+        gap_extend: usize,
+        second_gap: Option<(usize, usize)>,
+    ) -> PyResult<Self> {
+        let worker = match second_gap {
+            None => graph::LocalAligner::new(reward, mismatch, gap_open, gap_extend),
+            Some((open, extend)) => graph::LocalAligner::two_piece(
+                reward,
+                mismatch,
+                Gap {
+                    open: gap_open,
+                    extend: gap_extend,
+                },
+                Gap { open, extend },
+            ),
+        }
+        .map_err(failure)?;
+        Ok(Self(Mutex::new(worker)))
+    }
+
+    /// Maximum similarity without traceback, or None below the inclusive min_score.
+    #[pyo3(signature = (query, target, *, min_score=0))]
+    fn score(
+        &self,
+        query: &Bound<'_, PyAny>,
+        target: &Bound<'_, PyAny>,
+        min_score: usize,
+    ) -> PyResult<Option<usize>> {
+        on_graph(&self.0, query, target, |a, q, d| {
+            a.score_at_least(q, d, min_score).map_err(failure)
+        })
+    }
+
+    /// Canonical local match, or None below min_score.
+    /// At score zero both cuts are Dag.SOURCE and the query range is (0, 0).
+    #[pyo3(signature = (query, target, *, min_score=0))]
+    fn align(
+        &self,
+        query: &Bound<'_, PyAny>,
+        target: &Bound<'_, PyAny>,
+        min_score: usize,
+    ) -> PyResult<Option<GraphAlignment>> {
+        on_graph(&self.0, query, target, |a, q, d| {
+            let hit = a.align_at_least(q, d, min_score).map_err(failure)?;
+            Ok(hit.map(GraphAlignment))
         })
     }
 }
