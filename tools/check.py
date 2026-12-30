@@ -31,6 +31,7 @@ def steps(seconds, seed):
         lib = [*CARGO, "test", *LOCKED, "--release", "--lib", "--target", x86]
         yield "AVX2 tests", lib, {"RUSTFLAGS": "-C target-cpu=x86-64-v3"}, x86
         yield "baseline x86 tests", lib, {"RUSTFLAGS": ""}, x86
+    yield "graph benchmark", [sys.executable, "tools/align-bench/graph.py", "smoke", "--out", str(OUT / "graph")], {"CARGO_NET_OFFLINE": "true"}, None
     yield "random pairs, native", timing, {}, None
     if runs_x86:
         yield "random pairs, AVX2", [*timing, "--cpu", "x86-64-v3", "--target", x86], {}, x86
@@ -48,7 +49,7 @@ def run(step, installed):
                               env={**os.environ, "CARGO_TARGET_DIR": str(OUT / slug), **env}).returncode
     lines = log.read_text(errors="replace").splitlines()
     passed = sum(int(line.split("ok. ")[1].split()[0]) for line in lines if line.startswith("test result: ok. "))
-    note = f"{passed} tests" if passed else next((line for line in lines if "score the same" in line), "")
+    note = f"{passed} tests" if passed else next((line for line in lines if "score the same" in line or "cases passed" in line), "")
     if code == 0 and "tests" in name and not passed:
         code, note = 1, "no tests ran"
     return name, "FAILED" if code else "passed", time.monotonic() - start, note if not code else f"{note} see {log}".strip()

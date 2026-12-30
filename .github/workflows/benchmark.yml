@@ -32,6 +32,8 @@ jobs:
       - run: cargo +1.91.1 test --locked --release --lib
         env:
           RUSTFLAGS: -C target-cpu=x86-64-v3
+      # Answers, routes and the harness itself. Nothing here judges a timing.
+      - run: python3 tools/align-bench/graph.py smoke
 
   revisions:
     strategy:

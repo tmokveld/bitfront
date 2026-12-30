@@ -160,6 +160,40 @@ The [Timing workflow](../../.github/workflows/timing.yml) runs it for any branch
 gh workflow run timing.yml --ref my-branch -f base=main -f only="local score"
 ```
 
+## Graph and progressive alignment
+
+[graph.py](graph.py) compares any revisions that have the graph API of v0.7.0 or later. It covers global, prefix, infix and two-piece alignment to a DAG as well as progressive alignment, and times the complete public call. It needs only Git, Rust 1.91.1 and Python 3.11 or newer. It builds each revision from its own sources and lockfile, so v0.7.0 needs no copy of the harness.
+
+```sh
+python3 tools/align-bench/graph.py smoke                                # answers only, about a minute
+out=tools/align-bench/target/graph
+python3 tools/align-bench/graph.py compare --out "$out/tune" --split tune          # v0.7.0 against the working tree
+python3 tools/align-bench/graph.py compare --out "$out/more" --split held-a \
+  --arms v0.7.0 main my-branch my-branch+direct                         # several revisions in turn
+python3 tools/align-bench/graph.py compare --out "$out/one" --rounds 10 --only "^two\.trace.*rise600"
+python3 tools/align-bench/graph.py report "$out/tune"                   # print the summary again
+python3 tools/align-bench/graph.py cases                                # every case with its baseline route
+```
+
+List the baseline first. `work` is the working tree. `+direct` rebuilds a revision without its wavefront, and shows what a trial costs or saves. Cargo needs its registry cache once. After that nothing uses the network. Stop other work before timing. The `load` column in `times.tsv` records the load average at every case.
+
+**Cases.** An ID names everything about a case, and the same ID gives the same bytes on every machine. Its fields are operation, result, phase, graph shape, size, query edits, seed, prices and limit, as in `prefix.score.warm.nested.520.front25+mix200.s105.usual.max`. The generators in [cases.rs](graph/cases.rs) explain the shapes and edits. Limits are `max`, `k` and a number, or `below`, `at`, `above` and `half` the true cost.
+
+- `warm` reuses one worker. `first` starts a new worker on a prepared graph. `swing` alternates with a 64-byte problem. `cold` only prepares the graph.
+- `poa.build` adds a whole stream of reads, `poa.add` only the last read, and `poa.msa` and `poa.cons` consume a finished graph. `x8` means eight additions after the first read.
+
+**Splits.** Choose thresholds on `tune` and assess them on `held-a`. Leave `held-b` for a second opinion on a finished change. Each graph shape and stream belongs to one split only. The `edge` split covers dispatch limits, strip boundaries, limits of the packed prices, dense graphs, other alphabets and tied prices.
+
+[baseline.tsv](graph/baseline.tsv) fixes the case list, a checksum of each input and the route on v0.7.0. The groups in a report come from the baseline's routes. A case keeps its group when a later revision stops earlier or finishes, and `moved` counts those cases. A route is `Hit`, `Miss`, the reason for a retry such as `Work`, or the engine that ran without a trial. Smoke fails if the schedule or an input changes. A deliberate change needs new labels from `graph.py freeze` in the same commit.
+
+**Checks.** [oracle.rs](graph/oracle.rs) solves each case with its own graph order, wide prices and the documented tie rules. [model.rs](graph/model.rs) builds progressive graphs from their documented rules. They share no code with the library. Before timing, each revision must reproduce the whole answer twice on one worker, and every path is replayed and priced. For a stream this includes each intermediate alignment, path, count, row and consensus. The timed loop consumes its results, and the last one is checked again. Smoke also damages correct answers and requires their rejection, and requires wavefront wins with edits on branching graphs, certified misses, retries and direct dynamic programming.
+
+**Output.** `cases.tsv` has dimensions, costs and the route on each revision. `times.tsv` has every sample, `heap.tsv` the allocations and `environment.json` the CPU, compiler, flags and commits. `pairs.tsv` joins them by case and `summary.tsv` by group. A ratio below 1 favors the later revision. It is the median over rounds for a case, and `median`, `p95` and `worst` then compare cases. The order of revisions alternates between rounds.
+
+Memory comes from a separate build that counts requested bytes, without allocator overhead. `peak` and `kept` describe the second of two identical calls on one worker and include the scratch retained from the first. The columns starting with `first_` describe the first call. Prepared graphs and queries are left out. The peak of a stream includes the graph that it builds. `--rss PATTERN` adds the resident memory of fresh processes, less one that only prepares the case. Routes come from a third build that exposes the library's test observer. Neither build is timed.
+
+To use other reads, pass `--reads FILE` with one stream per line, a name without dots followed by its reads, separated by tabs. It replaces the schedule. The harness times the stream, its last addition, and all four alignments of the last read to the graph of the others.
+
 ## Edit-rate plots
 
 CI produces separate score and traceback plots for all four Levenshtein modes and for global affine and two-piece affine alignment. To reproduce those plots with Python 3 and Pillow 9.1 or newer:

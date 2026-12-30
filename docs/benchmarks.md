@@ -114,6 +114,10 @@ Smoke mode uses one round, small record counts and eight records per batch. The 
 - **Memory:** `peak_rss_bytes` is the largest process high-water mark across rounds, normalized to bytes. Each round uses a fresh process. This includes runtime, stacks, allocator retention and, for Python, imports and bounded validation. On Linux, `wait4` can count memory from before `exec`. A small native launcher forks the CLI and reports its child's `wait4` peak, so the launcher's small pre-exec footprint sets the floor instead of the Python driver. Timing starts immediately before that fork. Python workers read their own `VmHWM` from `/proc/self/status`. macOS uses direct `wait4` for the CLI and `getrusage` for Python.
 - **Scaling:** `round_ns`, `round_first_ns` and `round_rss_bytes` preserve all rounds separated by semicolons. Compare path rows within each case, API and worker count across `--counts`. Look for a plateau in the streams versus growth when materializing lists. A finite sweep is evidence for that input distribution, not a hard RSS bound: a large record, traceback, shared reference or per-worker scratch can exceed the batch byte target. For live heap and retained workspace use the instrumented Rust panel above.
 
+## Graph and progressive alignment
+
+[graph.py](../tools/align-bench/graph.py) compares graph alignment and progressive alignment across revisions, with time, live heap and the route of every case. See [how to run it](../tools/align-bench/README.md#graph-and-progressive-alignment). Every push checks the answers of the smoke panel. Timings are for local runs.
+
 ## Reading the comparison plots
 
 Each [edit-rate sweep](../tools/align-bench/README.md#edit-rate-plots) produces separate **score** and **traceback** PNGs. Each point is the median time per pair over nine rounds on 48 seeded 1,000 bp templates. Lower is faster. The CSVs include all 20 edit rates and every round. The logarithmic axis omits the 0% control.
