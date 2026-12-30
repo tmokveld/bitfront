@@ -171,7 +171,22 @@ You can reuse the same aligner across reads and modes to keep its scratch space.
 - `align` returns the edit runs you need to produce a CIGAR or map coordinates.
 - `summary` counts matching bytes and returns the same cost and ranges as `align` without storing the runs.
 
-When several paths tie, `locate` can choose a different start from `align`. All four methods have an `_at_most` variant. Pass the inclusive cost limit after the mode. If the score is within the limit, you get the same result as you would without a cutoff.
+When several placements tie, `locate` picks the earliest target end first and then the latest target start for that end. Look for `A` in `AA`:
+
+```rust
+use bitfront::affine::{Aligner, Mode};
+
+fn main() -> Result<(), bitfront::affine::Error> {
+    let mut aligner = Aligner::new(2, 3, 1)?;
+    let hit = aligner.locate(b"A", b"AA", Mode::Infix)?;
+    assert_eq!((hit.score, hit.target), (0, 0..1));
+    Ok(())
+}
+```
+
+The matches are `0..1` and `1..2`. Taking the earliest end and the latest start of the two separately would give the empty range `1..1`.
+
+`align` picks the same end, but can choose a different start from `locate`. All four methods have an `_at_most` variant. Pass the inclusive cost limit after the mode. If the score is within the limit, you get the same result as you would without a cutoff.
 
 ### Aligning an overlap
 
