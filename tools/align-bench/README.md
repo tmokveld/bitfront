@@ -177,6 +177,22 @@ python3 tools/align-bench/graph.py cases                                # every 
 
 List the baseline first. `work` is the working tree. `+direct` rebuilds a revision without its wavefront, and shows what a trial costs or saves. Cargo needs its registry cache once. After that nothing uses the network. Stop other work before timing. The `load` column in `times.tsv` records the load average at every case.
 
+**Placement and similarity panel.** On revisions with the expanded graph API, compare a normal build with the same revision forced to use wide rows. Run in a fresh output directory.
+
+```sh
+python3 tools/align-bench/graph.py compare --modes --arms HEAD+wide HEAD \
+    --rounds 10 --ms 5 --out "$out/modes"
+python3 tools/align-bench/graph.py compare --modes --arms work+wide work \
+    --only '^(overlap2|local2)\..*\.high\.' --rounds 16 --ms 10 --out "$out/repeat"
+```
+
+`+wide` disables wavefronts and packed trials only in the exported copy. The driver checks the observed route. The baseline still has to match the independent answer. `--modes` selects its own 704 cases. Both arms need these operations. For older operations omit `--modes` and supply the starting revision first.
+
+- `prefix2` and `infix2` use two gap lines. `local`, `local2`, `overlap` and `overlap2` compare one and two lines on the same inputs. Each operation measures scores and paths on fresh and reused workers. `at` accepts equality. `below` subtracts one from a positive cost, `above` adds one to a similarity and `max` leaves the objective unrestricted.
+- `island31` preserves 31 central bytes between disjoint flanks. `left409` and `right163` shift the query and permit one orientation of overlap. The default overlap bounds are one fifth of the generated length at each end. `cross` inserts one short and one long run. `wide` and `high` exercise direct wide and range-limit cases.
+- `cases.tsv` reports the trial and finishing engine. Count `PackedRetry/Wide` for a clipped trial that needed wide rows. A wavefront refusal names its reason and the finishing engine. `-/Wide` and `-/Strips` indicate direct calls. Compare like objectives and inspect individual outliers, including their peak and retained bytes.
+- The reference scores local scripts by minimizing penalties plus the reward forgone on each unmatched or skipped query byte. It checks graph flanks with two breadth-first searches. The digest includes the charged query range, both cuts, walk, runs and score on every path call.
+
 **Cases.** An ID names everything about a case, and the same ID gives the same bytes on every machine. Its fields are operation, result, phase, graph shape, size, query edits, seed, prices and limit, as in `prefix.score.warm.nested.520.front25+mix200.s105.usual.max`. The generators in [cases.rs](graph/cases.rs) explain the shapes and edits. Limits are `max`, `k` and a number, or `below`, `at`, `above` and `half` the true cost.
 
 - `warm` reuses one worker. `first` starts a new worker on a prepared graph. `swing` alternates with a 64-byte problem. `cold` only prepares the graph.

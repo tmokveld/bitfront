@@ -62,21 +62,27 @@ fn main() -> Result<(), bitfront::graph::Error> {
 
 `Dag::new` checks the directed acyclic graph and owns a copy. IDs can be sparse. Reserve `SOURCE` and `SINK`. Every byte must lie on a complete path. A direct `(SOURCE, SINK)` edge allows a complete empty spelling. Duplicate edges, duplicate IDs, cycles and dangling endpoints yield `Error::InvalidGraph`. The order of the inputs does not affect the answer. Use `Dag::new_detailed` on the same inputs for a specific `BuildError` such as `UnknownId(77)` or `Cycle(30)`. The latter names a vertex on a cycle.
 
+## Choose what to align
+
+A complete path from `SOURCE` to `SINK` spells one byte string. The path may combine branches that no single read used. Choose the objective according to which bytes you need to account for.
+
+| Goal | Score alone | Recover the walk | Charged query | Charged graph interval | Winner |
+| --- | --- | --- | --- | --- | --- |
+| Global | `score` | `align` | All | Complete path | Lowest cost |
+| Prefix | `score_prefix` | `align_prefix` | All | From the source to any cut | Lowest cost |
+| Infix | `score_infix` | `align_infix` | All | Any interval | Lowest cost |
+| Overlap | `score_overlap` | `align_overlap` | Bounded flanks | Bounded flanks on the same path | Lowest cost |
+| Local | `score` | `align` | Any interval | Any interval | Highest similarity |
+
+Use `Aligner` or `TwoPieceAligner` for costs. Append `_at_most` and pass the inclusive maximum last. An unbounded cost above `usize::MAX` gives `Error::ScoreOverflow`. A bounded call then gives `Ok(None)`. An exact `usize::MAX` fits.
+
+Use `LocalAligner` for similarity. Append `_at_least` and pass the inclusive minimum last. A true maximum above `usize::MAX` gives `Error::ScoreOverflow` even with a minimum. In either direction a qualifying path is identical to the unbounded result. A miss is `Ok(None)`. Required allocation failures give `Error::InputTooLong`. Overlap wraps alignment errors in `OverlapError::Alignment`.
+
 ## Read the result
 
-Every mode consumes the whole query. The graph can follow any legal path, including a combination of branches that no single read took.
+A global `Alignment` contains the score, half-open query range, walk and edit runs. All other modes return a `Placement` with that alignment and two **cut IDs**. The start names the vertex immediately before the charged walk, or `SOURCE`. The end names the last consumed vertex. An empty walk has equal cuts. `placement.cuts()` gives these boundaries as `Cut::Source` or `Cut::After(id)`. A walk can end at a numerically smaller ID than its start. Use `walk.len()` to count the graph bytes consumed.
 
-| Scope | Cost alone | Recover the walk | Free graph bytes |
-| --- | --- | --- | --- |
-| Global | `score` | `align` | None |
-| Prefix | `score_prefix` | `align_prefix` | After the end |
-| Infix | `score_infix` | `align_infix` | Before the start and after the end |
-
-For a limit, append `_at_most` and pass the inclusive cutoff last. A qualifying answer has the same cost and tie choices as the unbounded call. `Ok(None)` means the optimum exceeds the cutoff. An unbounded price above `usize::MAX` gives `Error::ScoreOverflow`. The exact maximum is representable.
-
-A global `Alignment` contains the score, query range, walk and edit runs. Prefix and infix return a `Placement` with that alignment and two **cut IDs**. The start names the vertex immediately before the charged walk, or `SOURCE`. The end names the last consumed vertex. An empty walk has equal cuts. `placement.cuts()` gives these boundaries as `Cut::Source` or `Cut::After(id)`. A walk can end at a numerically smaller ID than its start. Use `walk.len()` to count the graph bytes consumed.
-
-Both result types provide `.cigar(CigarFormat::Extended)` for `=`, `X`, `I` and `D`, or `CigarFormat::Standard` to combine matches and mismatches into `M`. The CIGAR covers the charged walk. Keep the IDs to replay it on a graph.
+Both result types provide `.cigar(CigarFormat::Extended)` for `=`, `X`, `I` and `D`, or `CigarFormat::Standard` to combine matches and mismatches into `M`. Replay the CIGAR against `&query[alignment.query.clone()]` and the bytes of `alignment.walk`. Keep the IDs for replay. Free flanks contribute no IDs or operations.
 
 | Operation | Consumes query | Consumes a walk ID |
 | --- | --- | --- |
@@ -84,31 +90,99 @@ Both result types provide `.cigar(CigarFormat::Extended)` for `=`, `X`, `I` and 
 | `Insert` | Yes | No |
 | `Delete` | No | Yes |
 
-For equal costs, the smallest end ID wins. Walking backwards, prefer a pair, then a deletion, then an insertion. Within a gap, extend before opening. Break remaining graph ties by the smallest predecessor ID. This includes the starting cut of an infix.
+For equal costs the smallest end ID wins, followed by the earliest query end in overlap. For positive local ties the earliest query end wins, followed by the smallest end ID. Then walk backwards. Stop at a legal zero start in the completed state. Otherwise prefer a pair, then a deletion, then an insertion. Within a gap prefer extension to opening. Choose the smallest remaining predecessor ID, including the cut before the first byte. Keep all gap lines that realize the chosen step. These rules do not depend on the order of the edges or prices.
 
 For example, let `AYX` have IDs `601`, `SINK - 1` and `1` in that order. Align `AX` with mismatch six and gap `5 + n`. Ending after any byte can cost six, so both placements [end at ID 1](../src/graph/tests/placement.rs). A prefix matches `A`, deletes `Y` and matches `X`. An infix starts after `601` and pairs `A` with `Y`. At the middle byte that pair wins the tie against a deletion.
 
 ## Choose a gap penalty
 
-`Aligner::new(2, 5, 1)` charges two per mismatch and `5 + n` per nonempty gap of length `n`. Opening can be free. A mismatch and each extension must cost at least one. For global alignment, `TwoPieceAligner` charges the cheaper of two formulas for each whole run. In this example an isolated extra byte costs three and a run of eight costs twelve.
+`Aligner::new(2, 5, 1)` charges two per mismatch and `5 + n` per nonempty gap of length `n`. Opening can be free. A mismatch and each extension must cost at least one. Two gap lines charge the cheaper formula for each **whole** run, even through a join. An insertion followed by a deletion pays for two runs. Swapping the lines preserves the answer. Using identical lines reproduces single-affine alignment.
+
+Here the gap prices are `3n` and `4 + n`. Five inserted bytes cost nine. Both placements consume `ABCD`. Only the second skips a graph prefix.
 
 ```rust
-use bitfront::{affine::Gap, graph::TwoPieceAligner, poa::Graph};
+use bitfront::{CigarFormat::Extended, affine::Gap, graph::TwoPieceAligner, poa::Graph};
 
 fn main() -> Result<(), bitfront::graph::Error> {
-    let g = Graph::from_read(b"AC")?;
     let mut a = TwoPieceAligner::new(
-        6, Gap { open: 0, extend: 3 }, Gap { open: 4, extend: 1 },
+        15, Gap { open: 0, extend: 3 }, Gap { open: 4, extend: 1 },
     )?;
-    assert_eq!(a.score(b"AXC", g.dag())?, 3);
-    assert_eq!(a.score(b"AXXXXXXXXC", g.dag())?, 12);
+    let q = b"ABxxxxxCD";
+    let p = Graph::from_read(b"ABCDZZ")?;
+    let t = Graph::from_read(b"ZZABCDZZ")?;
+    let prefix = a.align_prefix(q, p.dag())?;
+    let infix = a.align_infix_at_most(q, t.dag(), 9)?.unwrap();
+    assert_eq!((prefix.start, infix.start), (0, 2));
+    for hit in [prefix, infix] {
+        assert_eq!(hit.alignment.score, 9);
+        assert_eq!(hit.cigar(Extended).to_string(), "2=5I2=");
+    }
+    assert_eq!(a.score_infix_at_most(q, t.dag(), 8)?, None);
     Ok(())
 }
 ```
 
+## Find a local match
+
+Use local alignment when a good match inside both inputs is useful on its own. For example, the query `AAAAWXYZBBBB` can choose between two paths spelling `AA--------BB` and `WXYZ`. With a match reward of two, a mismatch penalty of one and a gap cost of two per byte, local alignment takes the four exact middle bytes on the second path. Whole-query infix with those penalties takes the first path and charges eight mismatches.
+
+```rust
+use bitfront::{CigarFormat::Extended, graph::LocalAligner, poa::Graph};
+
+fn main() -> Result<(), bitfront::graph::Error> {
+    let dag = Graph::from_read(b"zABC!DEFww")?.snapshot()?;
+    let mut a = LocalAligner::new(2, 1, 0, 2)?;
+    let q = b"xxABCDEFy";
+    let hit = a.align_at_least(q, &dag, 10)?.unwrap();
+    assert_eq!((hit.alignment.score, hit.alignment.query.clone()), (10, 2..8));
+    assert_eq!((hit.start, hit.end), (1, 8));
+    assert_eq!(hit.cigar(Extended).to_string(), "3=1D3=");
+    assert_eq!(a.score_at_least(q, &dag, 11)?, None);
+    Ok(())
+}
+```
+
+Six matches earn twelve points. The deletion of `!` costs two. Use `LocalAligner::two_piece(reward, mismatch, first, second)` with two `affine::Gap` values for long and short gaps. The reward must be positive. When there is no positive match, zero qualifies at minimum zero and yields query `0..0`, two source cuts, an empty walk and no runs. On a chain the best score agrees with [pairwise local alignment](alignment.md#choosing-affine-local-scores). Tied substrings can differ.
+
+## Bound an overlap
+
+Use `FreeEnds` to set four maximum numbers of skipped bytes. The charged query and graph intervals must begin at the start of at least one input and finish at the end of at least one input. The two anchors may be on different inputs. For example, the query suffix `ACGT` below meets the graph prefix `ACGT`. An internal match between two unrelated flanks would fail the start condition.
+
+```rust
+use bitfront::{CigarFormat::Extended, graph::{Aligner, FreeEnds}, poa::Graph};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut a = Aligner::new(2, 3, 1)?;
+    let t = Graph::from_read(b"ACGTAA")?;
+    let left = FreeEnds { query_prefix: 2, graph_suffix: 2, ..FreeEnds::default() };
+    let hit = a.align_overlap_at_most(b"TTACGT", t.dag(), left, 0)?.unwrap();
+    assert_eq!(hit.alignment.query, 2..6);
+    assert_eq!(hit.alignment.walk, [1, 2, 3, 4]);
+    assert_eq!(hit.cigar(Extended).to_string(), "4=");
+
+    let t = Graph::from_read(b"TTACGT")?;
+    let right = FreeEnds { query_suffix: 2, graph_prefix: 2, ..FreeEnds::default() };
+    let hit = a.align_overlap(b"ACGTAA", t.dag(), right)?;
+    assert_eq!((hit.start, hit.end, hit.alignment.query), (2, 6, 0..4));
+
+    let t = Graph::from_read(b"TTAGCAGGG")?;
+    let bounds = FreeEnds { graph_suffix: 3, ..left };
+    let hit = a.align_overlap(b"GATTACA", t.dag(), bounds)?;
+    assert_eq!(hit.alignment.score, 4);
+    assert_eq!(hit.cigar(Extended).to_string(), "3=1D2=");
+    Ok(())
+}
+```
+
+Each query allowance must individually fit the query, or the call returns `OverlapError::InvalidFreeEnds`. A graph allowance may exceed the longest spelling. Both skipped flanks must fit on a single complete path. A short alternative can qualify even when a longer arm cannot. The [boundary argument](proofs/graph-alignment.md#which-overlaps-are-legal) explains why shortest distances suffice.
+
+Empty overlaps are legal. For example, freeing all of the query prefix and all of the graph suffix lets the query end meet the source for zero cost. To require a charged query byte, keep the sum of the two query allowances strictly below the query length. To also require a charged graph byte, use the analogous bound for the shortest complete spelling. A graph with a direct source-to-sink edge includes an empty spelling.
+
+With both query allowances zero, set the two graph allowances to `(0, 0)` for global, `(0, usize::MAX)` for prefix or `(usize::MAX, usize::MAX)` for infix. Scores, walks, cuts and runs agree, taking a global start at `SOURCE` and the global end after the last consumed vertex or at `SOURCE` if empty. Run all four [examples](../examples/graph_modes.rs) with `cargo run --no-default-features --example graph_modes`.
+
 ## Grow the graph
 
-For an ordered batch, `Graph::from_reads` takes any iterator of reads. Provide at least one read. A read may be empty. The first read seeds the graph. Each subsequent read is added in order using the same worker.
+For an ordered batch, `Graph::from_reads` takes any iterator of reads. Provide at least one read. A read may be empty. The first read seeds the graph. Each subsequent read is added globally with the same single-affine worker. Querying a borrowed `graph.dag()` or an owned `graph.snapshot()?` with any objective leaves the reads, topology and counts unchanged.
 
 ```rust
 use bitfront::{graph::Aligner, poa::Graph};
@@ -149,9 +223,11 @@ Each read is aligned exactly to the graph it encounters. Read order can affect t
 
 A worker can handle a different DAG or cutoff on every call, including after an error. It selects an algorithm automatically. Use a score call to avoid recording traceback history.
 
-A wavefront follows cheap edits and exact matches along chains. Packed dynamic programming processes many query positions together. When an infix has many possible starts, the worker can also check short words near the query end to decide whether to proceed with the wavefront. A trial that declines or exhausts its resources gives way to dynamic programming with the original cutoff. The worker may first [try a narrower table](proofs/graph-alignment.md#which-cells-can-a-narrow-trial-skip), because many alignments that need too many edits for a wavefront still have a small price. Wide scalar prices cover the remaining cases. The [worked example on a fork](proofs/graph-alignment.md#an-exact-restart-on-a-fork) shows how a retry preserves the walk at an inclusive cutoff. For infix alignment, [a length bound](proofs/graph-alignment.md#which-infix-starts-can-be-skipped) can rule out some starting cuts before the search.
+For global, prefix and infix costs, a wavefront follows cheap edits and exact matches along chains. Packed dynamic programming processes many query positions together. When an infix has many possible starts, the worker can also check short words near the query end to decide whether to proceed with the wavefront. A trial that declines or exhausts its resources gives way to dynamic programming with the original cutoff. The worker may first [try a narrower table](proofs/graph-alignment.md#which-cells-can-a-narrow-trial-skip), because many alignments that need too many edits for a wavefront still have a small price. Wide scalar prices cover the remaining cases. The [worked example on a fork](proofs/graph-alignment.md#an-exact-restart-on-a-fork) shows how a retry preserves the walk at an inclusive cutoff. For infix alignment, [a length bound](proofs/graph-alignment.md#which-infix-starts-can-be-skipped) can rule out some starting cuts before the search.
 
-In every mode the wavefront also checks the [remaining length after a jump](proofs/graph-alignment.md#can-a-free-match-lead-to-an-unaffordable-jump) between chains. When a caller limit fits the trial budget or two gap prices are active, the worker checks inside chains too. An open insertion can continue without paying twice for its opening. A new gap may still be cheaper on a different line. [The examples](proofs/graph-alignment.md#how-much-can-an-open-insertion-save) show why both choices matter. The same lengths help [size the diagonal tables](proofs/graph-alignment.md#how-wide-should-a-diagonal-table-be). Even a zero cutoff can need several diagonals when paths have different lengths.
+Each wavefront also checks the [remaining length after a jump](proofs/graph-alignment.md#can-a-free-match-lead-to-an-unaffordable-jump) between chains. When a caller limit fits the trial budget or two gap prices are active, the worker checks inside chains too. An open insertion can continue without paying twice for its opening. A new gap may still be cheaper on a different line. [The examples](proofs/graph-alignment.md#how-much-can-an-open-insertion-save) show why both choices matter. The same lengths help [size the diagonal tables](proofs/graph-alignment.md#how-wide-should-a-diagonal-table-be). Even a zero cutoff can need several diagonals when paths have different lengths.
+
+Overlap and local alignment use full-width dynamic programming. Packed strips handle suitable requests. The worker returns to wide rows when fees or results exceed the packed range. A clipped query can start after an expensive row, and a local match can finish before the last row. These modes therefore skip the wavefront, whole-query masks and whole-query stopping tests.
 
 For `m` query bytes, `V` byte vertices and `E` edges, preparation with `Dag::new` or `DagBuilder` costs O((V + E) log(V + E)) time and O(V + E) space once. Alignment takes O((m + 1)(V + E)) time in the worst case. Dynamic programming uses O(V + 1) working space for scores and O((V + 1)(1 + √m)) for traceback, plus the owned answer. A wavefront trial has bounded temporary tables and prepares chains in O(V + E) time and space on eligible graphs.
 

@@ -16,7 +16,8 @@ use crate::affine::Gap;
 /// retains up to 2 MiB of requested cell storage between calls and can
 /// be reused after hits, misses and errors.
 /// Use [prefix](Self::align_prefix) or [infix](Self::align_infix)
-/// to leave graph flanks out of the alignment.
+/// to leave graph flanks out of the alignment. For bounded free
+/// bytes on both inputs use [overlap](Self::align_overlap).
 /// Progressive [read addition](crate::poa::Graph::add) uses one line.
 ///
 /// ```

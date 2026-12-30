@@ -123,8 +123,73 @@ assert (hit.query, hit.cigar) == ((0, 2), "2=")
 
 - `sequence` takes nonempty bytes or ASCII text. Call `allow_empty()` to include a direct empty path. With no sequences, the empty path is the only one. `build()` consumes the builder and reports invalid connections or sequences as `ValueError`.
 - To specify IDs and edges directly, use `Dag(nodes, edges)`. Both inputs can be iterators. Nodes are pairs of ID and integer byte value. Edges are pairs of IDs, including the edges from `Dag.SOURCE` and to `Dag.SINK`. `dag.nodes()` and `dag.edges()` return copies in this format.
-- `GraphAligner(mismatch, gap_open, gap_extend)` aligns the entire query. Choose `"global"` for a complete path, `"prefix"` for any prefix or `"infix"` for an interval. The default is global. For global calls, `second_gap=(open, extend)` takes the cheaper price for each whole gap. `score` skips traceback. Both methods return `None` above the inclusive `max_score`.
-- `GraphAlignment.walk` lists the graph IDs consumed by the alignment, including deletions. Its `cigar` describes the edits against this walk. `start_cut` and `end_cut` name the ID immediately before each boundary, or `Dag.SOURCE` before the first byte. They can decrease numerically along a path. Use `len(hit.walk)` for the graph length. See the [tie rules and examples](graph.md#read-the-result).
+- Use a prepared `Dag`, a `PoaGraph` or its `snapshot()`. Alignment leaves the target unchanged.
+- `GraphAlignment.query` is the charged half-open byte range. `walk` lists the graph IDs consumed, including deletions. `start_cut` names the vertex before the first consumed byte or `Dag.SOURCE`. `end_cut` names the last consumed vertex. An empty walk has equal cuts. IDs can decrease along a path. Use `len(hit.walk)` for the graph length.
+- `runs` gives coalesced `(operation, length)` pairs. The extended `cigar` uses `=` and `X` for equal and unequal pairs, `I` for a query byte and `D` for a graph byte. It excludes skipped flanks. See [ties and cuts](graph.md#read-the-result).
+
+### Choose an objective
+
+| You want | Worker and arguments | Which bytes are charged? |
+| --- | --- | --- |
+| Complete alignment | `GraphAligner`, default or `mode="global"` | Whole query and whole path |
+| A prefix | `GraphAligner`, `mode="prefix"` | Whole query and a path from the source |
+| An infix | `GraphAligner`, `mode="infix"` | Whole query and a path interval |
+| Overlapping ends | `GraphAligner`, `free_ends=(qp, qs, gp, gs)` | Anchored ranges within explicit limits |
+| An internal match | `GraphLocalAligner` | Any query range and any interval on the same path |
+
+`GraphAligner(mismatch, gap_open, gap_extend, *, second_gap=None)` minimizes cost. A gap of positive length `n` costs `gap_open + n * gap_extend`. With `second_gap=(open, extend)`, take the cheaper price for the entire run. `score` skips traceback. Both methods return `None` above the inclusive `max_score`. Omitting the limit requests the optimum and raises `OverflowError` if the cost exceeds the machine maximum.
+
+```python
+from bitfront import GraphAligner, PoaGraph
+
+cost = GraphAligner(15, 0, 3, second_gap=(4, 1))
+q = b"ABxxxxxCD"
+for mode, text, cut in [("prefix", "ABCDZZ", 0), ("infix", "ZZABCDZZ", 2)]:
+    g = PoaGraph(text)
+    hit = cost.align(q, g, mode=mode, max_score=9)
+    assert hit is not None
+    assert (hit.score, hit.start_cut, hit.cigar) == (9, cut, "2=5I2=")
+    assert hit.runs == [("=", 2), ("I", 5), ("=", 2)]
+    assert cost.score(q, g.snapshot(), mode=mode, max_score=8) is None
+```
+
+### Clip an overlap
+
+Pass `free_ends` without a mode. The tuple bounds the skipped query prefix, query suffix, graph prefix and graph suffix in bytes. Each query allowance must fit the query or the call raises `ValueError`. Supplying a mode together with allowances also raises `ValueError`. Graph allowances can exceed the longest spelling.
+
+At least one input must start at its beginning and at least one must reach its end. Freeing the whole query prefix and the whole graph suffix can admit a zero-cost empty alignment. To require query coverage, keep the two query allowances summing to less than its length. To require graph coverage, do the same for the shortest spelling. See [how to bound an overlap](graph.md#bound-an-overlap).
+
+```python
+from bitfront import GraphAligner, PoaGraph
+
+a = GraphAligner(2, 3, 1)
+g = PoaGraph("ACGTAA")
+left = a.align("TTACGT", g, free_ends=(2, 0, 0, 2), max_score=0)
+assert left is not None and (left.query, left.cigar) == ((2, 6), "4=")
+right = a.align("ACGTAA", PoaGraph("TTACGT"), free_ends=(0, 2, 2, 0))
+assert (right.query, right.start_cut, right.end_cut) == ((0, 4), 2, 6)
+hit = a.align("GATTACA", PoaGraph("TTAGCAGGG"), free_ends=(2, 0, 0, 3))
+assert (hit.score, hit.cigar) == (4, "3=1D2=")
+```
+
+### Find the highest similarity
+
+`GraphLocalAligner(reward=2, mismatch=1, gap_open=0, gap_extend=2, *, second_gap=None)` earns a positive reward per match and subtracts mismatch and whole-gap penalties. Mismatch and extension costs must be positive. Opening can be zero. Both `score` and `align` take an inclusive `min_score`. A higher minimum can reject a hit. Similarity overflow raises `OverflowError` even with a minimum.
+
+```python
+from bitfront import Dag, GraphLocalAligner, PoaGraph
+
+a = GraphLocalAligner()
+dag = PoaGraph("zABC!DEFww").snapshot()
+hit = a.align("xxABCDEFy", dag, min_score=10)
+assert hit is not None and (hit.score, hit.query) == (10, (2, 8))
+assert (hit.start_cut, hit.walk, hit.end_cut) == (1, list(range(2, 9)), 8)
+assert hit.cigar == "3=1D3="
+assert a.score("xxABCDEFy", dag, min_score=11) is None
+empty = a.align("?", dag)
+assert (empty.score, empty.query, empty.walk, empty.runs) == (0, (0, 0), [], [])
+assert empty.start_cut == empty.end_cut == Dag.SOURCE
+```
 
 ## Build a multiple alignment
 
@@ -153,13 +218,13 @@ assert a.score("A", g) == 0
 
 Each alignment is exact. The multiple alignment depends on read order. `consensus()` uses [edge support](graph.md#grow-the-graph) and can combine parts of different reads. Its `sequence` is always `bytes`. The result owns its `walk`, `edge_support` and `total_support`, including counts for the endpoint transitions. These counts have no confidence calibration.
 
-Graph IDs, penalties and `max_score` must be integers from 0 through `Dag.SINK`, the platform's largest unsigned pointer-sized integer. Byte values in `Dag(nodes, edges)` range from 0 through 255. An integer outside these ranges raises `OverflowError` before graph validation. Within range, the two endpoint IDs are reserved. An invalid topology, a zero mismatch or extension penalty, or an unsupported mode raises `ValueError`. Gap openings may be zero.
+Graph IDs, penalties, match rewards, free-end allowances, `max_score` and `min_score` must be integers from 0 through `Dag.SINK`, the platform's largest unsigned pointer-sized integer. Byte values in `Dag(nodes, edges)` range from 0 through 255. An integer outside these ranges raises `OverflowError` before graph validation. Within range, the two endpoint IDs are reserved. An invalid topology, a zero match reward, a zero mismatch or extension penalty, or an unsupported mode raises `ValueError`. Gap openings may be zero.
 
-An unbounded optimum above `Dag.SINK` raises `OverflowError`. With `max_score`, a true score above that limit gives `None` even if it would overflow. A storage failure can still raise an error. If an addition fails, the graph keeps its previous reads. An exception from an input iterator stops `from_reads` without returning a partial graph.
+An unbounded cost or any local similarity above `Dag.SINK` raises `OverflowError`. With `max_score`, a true cost above that limit gives `None` even if it would overflow. A storage failure can still raise an error. If an addition fails, the graph keeps its previous reads. An exception from an input iterator stops `from_reads` without returning a partial graph.
 
 The graph stores all read paths. Calling `paths()` copies those paths again. Streaming `msa()` materializes one row at a time. A pending iterator keeps its graph alive until the last row, an error or the iterator's release.
 
-Graph computations release the GIL. Calls sharing a `GraphAligner` serialize access to its scratch space. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
+Graph computations release the GIL. Calls sharing a `GraphAligner` or `GraphLocalAligner` serialize access to its scratch space. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
 
 ## Search independent records
 

@@ -1,23 +1,36 @@
-//! Exact alignment of a whole query to a byte-labelled DAG.
+//! Exact alignment to one path through a byte-labelled DAG.
 //!
-//! [Global alignment](Aligner::align) minimizes cost over every complete
-//! path from [`SOURCE`] to [`SINK`]. [Prefix alignment](Aligner::align_prefix)
-//! can stop anywhere on such a path. [Infix alignment](Aligner::align_infix)
-//! can also start anywhere on it. Paths may recombine branches,
-//! including in a [`crate::poa::Graph`]. All 256 bytes compare literally.
-//! Matches are free. [`Aligner`] charges `open + n * extend` per gap of
-//! length `n > 0`. [`TwoPieceAligner`] takes the cheaper of two such
-//! prices for each whole gap in a global alignment.
+//! | Objective | Query | Graph spelling | Best score |
+//! | --- | --- | --- | --- |
+//! | [Global](Aligner::align) | All | All | Lowest cost |
+//! | [Prefix](Aligner::align_prefix) | All | From the source to any cut | Lowest cost |
+//! | [Infix](Aligner::align_infix) | All | Any interval | Lowest cost |
+//! | [Overlap](Aligner::align_overlap) | Bounded flanks | Bounded flanks on the same path | Lowest cost |
+//! | [Local](LocalAligner::align) | Any interval | Any interval | Highest similarity |
 //!
-//! Use [`DagBuilder`] to connect sequences, or [`Dag::new`] for explicit
-//! byte IDs and edges. Prepare once, then reuse the [`Aligner`] on this
-//! or another [`Dag`].
+//! [`Aligner`] and [`TwoPieceAligner`] give free matches and charge
+//! a mismatch or a gap. For overlap supply [`FreeEnds`]. At least one
+//! input starts at its beginning and at least one reaches its end.
+//! [`LocalAligner`] rewards matches and subtracts penalties. Any
+//! nonempty gap costs `open + n * extend` for its length `n`. With two
+//! prices the cheaper formula applies to the entire run, through joins.
+//!
+//! Use [`DagBuilder`] to connect sequences or [`Dag::new`] for explicit
+//! byte IDs and edges. Borrow [`crate::poa::Graph::dag`] or keep its
+//! [snapshot](crate::poa::Graph::snapshot). Any legal combination of
+//! branches can win. All 256 bytes compare literally.
+//!
+//! A global [`Alignment`] includes every consumed vertex ID. A
+//! [`Placement`] in the other modes also names the two cuts. The walk,
+//! half-open query range and edits exclude free flanks. Score calls
+//! avoid traceback. Append `_at_most` to set an inclusive maximum
+//! cost or `_at_least` for an inclusive minimum similarity.
 //!
 //! # Automatic alignment
 //!
-//! Both workers choose an algorithm on each call. For long queries on
-//! sparsely branching graphs, a wavefront can follow consecutive matches
-//! along chains and carry open gaps through joins. It processes costs in
+//! Global, prefix and infix calls can use a wavefront on long queries
+//! and sparsely branching graphs. The wavefront follows matches along
+//! chains and carries open gaps through joins. It processes costs in
 //! increasing order, including all ties at the winning cost. Score calls
 //! keep only the active reaches. Traceback uses the first cost to reach
 //! each required position to recover the same walk as dynamic programming.
@@ -37,11 +50,17 @@
 //! exceeds its trial budget, the worker drops it and starts dynamic
 //! programming with the original cutoff. It may first try once with a
 //! lower price limit, which allows narrower lanes or fewer vertices.
-//! Wide scalar prices handle unsupported or inconclusive packed
-//! computations. A bounded call
-//! returns `Ok(None)` only once the optimum is known to exceed the
-//! inclusive limit. Insufficient storage for the required computation
-//! returns [`Error::InputTooLong`].
+//!
+//! Overlap and local calls use full-width dynamic programming. They
+//! can start or stop on earlier rows, so they skip the whole-query
+//! bounds. Packed strips process 64 query bytes together. Wide scalar
+//! rows cover unsupported prices and inconclusive trials. A bounded
+//! call returns `Ok(None)` only for a proven miss. A local similarity
+//! above `usize::MAX` always gives [`Error::ScoreOverflow`]. An unbounded
+//! cost above it gives the same error, while any cost cutoff misses.
+//! Overlap reports [`OverlapError`] for an invalid query allowance or
+//! an underlying alignment error. Required storage failures give
+//! [`Error::InputTooLong`].
 //!
 //! ```
 //! use bitfront::graph::{Aligner, Dag, SINK, SOURCE};
@@ -154,7 +173,8 @@ impl Alignment {
 /// Larger traces recompute from checkpoints.
 ///
 /// Preparing a wavefront trial takes O(V + E) time and temporary space.
-/// This includes a reverse pass over compacted segments for every mode.
+/// This includes a reverse pass over compacted segments. Overlap uses
+/// shortest flank lengths in O(V + E) time and O(V + 1) temporary space.
 /// The worker tries a wavefront only on graphs with E = O(V + 1).
 /// The queue, diagonal tables and optional trace records have fixed caps.
 /// The worker retains up to 2 MiB of requested cell storage between calls.

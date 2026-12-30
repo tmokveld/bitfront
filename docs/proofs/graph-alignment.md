@@ -33,7 +33,7 @@ A cut names the last graph byte consumed, or the source before the first byte. A
 | `align_prefix` | Source | All cuts |
 | `align_infix` | All cuts | All cuts |
 
-All three consume the whole query. The `score` calls use the same choices. For a global alignment, `TwoPieceAligner` can charge either of two affine prices per gap.
+All three consume the whole query. The `score` calls use the same choices. For each of these objectives, `TwoPieceAligner` can charge either of two affine prices per gap. The [overlap](#which-overlaps-are-legal) and [local](#where-can-local-alignment-restart) objectives also allow free query flanks.
 
 Write $H(i,v)$ for the cheapest prefix. Keep $I_f(i,v)$ for a query insertion and $D_f(i,v)$ for a graph deletion on each line $f$. Line $f$ charges $o_f+n e_f$ for $n>0$. Write $a_f=o_f+e_f$ for its first byte. A pair costs $c(i,v)$, zero on equal bytes and the mismatch fee otherwise. The [scalar calculation](../../src/graph/scalar.rs) takes the following minima over real incoming edges $u\to v$.
 
@@ -50,6 +50,69 @@ Missing moves have infinite cost. Each allowed initial cut offers zero at row ze
 Closing a gap returns to $H$ for free. This permits opposite gaps in succession. Splitting one uninterrupted gap between lines cannot beat the cheapest whole line. Among the pieces, take one with minimum extension. Using it for the whole gap costs at most the sum of the extensions and needs only its own opening. A line that is expensive now can still win later. For instance, $3n$ wins at length one, ties $4+n$ at two, and loses at eight.
 
 First choose the smallest stable end ID among ties. The [backward cursor](../../src/graph/trace.rs) then tests pairs before deletions before insertions. Within a gap it considers all tying lines and tests extensions before openings. Otherwise tied graph steps use the smallest predecessor ID. This includes the predecessor just **outside** an infix. Topological order and the order of the edge list have no vote.
+
+## Which overlaps are legal?
+
+A cut names a particular vertex, even when several paths enter it. Let a complete path spell $T$ of length $n$ and the query $Q$ have length $m$. A charged subpath from cut $u$ to cut $v$ spells $T[a..b]$. Charge $Q[i..j]$ against it. Write $q_p,q_s,g_p,g_s$ for the four allowances.
+
+Define $P(v)$ as the shortest number of graph bytes from the source **through** $v$, and $S(v)$ as the shortest number **after** $v$ to a legal stop. In forward order set $P(\mathrm{source})=0$ and $P(v)=1+\min_{u\to v}P(u)$ at byte vertices. In reverse order take the minimum of zero for a direct sink edge and $1+S(w)$ for each byte successor $w$. These are the [two distance passes](../../src/graph/clipped.rs). Each minimum is attained because every vertex is on a complete path. In particular $S(v)=0$ exactly at the cuts with a sink edge, even if they can also continue.
+
+| Boundary cell | Allowed when |
+| --- | --- |
+| Start $(i,u)$ | $i=0$ and $P(u)\le g_p$, or $u=\mathrm{source}$ and $i\le q_p$ |
+| Stop $(j,v)$ | $j=m$ and $S(v)\le g_s$, or $S(v)=0$ and $m-j\le q_s$ |
+
+**Necessity.** An actual prefix gives $P(u)\le a$ and an actual suffix gives $S(v)\le n-b$. Skipping any query prefix forces $a=0$. Skipping any query suffix forces $b=n$. These are exactly the two tests above.
+
+**Sufficiency.** Attach an attaining prefix at $u$ and an attaining suffix at $v$. Each attachment shares the indicated vertex, which is counted only once. A repeated vertex elsewhere would form a directed cycle. This constructs a single complete path with both allowances satisfied. The same construction works for $u=v$, including an empty charged walk with insertions, and for a direct source-to-sink edge. It would fail if one combined a short prefix at one vertex with a continuation at a different vertex carrying the same byte.
+
+For example, two arms spell `AB` and `CFB` with distinct final `B` vertices. With one free graph prefix byte, only the short arm can start a zero-cost `B` match, even when the longer arm has the smaller end ID. If the two final vertices are fused, the short prefix can reach the shared `B` and any of its outgoing paths. No difference of IDs or topological ranks measures either flank.
+
+**Initialization and termination.** Give each allowed start $H=0$ with all gap fields absent. Elsewhere use the cost recurrence, including deletions on row zero and insertions at the source. At a free axis cell a paid arrival loses strictly. A gap crossing the cell could instead start there, pay its opening once and avoid every earlier extension. Positive extensions make discarding that arrival safe on both lines. Inspect the eligible stops on every row, including row zero. Choose the least triple of cost, end ID and query end. Trace to an allowed start. In the completed state on an axis, zero identifies precisely such a start. At an interior zero the trace must still follow free matches.
+
+For `XA` against `YA` with $q_p=g_p=1$ and the other allowances zero, seeding the entire $1\times1$ rectangle would align just `A` at zero cost. The two-axis test excludes that seed. With mismatch two and gap $3+n$ the answer costs two. The analogous illegal interior stop arises for `AX` against `AY` with one free suffix byte on each side.
+
+**Reductions.** With the query anchored, starts are confined to row zero and stops to row $m$. Zero graph allowances select the source and direct stops, a free graph suffix admits every end, and two free graph flanks also admit every initial cut. These are precisely the three rows of the earlier mode table. The query-end key is constant, so the same endpoint and backward decisions recover every ID and run.
+
+## Where can local alignment restart?
+
+Let $r>0$ reward an equal pair and $x>0$ penalize a mismatch. Write $s(i,v)=r$ on equality and $-x$ otherwise. Use $[z]_+=\max(0,z)$. Set all fields on row zero and at the source to zero. At each byte vertex the [wide recurrence](../../src/graph/clipped.rs) computes
+
+$$
+\begin{aligned}
+I_f(i,v)&=\max\{[H(i-1,v)-a_f]_+,[I_f(i-1,v)-e_f]_+\},\\
+D_f(i,v)&=\max_{u\to v}\{[H(i,u)-a_f]_+,[D_f(i,u)-e_f]_+\},\\
+H(i,v)&=\max\{0,\max_{u\to v}(H(i-1,u)+s(i,v)),\max_f I_f(i,v),\max_f D_f(i,v)\}.
+\end{aligned}
+$$
+
+Only $H$ restarts. Zero in a paid field means no positive arrival. A gap extension strictly decreases a positive offer and cannot turn a nonpositive offer positive. The next opening must still pay $a_f$. For example, with reward two, mismatch two and gap cost $2n$, `AXBB` against `AYBB` scores zero after `AX` and `AY`. The best region is the final `BB`. Keeping a paid state through the reset would let a later gap evade its opening.
+
+**Why per-field maxima suffice.** Induct on row and then on topological position. An attaining predecessor for a pair, deletion or insertion extends along the corresponding legal edge or stays at the same cut. It supplies an actual script. Conversely every nonempty script ends in one of these moves. A nonpositive prefix can be discarded at its cut. A gap in progress with nonpositive value only gets worse until it closes. Thus discarding it loses no positive optimum. The operation and the line determine the adjustment to each predecessor, so taking an extremum commutes with that adjustment. At a join the witnesses for $H$, $D_1$ and $D_2$ may be different paths. A single traceback follows one attaining field and one edge at a time. Every resulting subpath extends to a complete path. The same induction with minima and the permitted axis starts proves the overlap recurrence.
+
+Select the largest $H$ anywhere. On a positive tie choose the earliest query end, then the smallest stable graph end ID. Walk backwards with the cost priorities above. At a positive penalized step of value $h$ the predecessor must have exactly $h+\mathrm{penalty}$, so a truncated zero cannot introduce a new tying step. A rewarded pair can come from zero. On reaching a completed zero, restart wins over all zero-valued predecessors. When the maximum is zero, choose row zero at the source with two identical cuts and no edits. The six equal pairs and one deleted byte in `xxABCDEFy` against `zABC!DEFww` give $6\cdot 2-2=10$ on query $[2,8)$. Minimum ten accepts it and eleven rejects it.
+
+**Representability.** With $i$ query bytes a path earns at most $i r$. The product of two machine-sized unsigned values fits in 128 bits on supported targets. Subtractions clamp at zero. Check the maximum against `usize::MAX` before applying a similarity threshold. For costs, nonnegative charges mean a value already above machine range can never contribute to a representable minimum. Saturating wide addition preserves the exact machine maximum. An exhausted narrow range proves nothing about either cutoff.
+
+## Can clipped queries use packed strips?
+
+Keep the full graph width. An expensive query row can precede a future restart. A cheap overlap can skip query bytes that a whole-query bound would require it to insert. Therefore neither mode uses a whole-query mask, launch filter, intermediate-row failure test or wavefront. Overlap uses the [cost kernel](../../src/graph/strip/kernel.rs) below, starting the source tile with zero through the free query prefix. It uses the same strict cost ceiling as a whole-query strip.
+
+The [local kernel](../../src/graph/strip/region/similarity.rs) uses eight lanes of unsigned 16-bit similarity. Write $B_i$ for the maximum of zero, the pair and the deletion arrivals at one vertex. For each insertion line, the first lane takes the best opening or extension from the incoming border. Later lanes start with $[B_{i-1}-a_f]_+$. In three rounds shift by $d=1,2,4$ lanes, subtract $d e_f$ clamped at zero, and take the maximum with the unshifted vector. After each round the covered window doubles. The right half contributes its old value. The left half pays for $d$ extra extensions. Clipping $d e_f$ to 65535 before subtracting it has the same effect on every possible lane. Zero fills missing lanes.
+
+Call these independent results $U_f(i)$. Their maximum with $B_i$ gives the exact $H_i$ by the whole-gap argument. A border can already contain a paid gap. If a continuation changes line, it can either stay on the previous cheaper slope or pay the new opening immediately at the border. Both alternatives occur in the scans. A losing field may still improve by reopening from a different line. Store
+
+$$
+I_f(i)=\max\{U_f(i),[H_{i-1}-a_f]_+\}.
+$$
+
+Here is a direct check that a correction need only reach one lane. Number lanes from one and take $B_0=H_0$ at the incoming border. Suppose the previous correction for line $f$ is extended once more. Its extra offer at $i$ is $[H_{i-2}-a_f-e_f]_+$. If the old winner was the base, $U_f$ already opened there. If it was an insertion on a line $g$ with $e_g\le e_f$, extending $g$ to $i-1$ and opening $f$ there is at least as good.
+
+For the remaining case $e_f<e_g$, the independent scans satisfy $U_g(k)\le U_f(k)+o_f$ for every $k\ge1$. At lane one both incoming paid fields are at most $H_0$, and $f$ can open from $H_0$. Each later step preserves the inequality because both lines can open from the same base and $f$ has the cheaper extension. Thus if $H_{i-2}=U_g(i-2)$, extending $U_f$ twice already gives at least the extra offer. This proves the correction by induction. With a single line, extending already covers reopening from that same insertion.
+
+The [strip driver](../../src/graph/strip/region.rs) scans every live $H$ before a tile is released. A saturated rewarded pair forces $H=65535$ at that cell. Reject the trial on observing such a maximum, even if a later penalty would reduce it. Padding lanes never supply an endpoint or a refusal. Carry the restored fields to the next vector and strip. The score ring visits every retired tile once. Endpoint order uses actual query indices and IDs regardless of retirement order.
+
+**Recovery.** Save complete borders, including losing lines. A winning endpoint can lie in any slab. Only the last slab filled is still intact. Recompute earlier slabs from their own checkpoints, visiting at most one slab at a time. Hand a seam to the slab above so a deletion at that query index still sees every predecessor. Preserve the pending direction and every surviving gap line across this handoff. Trace row zero explicitly when needed. Scores skip the entire recovery pass. Each operation either lowers the row or moves to a lower rank. At each step the ordered equality tests pick the first possible backward key among all optimal continuations. Retaining every attaining family for that key preserves all possible next keys. Induction therefore gives the same canonical result across wide and packed storage.
 
 ## Which infix starts can be skipped?
 
@@ -83,13 +146,17 @@ fn main() -> Result<(), bitfront::graph::Error> {
 
 This short input illustrates the answer. The wavefront trial is for longer queries.
 
-**Claim.** With a query of length $m$, let $B$ be the smaller of the trial price limit and the caller's inclusive cutoff. If at most $L(v)$ more graph bytes can follow cut $v$, retain it whenever
+**Claim.** Let $m$ be the query length and $B$ the smaller of the trial price limit and the inclusive cutoff. The maximum affordable number of inserted bytes before any opening has been paid is
 
 $$
-L(v) \ \ge\ \max\left(0, m-\left\lfloor\frac{\max(0,B-o)}{e}\right\rfloor\right).
+A(B)=\max_f\left\lfloor\frac{\max(0,B-o_f)}{e_f}\right\rfloor .
 $$
 
-**Proof.** At least $d=\max(0,m-L(v))$ query bytes must be inserted. For one affine line write $G(d)$ for the minimum charge for those insertions. It is zero if $d=0$ and $o+de$ otherwise. Splitting them cannot save an opening. The displayed test is exactly the condition for this lower bound to be affordable. For $m=6$, $L=4$, $o=5$ and $e=1$, a budget of six excludes the cut and seven keeps it. No complete alignment through $B$ loses its start, even on equality. Free ends can leave any suffix unconsumed, so a long continuation forces no deletions.
+Keep a cut $v$ whenever the longest continuation $L(v)$ satisfies $L(v)\ge\max(0,m-A(B))$.
+
+**Proof.** Every completion needs at least $d=\max(0,m-L(v))$ insertions. If $d>0$, the whole-gap argument gives a lower bound of $\min_f(o_f+d e_f)$, even when the insertions are interspersed with other operations. For $d=0$ the bound is zero. This bound is affordable exactly when $d\le A(B)$. All extensions are positive, so $A(B)\le B$ even for zero openings. The [launch filter](../../src/graph/wave.rs) keeps equality. A longer continuation forces no deletions because the suffix can be free.
+
+For $m=6$, $L=4$ and gap $5+n$, a budget of six excludes the cut and seven keeps it. For `ABxxxxxCD` inside `ZZABCD`, the cut after `ZZ` has $m=9$ and $L=4$. With gap prices $3n$ and $4+n$ and budget nine, five insertions fit on the second line. Looking only at the first would discard that cut because it allows just three insertions. With mismatch fifteen the result costs nine and yields `2=5I2=`. Appending `ZZ` to the graph spelling raises $L$ to six, so the length test alone can no longer force five insertions. The same placement still wins, leaving the extra suffix free. The filter is for the initial launch. At a later point an already open insertion may cost less to extend, as shown below.
 
 The [segment layout](../../src/graph/wave/layout.rs) joins adjacent bytes only when the predecessor has one exit and the successor one parent. An edge to the sink counts as an exit. The source is an empty segment. Each jump enters the first byte of a later segment even when ranks from different segments interleave. In reverse segment order, add the segment length to the largest successor total, using zero for no successors. Subtract the local offset already consumed to get $L(v)$. Each byte step decreases this bound by at least one. Parallel alternatives contribute their maximum, never their sum.
 
@@ -305,9 +372,9 @@ A full dynamic program takes $O((m+1)(V+E))$ time. Scores keep a fixed number of
 
 Let $W=V+1$ count the byte vertices and the source. Each position has $F$ prices, three for one gap line or five for two. The [wide solver](../../src/graph/scalar.rs) uses two rows of 16-byte prices, or $32FW$ bytes.
 
-A packed score fills 64 rows at a time. A strip needs the last row of the strip above it and, at each vertex, all 64 rows of every predecessor. Number the vertices in the order they are filled and let $\rho$ be the largest difference across an edge between two byte vertices. Once vertex $v+\rho$ is done, no edge can read the 64 rows of $v$ again. Only their last row matters to the next strip. The old entry for $v$ in the row above is no longer needed either, so that row can be replaced in place. Edges from the source may span any distance. Its rows stay in a slot of their own. Edges to the sink are read from the final row.
+A packed score fills 64 rows at a time. A strip needs the last row of the strip above it and, at each vertex, all 64 rows of every predecessor. Number the vertices in the order they are filled and let $\rho$ be the largest difference across an edge between two byte vertices. Once vertex $v+\rho$ is done, no edge can read the 64 rows of $v$ again. Only their last row matters to the next strip. The old entry for $v$ in the row above is no longer needed either, so that row can be replaced in place. Edges from the source may span any distance. Its rows stay in a slot of their own. A whole-query cost uses terminal prices on the final row. For overlap inspect direct stops on every eligible row before retiring the tile. For local inspect every live lane.
 
-The [score solver](../../src/graph/strip/score.rs) therefore keeps a ring of $R$ slots, the smallest power of two that is at least $\rho+32$. It fills $R-\rho$ vertices at a time, at least 32, and then releases as many. With $w$ bytes per price it needs
+The [score solver](../../src/graph/strip/score.rs) therefore keeps a ring of $R$ slots, the smallest power of two that is at least $\rho+32$. It fills up to $R-\rho$ vertices at a time, at least 32 in a full batch. At the start of a batch with first rank $b$, the oldest potentially live byte rank is $b-\rho$. The last new rank is at most $b+R-\rho-1$. All these ranks have distinct residues modulo $R$, so even the longest edge still sees its tile. Retire every byte rank strictly below the next batch start minus $\rho$, then the remaining ranks at the end. With $w$ bytes per price it needs
 
 $$
 wF\bigl(W+64(R+1)\bigr)
@@ -317,14 +384,15 @@ bytes. If the ring would be no smaller than the strip, the solver keeps the enti
 
 For example, take a score with one gap line on a chain of 999 bytes. The two wide rows need 96,000 bytes. Here $\rho=1$ and $R=64$. The packed score needs $2\cdot3\cdot(1000+64\cdot65)=30{,}960$ bytes with two-byte prices and half of that with one-byte prices. The 65 slots take most of it, so on a chain of fewer than about 280 bytes the wide rows would be smaller. Now add an edge from the first byte to the last. It has $\rho=998$, so the solver keeps the entire strip. That takes 390,000 bytes, or 195,000 with one-byte prices. These counts exclude spare capacity. If the allocator refuses the packed workspace, [the worker](../../src/graph/adaptive.rs) can drop it and use the wide rows with the original cutoff. [The tests](../../tests/graph_memory.rs) refuse each allocation of a call in turn and check that a shortage never turns into a miss.
 
-A worker keeps at most 2 MiB of requested cell storage between calls. A new wavefront can run while the worker still holds that storage. Its temporary tables are released before a retry. The retention limit excludes the graph, temporary allocations and the returned answer.
+Overlap also needs two machine-word distances per cut, released on return. A worker keeps at most 2 MiB of requested cell storage between calls. A new wavefront can run while the worker still holds that storage. Its temporary tables are released before a retry. The retention limit excludes the graph, temporary allocations and the returned answer.
 
 ## Check the examples and boundaries
 
-Run these from the Bitfront repository. The optimized suite includes exhaustive small graphs, independent whole-gap scripts, cutoff neighbors, route checks on branching graphs, partial strips, open fields at joins and progressive state after each read.
+Run these from the Bitfront repository. [Small cases](../../src/graph/tests/intervals.rs) enumerate complete paths, legal intervals and every edit script. They price maximal gap runs directly and compare the keys of whole reversed scripts. The [larger reference](../../src/graph/tests/whole.rs) tries whole runs in a full matrix. Neither calls a production transition. The tests compare ranges, cuts, walks, runs, CIGAR and thresholds across routes. They also inspect losing fields, partial strips, memory refusals and the progressive state after each read.
 
 ```sh
 cargo +1.91.1 test --locked --release --lib -- graph:: poa:: --include-ignored
 cargo +1.91.1 test --locked --no-default-features --test graph --test poa
+cargo +1.91.1 run --locked --no-default-features --example graph_modes
 cargo +1.91.1 run --locked --no-default-features --example poa
 ```

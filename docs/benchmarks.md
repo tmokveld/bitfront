@@ -116,7 +116,7 @@ Smoke mode uses one round, small record counts and eight records per batch. The 
 
 ## Graph and progressive alignment
 
-[graph.py](../tools/align-bench/graph.py) compares graph alignment and progressive alignment across revisions, with time, live heap and the route of every case. See [how to run it](../tools/align-bench/README.md#graph-and-progressive-alignment). Every push checks the answers of the smoke panel. Timings are for local runs.
+[graph.py](../tools/align-bench/graph.py) compares graph alignment and progressive alignment across revisions, with time, live heap and the route of every case. For two-piece prefixes and infixes, local similarity and bounded overlaps, use `--modes --arms HEAD+wide HEAD` to compare automatic dispatch with exact wide rows on identical cases. See [how to run it](../tools/align-bench/README.md#graph-and-progressive-alignment). Every push checks the answers of the smoke panel. Timings are for local runs.
 
 ## Reading the comparison plots
 

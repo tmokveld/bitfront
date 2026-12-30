@@ -103,11 +103,21 @@ The cutoff is inclusive. A distance above the limit returns `Ok(None)`. Use [`in
 
 #### Align reads to a graph
 
-If your crate version lacks graph support, point your project at a local checkout with `cargo add --path /path/to/bitfront`.
+Choose a path through a byte-labelled DAG with [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md). Build the alternatives with `DagBuilder`, supply IDs and edges with `Dag::new`, or borrow a progressive graph with `g.dag()`.
 
-The Rust module [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md) aligns the whole query to a path through a byte-labelled DAG. Connect sequences with `DagBuilder`, or use `Dag::new` for explicit IDs and edges. Use `align` for a complete path, `align_prefix` for a prefix, or `align_infix` for any contiguous interval. Prefix and infix placements give both boundary IDs and the walk, including deletions. For global alignment with two gap penalties, `graph::TwoPieceAligner` charges the cheaper line for each whole gap.
+| What should match? | Rust | Python | Score |
+| --- | --- | --- | --- |
+| Whole query and complete path | `align` | `GraphAligner.align` | Minimize cost |
+| Whole query from the source | `align_prefix` | `mode="prefix"` | Minimize cost |
+| Whole query anywhere on a path | `align_infix` | `mode="infix"` | Minimize cost |
+| Ends with bounded overhangs | `align_overlap` with `FreeEnds` | `free_ends=(qp, qs, gp, gs)` | Minimize cost |
+| Best interval inside both inputs | `graph::LocalAligner::align` | `GraphLocalAligner.align` | Maximize similarity |
 
-Both graph workers [choose an algorithm for each query](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md). Long reads with few branches can finish by wavefront alignment. Other requests can go straight to SIMD dynamic programming. If a trial runs out of work or storage, the worker retries the original problem, using wide scalar prices when needed. The same tie order and inclusive cutoff apply throughout. Use the corresponding `score` methods when you only need the cost.
+For costs choose `graph::Aligner` or `graph::TwoPieceAligner`. Every mode supports one or two gap prices. The cheaper line applies to the entire gap. Overlap allowances bound the free query prefix and suffix, then the free graph prefix and suffix. At each end at least one input must reach its boundary. Local alignment can clip both inputs at both ends.
+
+Use the corresponding `score` methods to skip traceback. A placement gives the charged query range, the start and end cut IDs, consumed vertex IDs and edits. A deletion consumes a vertex. Run [the Rust examples](examples/graph_modes.rs) with `cargo run --example graph_modes --no-default-features` or try the [Python examples](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph).
+
+Whole-query cost workers can follow a wavefront along sparsely branching paths. All modes can use packed dynamic programming and retry with wide rows. [The algorithms](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md) preserve ties and the original inclusive cutoff.
 
 Each `bitfront::poa` addition uses one affine penalty and aligns globally to a complete path. The resulting multiple alignment depends on read order. Consensus uses traversal counts and can combine parts of different reads. This heuristic has no confidence calibration. See [the complete example](examples/poa.rs) for snapshots, paths and support.
 

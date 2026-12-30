@@ -20,7 +20,7 @@ Import `Alignment`, `Location`, `Run`, `Op`, `Cigar`, `CigarFormat` and `Error` 
 
 For [affine gap penalties](#affine-gap-penalties), create a reusable `bitfront::affine::Aligner` with `new` or `two_piece`. Pass the alignment mode to `score`, `locate`, `summary` or `align`.
 
-For a target with alternative paths, see [graph alignment and progressive read addition](graph.md).
+For a target with alternative paths, [choose a graph objective](graph.md#choose-what-to-align). The graph cost workers support global, prefix, infix and bounded overlap with either one or two gap prices. `graph::LocalAligner` maximizes similarity over both intervals. Alignment queries leave the target unchanged. [Progressive read addition](graph.md#grow-the-graph) always uses single-affine global alignment.
 
 The [alignment proofs](proofs/README.md) explain when Bitfront can establish an optimum without searching the full grid and how it handles inconclusive checks.
 
@@ -190,6 +190,8 @@ The matches are `0..1` and `1..2`. Taking the earliest end and the latest start 
 
 ### Aligning an overlap
 
+On a graph, [`graph::FreeEnds`](graph.md#bound-an-overlap) uses the same anchoring conditions as the pairwise mode below. Graph allowances are upper bounds on one path and may exceed the longest spelling. Use the returned walk and cuts to identify the charged graph interval.
+
 Use `Mode::EndsFree` to align the end of the read `GATTACA` with the start of the reference `TTAGCAGGG`. Here the read extends two bases to the left of the reference, and the reference extends three bases to the right of the read.
 
 ```text
@@ -261,6 +263,8 @@ fn main() -> Result<(), bitfront::Error> {
 For long flanks or many edits, Bitfront can switch from the wavefront search to SIMD Smith–Waterman. Both find the exact optimum, with quadratic time in the worst case. `locate` needs only linear scratch space; `align` reconstructs a path on the selected substrings. If the entire query must match somewhere in a long target, use `infix_locate` instead.
 
 ### Choosing affine local scores
+
+The [graph local worker](graph.md#find-a-local-match) uses the same rewards and penalties. On a chain its score agrees with the pairwise score. Graph ties prefer the earliest query end and then the smallest stable end ID.
 
 Use `local::Aligner::new(reward, mismatch, open, extend)` to set the scoring scheme once and reuse it. A match adds `reward`, a mismatch subtracts `mismatch`, and a gap of `n` bytes subtracts `open + n * extend`. All four arguments are positive integers except `open`, which can be zero. In this example a single missing byte costs 8, so 12 matches and one gap score 16:
 
