@@ -141,6 +141,22 @@ fn panel(pairs: usize) -> Vec<(usize, String, Vec<Pair>)> {
         cases.push((SUFFIX, label.clone(), reversed(&inputs)));
         cases.push((2, label, inputs));
     }
+    // Edited copies of one query spread over a longer target. A single copy
+    // has a stray seed at the other end.
+    for (n, m, copies) in [(150, 750, 3), (150, 3000, 2), (150, 3000, 1), (1000, 5000, 3), (1000, 10_000, 2), (1000, 10_000, 1)] {
+        let inputs: Vec<Pair> = (0..pairs).map(|_| {
+            let (q, mut t) = (rng.sequence(n, b"ACGT"), rng.sequence(m, b"ACGT"));
+            for i in 0..copies {
+                let copy = rng.edited(&q, 100, 1, b"ACGT");
+                let at = i * (m - n - n / 10) / (copies - 1).max(1);
+                t.splice(at..at + copy.len(), copy);
+            }
+            if copies == 1 { t[m - n..m - n + 12].copy_from_slice(&q[..12]); }
+            (q, t)
+        }).collect();
+        let label = if copies == 1 { format!("{n}x{m} distant seed") } else { format!("{n}x{m} {copies} distant copies") };
+        for op in [7, 8, 9] { cases.push((op, label.clone(), inputs.clone())); }
+    }
     cases
 }
 
