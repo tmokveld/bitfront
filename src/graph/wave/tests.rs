@@ -479,6 +479,33 @@ fn filtered_advances_cover_affordable_suffixes() {
 }
 
 #[test]
+fn a_missing_word_can_be_an_exact_match_across_a_bubble() {
+    const WORD: usize = 10;
+    let mut text = [b'A'; 1536];
+    text[1019] = b'C';
+    text[1020..].fill(b'T');
+    let mut g = Input::chain(&text);
+    g.nodes.push((T - 1, b'G'));
+    g.edges.extend([(1019, T - 1), (T - 1, 1021)]);
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let mut layout = Layout::new(&dag).unwrap();
+    layout.pack_chain().unwrap();
+    let mut q = text[..1024].to_vec();
+    let n = q.len();
+    // The last word of the query matches on the C arm but the
+    // packed labels place C and G next to each other in some order.
+    assert_eq!(layout.segments.len(), 5);
+    assert!(!layout.unlikely_infix(&q, 0));
+    for k in 1..=2 {
+        q[n - 1 - k * WORD] = b'X';
+        assert!(!layout.unlikely_infix(&q, k as u16));
+    }
+    // Count enough absent words, even after two isolated hits.
+    q[n - 1 - 5 * WORD] = b'X';
+    assert!(layout.unlikely_infix(&q, 2));
+}
+
+#[test]
 fn no_start_can_certify_only_the_actual_cutoff() {
     let input = Input::chain(b"AAAA");
     let dag = Dag::new(&input.nodes, &input.edges).unwrap();

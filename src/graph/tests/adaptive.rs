@@ -460,6 +460,34 @@ fn a_paid_gap_inside_a_short_infix_with_several_forks() {
 }
 
 #[test]
+fn an_unpromising_infix_restarts_with_the_original_cutoff() {
+    let g = Input::chain(&[b'A'; 1536]);
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let mut q = [b'A'; 1024];
+    q[512..].fill(b'X');
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let mut wide = Aligner::new(2, 5, 1).unwrap();
+    wide.core.control.force = Force::Wide;
+    let want = wide.align_infix(&q, &dag).unwrap();
+    assert_eq!((want.start, want.end, want.alignment.score), (S, 512, 517));
+    let retry = Route { wave: Some(Err(Stop::Words)), strips: true, engine: Some(Engine::Strips) };
+    for k in [516, 517, 518, usize::MAX] {
+        assert_eq!(a.score_infix_at_most(&q, &dag, k), Ok((k >= 517).then_some(517)));
+        assert_eq!(a.core.control.last, retry);
+        let got = a.align_infix_at_most(&q, &dag, k).unwrap();
+        assert_eq!(got.as_ref(), (k >= 517).then_some(&want));
+        assert_eq!(a.core.control.last, retry);
+    }
+    // Suppress the forecast for a real trial at the caller's limit.
+    assert_eq!(a.align_infix_at_most(&q, &dag, 0), Ok(None));
+    assert_eq!(a.core.control.last, wave(false));
+    q.fill(b'A');
+    let hit = a.align_infix(&q, &dag).unwrap();
+    assert_eq!((hit.start, hit.end, hit.alignment.score), (S, 1024, 0));
+    assert_eq!(a.core.control.last, wave(true));
+}
+
+#[test]
 fn mutually_exclusive_arms_do_not_count_as_room_for_an_infix() {
     let n = 1152;
     let mut query = vec![b'A'; n];

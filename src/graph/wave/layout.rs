@@ -130,6 +130,36 @@ impl<'a> Layout<'a> {
         Ok(())
     }
 
+    // A long reference may admit many starts. Before trying them
+    // all, look for disjoint query words in the packed labels.
+    // Hits can straddle unrelated segments. This only predicts
+    // when to retry with DP, never which starts or walks to keep.
+    pub fn unlikely_infix(&self, q: &[u8], price: u16) -> bool {
+        const WORD: usize = 10;
+        const SAMPLES: usize = 128;
+        if usize::from(self.segments[0].longest) <= q.len() + q.len() / 4 { return false; }
+        // Allow one miss per paid edit or nonadjacent jump. For
+        // C byte segments, the ordered segment IDs on a walk can
+        // jump by two or more at most floor((C - 1) / 2) times.
+        // Include the empty source in the count to require one
+        // more miss than that allowance.
+        let need = usize::from(price) + self.segments.len() / 2;
+        if need > SAMPLES || need > q.len() / WORD { return false; }
+        // Look past two isolated hits in an otherwise poor suffix.
+        let mut hits = 0;
+        let mut misses = 0;
+        for word in q.rchunks_exact(WORD).take(SAMPLES) {
+            if memchr::memmem::find(&self.labels, word).is_some() {
+                hits += 1;
+                if hits == 3 { return false; }
+            } else {
+                misses += 1;
+                if misses == need { return true; }
+            }
+        }
+        false
+    }
+
     pub fn position(&self, v: usize) -> (u16, u16) {
         if self.positions.is_empty() { (u16::from(v != 0), v as u16) } else { self.positions[v] }
     }

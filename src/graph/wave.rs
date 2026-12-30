@@ -36,7 +36,7 @@ impl Limits {
 
 // None of these is a statement about the optimum or the caller's cutoff.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Stop { Size, Price, Progress, Work, Width, Queue, History, Allocation }
+pub(crate) enum Stop { Size, Price, Progress, Words, Work, Width, Queue, History, Allocation }
 
 impl From<TryReserveError> for Stop {
     fn from(_: TryReserveError) -> Self { Self::Allocation }
@@ -271,7 +271,14 @@ pub(super) fn attempt<const N: usize, const F: usize, const TRACE: bool>(
         l.probe = None;
     }
     let mut layout = Layout::new(dag)?;
-    if !ends.anchored() { layout.pack_chain()?; }
+    if !ends.anchored() {
+        layout.pack_chain()?;
+        // Only decline a speculative trial. A small caller cutoff
+        // can still finish here, including a certified miss.
+        if l.probe.is_some() && layout.unlikely_infix(q, l.price) {
+            return Err(Stop::Words);
+        }
+    }
     let mut reach = Reach::<F>::new(&layout, l, q.len(), !ends.anchored())?;
     let minimum = required(req, l.price);
     let Some((score, rank)) = collect::<N, F, TRACE>(req, l, &layout, &mut reach, minimum)? else {
