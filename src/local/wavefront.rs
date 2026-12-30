@@ -127,18 +127,14 @@ pub(super) fn probe<T: Copy + Default>(
         }
     }
     if minimum == maximum { return Ok(Done(None)); }
-    if n.max(m) / 4 >= n.min(m) && let Some(w) = Scoring::FIXED.window(query, target, minimum)
-        && w.spans().len() <= 1
-    {
-        let Some((span, _)) = w.spans().next() else { return Ok(Done(None)) };
-        let (x, y) = if n < m { (0..n, span) } else { (span, 0..m) };
+    if n.max(m) / 4 >= n.min(m) && let Some(w) = Scoring::FIXED.single_window(query, target, minimum) {
         // A switch on the cropped probe leaves the complete request to
         // the existing search. Record both starts to translate a hit.
         fn origin_pair(i: i32, j: i32) -> (i32, i32) { (i, j) }
-        let crop = probe(&query[x.clone()], &target[y.clone()], w.minimum, None, origin_pair);
+        let crop = probe(&query[w.query.clone()], &target[w.target.clone()], w.minimum, None, origin_pair);
         match crop {
             Ok(Done(Some(hit))) => {
-                let (x, y) = (x.start as i32, y.start as i32);
+                let (x, y) = (w.query.start as i32, w.target.start as i32);
                 return Ok(Done(Some(Hit {
                     score: hit.score, start: origin(hit.start.0 + x, hit.start.1 + y),
                     query_end: hit.query_end + x, target_end: hit.target_end + y,

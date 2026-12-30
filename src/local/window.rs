@@ -30,7 +30,23 @@ impl Windows {
     }
 }
 
+// One crop covering every such placement, empty on a conclusive miss.
+pub(super) struct Window {
+    pub(super) query: Range<usize>,
+    pub(super) target: Range<usize>,
+    pub(super) minimum: usize,
+}
+
 impl Scoring {
+    #[inline(never)]
+    pub(super) fn single_window(self, q: &[u8], t: &[u8], minimum: usize) -> Option<Window> {
+        let w = self.window(q, t, minimum)?;
+        if w.len > 1 { return None; }
+        let span = w.crops[0].lo as usize..w.crops[0].hi as usize;
+        let (query, target) = if q.len() < t.len() { (0..q.len(), span) } else { (span, 0..t.len()) };
+        Some(Window { query, target, minimum: w.minimum })
+    }
+
     // Each missing seed loses a reward or needs an insertion of its own.
     pub(super) fn ceiling(self, short: usize, missing: usize) -> u128 {
         self.reward as u128 * short as u128 - self.gap(1).min(self.reward as u128) * missing as u128
