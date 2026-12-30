@@ -1,7 +1,7 @@
 //! Configurable local similarities. The same transformed penalties price
 //! the short wavefront probe and the global traceback on the chosen spans.
 
-use super::{Gap, Hit, Probe, Scoring, simd};
+use super::{Gap, Hit, Probe, Scoring, simd, window::Windows};
 use crate::{Cigar, CigarFormat, Op, Run, affine as global};
 use std::{collections::TryReserveError, fmt, ops::Range};
 
@@ -259,19 +259,44 @@ impl Aligner {
         {
             return path.finish::<TRACE>(q, t, minimum, self.unit);
         }
-        let windows = if long.len() / 4 >= short.len() { self.costs.window(q, t, minimum) } else { None };
-        let Some(w) = windows else { return self.complete::<LOCATE, TRACE>(q, t, minimum) };
+        let (mut best, mut minimum) = (None, minimum);
+        if long.len() / 4 >= short.len() && let Some(w) = self.costs.window(q, t, minimum) {
+            let (hit, rest) = self.crops::<LOCATE, TRACE>(q, t, minimum, w)?;
+            let Some(rest) = rest else { return Ok(hit) };
+            (best, minimum) = (hit, rest);
+        }
+        if ceiling <= i32::MAX as u128 { minimum = minimum.max(self.costs.witness(q, t)); }
+        // A strict improvement needs at least through+1 unpaired bytes.
+        // Even if every remaining pair matches, the gap must pay for itself.
+        if self.through < long.len() {
+            let len = self.through + 1;
+            let g = self.costs.gaps[1];
+            let charge = g.open as u128 + g.extend as u128 * len as u128;
+            let possible = self.costs.reward as u128 * short.len().min(long.len() - len) as u128;
+            if possible >= minimum.max(1) as u128 + charge {
+                return Ok(self.search::<LOCATE, TRACE, 2>(q, t, minimum, ceiling)?.or(best));
+            }
+        }
+        Ok(self.search::<LOCATE, TRACE, 1>(q, t, minimum, ceiling)?.or(best))
+    }
+
+    // Search the crops in turn. Along with the best hit return the score
+    // to look for if the entire inputs still need a search.
+    fn crops<const LOCATE: bool, const TRACE: bool>(
+        &mut self, q: &[u8], t: &[u8], minimum: usize, w: Windows,
+    ) -> Result<(Option<AffineAlignment>, Option<usize>), AffineError> {
+        let m = q.len().min(t.len());
         // Each hit raises the floor for the crops after it.
         let (mut best, mut floor) = (None, w.minimum);
         'crops: {
             for (i, (span, missing)) in w.spans().enumerate() {
                 // The remaining crops miss at least as many seeds.
-                if self.costs.ceiling(short.len(), missing) < floor as u128 { break; }
+                if self.costs.ceiling(m, missing) < floor as u128 { break; }
                 // A miss below the trial floor decides nothing. Stop early if
                 // the seeds predict one or after two of them.
                 let trial = best.is_none() && minimum < w.minimum;
                 if trial && (missing > w.allowance || i == 2) || span.is_empty() { break 'crops; }
-                let (x, y) = if q.len() < t.len() { (0..q.len(), span) } else { (span, 0..t.len()) };
+                let (x, y) = if q.len() < t.len() { (0..m, span) } else { (span, 0..m) };
                 match self.core::<LOCATE, TRACE>(&q[x.clone()], &t[y.clone()], floor) {
                     Ok(Some(mut hit)) => {
                         floor = (hit.score / self.unit).saturating_add(1);
@@ -284,33 +309,10 @@ impl Aligner {
                     Err(_) => break 'crops,
                 }
             }
-            if best.is_some() || minimum == w.minimum { return Ok(best); }
+            if best.is_some() || minimum == w.minimum { return Ok((best, None)); }
         }
-        let minimum = if best.is_some() { floor } else { minimum };
-        Ok(self.complete::<LOCATE, TRACE>(q, t, minimum)?.or(best))
-    }
-
-    // Search the entire inputs.
-    fn complete<const LOCATE: bool, const TRACE: bool>(
-        &mut self, q: &[u8], t: &[u8], minimum: usize,
-    ) -> Result<Option<AffineAlignment>, AffineError> {
-        let (short, long) = if q.len() <= t.len() { (q, t) } else { (t, q) };
-        let ceiling = self.costs.reward as u128 * short.len() as u128;
-        let minimum = if ceiling <= i32::MAX as u128 {
-            minimum.max(self.costs.witness(q, t))
-        } else { minimum };
-        // A strict improvement needs at least through+1 unpaired bytes.
-        // Even if every remaining pair matches, the gap must pay for itself.
-        if self.through < long.len() {
-            let len = self.through + 1;
-            let g = self.costs.gaps[1];
-            let charge = g.open as u128 + g.extend as u128 * len as u128;
-            let possible = self.costs.reward as u128 * short.len().min(long.len() - len) as u128;
-            if possible >= minimum.max(1) as u128 + charge {
-                return self.search::<LOCATE, TRACE, 2>(q, t, minimum, ceiling);
-            }
-        }
-        self.search::<LOCATE, TRACE, 1>(q, t, minimum, ceiling)
+        let rest = if best.is_some() { floor } else { minimum };
+        Ok((best, Some(rest)))
     }
 
     fn search<const LOCATE: bool, const TRACE: bool, const N: usize>(
