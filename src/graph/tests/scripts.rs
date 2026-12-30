@@ -27,7 +27,7 @@ impl Script {
 // so IDs can be omitted while choosing a script for a single spelling.
 type Candidate<'a> = (usize, &'a [usize], &'a [Op]);
 
-fn compare(a: Candidate<'_>, b: Candidate<'_>) -> Ordering {
+pub(super) fn compare(a: Candidate<'_>, b: Candidate<'_>) -> Ordering {
     let end = |(start, ids, _): Candidate<'_>| ids.last().copied().unwrap_or(start);
     fn keys((start, ids, ops): Candidate<'_>) -> impl Iterator<Item = (u8, bool, usize)> + '_ {
         let mut nodes = ids.iter().rev().peekable();
@@ -46,7 +46,7 @@ fn compare(a: Candidate<'_>, b: Candidate<'_>) -> Ordering {
 }
 
 fn enumerate(
-    q: &[u8], t: &[u8], costs: Costs<'_>, steps: &mut Vec<Op>, best: &mut Script,
+    q: &[u8], t: &[u8], costs: Costs<'_>, reward: u128, steps: &mut Vec<Op>, best: &mut Script,
 ) {
     if q.is_empty() && t.is_empty() {
         best.examined += 1;
@@ -54,9 +54,10 @@ fn enumerate(
             let n = run.len() as u128;
             match run[0] {
                 Op::Match => 0,
-                Op::Mismatch => n * costs.mismatch as u128,
+                Op::Mismatch => n * (costs.mismatch as u128 + reward),
                 Op::Insert | Op::Delete => costs.gaps.iter()
-                    .map(|&(o, e)| o as u128 + n * e as u128).min().unwrap(),
+                    .map(|&(o, e)| o as u128 + n * e as u128).min().unwrap()
+                    + if run[0] == Op::Insert { n * reward } else { 0 },
             }
         }).sum();
         if price < best.price || (price == best.price && compare((S, &[], steps), (S, &[], &best.steps)).is_lt()) {
@@ -67,7 +68,7 @@ fn enumerate(
     }
     let mut take = |op, di, dj| {
         steps.push(op);
-        enumerate(&q[di..], &t[dj..], costs, steps, best);
+        enumerate(&q[di..], &t[dj..], costs, reward, steps, best);
         steps.pop();
     };
     if !q.is_empty() { take(Op::Insert, 1, 0); }
@@ -82,9 +83,17 @@ pub(crate) fn tiny(q: &[u8], t: &[u8], (mismatch, open, extend): Model) -> Scrip
 }
 
 pub(super) fn priced(q: &[u8], t: &[u8], costs: Costs<'_>) -> Script {
-    let mut best = Script { price: u128::MAX, steps: Vec::new(), examined: 0 };
-    enumerate(q, t, costs, &mut Vec::new(), &mut best);
+    let best = scored(q, t, costs, 0);
     assert_eq!(fixed_price(q, t, costs), usize::try_from(best.price).ok());
+    best
+}
+
+// For a fixed pair of slices, minimize penalties plus the reward
+// forgone on each query byte that did not match. This is the slice's
+// all-match reward minus its similarity. No resets or gap states.
+pub(super) fn scored(q: &[u8], t: &[u8], costs: Costs<'_>, reward: usize) -> Script {
+    let mut best = Script { price: u128::MAX, steps: Vec::new(), examined: 0 };
+    enumerate(q, t, costs, reward as u128, &mut Vec::new(), &mut best);
     best
 }
 

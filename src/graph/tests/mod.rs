@@ -6,6 +6,7 @@ use oracle::{Input, Model, S, T, minimum, replay, whole_gaps};
 mod adaptive;
 mod differential;
 pub(super) mod exhaustive;
+mod intervals;
 pub(crate) mod oracle;
 mod placement;
 mod pieces;

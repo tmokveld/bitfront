@@ -2,6 +2,7 @@
 //! to enumerate. Choose whole gaps, with no affine state, diagonal,
 //! graph preparation or traceback code from the production solver.
 
+use super::intervals::Objective;
 use super::{D, I, Input, M, S, T, X, affine_oracle::Costs, oracle::replay_costs};
 use crate::graph::{Alignment, Ends, Placement};
 use crate::Run;
@@ -14,19 +15,20 @@ const START: usize = 3;
 
 #[derive(Clone, Copy)]
 struct Choice {
-    price: usize,
+    price: i128,
     which: usize,
     before: usize,
 }
 
-const NONE: Choice = Choice { price: usize::MAX, which: 0, before: START };
+const NONE: Choice = Choice { price: i128::MAX, which: 0, before: START };
 
 // Try last operations in canonical order, excluding adjacent runs
 // of the same kind. Equal candidates keep the earlier reverse key.
-fn offer(dest: &mut Choice, prev: [Choice; 3], which: usize, cost: usize, omit: usize) {
+fn offer(dest: &mut Choice, prev: [Choice; 3], which: usize, cost: i128, omit: usize) {
     for (before, entry) in prev.into_iter().enumerate() {
-        let price = entry.price.saturating_add(cost);
-        if before != omit && price < dest.price {
+        if before == omit || entry.price == NONE.price { continue; }
+        let price = entry.price + cost;
+        if price < dest.price {
             *dest = Choice { price, which, before };
         }
     }
@@ -35,7 +37,7 @@ fn offer(dest: &mut Choice, prev: [Choice; 3], which: usize, cost: usize, omit: 
 pub(super) struct Reference {
     nodes: Vec<(usize, u8)>,
     parents: Vec<Vec<usize>>,
-    stops: Vec<bool>,
+    flanks: Vec<(usize, usize)>,
     runs: Vec<Vec<Vec<usize>>>,
 }
 
@@ -63,7 +65,7 @@ impl Reference {
         // Backward BFS in stable-ID order finds the preferred shortest
         // deletion from every ancestor. For *different* starts compare
         // extension before opening, then ID, at each reversed step.
-        let runs = (0..nodes.len()).map(|v| {
+        let runs: Vec<Vec<Vec<usize>>> = (0..nodes.len()).map(|v| {
             let mut seen = vec![false; nodes.len()];
             let mut paths = Vec::new();
             let mut todo = VecDeque::from([(v, Vec::new())]);
@@ -83,22 +85,55 @@ impl Reference {
             });
             paths
         }).collect();
-        Self { nodes, parents, stops, runs }
+        // Read the shortest skipped prefix and suffix directly from
+        // the independently enumerated deletion alternatives.
+        let mut flanks = vec![(usize::MAX, usize::MAX); nodes.len()];
+        flanks[0].0 = 0;
+        for (v, paths) in runs.iter().enumerate() {
+            if stops[v] { flanks[v].1 = 0; }
+            for path in paths {
+                let u = *path.last().unwrap();
+                if u == 0 { flanks[v].0 = path.len(); }
+                if stops[v] { flanks[u].1 = flanks[u].1.min(path.len()); }
+            }
+        }
+        Self { nodes, parents, flanks, runs }
     }
 
     pub fn solve(&self, q: &[u8], ends: Ends, costs: Costs<'_>) -> Placement {
+        let mode = match ends {
+            Ends::Global => Objective::Overlap([0; 4]),
+            Ends::Prefix => Objective::Prefix,
+            Ends::Infix => Objective::Infix,
+        };
+        self.region(q, mode, costs)
+    }
+
+    // Store signed cost (negative similarity in local mode). One entry
+    // per last direction and a complete history of whole-run choices.
+    // Used only for manageable inputs with representable answers.
+    pub fn region(&self, q: &[u8], mode: Objective, costs: Costs<'_>) -> Placement {
         let w = self.nodes.len();
-        let gaps: Vec<_> = (0..=w.max(q.len())).map(|n| costs.gap(n)).collect();
+        let gaps: Vec<_> = (0..=w.max(q.len())).map(|n| {
+            costs.gaps.iter().map(|&(o, e)| o as i128 + e as i128 * n as i128).min().unwrap()
+        }).collect();
+        let (reward, [qp, qs, gp, gs]) = match mode {
+            Objective::Prefix => (0, [0, 0, 0, w]),
+            Objective::Infix => (0, [0, 0, w, w]),
+            Objective::Overlap(limits) => (0, limits),
+            Objective::Local(r) => (r as i128, [0; 4]),
+        };
+        let mut winner = None;
         let cell = |i: usize, v: usize| i * w + v;
         let mut grid = vec![[NONE; 3]; (q.len() + 1) * w];
         for i in 0..=q.len() {
             for v in 0..w {
                 let mut here = [NONE; 3];
-                if i == 0 && (v == 0 || ends == Ends::Infix) {
+                if reward != 0 || (i == 0 && self.flanks[v].0 <= gp) || (v == 0 && i <= qp) {
                     here[PAIR].price = 0;
                 }
                 if i != 0 {
-                    let fee = if self.nodes[v].1 == q[i - 1] { 0 } else { costs.mismatch };
+                    let fee = if self.nodes[v].1 == q[i - 1] { -reward } else { costs.mismatch as i128 };
                     for &p in &self.parents[v] {
                         offer(&mut here[PAIR], grid[cell(i - 1, p)], p, fee, START);
                     }
@@ -111,16 +146,20 @@ impl Reference {
                     offer(&mut here[INSERT], grid[cell(i - n, v)], n, gaps[n], INSERT);
                 }
                 grid[cell(i, v)] = here;
+                let tail = self.flanks[v].1;
+                if reward != 0 || (i == q.len() && tail <= gs) || (tail == 0 && q.len() - i <= qs) {
+                    let id = self.nodes[v].0;
+                    let order = if reward == 0 { (id, i) } else { (i, id) };
+                    for (kind, entry) in here.iter().enumerate() {
+                        let key = (entry.price, order, kind, v, i);
+                        if winner.is_none_or(|old| key < old) { winner = Some(key); }
+                    }
+                }
             }
         }
-        let mut i = q.len();
-        let (score, end, mut kind, mut v) = (0..w)
-            .filter(|&v| self.stops[v] || ends != Ends::Global)
-            .flat_map(|v| {
-                let at = grid[cell(i, v)];
-                (0..3).map(move |k| (at[k].price, self.nodes[v].0, k, v))
-            }).min().unwrap();
-        assert_ne!(score, usize::MAX);
+        let (price, _, mut kind, mut v, mut i) = winner.unwrap();
+        let score = usize::try_from(if reward == 0 { price } else { -price }).unwrap();
+        let (end, stop) = (self.nodes[v].0, i);
         let mut ids = vec![];
         let mut steps = vec![];
         loop {
@@ -148,12 +187,11 @@ impl Reference {
             }
             kind = before;
         }
-        assert_eq!(i, 0);
         ids.reverse();
         steps.reverse();
         let runs = steps.chunk_by(|x, y| x == y).map(|s| Run { op: s[0], len: s.len() }).collect();
         Placement { start: self.nodes[v].0, end, alignment: Alignment {
-            score, query: 0..q.len(), walk: ids, runs,
+            score, query: i..stop, walk: ids, runs,
         }}
     }
 }
@@ -171,4 +209,24 @@ pub(super) fn replay(g: &Input, q: &[u8], costs: Costs<'_>, ends: Ends, hit: &Pl
     assert_eq!(v, hit.end);
     if ends == Ends::Global { assert!(g.edges.contains(&(v, T))); }
     assert_eq!(replay_costs(q, &text, costs, &hit.alignment.runs), hit.alignment.score as u128);
+}
+
+#[test]
+fn complete_matrix_matches_script_enumeration() {
+    use super::intervals::{Objective::*, replay, tiny};
+    super::differential::tiny_graphs(0xb427_6f90_fdc3_15ab, 140, |g, q| {
+        let paths = g.paths().unwrap();
+        let table = Reference::new(&g);
+        for costs in [
+            Costs { mismatch: 1, gaps: &[(0, 2)] },
+            Costs { mismatch: 8, gaps: &[(0, 3), (4, 1)] },
+        ] {
+            for mode in [Prefix, Infix, Local(2), Local(9), Overlap([0; 4]),
+                         Overlap([q.len() / 2, q.len().min(2), 2, 1])] {
+                let want = tiny(&q, &paths, costs, mode).unwrap();
+                replay(&q, &paths, costs, mode, &want);
+                assert_eq!(table.region(&q, mode, costs), want, "{q:?} {g:?} {costs:?} {mode:?}");
+            }
+        }
+    });
 }
