@@ -96,12 +96,12 @@ fn every_live_line_before_and_after_a_join() {
             fields::<1, 3>(Request {
                 prices: Prices::new(x, [a]).unwrap(), ends, dag: &dag, query: q, cutoff: usize::MAX,
             }, ceilings);
-        }
-        for lines in [[a, b], [b, a], [a, a]] {
-            fields::<2, 5>(Request {
-                prices: Prices::new(x, lines).unwrap(), ends: Ends::Global,
-                dag: &dag, query: q, cutoff: usize::MAX,
-            }, ceilings);
+            for lines in [[a, b], [b, a], [a, a]] {
+                fields::<2, 5>(Request {
+                    prices: Prices::new(x, lines).unwrap(), ends,
+                    dag: &dag, query: q, cutoff: usize::MAX,
+                }, ceilings);
+            }
         }
     }
 }
@@ -274,16 +274,13 @@ fn narrow_infix_intervals_keep_the_first_address_on_overlap() {
 
 #[test]
 fn a_third_infix_arrival_can_invalidate_a_zero_price_winner() {
-    let prices = Prices::new(2, [Gap { open: 5, extend: 1 }]).unwrap();
-    for first in [b'B', b'A'] {
-        let dag = Dag::new(
-            &[(9, first), (1, b'A'), (8, b'A')], &[(S, 9), (9, 1), (1, 8), (8, T)],
-        ).unwrap();
-        let req = Request { prices, ends: Ends::Infix, dag: &dag, query: b"A", cutoff: 0 };
+    fn check<const N: usize, const F: usize>(dag: &Dag, first: u8, lines: [Gap; N]) {
+        let prices = Prices::new(2, lines).unwrap();
+        let req = Request { prices, ends: Ends::Infix, dag, query: b"A", cutoff: 0 };
         for slots in [4, 6] {
             let l = Limits { slots, ..LIMITS };
-            let score = attempt::<1, 3, false>(req, l);
-            let trace = attempt::<1, 3, true>(req, l);
+            let score = attempt::<N, F, false>(req, l);
+            let trace = attempt::<N, F, true>(req, l);
             // Two single-slot intervals suffice for starts after 1
             // and 9. A free match from the source takes one of them
             // first, so we can run out before seeing the best end.
@@ -299,6 +296,15 @@ fn a_third_infix_arrival_can_invalidate_a_zero_price_winner() {
                 assert_eq!(hit.alignment.walk, [1]);
             }
         }
+    }
+    let a = Gap { open: 5, extend: 1 };
+    let b = Gap { open: 0, extend: 3 };
+    for first in [b'B', b'A'] {
+        let dag = Dag::new(
+            &[(9, first), (1, b'A'), (8, b'A')], &[(S, 9), (9, 1), (1, 8), (8, T)],
+        ).unwrap();
+        check::<1, 3>(&dag, first, [a]);
+        check::<2, 5>(&dag, first, [a, b]);
     }
 }
 
@@ -474,6 +480,14 @@ fn filtered_advances_cover_affordable_suffixes() {
             fields::<1, 3>(Request {
                 prices, ends: Ends::Infix, dag: &dag, query, cutoff: usize::MAX,
             }, &ceilings);
+            let a = Gap { open, extend };
+            let b = Gap { open: 4, extend: 1 };
+            for lines in [[a, b], [b, a]] {
+                fields::<2, 5>(Request {
+                    prices: Prices::new(2, lines).unwrap(), ends: Ends::Infix, dag: &dag, query,
+                    cutoff: usize::MAX,
+                }, &ceilings);
+            }
         }
     }
 }
@@ -662,8 +676,36 @@ fn an_open_deletion_can_cross_a_join_at_the_cutoff() {
         // The two charges tie for a run of length two.
         let a = Gap { open: 0, extend: 3 };
         let b = Gap { open: 4, extend: 1 };
-        check::<2, 5>(&dag, Ends::Global, [a, b], 6);
-        check::<2, 5>(&dag, Ends::Global, [b, a], 6);
+        for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
+            check::<2, 5>(&dag, ends, [a, b], 6);
+            check::<2, 5>(&dag, ends, [b, a], 6);
+        }
         dag.reverse_incoming();
+    }
+}
+
+#[test]
+fn longest_affordable_launch_keeps_the_second_line_and_the_last_cut() {
+    let input = Input::chain(b"ZABCD");
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let a = Gap { open: 0, extend: 3 };
+    let b = Gap { open: 4, extend: 1 };
+    for lines in [[a, b], [b, a]] {
+        let prices = Prices::new(15, lines).unwrap();
+        let req = Request { prices, ends: Ends::Infix, dag: &dag, query: b"ABxxxxxCD", cutoff: 9 };
+        // At nine, exactly five missing bytes can be inserted.
+        for price in 0..=20 {
+            let n = (0..=9).filter(|&i| whole(prices, i) <= u128::from(price)).max().unwrap();
+            assert_eq!(required(req, price), 9 - n as u16);
+        }
+        let none = Limits { queued: 0, ..LIMITS };
+        let low = Request { cutoff: 7, ..req };
+        assert!(attempt::<2, 5, false>(low, none).unwrap().is_none());
+        assert_eq!(attempt::<2, 5, true>(req, none).err(), Some(Stop::Queue));
+        let short = Limits { price: 7, ..none };
+        assert_eq!(attempt::<2, 5, false>(req, short).err(), Some(Stop::Price));
+        let hit = attempt::<2, 5, true>(req, LIMITS).unwrap().unwrap().hit.unwrap();
+        assert_eq!((hit.start, hit.end, hit.alignment.score), (1, 5, 9));
+        assert_eq!(hit.alignment.walk, [2, 3, 4, 5]);
     }
 }

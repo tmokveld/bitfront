@@ -214,7 +214,9 @@ fn fees_fit_but_the_winning_price_needs_wide_rows() {
     let a = Gap { open: 65_534, extend: 1 };
     let b = Gap { open: 65_530, extend: 2 };
     let mut two = TwoPieceAligner::new(65_535, a, b).unwrap();
-    check(&mut two.core, &dag, Ends::Global);
+    for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
+        check(&mut two.core, &dag, ends);
+    }
 }
 
 #[test]
@@ -383,6 +385,8 @@ fn an_open_insertion_spans_two_strip_refills_and_a_partial_last_slab() {
     let long = Gap { open: 5, extend: 1 };
     let mut two = TwoPieceAligner::new(11, short, long).unwrap();
     check(&mut two.core, Ends::Global, (S, 18), 16_374 + 2 * 3);
+    check(&mut two.core, Ends::Prefix, (S, 17), 16_374 + 3);
+    check(&mut two.core, Ends::Infix, (1, 17), 16_374);
 }
 
 #[test]
@@ -560,6 +564,41 @@ fn both_gap_lines_pay_and_the_same_worker_restarts_in_strips() {
             exhausted(&a.core.control.last);
             assert_eq!(a.align_at_most(&hard, &dag, k).unwrap().as_ref(), (k >= cost).then_some(&other));
             exhausted(&a.core.control.last);
+        }
+    }
+}
+
+#[test]
+fn both_lines_launch_and_finish_with_free_graph_ends() {
+    use crate::affine::Gap;
+    use crate::graph::{Ends, TwoPieceAligner};
+
+    let short = Gap { open: 0, extend: 3 };
+    let long = Gap { open: 4, extend: 1 };
+    let mut two = TwoPieceAligner::new(2, short, long).unwrap();
+    let mut wide = TwoPieceAligner::new(2, long, short).unwrap();
+    wide.core.control.force = Force::Wide;
+    for (end, from) in [(Ends::Prefix, 0), (Ends::Infix, 17)] {
+        for n in [1536, 192] {
+            let (dag, text) = fork(n);
+            let stop = n - 33;
+            let mut q = text[from..stop].to_vec();
+            // The branch has already joined. The long line must
+            // continue through the insertion, then pay one mismatch.
+            q.splice(n / 2..n / 2, [255; 5]);
+            let want = wide.core.place(end, &q, &dag, usize::MAX).unwrap().unwrap();
+            assert_eq!((want.start, want.end, want.alignment.score), (from, stop, 11));
+            assert!(want.alignment.walk.contains(&(T - 1)));
+            for k in [10, 11, 12, usize::MAX] {
+                let check = |r: &Route| {
+                    if n == 192 { direct(r); } else { assert_eq!(r, &wave(k >= 11)); }
+                };
+                assert_eq!(two.core.score(end, &q, &dag, k), Ok((k >= 11).then_some(11)));
+                check(&two.core.control.last);
+                let got = two.core.place(end, &q, &dag, k).unwrap();
+                check(&two.core.control.last);
+                assert_eq!(got.as_ref(), (k >= 11).then_some(&want));
+            }
         }
     }
 }

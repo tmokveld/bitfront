@@ -339,15 +339,6 @@ impl<const N: usize> Prices<N> {
     fn limit<T: Lane>(self) -> usize {
         Fees::<T, N>::new(self).and_then(Fees::limit).unwrap_or(0)
     }
-
-    // The most gap bytes a price can buy. Splitting them over several
-    // gaps or both lines never makes them cheaper.
-    fn gaps(self, price: usize) -> usize {
-        (0..N).map(|f| {
-            let open = self.first[f] - self.extend[f];
-            ((price as u128).saturating_sub(open) / self.extend[f]) as usize
-        }).max().unwrap_or(0)
-    }
 }
 
 // Many alignments that are too expensive for a wavefront still fit in

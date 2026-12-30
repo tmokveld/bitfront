@@ -12,7 +12,7 @@ const ZERO: Costs<'static> = Costs { mismatch: 4, gaps: &[(0, 3), (4, 1)] };
 const CROSS: Costs<'static> = Costs { mismatch: 2, gaps: &[(3, 3), (8, 1)] };
 const HIGH: Costs<'static> = Costs { mismatch: 15, gaps: &[(1, 3), (4, 1)] };
 
-fn worker(costs: Costs<'_>, swap: bool) -> TwoPieceAligner {
+pub(super) fn worker(costs: Costs<'_>, swap: bool) -> TwoPieceAligner {
     let gap = |(open, extend)| Gap { open, extend };
     let [a, b] = costs.gaps else { unreachable!() };
     let (a, b) = if swap { (b, a) } else { (a, b) };
@@ -223,12 +223,17 @@ fn reductions_and_permutations_on_sparse_ids() {
         // A smaller opening is insufficient to win if even the first
         // byte is dearer and the slope is larger.
         for (x, o, e) in [(2, 5, 1), (1, 0, 1), (15, 2, 3), (max, max - 1, 1)] {
-            let expected = Aligner::new(x, o, e).unwrap().align(&q, &dag);
+            let mut single = Aligner::new(x, o, e).unwrap();
+            let expected = single.align(&q, &dag);
+            let prefix = single.align_prefix(&q, &dag);
+            let infix = single.align_infix(&q, &dag);
             for second in [(o, e), (max, max), (0, o + e)] {
                 let reduced = Costs { mismatch: x, gaps: &[(o, e), second] };
                 for swap in [false, true] {
                     let mut a = worker(reduced, swap);
                     assert_eq!(a.align(&q, &other), expected);
+                    assert_eq!(a.align_prefix(&q, &other), prefix);
+                    assert_eq!(a.align_infix(&q, &other), infix);
                     assert_eq!(a.score(&q, &other), expected.as_ref().map(|h| h.score).map_err(|&e| e));
                 }
             }

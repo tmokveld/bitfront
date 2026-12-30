@@ -506,8 +506,10 @@ fn paid_fields_across_crossovers_saturation_and_free_borders() {
             (31, 0, 1, 5, 7), (245, 238, 16, 226, 15), (240, 2, 7, 4, 8),
         ] {
             let p = Prices::new(x, [Gap { open: o, extend: e }, Gap { open: a, extend: b }]).unwrap();
-            scatter::<u8, 2, 5>(&input, &q[..n], p, None, Ends::Global);
-            scatter::<u16, 2, 5>(&input, &q[..n], p, None, Ends::Global);
+            for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
+                scatter::<u8, 2, 5>(&input, &q[..n], p, None, ends);
+                scatter::<u16, 2, 5>(&input, &q[..n], p, None, ends);
+            }
         }
         for ends in [Ends::Prefix, Ends::Infix] {
             let p = Prices::new(13, [Gap { open: 3, extend: 2 }]).unwrap();
@@ -574,8 +576,11 @@ fn one_narrow_trial_follows_a_refused_front() {
             for i in (100..n).step_by(step) { q[i] = 254; }
             after_a_refusal(&mut one.core, Ends::Prefix, &dag, &q, (narrow, true, found));
             after_a_refusal(&mut two.core, Ends::Global, &dag, &q, (narrow, true, found));
+            // The low second slope and free suffix admit more tiles.
+            after_a_refusal(&mut two.core, Ends::Prefix, &dag, &q, (true, true, found));
             // Without a common start there is no mask.
             after_a_refusal(&mut one.core, Ends::Infix, &dag, &q, (true, false, found));
+            after_a_refusal(&mut two.core, Ends::Infix, &dag, &q, (true, false, found));
         }
     }
 }

@@ -103,11 +103,9 @@ impl Queue {
 // remaining spelling. One nonempty gap is the cheapest way to pay for
 // those bytes. This applies to starts only, before any opening is paid.
 fn required<const N: usize>(req: Request<'_, N>, price: u16) -> u16 {
-    if req.ends.anchored() || N != 1 { return 0; }
-    let p = req.prices;
-    let open = p.first[0] - p.extend[0];
-    // A positive extension bounds the quotient by the trial price.
-    let inserts = u128::from(price).saturating_sub(open) / p.extend[0];
+    if req.ends.anchored() { return 0; }
+    // Each extension is positive, so this is at most the trial price.
+    let inserts = req.prices.gaps(usize::from(price));
     (req.query.len() as u16).saturating_sub(inserts as u16)
 }
 

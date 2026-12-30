@@ -1,6 +1,6 @@
 //! Whole-query placements with an uncharged graph suffix.
 
-use super::{Aligner, Alignment, Dag, Error};
+use super::{Aligner, Alignment, Dag, Error, TwoPieceAligner};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ends { Global, Prefix, Infix }
@@ -72,7 +72,9 @@ impl Placement {
     }
 }
 
-impl Aligner {
+// Share the boundary contract and the eight inherent methods.
+macro_rules! placements {
+    ($aligner:ty) => { impl $aligner {
     /// Minimum cost against a source-anchored prefix, without tracing a path.
     /// See [`align_prefix`](Self::align_prefix) for the allowed endpoints.
     ///
@@ -192,4 +194,8 @@ impl Aligner {
     ) -> Result<Option<Placement>, Error> {
         self.core.place(Ends::Infix, query, dag, k)
     }
+    }};
 }
+
+placements!(Aligner);
+placements!(TwoPieceAligner);

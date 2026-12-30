@@ -296,13 +296,14 @@ fn whole_cases(seed: u64, count: usize) {
             let want = reference.solve(&q, ends, costs);
             replay(&g, &q, costs, ends, &want);
             compare(&mut one.core, ends, &q, &dag, &want);
+            let costs = pair::Costs { mismatch, gaps: &lines };
+            let both = reference.solve(&q, ends, costs);
+            replay(&g, &q, costs, ends, &both);
+            if lines[0] == lines[1] { assert_eq!(both, want); }
+            compare(&mut two.core, ends, &q, &dag, &both);
         }
-        let costs = pair::Costs { mismatch, gaps: &lines };
-        let want = reference.solve(&q, Ends::Global, costs);
-        replay(&g, &q, costs, Ends::Global, &want);
-        compare(&mut two.core, Ends::Global, &q, &dag, &want);
     }
-    eprintln!("whole gap reference seed {seed:#x}, {count} DAGs, four objectives");
+    eprintln!("whole gap reference seed {seed:#x}, {count} DAGs, six whole-query configurations");
 }
 
 #[test]

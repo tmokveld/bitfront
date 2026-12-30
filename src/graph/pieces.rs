@@ -1,9 +1,9 @@
-//! Global alignment with a choice of price for each whole gap.
+//! Alignment with a choice of price for each whole gap.
 
 use super::{Alignment, Dag, Ends, Error, Prices, adaptive::Worker};
 use crate::affine::Gap;
 
-/// Reusable global aligner with two affine gap penalties.
+/// Reusable cost aligner with two affine gap penalties.
 ///
 /// Each maximal run of insertions or deletions of length `n > 0`
 /// costs the smaller of the two values `open + n * extend`. A run
@@ -15,6 +15,8 @@ use crate::affine::Gap;
 /// separately. Dynamic programming keeps five prices per cell. The worker
 /// retains up to 2 MiB of requested cell storage between calls and can
 /// be reused after hits, misses and errors.
+/// Use [prefix](Self::align_prefix) or [infix](Self::align_infix)
+/// to leave graph flanks out of the alignment.
 /// Progressive [read addition](crate::poa::Graph::add) uses one line.
 ///
 /// ```
@@ -27,6 +29,10 @@ use crate::affine::Gap;
 /// let hit = a.align_at_most(b"AC", g.dag(), 7)?.unwrap();
 /// assert_eq!(hit.score, 7);
 /// assert_eq!(hit.walk, [1, 2, 3, 4, 5]);
+/// let g = Graph::from_read(b"ZZABCDZZ")?;
+/// let hit = a.align_infix(b"ABxxxxxCD", g.dag())?;
+/// assert_eq!((hit.start, hit.end, hit.alignment.score), (2, 6, 9));
+/// assert_eq!(hit.cigar(bitfront::CigarFormat::Extended).to_string(), "2=5I2=");
 /// # Ok::<(), bitfront::graph::Error>(())
 /// ```
 pub struct TwoPieceAligner {

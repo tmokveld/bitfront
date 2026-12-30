@@ -161,7 +161,7 @@ mod tests {
             }
             for other in [Gap { open: o + 4, extend: 1 }, Gap { open: 0, extend: 3 }] {
                 let p = Prices::new(x, [gap, other]).unwrap();
-                for ends in [Ends::Global, Ends::Prefix] {
+                for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
                     rings += agree::<u8, 2, 5>(&dag, q, p, ends) + agree::<u16, 2, 5>(&dag, q, p, ends);
                 }
             }

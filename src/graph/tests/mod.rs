@@ -10,6 +10,7 @@ mod intervals;
 pub(crate) mod oracle;
 mod placement;
 mod pieces;
+mod regions;
 pub(crate) mod scripts;
 mod scoring;
 mod traceback;

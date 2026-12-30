@@ -64,6 +64,15 @@ pub(super) fn storage<'a, const N: usize>(
 }
 
 impl<const N: usize> Prices<N> {
+    // The most gap bytes a price can buy. Splitting them over several
+    // gaps or both lines never makes them cheaper.
+    pub(super) fn gaps(self, price: usize) -> usize {
+        (0..N).map(|f| {
+            let open = self.first[f] - self.extend[f];
+            ((price as u128).saturating_sub(open) / self.extend[f]) as usize
+        }).max().unwrap_or(0)
+    }
+
     pub(super) fn new(mismatch: usize, gaps: [Gap; N]) -> Result<Self, Error> {
         if mismatch == 0 || gaps.iter().any(|g| g.extend == 0) {
             return Err(Error::InvalidPenalties);
