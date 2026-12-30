@@ -3,7 +3,7 @@
 //! edges span few ranks. A small ring of tiles then replaces a strip.
 
 use super::envelope::Envelope;
-use super::{Border, Error, Fees, Flat, H, Lane, Layer, Place, Request, STRIP, State, Tile, divide, lanes};
+use super::{Border, Error, Fees, Flat, H, Lane, Layer, Place, Range, Request, STRIP, State, Tile, divide, lanes};
 
 // Every batch repeats the setup of the kernel. Fill at least this many
 // ranks each time.
@@ -12,7 +12,7 @@ pub(super) const BATCH: usize = 32;
 // The source has a tile of its own because its edges can end anywhere.
 // Other ranks take turns. The number of slots is a power of two.
 #[derive(Clone, Copy)]
-struct Turn(usize);
+pub(super) struct Turn(usize);
 
 impl Place for Turn {
     #[inline(always)]
@@ -23,7 +23,7 @@ impl Place for Turn {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ring {
-    tiles: usize,
+    pub(super) tiles: usize,
     // None keeps the whole strip.
     slots: Option<usize>,
     batch: usize,
@@ -41,6 +41,35 @@ impl Ring {
             }
             _ => Self { tiles: pitch, slots: None, batch: usize::MAX, reach },
         }
+    }
+
+    pub(super) fn turns(self) -> bool { self.slots.is_some() }
+
+    // Fill a batch before retiring any of its incoming borders. Read
+    // each finished tile exactly once, while it still owns its slot.
+    // The source is permanent within a strip, even across long edges.
+    #[inline]
+    pub(super) fn visit<T: Lane, const F: usize>(
+        self, span: Range<usize>, border: &mut [State<T, F>], tiles: &mut [Tile<T, F>],
+        mut fill: impl FnMut(Turn, Range<usize>, &[State<T, F>], &mut [Tile<T, F>]),
+        mut retire: impl FnMut(usize, &mut [State<T, F>], &[Tile<T, F>]),
+    ) {
+        let place = Turn(self.slots.unwrap());
+        let mut next = span.start;
+        let mut done = span.start.max(1);
+        while next < span.end {
+            let ranks = next..next.saturating_add(self.batch).min(span.end);
+            next = ranks.end;
+            fill(place, ranks, border, tiles);
+            let free = if next == span.end { next } else { next.saturating_sub(self.reach) };
+            while done < free {
+                let slot = place.of(done);
+                let count = (free - done).min(self.tiles - slot);
+                retire(done, &mut border[done..][..count], &tiles[slot..][..count]);
+                done += count;
+            }
+        }
+        if span.start == 0 { retire(0, &mut border[..1], &tiles[..1]); }
     }
 }
 
@@ -75,25 +104,12 @@ pub(super) fn solve<T: Lane, const N: usize, const F: usize>(
         let row = part.len() - 1;
         let first = old.start;
         let mut best;
-        if let Some(slots) = ring.slots {
-            let place = Turn(slots);
+        if ring.turns() {
             best = T::TOP;
-            let mut next = span.start;
-            let mut done = span.start.max(1);
-            while next < span.end {
-                let ranks = next..next.saturating_add(ring.batch).min(span.end);
-                next = ranks.end;
+            ring.visit(span.clone(), border, tiles, |place, ranks, border, tiles| {
                 let above = Border { first, cells: &border[old.clone()] };
                 T::fill(fees, dag, &letters, above, tiles, place, span.start, ranks);
-                let free = if next == span.end { next } else { next.saturating_sub(ring.reach) };
-                while done < free {
-                    let slot = place.of(done);
-                    let count = (free - done).min(ring.tiles - slot);
-                    best = best.min(save(&mut border[done..][..count], &tiles[slot..][..count], row));
-                    done += count;
-                }
-            }
-            if span.start == 0 { best = best.min(save(&mut border[..1], &tiles[..1], row)); }
+            }, |_, cells, tiles| best = best.min(save(cells, tiles, row)));
         } else {
             let place = Flat(span.start);
             let above = Border { first, cells: &border[old.clone()] };

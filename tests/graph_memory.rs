@@ -191,6 +191,16 @@ fn a_chain_needs_a_border_and_65_tiles() {
         for (limit, want) in [(bytes, Ok(2)), (bytes - 1, Err(Error::InputTooLong))] {
             assert_eq!(under(Rule::Above(limit), || one().score_prefix(&q, &dag)).0, want);
         }
+        // Both query-clipped modes use words. A retained strip
+        // spanning all 1000 ranks or two wide rows would fail.
+        let bytes = 2 * 3 * (1000 + 64 * 65);
+        let free = FreeEnds { graph_suffix: usize::MAX, ..FreeEnds::default() };
+        for (limit, fits) in [(bytes, true), (bytes - 1, false)] {
+            let price = under(Rule::Above(limit), || one().score_overlap(&q, &dag, free)).0;
+            let high = under(Rule::Above(limit), || LocalAligner::new(2, 1, 0, 2).unwrap().score(&q, &dag)).0;
+            assert_eq!(price, if fits { Ok(2) } else { Err(Error::InputTooLong.into()) });
+            assert_eq!(high, if fits { Ok(2 * m - 3) } else { Err(Error::InputTooLong) });
+        }
     }
 }
 

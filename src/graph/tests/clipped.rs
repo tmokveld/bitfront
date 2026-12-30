@@ -5,6 +5,8 @@ use super::exhaustive::{key, ordered, words};
 use super::intervals::{self, Objective, Objective::*};
 use super::{Aligner, Dag, Error, Input, S, T, differential, pieces, regions, scripts, whole};
 use crate::affine::{Gap, Mode};
+use crate::graph::adaptive::{Engine, Force, Worker};
+use crate::graph::local::Core;
 use crate::graph::{FreeEnds, LocalAligner, OverlapError, Placement, TwoPieceAligner};
 use crate::{CigarFormat::Extended, local};
 
@@ -81,6 +83,46 @@ fn similarity(a: &mut LocalAligner, q: &[u8], dag: &Dag, want: &Placement) {
     }
 }
 
+// Require a real packed verdict on every nonempty small query.
+// Exercise the reverse order of gap lines independently of dispatch.
+fn routes<const N: usize, const F: usize>(
+    worker: &mut Worker<N, F>, mode: Objective, dag: &Dag, q: &[u8], want: &Placement,
+) {
+    let score = want.alignment.score;
+    for force in [Force::Wide, Force::Strips] {
+        worker.control.force = force;
+        let packed = force == Force::Strips && !q.is_empty();
+        let engine = if packed { Engine::Strips } else { Engine::Wide };
+        for trace in [false, true] {
+            let a = match mode {
+                Local(r) => worker.local(q, dag, r, score, trace).unwrap(),
+                Overlap(limits) => worker.overlap(q, dag, ends(limits), score, trace).unwrap(),
+                _ => unreachable!(),
+            }.unwrap();
+            assert_eq!(a.score, score);
+            assert_eq!(a.hit.as_ref(), trace.then_some(want), "{mode:?} {q:?} {dag:?}");
+            let route = &worker.control.last;
+            assert_eq!(route.engine, Some(engine));
+            assert_eq!(route.wave, None);
+        }
+    }
+    worker.control.force = Force::Auto;
+}
+
+fn forced_local(x: &mut LocalAligner, r: usize, dag: &Dag, q: &[u8], want: &Placement) {
+    match &mut x.core {
+        Core::One(a) => routes(a, Local(r), dag, q, want),
+        Core::Two(a) => routes(a, Local(r), dag, q, want),
+    }
+}
+
+fn forced_cost(x: &mut Cost, mode: Objective, dag: &Dag, q: &[u8], want: &Placement) {
+    match x {
+        Cost::One(a) => routes(&mut a.core, mode, dag, q, want),
+        Cost::Two(a) => routes(&mut a.core, mode, dag, q, want),
+    }
+}
+
 fn exhaustive(through: usize) {
     for costs in [SIMPLE, CROSS] {
         let mut a = Cost::new(costs, false);
@@ -89,13 +131,13 @@ fn exhaustive(through: usize) {
         let mut y = local(costs, 4, true);
         regions::panel(through, costs, Local(4), |dag, q, _, want| {
             similarity(&mut x, q, dag, want);
-            assert_eq!(y.align(q, dag).as_ref(), Ok(want));
+            forced_local(&mut y, 4, dag, q, want);
         });
         regions::panel(through, costs, Overlap([1, 1, 2, 1]), |dag, q, mode, want| {
             let Overlap(limits) = mode else { unreachable!() };
             let free = ends(limits);
             a.check(q, dag, free, want);
-            assert_eq!(apply!(&mut b, align_overlap(q, dag, free)).as_ref(), Ok(want));
+            forced_cost(&mut b, mode, dag, q, want);
         });
     }
 }
@@ -404,8 +446,10 @@ pub(super) fn matrix(
     let limits = [seed % (m + 1), (3 * seed + 13) % (m + 1), (5 * seed + 3) % n, (7 * seed + 1) % n];
     let want = reference.region(q, Local(reward), costs);
     similarity(&mut local(costs, reward, seed.is_multiple_of(2)), q, dag, &want);
+    forced_local(&mut local(costs, reward, !seed.is_multiple_of(2)), reward, dag, q, &want);
     let expected = reference.region(q, Overlap(limits), costs);
     Cost::new(costs, !seed.is_multiple_of(2)).check(q, dag, ends(limits), &expected);
+    forced_cost(&mut Cost::new(costs, seed.is_multiple_of(2)), Overlap(limits), dag, q, &expected);
 }
 
 #[test]

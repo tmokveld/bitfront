@@ -4,7 +4,7 @@
 use super::adaptive::{Answer, Worker};
 use super::scalar::{self, INF};
 use super::trace::{self, Cursor};
-use super::{Cell, Dag, Error, FreeEnds, OverlapError, Prices, reserved};
+use super::{Cell, Dag, Error, FreeEnds, OverlapError, Prices, reserved, strip};
 
 // Shortest real prefix through this vertex and suffix strictly after
 // it. They can be chosen independently on either side of the charged
@@ -107,11 +107,29 @@ impl<const N: usize, const LOCAL: bool> Region<'_, N, LOCAL> {
     fn solve<const F: usize>(
         self, worker: &mut Worker<N, F>, trace: bool,
     ) -> Result<Option<Answer>, Error> {
+        let selected = strip::region::eligible(self);
         #[cfg(test)]
-        {
-            use super::adaptive::{Engine, Route};
-            worker.control.last = Route { engine: Some(Engine::Wide), ..Route::default() };
+        let selected = {
+            use super::adaptive::{Force, Route};
+            worker.control.last = Route::default();
+            match worker.control.force {
+                Force::Auto => selected,
+                Force::Strips => true,
+                Force::Wave | Force::Wide => false,
+            }
+        };
+        if selected {
+            #[cfg(test)]
+            { worker.control.last.strips = true; }
+            if let Some(answer) = strip::region::attempt(self, trace, worker.packed()) {
+                #[cfg(test)]
+                { worker.control.last.engine = Some(super::adaptive::Engine::Strips); }
+                let take = if LOCAL { answer.score >= self.limit } else { answer.score <= self.limit };
+                return Ok(take.then_some(answer));
+            }
         }
+        #[cfg(test)]
+        { worker.control.last.engine = Some(super::adaptive::Engine::Wide); }
         if trace {
             let stride = trace::spacing::<N>(self.query.len(), self.dag.width());
             self.place(worker.wide(), stride)
@@ -122,7 +140,7 @@ impl<const N: usize, const LOCAL: bool> Region<'_, N, LOCAL> {
 
     const ZERO: Cell<N> = Cell { best: 0, insert: [0; N], delete: [0; N] };
 
-    fn first(self, row: &mut [Cell<N>]) {
+    pub(super) fn first(self, row: &mut [Cell<N>]) {
         if LOCAL {
             row.fill(Self::ZERO);
         } else {
@@ -130,7 +148,7 @@ impl<const N: usize, const LOCAL: bool> Region<'_, N, LOCAL> {
         }
     }
 
-    fn layer(self, i: usize, prev: &[Cell<N>], row: &mut [Cell<N>]) {
+    pub(super) fn layer(self, i: usize, prev: &[Cell<N>], row: &mut [Cell<N>]) {
         let byte = self.query[i - 1];
         let p = self.prices;
         if !LOCAL {

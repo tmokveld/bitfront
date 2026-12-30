@@ -8,6 +8,7 @@ use wide::bytemuck::{Pod, cast_slice_mut};
 
 mod envelope;
 mod kernel;
+pub(super) mod region;
 mod score;
 #[cfg(test)]
 pub(super) mod tests;
@@ -87,8 +88,16 @@ impl<T: Lane, const N: usize> Fees<T, N> {
             row.fill(origin);
             return;
         }
+        self.seeded(dag, row, |_| false);
+    }
+
+    // Free graph prefixes have a closed zero and no paid offers.
+    fn seeded<const F: usize>(self, dag: &Dag, row: &mut [State<T, F>], free: impl Fn(usize) -> bool) {
+        let mut origin = [T::TOP; F];
+        origin[H] = T::default();
         row[0] = origin;
         for v in 1..dag.width() {
+            if free(v) { row[v] = origin; continue; }
             let mut prices = [T::TOP; F];
             for f in 0..N {
                 let d = D + 2 * f;

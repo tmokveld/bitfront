@@ -7,11 +7,11 @@ use wide::{bytemuck::cast, u8x16, u16x8};
 
 // The source has no pair or deletion offers. In the two-line case
 // closing the cheaper insertion can improve the other line's opening.
-fn source<T: Lane, const L: usize, const F: usize>(
-    c: Fees<T, L>, mut cell: [T; F],
+pub(super) fn source<T: Lane, const L: usize, const F: usize>(
+    c: Fees<T, L>, mut cell: [T; F], free: usize,
 ) -> Tile<T, F> {
     let mut tile = [[T::TOP; STRIP]; F];
-    if L == 1 {
+    if L == 1 && free == 0 {
         // An extension is never dearer than reopening on this line.
         let mut price = c.gap(0, cell[H], cell[I]);
         let row = from_fn(|_| {
@@ -24,7 +24,9 @@ fn source<T: Lane, const L: usize, const F: usize>(
         return tile;
     }
     let (completed, gaps) = tile.split_first_mut().unwrap();
-    for (j, best) in completed.iter_mut().enumerate() {
+    // A free source prefix starts from H = 0 with every gap closed.
+    completed[..free].fill(T::default());
+    for (j, best) in completed.iter_mut().enumerate().skip(free) {
         for f in 0..L {
             let i = I + 2 * f;
             let paid = c.gap(f, cell[H], cell[i]);
@@ -66,7 +68,7 @@ macro_rules! lanes {
                 }
 
                 let query: [V; K] = cast(*part);
-                if ranks.start == 0 { tiles[place.of(0)] = source(c, border.at(0)); }
+                if ranks.start == 0 { tiles[place.of(0)] = source(c, border.at(0), 0); }
                 let first = c.first.map(V::splat);
                 let extend = c.extend.map(V::splat);
                 let mismatch = V::splat(c.mismatch);
