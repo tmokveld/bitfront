@@ -247,7 +247,10 @@ import resource
 import bitfront as bf
 
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-limit = 512 << 20
+# Limit new mappings. A translated interpreter can already exceed 512 MiB.
+with open("/proc/self/statm") as status:
+    mapped = int(status.read().split()[0]) * resource.getpagesize()
+limit = mapped + (512 << 20)
 if soft != resource.RLIM_INFINITY:
     limit = min(limit, soft)
 resource.setrlimit(resource.RLIMIT_AS, (limit, hard))

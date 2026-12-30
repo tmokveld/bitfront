@@ -1,5 +1,6 @@
 import itertools
 import re
+import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -311,6 +312,39 @@ class ProgressiveTests(unittest.TestCase):
         rows = PoaGraph.from_reads([b"", b"-\0\xff", b""], self.a).msa()
         self.assertEqual(list(rows), [[None] * 3, [45, 0, 255], [None] * 3])
         self.assertEqual(list(rows), [])
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux address-space limits")
+    def test_storage_failure_keeps_reads_and_pending_rows(self):
+        # Limit only this process. A long insertion needs both a path and
+        # new vertices. There is still room for another short addition.
+        subprocess.run([sys.executable, "-c", """
+import resource
+from bitfront import GraphAligner, PoaGraph
+
+a = GraphAligner(2, 5, 1)
+g = PoaGraph.from_reads(["AC", "AGC", "AC"], a)
+rows = g.msa()
+before = g.paths(), g.edges(), g.columns(), list(g.msa())
+read = b"T" * (384 << 10)
+soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+with open("/proc/self/statm") as status:
+    mapped = int(status.read().split()[0]) * resource.getpagesize()
+limit = mapped + (12 << 20)
+if soft != resource.RLIM_INFINITY:
+    limit = min(limit, soft)
+resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+try:
+    g.add(a, read)
+except OverflowError as exc:
+    assert "buffers" in str(exc), exc
+else:
+    raise AssertionError("missing storage error")
+assert before == (g.paths(), g.edges(), g.columns(), list(rows))
+assert g.node(1).support == 3 and g.consensus().edge_support == [3, 2, 3]
+added = g.add(a, "AGC")
+assert added.alignment.score == 0 and added.read_path == [1, 3, 2]
+assert g.paths() == before[0] + [added.read_path]
+"""], check=True)
 
     def test_generator_failures_and_validation(self):
         def reads():
