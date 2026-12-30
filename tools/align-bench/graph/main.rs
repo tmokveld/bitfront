@@ -50,12 +50,29 @@ impl Case {
     fn trace(&self) -> bool { self.kind == "trace" }
 
     fn mode(&self) -> Mode {
-        match &*self.op { "prefix" => Mode::Prefix, "infix" => Mode::Infix, _ => Mode::Global }
+        match &*self.op {
+            "prefix" | "prefix2" => Mode::Prefix,
+            "infix" | "infix2" => Mode::Infix,
+            "local" | "local2" => Mode::Local(match self.fees.as_str() {
+                "wide" => 80_000, "high" => 700, "cross" => 4, _ => 2,
+            }),
+            "overlap" | "overlap2" => {
+                let k = self.n / 5;
+                let free = if self.edits.starts_with("left") { [k, 0, 0, k] }
+                    else if self.edits.starts_with("right") { [0, k, k, 0] }
+                    else { [k, k, k, k] };
+                Mode::Overlap(free)
+            }
+            _ => Mode::Global,
+        }
     }
 
     fn fees(&self) -> (u64, Vec<(u64, u64)>) {
-        let two = self.op == "two";
+        let two = self.op == "two" || self.op.ends_with('2');
         let (x, gaps): (_, &[_]) = match (&*self.fees, two) {
+            ("usual", false) if self.op == "local" => (1, &[(0, 2)]),
+            ("high", false) => (300, &[(300, 150)]),
+            ("high", true) => (300, &[(300, 150), (900, 70)]),
             ("usual", false) => (2, &[(5, 1)]),
             ("unit", false) => (1, &[(0, 1)]),
             ("steep", false) => (4, &[(6, 2)]),
@@ -76,6 +93,7 @@ impl Case {
     fn cutoff(&self, best: u64) -> usize {
         let best = best as usize;
         match &*self.limit {
+            "max" if self.mode().reward() != 0 => 0,
             "max" => usize::MAX,
             "below" => best.saturating_sub(1),
             "at" => best,
@@ -118,8 +136,16 @@ impl Case {
     fn engine(&self) -> Engine {
         let (x, g) = self.fees();
         let gap = |i: usize| Gap { open: g[i].0 as usize, extend: g[i].1 as usize };
-        if self.op == "two" { Engine::Two(TwoPieceAligner::new(x as usize, gap(0), gap(1)).unwrap()) }
-        else { Engine::One(self.one(), self.mode()) }
+        #[cfg(graph_modes)]
+        if let Mode::Local(r) = self.mode() {
+            use bitfront::graph::LocalAligner;
+            let a = if g.len() == 2 { LocalAligner::two_piece(r as usize, x as usize, gap(0), gap(1)) }
+                else { LocalAligner::new(r as usize, x as usize, gap(0).open, gap(0).extend) };
+            return Engine::Local(a.unwrap());
+        }
+        if g.len() == 2 {
+            Engine::Two(TwoPieceAligner::new(x as usize, gap(0), gap(1)).unwrap(), self.mode())
+        } else { Engine::One(self.one(), self.mode()) }
     }
 
     // Prices of the largest cases follow from the construction. A chain
@@ -141,11 +167,21 @@ impl Case {
         let mut walk = vec![];
         let mut v = next[&SOURCE];
         while v != bitfront::graph::SINK { walk.push(v); v = next[&v]; }
-        Some(Hit { score, start: SOURCE, end: *walk.last().unwrap(), walk, runs })
+        Some(Hit { score, query: (0, n), start: SOURCE, end: *walk.last().unwrap(), walk, runs })
     }
 }
 
-enum Engine { One(Aligner, Mode), Two(TwoPieceAligner) }
+enum Engine {
+    One(Aligner, Mode),
+    Two(TwoPieceAligner, Mode),
+    #[cfg(graph_modes)]
+    Local(bitfront::graph::LocalAligner),
+}
+
+#[cfg(graph_modes)]
+fn free([query_prefix, query_suffix, graph_prefix, graph_suffix]: [usize; 4]) -> bitfront::graph::FreeEnds {
+    bitfront::graph::FreeEnds { query_prefix, query_suffix, graph_prefix, graph_suffix }
+}
 
 // Owned output of one call. Nothing is formatted while the clock runs.
 enum Output { Score(Option<usize>), Whole(Option<Placement>), Count(usize) }
@@ -160,17 +196,43 @@ impl Engine {
             (Self::One(a, Mode::Global), false) => Output::Score(a.score_at_most(q, g, k).unwrap()),
             (Self::One(a, Mode::Prefix), false) => Output::Score(a.score_prefix_at_most(q, g, k).unwrap()),
             (Self::One(a, Mode::Infix), false) => Output::Score(a.score_infix_at_most(q, g, k).unwrap()),
-            (Self::Two(a), false) => Output::Score(a.score_at_most(q, g, k).unwrap()),
+            (Self::Two(a, Mode::Global), false) => Output::Score(a.score_at_most(q, g, k).unwrap()),
             (Self::One(a, Mode::Global), true) => Output::Whole(a.align_at_most(q, g, k).unwrap().map(whole)),
             (Self::One(a, Mode::Prefix), true) => Output::Whole(a.align_prefix_at_most(q, g, k).unwrap()),
             (Self::One(a, Mode::Infix), true) => Output::Whole(a.align_infix_at_most(q, g, k).unwrap()),
-            (Self::Two(a), true) => Output::Whole(a.align_at_most(q, g, k).unwrap().map(whole)),
+            (Self::Two(a, Mode::Global), true) => Output::Whole(a.align_at_most(q, g, k).unwrap().map(whole)),
+            #[cfg(graph_modes)]
+            (Self::Two(a, Mode::Prefix), false) => Output::Score(a.score_prefix_at_most(q, g, k).unwrap()),
+            #[cfg(graph_modes)]
+            (Self::Two(a, Mode::Prefix), true) => Output::Whole(a.align_prefix_at_most(q, g, k).unwrap()),
+            #[cfg(graph_modes)]
+            (Self::Two(a, Mode::Infix), false) => Output::Score(a.score_infix_at_most(q, g, k).unwrap()),
+            #[cfg(graph_modes)]
+            (Self::Two(a, Mode::Infix), true) => Output::Whole(a.align_infix_at_most(q, g, k).unwrap()),
+            #[cfg(graph_modes)]
+            (Self::One(a, Mode::Overlap(l)), false) => Output::Score(a.score_overlap_at_most(q, g, free(*l), k).unwrap()),
+            #[cfg(graph_modes)]
+            (Self::One(a, Mode::Overlap(l)), true) => Output::Whole(a.align_overlap_at_most(q, g, free(*l), k).unwrap()),
+            #[cfg(graph_modes)]
+            (Self::Two(a, Mode::Overlap(l)), false) => Output::Score(a.score_overlap_at_most(q, g, free(*l), k).unwrap()),
+            #[cfg(graph_modes)]
+            (Self::Two(a, Mode::Overlap(l)), true) => Output::Whole(a.align_overlap_at_most(q, g, free(*l), k).unwrap()),
+            #[cfg(graph_modes)]
+            (Self::Local(a), false) => Output::Score(a.score_at_least(q, g, k).unwrap()),
+            #[cfg(graph_modes)]
+            (Self::Local(a), true) => Output::Whole(a.align_at_least(q, g, k).unwrap()),
+            _ => panic!("this revision lacks the requested graph operation"),
         }
     }
 
     #[cfg(routes)]
     fn route(&self) -> String {
-        match self { Self::One(a, _) => a.observed_route(), Self::Two(a) => a.observed_route() }
+        match self {
+            Self::One(a, mode) => a.observed_route(matches!(mode, Mode::Overlap(_))),
+            Self::Two(a, mode) => a.observed_route(matches!(mode, Mode::Overlap(_))),
+            #[cfg(graph_modes)]
+            Self::Local(a) => a.observed_route(true),
+        }
     }
 }
 
@@ -178,14 +240,15 @@ fn plain(p: &Placement) -> Hit {
     let runs = p.alignment.runs.iter().map(|r| {
         (match r.op { Op::Match => b'=', Op::Mismatch => b'X', Op::Insert => b'I', Op::Delete => b'D' }, r.len)
     }).collect();
-    Hit { score: p.alignment.score as u64, start: p.start, end: p.end, walk: p.alignment.walk.clone(), runs }
+    let query = (p.alignment.query.start, p.alignment.query.end);
+    Hit { score: p.alignment.score as u64, query, start: p.start, end: p.end, walk: p.alignment.walk.clone(), runs }
 }
 
 fn text(hit: Option<&Hit>, trace: bool) -> String {
     let Some(h) = hit else { return "none".into() };
     let mut s = h.score.to_string();
     if trace {
-        write!(s, " {} {} {:?} ", h.start, h.end, h.walk).unwrap();
+        write!(s, " {:?} {} {} {:?} ", h.query, h.start, h.end, h.walk).unwrap();
         for &(op, n) in &h.runs { write!(s, "{n}{}", char::from(op)).unwrap(); }
     }
     s
@@ -329,7 +392,9 @@ fn answer(id: &str) -> String {
     let reference = Reference::new(&input);
     let hit = case.known(&q, &input).unwrap_or_else(|| reference.solve(&q, case.mode(), &fees));
     reference.replay(&q, case.mode(), &fees, &hit).expect("reference answer");
-    let kept = (hit.score as usize <= case.cutoff(hit.score)).then_some(&hit);
+    let k = case.cutoff(hit.score) as u64;
+    let kept = if case.mode().reward() == 0 { hit.score <= k } else { hit.score >= k };
+    let kept = kept.then_some(&hit);
     let paid: usize = hit.runs.iter().filter(|r| r.0 != oracle::MATCH).map(|r| r.1).sum();
     format!("{}\t{:016x}\t{size}\t{paid}\t{source:08x}", hit.score, digest(&text(kept, case.trace())))
 }
@@ -429,7 +494,7 @@ fn route(id: &str, best: u64) -> String {
             let mut g = Graph::from_read(&job.reads[0]).unwrap();
             let all: Vec<_> = job.reads[1..].iter().map(|read| {
                 g.add(&mut a, read).unwrap();
-                a.observed_route()
+                a.observed_route(false)
             }).collect();
             all.join(",")
         }
@@ -440,8 +505,13 @@ fn route(id: &str, best: u64) -> String {
 // Damage a correct answer in every field and require a complaint.
 fn selftest() -> Result<usize, String> {
     let mut count = 0;
-    for id in ["global.trace.warm.haplo.400.mix500.s3.usual.max", "infix.trace.warm.nested.500.inner20+mix300.s4.usual.max",
-        "prefix.trace.warm.ports.500.front30+mix300.s5.usual.max", "two.trace.warm.arms.500.mix400+del40.s6.cross.max"] {
+    let ids = ["global.trace.warm.haplo.400.mix500.s3.usual.max", "infix.trace.warm.nested.500.inner20+mix300.s4.usual.max",
+        "prefix.trace.warm.ports.500.front30+mix300.s5.usual.max", "two.trace.warm.arms.500.mix400+del40.s6.cross.max",
+        #[cfg(graph_modes)] "local2.trace.warm.chain.400.island27.s7.cross.max",
+        #[cfg(graph_modes)] "overlap.trace.warm.chain.400.left80+cross.s8.usual.max",
+        #[cfg(graph_modes)] "prefix2.trace.warm.fork.400.front25+cross.s9.cross.max",
+        #[cfg(graph_modes)] "infix2.trace.warm.fork.400.inner20+cross.s10.cross.max"];
+    for id in ids {
         let case = Case::parse(id);
         let (x, gaps) = case.fees();
         let fees = Fees { mismatch: x, gaps: &gaps };
@@ -457,7 +527,9 @@ fn selftest() -> Result<usize, String> {
         let mut bad = vec![];
         let mut damage = |f: &dyn Fn(&mut Hit)| { let mut h = copy(); f(&mut h); bad.push(h); };
         damage(&|h| h.score += 1);
-        damage(&|h| h.score -= 1);
+        if good.score != 0 { damage(&|h| h.score -= 1); }
+        damage(&|h| h.query.0 += 1);
+        damage(&|h| h.query.1 -= 1);
         damage(&|h| h.end = h.walk[0]);
         damage(&|h| h.start = h.walk[3]);
         damage(&|h| { h.walk.pop(); });
@@ -467,6 +539,7 @@ fn selftest() -> Result<usize, String> {
         damage(&|h| h.runs.push((oracle::INSERT, 1)));
         damage(&|h| h.runs[0].1 += 1);
         damage(&|h| h.runs[0].0 = oracle::MISMATCH);
+        damage(&|h| h.runs[0].0 = b'?');
         damage(&|h| { h.runs[0].1 -= 1; h.runs.insert(0, (oracle::MATCH, 1)); });
         for (i, h) in bad.iter().enumerate() {
             if r.replay(&q, case.mode(), &fees, h).is_ok() { return Err(format!("{id} accepted damage {i}")); }

@@ -136,6 +136,35 @@ def schedule():
     return [(split, name) for split, group in problems() for name in cases_of(group)]
 
 
+def mode_schedule():
+    """Additional operations. Keep the release panel and its labels frozen."""
+    for op in ("prefix2", "infix2", "overlap", "overlap2", "local", "local2"):
+        local = op.startswith("local")
+        overlap = op.startswith("overlap")
+        cut = {"prefix2": "front25+", "infix2": "inner20+"}.get(op, "")
+        profiles = [
+            ("chain", 8, "one", "usual"), ("chain", 32, "one", "usual"),
+            ("chain", 64, "one", "usual"), ("dense", 129, "mix200", "usual"),
+            ("chain", 384, "one", "usual"), ("fork", 1024, cut + "one", "usual"),
+            ("arms", 513, cut + "mix80", "usual"), ("repeat", 769, "mix150", "usual"),
+            ("chain", 512, "apart", "usual"), ("chain", 255, "one", "wide"),
+            ("fork", 768, "cross", "cross" if op.endswith("2") else "usual"),
+            ("ladder", 1152, cut + "rise600", "usual"),
+        ]
+        if local:
+            profiles += [("chain", 2048, "island31", "usual"), ("arms", 815, "island41", "usual"),
+                         ("chain", 192, "one", "high"), ("chain", 92, "one", "high")]
+        if overlap:
+            profiles += [("chain", 2048, "left409+one", "usual"), ("arms", 815, "right163+one", "usual"),
+                         ("chain", 256, "apart", "high"), ("chain", 640, "apart", "high")]
+        for j, (shape, n, edit, fees) in enumerate(profiles, 1):
+            for phase, limit in (("first", "at"), ("warm", "at"), ("warm", "max"),
+                                 ("warm", "above" if local else "below")):
+                name = problem(op, "score+trace", phase, shape, n, edit, 301 + j, fees, limit)
+                for case in cases_of(name):
+                    yield "modes", case
+
+
 COLUMNS = ("split", "id", "m", "nodes", "edges", "paid", "best", "answer", "input")
 
 
@@ -198,13 +227,22 @@ def expose_routes(tree):
     if "Engine::Columns" not in text:
         raise Failure("the restricted route moved. Update expose_routes")
     (graph / "restrict.rs").write_text(re.sub(r"(?m)^ +#\[cfg\(test\)\]\n", "", text))
+    accessors = {"Aligner": "&self.core.control.last", "TwoPieceAligner": "&self.core.control.last"}
+    clipped = graph / "clipped.rs"
+    if clipped.exists():
+        clipped.write_text(clipped.read_text().replace("#[cfg(test)]", ""))
+        accessors["LocalAligner"] = """match &self.core {
+            local::Core::One(a) => &a.control.last,
+            local::Core::Two(a) => &a.control.last,
+        }"""
     with (graph / "mod.rs").open("a") as f:
-        for name in ("Aligner", "TwoPieceAligner"):
+        for name, route in accessors.items():
             f.write(f"""
 impl {name} {{
-    pub fn observed_route(&self) -> String {{
-        let r = &self.core.control.last;
+    pub fn observed_route(&self, clipped: bool) -> String {{
+        let r = {route};
         let wave = match &r.wave {{
+            None if clipped && r.strips && r.engine == Some(adaptive::Engine::Wide) => "PackedRetry".to_string(),
             None => "-".to_string(),
             Some(Ok(hit)) => if *hit {{ "Hit" }} else {{ "Miss" }}.to_string(),
             Some(Err(stop)) => format!("{{stop:?}}"),
@@ -221,9 +259,18 @@ def bypass(tree):
             "        limits(req, trace).filter(|_| false)\n    }")
 
 
+def wide(tree):
+    """Force the portable oracle route in an exported tree only."""
+    graph = tree / "src" / "graph"
+    replace(graph / "adaptive.rs", "        if selected {", "        if false && selected {")
+    clipped = graph / "clipped.rs"
+    if clipped.exists() and "if selected {" in clipped.read_text():
+        replace(clipped, "        if selected {", "        if false && selected {")
+
+
 def sources():
     """Identify everything that shapes a binary or a reference answer."""
-    h = hashlib.sha256("".join(map(inspect.getsource, (replace, expose_routes, bypass, Arm))).encode())
+    h = hashlib.sha256("".join(map(inspect.getsource, (replace, expose_routes, bypass, wide, Arm))).encode())
     for path in sorted((BENCH / "graph").glob("*.rs")):
         h.update(path.read_bytes())
     return h.hexdigest()
@@ -258,9 +305,10 @@ class Arm:
     def __init__(self, spec, builds):
         self.spec = spec
         self.revision, _, variant = spec.partition("+")
-        if variant not in ("", "direct"):
+        if variant not in ("", "direct", "wide"):
             raise Failure(f"unknown variant {variant}")
         self.direct = bool(variant)
+        self.wide = variant == "wide"
         self.commit = git("rev-parse", "HEAD" if self.revision == "work" else self.revision + "^{commit}")
         self.dirty = self.revision == "work" and bool(git("status", "--porcelain", "src", "Cargo.toml", "Cargo.lock"))
         self.home = builds / re.sub(r"[^\w.+-]", "_", spec)
@@ -269,7 +317,7 @@ class Arm:
         return self.home / tool
 
     def build(self, tools):
-        stamp = json.dumps([self.commit, self.direct, sources(), self.revision == "work" and tree_hash()])
+        stamp = json.dumps([self.commit, self.direct, self.wide, sources(), self.revision == "work" and tree_hash()])
         for tool in tools:
             done = self.home / f"{tool}.stamp"
             if done.exists() and done.read_text() == stamp:
@@ -281,10 +329,14 @@ class Arm:
             export(self.revision if self.revision == "work" else self.commit, tree)
             if self.direct:
                 bypass(tree)
+            if self.wide:
+                wide(tree)
             if tool == "route":
                 expose_routes(tree)
             shutil.copytree(BENCH / "graph", tree / "examples" / "graph_bench", copy_function=shutil.copyfile)
             flags = {"timed": [], "heap": ["--cfg", "heap"], "route": ["--cfg", "routes"]}[tool]
+            if (tree / "src" / "graph" / "clipped.rs").exists():
+                flags += ["--cfg", "graph_modes"]
             command = ["cargo", TOOLCHAIN, "rustc", "--release", "--locked", "--no-default-features",
                        "--example", "graph_bench", "--quiet", "--", *flags]
             env = os.environ | {
@@ -417,7 +469,9 @@ def cohort(name, route):
 
 
 def select(args):
-    jobs = schedule()
+    if args.modes and (args.split or args.reads):
+        raise Failure("--modes has its own inputs and cannot take --split or --reads")
+    jobs = list(mode_schedule()) if args.modes else schedule()
     if args.split:
         jobs = [j for j in jobs if j[0] in args.split]
     if args.reads:
@@ -464,7 +518,7 @@ def environment(arms, args):
         "rustc": subprocess.check_output(["rustc", TOOLCHAIN, "-Vv"], text=True).splitlines(),
         "flags": os.environ.get("RUSTFLAGS", "-C target-cpu=native") + ", release, thin LTO, one codegen unit",
         "harness": sources(), "rounds": args.rounds, "ms": args.ms, "order_seed": args.seed,
-        "arms": [{"spec": a.spec, "commit": a.commit, "modified": a.dirty, "wavefront": not a.direct,
+        "arms": [{"spec": a.spec, "commit": a.commit, "modified": a.dirty, "wavefront": not a.direct, "wide": a.wide,
                   "binary": hashlib.sha256(a.binary("timed").read_bytes()).hexdigest()} for a in arms],
     }
 
@@ -594,10 +648,14 @@ def compare(args):
         raise Failure("repeated arm")
     jobs = select(args)
     build(arms, ("timed", "heap", "route"))
+    if args.modes and any(not (a.home / "timed-tree" / "src" / "graph" / "clipped.rs").exists() for a in arms):
+        raise Failure("--modes requires revisions supporting local and overlap graph alignment")
     rows = answers(jobs, arms[0].binary("timed"), args.reads, arms[0].home.parent)
     for arm in arms:
         validate(rows, arm.binary("timed"), args.reads)
         for r, x in zip(rows, routes(rows, arm.binary("route"), args.reads)):
+            if arm.wide and r["id"].split(".")[0] not in ("poa", "prep") and x != "-/Wide":
+                raise Failure(f"{r['id']} expected wide rows, observed {x}")
             r[f"route {arm.spec}"] = x
     print(f"{len(rows)} answers agree with the reference on {len(arms)} revisions", flush=True)
     sizes = [(r["id"], a.spec, *x) for a in arms for r, x in zip(rows, heap(rows, a.binary("heap"), args.reads))]
@@ -695,6 +753,12 @@ def smoke(args):
             raise Failure(f"no {name}")
     if wins < 10:
         raise Failure("the wavefront finishes too few of these problems")
+    # Check each added API on a mix of releases of scratch, hits and misses.
+    extra = answers(list(mode_schedule())[::17], arm.binary("timed"))
+    validate(extra, arm.binary("timed"))
+    heap(extra, arm.binary("heap"))
+    routes(extra, arm.binary("route"))
+    print(f"{len(extra)} additional mode cases passed")
     # The timed path itself, with one short round and no judgment on time.
     args.rounds, args.ms, args.seed, args.reads = 1, 0.05, 1, None
     few = rows[::20]
@@ -715,7 +779,8 @@ def main():
     p.set_defaults(run=smoke)
     p = commands.add_parser("compare", help="validate, count memory and time two or more revisions")
     p.add_argument("--arms", nargs="+", default=[BASE, "work"], metavar="REV",
-                   help="revisions or `work`, baseline first. Append +direct to disable the wavefront")
+                   help="revisions or `work`, baseline first. Append +direct for no wavefront, +wide for wide DP")
+    p.add_argument("--modes", action="store_true", help="two-line placements, overlap and local objectives")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--build", type=Path, help="reuse builds in this directory")
     p.add_argument("--rounds", type=int, default=8)

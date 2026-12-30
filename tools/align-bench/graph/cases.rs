@@ -336,6 +336,19 @@ pub fn query(mut q: Vec<u8>, edits: &str, seed: u64) -> Vec<u8> {
                 q = out;
             }
             "apart" => q.fill(b'#'),
+            "island" => {
+                // Keep exactly k central bytes of the hidden spelling.
+                let start = (n - k) / 2;
+                q[..start].fill(b'#');
+                q[start + k..].fill(b'#');
+            }
+            "left" => { q.rotate_right(k); q[..k].fill(b'#'); }
+            "right" => { q.rotate_left(k); q[n - k..].fill(b'#'); }
+            "cross" => {
+                // The two gap slopes win on different runs.
+                q.splice(2 * n / 3..2 * n / 3, [b'#'; 19]);
+                q.insert(n / 3, b'#');
+            }
             "cut" => q.truncate((n * k / 100).max(1)),
             "over" => { let extra = n * k / 100; let s = rng.text(extra, 4); q.extend(s); }
             // Keep exactly k bytes. Pins a dispatch boundary.
