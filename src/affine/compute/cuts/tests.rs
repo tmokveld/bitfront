@@ -1,6 +1,8 @@
 use super::{Pieces, Search};
 use crate::affine::grid::{Model, Plan, Rule, SIMD};
 use crate::affine::{Aligner, Alignment, Mode, tests::oracle::{Costs, check_global, global_score, replay}};
+use crate::wavefront::matching_ends;
+use std::ops::ControlFlow::Break;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 pub(in crate::affine::compute) const TARIFFS: &[Costs<'_>] = &[
@@ -437,6 +439,54 @@ fn one_long_gap_with_a_few_changes_is_exact_at_every_cutoff() {
             }
         }
     }
+}
+
+// Whether the first probe alone settles the score at this cutoff, next to
+// a matching suffix and where only a tight cutoff allows it to.
+fn settled(a: &Aligner, q: &[u8], t: &[u8], cutoff: usize) -> bool {
+    let (x, y) = matching_ends(q, t);
+    let search = Search::new(q, t, Mode::Global).unwrap();
+    let (u, v) = (&q[x..q.len() - y], &t[x..t.len() - y]);
+    let drift = u.len().abs_diff(v.len());
+    let model = Model::new(a).unwrap();
+    let Some(slack) = cutoff.checked_sub(model.gap(drift) as usize) else { return false };
+    y > 0 && !u.is_empty() && !v.is_empty() && slack <= 2 * model.gap(1) as usize
+        && (drift > 2 || x + y < u.len().min(v.len()))
+        && matches!(a.simple::<false>(&search, model, cutoff, x, u, v), Break(Some(_)))
+}
+
+#[test]
+fn a_tight_cutoff_settles_a_score_but_never_picks_a_path() {
+    let mut random = Random::new(17);
+    let mut count = [0; 2];
+    let free = Mode::EndsFree { query_prefix: 0, query_suffix: 0, target_prefix: 0, target_suffix: 0 };
+    for i in 0..if cfg!(debug_assertions) { 700 } else { 14_000 } {
+        let costs = TARIFFS[i % TARIFFS.len()];
+        let mut a = costs.aligner();
+        let n = 6 + random.below(90);
+        let letters: &[u8] = [&b"ACGT"[..], b"AC"][random.below(2)];
+        let q = random.word(n, letters);
+        let mut t = q.clone();
+        let (at, len) = (random.below(n + 1), 1 + random.below(12));
+        t.splice(at..at, random.word(len, letters));
+        for _ in 0..random.below(4) { let at = random.below(t.len()); t[at] = letters[random.below(letters.len())]; }
+        for (q, t) in [(&q, &t), (&t, &q)] {
+            let best = global_score(q, t, costs);
+            let path = a.align(q, t, Mode::Global).unwrap();
+            replay(q, t, Mode::Global, costs, &path);
+            count[costs.gaps.len() - 1] += usize::from(settled(&a, q, t, best / a.unit));
+            for k in [best.saturating_sub(1), best, best + 1, best + a.unit, best + 2 * costs.gap(1)] {
+                let context = || format!("{q:?} {t:?} {costs:?} {k}");
+                let score = (k >= best).then_some(best);
+                assert_eq!(a.score_at_most(q, t, Mode::Global, k), Ok(score), "{}", context());
+                // Pinned ends need no path either.
+                let hit = a.locate_at_most(q, t, free, k).unwrap();
+                assert_eq!(hit.map(|h| (h.score, h.query, h.target)), score.map(|s| (s, 0..q.len(), 0..t.len())), "{}", context());
+                assert_eq!(a.align_at_most(q, t, Mode::Global, k).unwrap().as_ref(), score.map(|_| &path), "{}", context());
+            }
+        }
+    }
+    assert!(count.iter().all(|&c| c > 100), "{count:?}");
 }
 
 #[test]

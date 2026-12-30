@@ -36,10 +36,12 @@ impl Aligner {
     // count extend the furthest reach on each, then consider opening the
     // mandatory gap at the unshifted reach. The exact-gap case ran first.
     pub(super) fn one_gap<const TRACE: bool>(
-        &self, search: &Search<'_>, cost: usize, prefix: usize, budget: usize,
+        &self, search: &Search<'_>, cost: usize, prefix: usize, suffix: usize, budget: usize,
     ) -> Option<Hit> {
         let (q, t) = (search.query, search.target);
-        let (short, long) = if q.len() < t.len() { (q, t) } else { (t, q) };
+        // A price can leave out the known suffix, a path keeps its split.
+        let (a, b) = (&q[..q.len() - suffix], &t[..t.len() - suffix]);
+        let (short, long) = if q.len() < t.len() { (a, b) } else { (b, a) };
         let shifted = &long[long.len() - short.len()..];
         let extend = |i: usize, side: &[u8]| i + matching_words::<false>(&short[i..], &side[i..]);
         let mut before = prefix;
@@ -88,7 +90,7 @@ impl Aligner {
         let Some(slack) = limit.checked_sub(required) else { return Continue(()) };
         let budget = slack / self.mismatch;
         if let Some(prefix) = prefix {
-            if let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, budget) {
+            if let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, 0, budget) {
                 return Break(Some(hit));
             }
         } else {
@@ -231,7 +233,8 @@ impl Aligner {
 
         let Some((required, two, slack)) = gap_limits(model, drift, cutoff) else { return Break(None) };
         let budget = slack / self.mismatch;
-        if budget > 0 && let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, budget.min(3)) {
+        let tail = if TRACE { 0 } else { search.query.len() - prefix - q.len() };
+        if budget > 0 && let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, tail, budget.min(3)) {
             return Break(Some(hit));
         }
         if (cutoff as u64) < two && budget <= 3 { return Break(None); }
@@ -248,7 +251,7 @@ impl Aligner {
             if let Some(price) = required.checked_add(self.mismatch).filter(|&p| p <= cutoff)
                 && two < price as u64 && price as u64 <= (model.gap(1) + model.gap(drift + 1)) as u64
                 && (drift == 2 || price as u64 <= (2 * model.gap(1) + model.gap(drift - 2)) as u64)
-                && let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, 1)
+                && let Some(hit) = self.one_gap::<TRACE>(search, required, prefix, tail, 1)
             {
                 return Break(Some(hit));
             }

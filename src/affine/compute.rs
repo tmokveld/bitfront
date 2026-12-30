@@ -424,7 +424,7 @@ impl Aligner {
             // additional gap costs at least another opening, even on a tie.
             let slack = cutoff - required;
             if let Some((prefix, _)) = flanks && self.second.is_none() && slack < self.first.open {
-                let hit = self.one_gap::<TRACE>(search, required, prefix, slack / self.mismatch);
+                let hit = self.one_gap::<TRACE>(search, required, prefix, 0, slack / self.mismatch);
                 // Only this cutoff-dependent route must also match the
                 // gap chosen by an unrestricted wavefront traceback.
                 if !TRACE || hit.as_ref().is_none_or(|h| {

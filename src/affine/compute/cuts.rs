@@ -126,13 +126,13 @@ impl Aligner {
             let (q, t) = (&query[ends.0..query.len() - ends.1], &target[ends.0..target.len() - ends.1]);
             // One long gap with a few changes is proved at once. So is the
             // score of a few changes close together, unless a longer gap has
-            // to be found, and a miss of a tight cutoff. A hit there still
-            // needs the usual solver, or the cutoff could pick another path.
+            // to be found, and what a tight cutoff decides. A path still needs
+            // the usual solver there, or the cutoff could pick another one.
             let drift = q.len().abs_diff(t.len());
             let few = drift >= LONG as usize || (!TRACE && drift <= 2 && ends.0 + ends.1 >= q.len().min(t.len()));
             if let Some(model) = Model::new(self) && (few || cutoff - required <= 2 * model.gap(1) as usize)
                 && let Break(hit) = self.simple::<TRACE>(&search, model, cutoff, ends.0, q, t)
-                && (few || hit.is_none())
+                && (few || !TRACE || hit.is_none())
             {
                 return Ok(hit);
             }
