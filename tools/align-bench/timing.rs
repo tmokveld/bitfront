@@ -8,9 +8,11 @@ type Pair = (Seq, Seq);
 const ROUNDS: usize = 9;
 const MINIMUM: Duration = Duration::from_millis(3);
 const SUFFIX: usize = 11;
-const OPS: [&str; 12] = [
+const CUTOFF: usize = 12;
+const OPS: [&str; 13] = [
     "levenshtein score", "levenshtein path", "prefix path", "infix score", "affine score", "affine path",
     "two-piece path", "local score", "local path", "local two-piece score", "two-piece score", "suffix path",
+    "affine score at most",
 ];
 // Global operations with affine or two-piece gaps.
 const GAPS: [usize; 4] = [4, 10, 5, 6];
@@ -66,6 +68,12 @@ macro_rules! engine {
                 4 => { let mut a = affine::Aligner::new(mismatch, open, extend).unwrap(); Box::new(move |q, t| (a.score(q, t, Global).unwrap(), None)) }
                 5 => { let mut a = affine::Aligner::new(mismatch, open, extend).unwrap(); Box::new(move |q, t| text!(a.align(q, t, Global))) }
                 6 => { let mut a = affine::Aligner::two_piece(mismatch, short, long).unwrap(); Box::new(move |q, t| text!(a.align(q, t, Global))) }
+                // Enough for a gap of three bases and two mismatches.
+                CUTOFF => {
+                    let mut a = affine::Aligner::new(mismatch, open, extend).unwrap();
+                    let k = open + 3 * extend + 2 * mismatch;
+                    Box::new(move |q, t| (a.score_at_most(q, t, Global, k).unwrap().unwrap_or(usize::MAX), None))
+                }
                 7 => { let mut a = local::Aligner::new(reward, mismatch, open, extend).unwrap(); Box::new(move |q, t| (a.score(q, t).unwrap(), None)) }
                 8 => { let mut a = local::Aligner::new(reward, mismatch, open, extend).unwrap(); Box::new(move |q, t| text!(a.align(q, t))) }
                 9 => { let mut a = local::Aligner::two_piece(reward, mismatch, short, long).unwrap(); Box::new(move |q, t| (a.score(q, t).unwrap(), None)) }
@@ -88,7 +96,8 @@ fn panel(pairs: usize) -> Vec<(usize, String, Vec<Pair>)> {
                 (rng.edited(&t, rate, 1, b"ACGT"), t)
             }).collect();
             for op in 0..OPS.len() {
-                if op == SUFFIX { continue; } // Mirror the prefix pairs below.
+                // Mirror the prefix pairs below. Nearly all of these exceed the cutoff.
+                if op == SUFFIX || op == CUTOFF { continue; }
                 let mut inputs = inputs.clone();
                 if op == 2 || op == 3 {
                     for (_, t) in &mut inputs { t.extend(rng.sequence(3 * n, b"ACGT")); }
@@ -156,6 +165,23 @@ fn panel(pairs: usize) -> Vec<(usize, String, Vec<Pair>)> {
         }).collect();
         let label = if copies == 1 { format!("{n}x{m} distant seed") } else { format!("{n}x{m} {copies} distant copies") };
         for op in [7, 8, 9] { cases.push((op, label.clone(), inputs.clone())); }
+    }
+    // One short gap and a few mismatches, up to two of which are affordable.
+    for n in [150, 1000] {
+        for changes in [1, 2, 4] {
+            let inputs: Vec<Pair> = (0..pairs).map(|i| {
+                let q = rng.sequence(n, b"ACGT");
+                let mut t = q.clone();
+                let at = n / 4 + rng.below(n / 2);
+                t.splice(at..at, rng.sequence(3, b"ACGT"));
+                for _ in 0..changes {
+                    let at = n / 8 + rng.below(3 * n / 4);
+                    t[at] = if t[at] == b'A' { b'C' } else { b'A' };
+                }
+                if i % 2 == 0 { (q, t) } else { (t, q) }
+            }).collect();
+            cases.push((CUTOFF, format!("{n} bp gap and {changes}"), inputs));
+        }
     }
     cases
 }
