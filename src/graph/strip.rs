@@ -8,6 +8,7 @@ use wide::bytemuck::{Pod, cast_slice_mut};
 
 mod envelope;
 mod kernel;
+mod score;
 #[cfg(test)]
 pub(super) mod tests;
 use envelope::Envelope;
@@ -19,14 +20,35 @@ const D: usize = 2;
 type State<T, const F: usize = 3> = [T; F];
 type Tile<T, const F: usize = 3> = [[T; STRIP]; F];
 
-trait Lane: Pod + Default + Ord + Into<usize> + TryFrom<u128> {
+trait Lane: Pod + Default + Ord + Into<usize> + From<u8> + TryFrom<u128> {
     const LANES: usize;
     const TOP: Self;
     fn add(self, fee: Self) -> Self;
-    fn fill<const N: usize, const F: usize>(
-        c: Fees<Self, N>, dag: &Dag, part: &[u8], border: Border<'_, Self, F>,
-        tiles: &mut [Tile<Self, F>], span: Range<usize>,
+    // Fill these ranks in order. No path enters from below rank lo.
+    fn fill<const N: usize, const F: usize, P: Place>(
+        c: Fees<Self, N>, dag: &Dag, part: &[Self; STRIP], border: Border<'_, Self, F>,
+        tiles: &mut [Tile<Self, F>], place: P, lo: usize, ranks: Range<usize>,
     );
+}
+
+// One query byte per lane. A partial strip has no outgoing border. No
+// live lane depends on a later (possibly padded) byte.
+fn lanes<T: Lane>(part: &[u8]) -> [T; STRIP] {
+    std::array::from_fn(|i| part.get(i).copied().unwrap_or(0).into())
+}
+
+// Where the tile of each rank is stored.
+trait Place: Copy {
+    fn of(self, rank: usize) -> usize;
+}
+
+// Traceback reads every tile of a strip, starting at this rank.
+#[derive(Clone, Copy)]
+struct Flat(usize);
+
+impl Place for Flat {
+    #[inline(always)]
+    fn of(self, rank: usize) -> usize { rank - self.0 }
 }
 
 #[derive(Clone, Copy)]
@@ -131,8 +153,7 @@ struct Table<'a, T, const N: usize, const F: usize> {
     envelope: Option<Envelope>,
     limit: usize,
     // Save a complete border at the start of every slab. A single
-    // slab holds all intermediate borders and tiles. Score only needs
-    // one rolling border and one strip, independent of query length.
+    // slab holds all intermediate borders and tiles.
     groups: usize,
     saved: usize,
     pitch: usize,
@@ -142,9 +163,9 @@ struct Table<'a, T, const N: usize, const F: usize> {
 
 impl<T: Lane, const N: usize, const F: usize> Table<'_, T, N, F> {
     // Border zero has full width. The others share the maximum
-    // active width. Score-only calls overwrite the initial border.
+    // active width.
     fn offset(&self, j: usize) -> usize {
-        if self.saved == 0 || j == 0 { return 0; }
+        if j == 0 { return 0; }
         let local = j % self.groups;
         let index = if local == 0 { j / self.groups } else { self.saved + local - 1 };
         self.dag.width() + (index - 1) * self.pitch
@@ -157,7 +178,7 @@ impl<T: Lane, const N: usize, const F: usize> Table<'_, T, N, F> {
 
     fn span(&self, j: usize, end: usize) -> Range<usize> {
         let Some(mask) = &self.envelope else { return 0..end };
-        let mut ranks = mask.span(j * STRIP + 1, self.query.len().min((j + 1) * STRIP));
+        let mut ranks = mask.strip(j, self.query.len());
         ranks.end = ranks.end.min(end);
         ranks
     }
@@ -182,7 +203,7 @@ impl<T: Lane, const N: usize, const F: usize> Table<'_, T, N, F> {
         let next = self.offset(j + 1);
         let border = self.border(self.borders, j, end);
         let tiles = &mut self.tiles[(j % self.groups) * self.pitch..][..span.len()];
-        T::fill(self.fees, self.dag, part, border, tiles, span);
+        T::fill(self.fees, self.dag, &lanes(part), border, tiles, Flat(span.start), span.start, span);
         if !save { return true; }
         let row = &mut self.borders[next..][..tiles.len()];
         let mut best = T::TOP;
@@ -194,7 +215,7 @@ impl<T: Lane, const N: usize, const F: usize> Table<'_, T, N, F> {
         best.into() <= self.limit
     }
 
-    fn solve(&mut self, ends: Ends, prices: Prices<N>, path: Option<usize>) -> Result<Option<Answer>, Error> {
+    fn solve(&mut self, ends: Ends, prices: Prices<N>, cutoff: usize) -> Result<Option<Answer>, Error> {
         let width = self.dag.width();
         let count = self.query.len().div_ceil(STRIP);
         self.fees.start(ends, self.dag, &mut self.borders[..width]);
@@ -207,9 +228,7 @@ impl<T: Lane, const N: usize, const F: usize> Table<'_, T, N, F> {
         let Some((score, rank)) = ends.finish::<N>(self.dag, last, self.limit) else {
             return Ok(None);
         };
-        if path.is_none_or(|k| score > k) {
-            return Ok(Some(Answer { score, hit: None }));
-        }
+        if score > cutoff { return Ok(Some(Answer { score, hit: None })); }
         let mut cursor = Cursor::for_compact(self.query.len(), score, rank);
         if count == 0 {
             cursor.trace(prices, self.dag, &[], ends.anchored(), |_| last)?;
@@ -271,32 +290,37 @@ fn attempt<T: Lane, const N: usize, const F: usize>(
         if envelope.is_none() { return Ok(None); }
     }
 
-    let (groups, saved) = if path.is_some() {
-        let groups = (m.isqrt() / STRIP).max(1);
-        (groups, m.div_ceil(groups * STRIP))
-    } else { (1, 0) };
     // The same rank spans drive both sizing and filling. Replaying a
     // prefix can shorten them but cannot enlarge them.
     let pitch = envelope.as_ref().map_or(dag.width(), |mask| {
-        (0..m.div_ceil(STRIP)).map(|j| {
-            mask.span(j * STRIP + 1, m.min((j + 1) * STRIP)).len()
-        }).max().unwrap_or(0)
+        (0..m.div_ceil(STRIP)).map(|j| mask.strip(j, m).len()).max().unwrap_or(0)
     });
+    let Some(cutoff) = path else {
+        let score = score::solve(req, fees, envelope, limit, score::Ring::new(dag.reach(), pitch, score::BATCH), cache)?;
+        return Ok(score.map(|score| Answer { score, hit: None }));
+    };
+    let groups = (m.isqrt() / STRIP).max(1);
+    let saved = m.div_ceil(groups * STRIP);
     let rows = saved.saturating_sub(1) + (groups - 1);
-    let count = pitch.checked_mul(rows + groups * STRIP)
-        .and_then(|n| n.checked_add(dag.width())).ok_or(Error::InputTooLong)?;
-    // Only byte and word lanes. The backing array has alignment for
-    // both. All offsets fit once the combined reservation succeeds.
-    let words = count.checked_mul(size_of::<T>()).ok_or(Error::InputTooLong)?.div_ceil(2);
+    let states = pitch.checked_mul(rows).and_then(|n| n.checked_add(dag.width())).ok_or(Error::InputTooLong)?;
     let mut spill = Vec::new();
-    let buffer = storage(cache, &mut spill, words)?;
-    let data: &mut [T] = cast_slice_mut(buffer.as_flattened_mut());
-    let (before, after) = data[..count * F].split_at_mut((dag.width() + rows * pitch) * F);
-    let borders = before.as_chunks_mut::<F>().0;
-    let tiles = after.as_chunks_mut::<STRIP>().0.as_chunks_mut::<F>().0;
+    let (borders, tiles) = divide(cache, &mut spill, states, pitch.checked_mul(groups))?;
     Table {
         dag, query, fees, envelope, limit, groups, saved, pitch, borders, tiles,
-    }.solve(ends, prices, path)
+    }.solve(ends, prices, cutoff)
+}
+
+// Only byte and word lanes. The backing array has alignment for both.
+// All offsets fit once the combined reservation succeeds.
+fn divide<'a, T: Lane, const F: usize>(
+    cache: &'a mut Vec<State<u16, F>>, spill: &'a mut Vec<State<u16, F>>, states: usize, tiles: Option<usize>,
+) -> Result<(&'a mut [State<T, F>], &'a mut [Tile<T, F>]), Error> {
+    let count = tiles.and_then(|n| n.checked_mul(STRIP)).and_then(|n| n.checked_add(states));
+    let words = count.and_then(|n| n.checked_mul(size_of::<T>())).ok_or(Error::InputTooLong)?.div_ceil(2);
+    let data: &mut [T] = cast_slice_mut(storage(cache, spill, words)?.as_flattened_mut());
+    let (borders, rest) = data.split_at_mut(states * F);
+    let tiles = rest.as_chunks_mut::<STRIP>().0.as_chunks_mut::<F>().0;
+    Ok((borders.as_chunks_mut::<F>().0, tiles))
 }
 
 pub(super) fn eligible<const N: usize>(p: Prices<N>, dag: &Dag, m: usize) -> bool {

@@ -77,7 +77,7 @@ fn scatter<T: Lane, const N: usize, const F: usize>(
     for (j, part) in q.chunks(STRIP).enumerate() {
         let active = span(j);
         let base = Border { first: 0, cells: &border };
-        T::fill(c, &dag, part, base, &mut tiles[..active.len()], active.clone());
+        T::fill(c, &dag, &lanes(part), base, &mut tiles[..active.len()], Flat(active.start), active.start, active.clone());
         for row in 0..=part.len() {
             let view = Layer { border: base, tiles: &tiles, lo: active.start, hi: active.end, row };
             for (v, expected) in rows[j * STRIP + row].iter().enumerate() {
@@ -212,7 +212,7 @@ fn refills<T: Lane>(dag: &Dag, q: &[u8], p: Prices, want: &Alignment) {
         let answer = Table {
             dag, query: q, fees, envelope: Some(mask), limit: want.score,
             groups, saved, pitch, borders: &mut borders, tiles: &mut tiles,
-        }.solve(Ends::Global, p, Some(want.score)).unwrap().unwrap();
+        }.solve(Ends::Global, p, want.score).unwrap().unwrap();
         assert_eq!(answer.hit.as_ref().map(|p| &p.alignment), Some(want));
     }
 }
@@ -446,7 +446,7 @@ fn losing_insertion_can_reopen_from_the_other_line() {
         fees.start(Ends::Global, dag, &mut cells);
         let border = Border { first: 0, cells: &cells };
         let mut tiles = [[[T::TOP; STRIP]; 5]; 2];
-        T::fill(fees, dag, b"AXXXXXX", border, &mut tiles, 0..2);
+        T::fill(fees, dag, &lanes(b"AXXXXXX"), border, &mut tiles, Flat(0), 0, 0..2);
         // H at row six is 9. Opening the steep line there gives
         // 12 at row seven. Its independent scan would give 16.
         let earlier: usize = tiles[1][H][5].into();

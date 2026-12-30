@@ -1,7 +1,7 @@
 //! A score budget bounds both ends of every competitive path. Use the
 //! union over a strip, keeping every incoming arc and every legal stop.
 
-use super::{Dag, Error, Range, reserved};
+use super::{Dag, Error, Range, STRIP, reserved};
 
 pub(super) struct Envelope {
     lengths: Vec<(usize, usize)>,
@@ -50,5 +50,10 @@ impl Envelope {
         let lo = self.lengths.partition_point(|&(_, t)| t > self.top - first);
         let hi = self.lengths.partition_point(|&(_, t)| t >= self.bottom.saturating_sub(last));
         lo..hi
+    }
+
+    // The ranks of strip j for a query of m bytes.
+    pub fn strip(&self, j: usize, m: usize) -> Range<usize> {
+        self.span(j * STRIP + 1, m.min((j + 1) * STRIP))
     }
 }

@@ -16,6 +16,8 @@ pub struct Dag {
     nodes: Vec<(usize, u8)>,
     offsets: Vec<usize>,
     predecessors: Vec<usize>,
+    // Most ranks spanned by an edge between two bytes.
+    reach: usize,
 }
 
 pub(crate) fn reserved<T>(len: usize) -> Result<Vec<T>, Error> {
@@ -231,14 +233,21 @@ impl Dag {
             nodes: buffer(count - 2)?,
             offsets: buffer(count)?,
             predecessors: buffer(ends[sink])?,
+            reach: 0,
         };
         dag.offsets.push(0);
         for &v in &order[1..] {
             if v != sink { dag.nodes.push(node(v)); }
-            for p in incoming(v) { dag.predecessors.push(rank[p]); }
+            for p in incoming(v) { dag.arrive(rank[p], v == sink); }
             dag.offsets.push(dag.predecessors.len());
         }
         Ok(dag)
+    }
+
+    // Append a predecessor of the newest rank, or of the sink.
+    fn arrive(&mut self, p: usize, sink: bool) {
+        if p != 0 && !sink { self.reach = self.reach.max(self.nodes.len() - p); }
+        self.predecessors.push(p);
     }
 
     // Reindex a copy by an external level for each old rank. Every edge
@@ -256,13 +265,14 @@ impl Dag {
             nodes: reserved(self.nodes.len())?,
             offsets: reserved(self.offsets.len())?,
             predecessors: reserved(self.predecessors.len())?,
+            reach: 0,
         };
         next.offsets.push(0);
         for v in order[1..].iter().copied().chain([sink]) {
             if v != sink { next.nodes.push(self.nodes[v - 1]); }
             for &p in self.incoming(v) {
                 if v != sink && level[p] >= level[v] { return Err(InvalidGraph); }
-                next.predecessors.push(rank[p]);
+                next.arrive(rank[p], v == sink);
             }
             next.offsets.push(next.predecessors.len());
         }
@@ -281,6 +291,7 @@ impl Dag {
             nodes: copy(&self.nodes)?,
             offsets: copy(&self.offsets)?,
             predecessors: copy(&self.predecessors)?,
+            reach: self.reach,
         })
     }
 
@@ -299,6 +310,10 @@ impl Dag {
     }
 
     pub(super) fn width(&self) -> usize { self.nodes.len() + 1 }
+
+    // An edge between two bytes never spans more ranks. Edges at the
+    // source or the sink can.
+    pub(super) fn reach(&self) -> usize { self.reach }
 
     pub(super) fn id(&self, rank: usize) -> usize {
         if rank == 0 { SOURCE } else { self.nodes[rank - 1].0 }

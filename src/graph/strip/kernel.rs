@@ -1,7 +1,7 @@
 //! Reduce graph predecessors independently in each query lane. Only
 //! insertion depends on earlier lanes at the same rank.
 
-use super::{Border, D, Dag, Fees, H, I, Lane, Range, STRIP, Tile};
+use super::{Border, D, Dag, Fees, H, I, Lane, Place, Range, STRIP, Tile};
 use std::array::from_fn;
 use wide::{bytemuck::cast, u8x16, u16x8};
 
@@ -45,9 +45,9 @@ macro_rules! lanes {
 
             fn add(self, fee: Self) -> Self { self.saturating_add(fee) }
 
-            fn fill<const L: usize, const F: usize>(
-                c: Fees<Self, L>, dag: &Dag, part: &[u8], border: Border<'_, Self, F>,
-                tiles: &mut [Tile<Self, F>], span: Range<usize>,
+            fn fill<const L: usize, const F: usize, P: Place>(
+                c: Fees<Self, L>, dag: &Dag, part: &[Self; STRIP], border: Border<'_, Self, F>,
+                tiles: &mut [Tile<Self, F>], place: P, lo: usize, ranks: Range<usize>,
             ) {
                 type V = $vector;
                 const N: usize = $n;
@@ -65,13 +65,8 @@ macro_rules! lanes {
                     V::from_array(from_fn(|i| if i < S { <$t>::MAX } else { x.as_array()[i - S] }))
                 }
 
-                // A partial final strip has no outgoing border. No
-                // live lane depends on a later (possibly padded) byte.
-                let query: [V; K] = from_fn(|j| V::from_array(from_fn(|i| {
-                    part.get(j * N + i).copied().unwrap_or(0) as $t
-                })));
-                let lo = span.start;
-                if lo == 0 { tiles[0] = source(c, border.at(0)); }
+                let query: [V; K] = cast(*part);
+                if ranks.start == 0 { tiles[place.of(0)] = source(c, border.at(0)); }
                 let first = c.first.map(V::splat);
                 let extend = c.extend.map(V::splat);
                 let mismatch = V::splat(c.mismatch);
@@ -82,12 +77,12 @@ macro_rules! lanes {
                 let step = c.extend.map(|e| V::splat(e.saturating_mul(N as $t)));
                 let top = [V::splat(Self::TOP); K];
 
-                for v in lo.max(1)..span.end {
+                for v in ranks.start.max(1)..ranks.end {
                     let (&p, rest) = dag.incoming(v).split_first().unwrap();
                     let (mut h, mut d) = if p < lo {
                         (top, [top; L])
                     } else {
-                        let parent = &tiles[p - lo];
+                        let parent = &tiles[place.of(p)];
                         (cast(parent[H]), from_fn(|f| cast(parent[D + 2 * f])))
                     };
                     // The first diagonal can enter from outside this
@@ -96,7 +91,7 @@ macro_rules! lanes {
                     let mut diag = border.at(p)[H];
                     for &u in rest {
                         if u >= lo {
-                            let parent = &tiles[u - lo];
+                            let parent = &tiles[place.of(u)];
                             let best: [V; K] = cast(parent[H]);
                             for j in 0..K { h[j] = h[j].min(best[j]); }
                             for f in 0..L {
@@ -164,7 +159,7 @@ macro_rules! lanes {
                         prior = h[j];
                     };
                     $(group($j);)+
-                    tiles[v - lo] = out.map(cast);
+                    tiles[place.of(v)] = out.map(cast);
                 }
             }
         }

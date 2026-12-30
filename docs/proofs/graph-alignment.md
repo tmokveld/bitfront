@@ -280,9 +280,19 @@ A full dynamic program takes $O((m+1)(V+E))$ time. Scores keep a fixed number of
 
 ### How much space does a score need?
 
-Let $W=V+1$ count the byte vertices and the source. Each position has $F$ prices, three for one gap line or five for two. The [wide solver](../../src/graph/scalar.rs) uses two rows of 16-byte prices. A [full-width strip](../../src/graph/strip.rs) uses one border and room for 64 rows, even for a shorter final strip. With two-byte prices the strip needs $65 \times 2FW$ bytes, compared with $2 \times 16FW$ for the wide rows.
+Let $W=V+1$ count the byte vertices and the source. Each position has $F$ prices, three for one gap line or five for two. The [wide solver](../../src/graph/scalar.rs) uses two rows of 16-byte prices, or $32FW$ bytes.
 
-For example, take a prefix score with one gap line and 999 byte vertices. The two wide rows need 96,000 bytes. A full strip needs 390,000 bytes with two-byte prices or 195,000 with one-byte prices. These counts exclude spare capacity. Let the path spell 999 copies of `A`. Give the query one `B` among otherwise matching bytes, with mismatch cost 2 and gap cost $5+n$. At 127 query bytes a fresh worker uses the one-byte strip. At 128 it uses the two-byte strip. Both scores are 2. If the allocator refuses the packed workspace, [the worker](../../src/graph/adaptive.rs) can drop it and use the wide rows with the original cutoff.
+A packed score fills 64 rows at a time. A strip needs the last row of the strip above it and, at each vertex, all 64 rows of every predecessor. Number the vertices in the order they are filled and let $\rho$ be the largest difference across an edge between two byte vertices. Once vertex $v+\rho$ is done, no edge can read the 64 rows of $v$ again. Only their last row matters to the next strip. The old entry for $v$ in the row above is no longer needed either, so that row can be replaced in place. Edges from the source may span any distance. Its rows stay in a slot of their own. Edges to the sink are read from the final row.
+
+The [score solver](../../src/graph/strip/score.rs) therefore keeps a ring of $R$ slots, the smallest power of two that is at least $\rho+32$. It fills $R-\rho$ vertices at a time, at least 32, and then releases as many. With $w$ bytes per price it needs
+
+$$
+wF\bigl(W+64(R+1)\bigr)
+$$
+
+bytes. If the ring would be no smaller than the strip, the solver keeps the entire strip instead. That takes $65wFW$ bytes. Traceback always keeps entire strips because it has to walk back through them.
+
+For example, take a score with one gap line on a chain of 999 bytes. The two wide rows need 96,000 bytes. Here $\rho=1$ and $R=64$. The packed score needs $2\cdot3\cdot(1000+64\cdot65)=30{,}960$ bytes with two-byte prices and half of that with one-byte prices. The 65 slots take most of it, so on a chain of fewer than about 280 bytes the wide rows would be smaller. Now add an edge from the first byte to the last. It has $\rho=998$, so the solver keeps the entire strip. That takes 390,000 bytes, or 195,000 with one-byte prices. These counts exclude spare capacity. If the allocator refuses the packed workspace, [the worker](../../src/graph/adaptive.rs) can drop it and use the wide rows with the original cutoff. [The tests](../../tests/graph_memory.rs) refuse each allocation of a call in turn and check that a shortage never turns into a miss.
 
 A worker keeps at most 2 MiB of requested cell storage between calls. A new wavefront can run while the worker still holds that storage. Its temporary tables are released before a retry. The retention limit excludes the graph, temporary allocations and the returned answer.
 
