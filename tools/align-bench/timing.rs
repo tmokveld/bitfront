@@ -287,6 +287,14 @@ fn check(seconds: u64, seed: u64) {
         // Unrelated sequence around the hit on both sides.
         let extra = if rng.below(2) == 0 { 0 } else { rng.below(2 * around) };
         t.extend(rng.sequence(extra, &letters));
+        // Local calls also choose between copies far apart.
+        if OPS[op].starts_with("local") && len <= 1500 && rng.below(2) == 0 {
+            for _ in 0..1 + rng.below(3) {
+                let (n, rate) = (rng.below(5 * len), rng.below(1000));
+                t.extend(rng.sequence(n, &letters));
+                t.extend(rng.edited(&q, rate, longest, &letters));
+            }
+        }
         if t.is_empty() { t.push(letters[0]); }
         // The grid declines very high prices, so they would only be slow here.
         let most = if !long && rng.below(8) == 0 { 60 } else { 5 };

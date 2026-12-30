@@ -96,12 +96,47 @@ short bytes at either end.
 The [window search](../../src/local/window.rs) uses the existing
 [seed index](../../src/seed.rs) to find a crop covering every such
 placement. Each hash candidate is checked byte for byte. An incomplete
-scan or an overly wide crop leaves the complete search in charge. A
-qualifying hit on the crop is optimal on the original inputs, since every
-better path would also fit. A miss is conclusive only if the caller
-required at least the trial floor. Otherwise the full search restarts.
-Locations translate both ranges back to the original inputs. Any tied
-optimum satisfies the local contract.
+scan leaves the complete search in charge. A qualifying hit on the crop
+is optimal on the original inputs, since every better path would also
+fit. A miss is conclusive only if the caller required at least the trial
+floor. Otherwise the full search restarts. Locations translate both
+ranges back to the original inputs. Any tied optimum satisfies the local
+contract.
+
+### Placements far apart
+
+A single crop is too wide if the seeds occur in distant places. Often
+most of these places cannot win. Join seed hits into one **region** if
+their diagonals differ by at most $2(c-1)$. The intact seeds of a
+qualifying path all lie within $c-1$ of its start, so they share a region.
+
+**Claim.** If $M$ of the $c$ seeds have no hit in a region, no qualifying
+path of that region scores more than $rm-M\min(r,g(1))$.
+
+**Proof.** All its intact seeds lie in the region, so the path breaks each
+of the $M$ seeds. Either a short byte of
+the seed fails to match, which loses its reward $r$, or long-only bytes
+separate two of its letters, which costs at least $g(1)$. The seeds are
+disjoint, so they share no byte, and a run of long-only bytes lies inside
+at most one of them. These losses add up.
+
+Search the regions by falling support. Once a qualifying path scores $S$, a
+region whose bound is at most $S$ cannot improve on it, and neither can any
+region after it. A better path would qualify as well.
+
+Take a query of 150 bytes with twelve seeds, a reward of 2, a mismatch
+penalty of 4 and gaps of $4+2k$. A copy with one mismatch scores
+$300-6=294$. A stray seed elsewhere misses eleven others and scores at most
+$300-11\times2=278$, so it needs no search. A second copy with two
+mismatches in different seeds scores 288, but its two missing seeds only
+prove a bound of 296. It has to be searched.
+
+[Configurable local scoring](../../src/local/affine.rs) crops each region
+in turn and asks for more than the best score so far. It turns to the
+complete search if a region is too wide, if the crops together would cost
+as much, or if none of them is likely to reach the trial floor. These
+estimates only pick the next search. The fixed-price functions use a crop
+only if it covers every placement.
 
 ## When simple local paths are optimal
 

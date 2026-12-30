@@ -259,19 +259,43 @@ impl Aligner {
         {
             return path.finish::<TRACE>(q, t, minimum, self.unit);
         }
-        if long.len() / 4 >= short.len() && let Some(w) = self.costs.window(q, t, minimum) {
-            let crop = self.core::<LOCATE, TRACE>(&q[w.query.clone()], &t[w.target.clone()], w.minimum);
-            match crop {
-                Ok(Some(mut hit)) => {
-                    hit.query = w.query.start + hit.query.start..w.query.start + hit.query.end;
-                    hit.target = w.target.start + hit.target.start..w.target.start + hit.target.end;
-                    return Ok(Some(hit));
+        let windows = if long.len() / 4 >= short.len() { self.costs.window(q, t, minimum) } else { None };
+        let Some(w) = windows else { return self.complete::<LOCATE, TRACE>(q, t, minimum) };
+        // Each hit raises the floor for the crops after it.
+        let (mut best, mut floor) = (None, w.minimum);
+        'crops: {
+            for (i, (span, missing)) in w.spans().enumerate() {
+                // The remaining crops miss at least as many seeds.
+                if self.costs.ceiling(short.len(), missing) < floor as u128 { break; }
+                // A miss below the trial floor decides nothing. Stop early if
+                // the seeds predict one or after two of them.
+                let trial = best.is_none() && minimum < w.minimum;
+                if trial && (missing > w.allowance || i == 2) || span.is_empty() { break 'crops; }
+                let (x, y) = if q.len() < t.len() { (0..q.len(), span) } else { (span, 0..t.len()) };
+                match self.core::<LOCATE, TRACE>(&q[x.clone()], &t[y.clone()], floor) {
+                    Ok(Some(mut hit)) => {
+                        floor = (hit.score / self.unit).saturating_add(1);
+                        hit.query = x.start + hit.query.start..x.start + hit.query.end;
+                        hit.target = y.start + hit.target.start..y.start + hit.target.end;
+                        best = Some(hit);
+                    }
+                    Ok(None) => {}
+                    Err(AffineError::ScoreOverflow) => return Err(AffineError::ScoreOverflow),
+                    Err(_) => break 'crops,
                 }
-                Ok(None) if minimum == w.minimum => return Ok(None),
-                Err(AffineError::ScoreOverflow) => return Err(AffineError::ScoreOverflow),
-                _ => {}
             }
+            if best.is_some() || minimum == w.minimum { return Ok(best); }
         }
+        let minimum = if best.is_some() { floor } else { minimum };
+        Ok(self.complete::<LOCATE, TRACE>(q, t, minimum)?.or(best))
+    }
+
+    // Search the entire inputs.
+    fn complete<const LOCATE: bool, const TRACE: bool>(
+        &mut self, q: &[u8], t: &[u8], minimum: usize,
+    ) -> Result<Option<AffineAlignment>, AffineError> {
+        let (short, long) = if q.len() <= t.len() { (q, t) } else { (t, q) };
+        let ceiling = self.costs.reward as u128 * short.len() as u128;
         let minimum = if ceiling <= i32::MAX as u128 {
             minimum.max(self.costs.witness(q, t))
         } else { minimum };
@@ -365,6 +389,72 @@ impl Aligner {
 mod tests {
     use super::*;
     use crate::tests::local::oracle::{replay_two_piece, two_piece_score};
+    use crate::tests::local::two_piece::{Costs, both};
+
+    // Offset in the target, substitutions and (position, length) insertions.
+    type Copied<'a> = (usize, &'a [usize], &'a [(usize, usize)]);
+
+    // Place edited copies of one query far apart. The seeds are 12 bytes
+    // long. Compare the missing seeds of the crops as well, so that every
+    // case takes this route.
+    fn copies(costs: Costs, len: usize, edits: &[Copied<'_>], missing: &[usize]) {
+        let q: Vec<_> = (0..150).map(|i| (i * 37 % 251) as u8).collect();
+        let mut t = vec![255; len];
+        for &(at, subs, insertions) in edits {
+            let mut copy = q.clone();
+            for &i in subs { copy[i] = 254; }
+            for &(i, n) in insertions.iter().rev() { copy.splice(i..i, std::iter::repeat_n(253, n)); }
+            t[at..at + copy.len()].copy_from_slice(&copy);
+        }
+        for factor in [1, 5] {
+            let costs = costs.map(|c| c * factor);
+            let [r, x, a, b, c, d] = costs;
+            let mut aligner = Aligner::two_piece(r, x, Gap { open: a, extend: b }, Gap { open: c, extend: d }).unwrap();
+            let w = aligner.costs.window(&q, &t, 0).unwrap();
+            assert_eq!(w.spans().map(|s| s.1).collect::<Vec<_>>(), missing);
+            both(&mut aligner, &q, &t, costs);
+        }
+    }
+
+    #[test]
+    fn distant_copies_compete_by_score_not_by_seeds() {
+        // A mismatch loses 8 and breaks a seed. Inserting k < 7 bytes
+        // between two seeds only loses 4 + 3k. A crop has to lose less
+        // than 30.
+        let costs = [3, 5, 4, 3, 18, 1];
+        for (subs, insertions) in [
+            (&[30][..], &[(60, 1)][..]), // Wins by one.
+            (&[30, 54], &[]),            // Ties.
+            (&[30], &[(60, 3)]),         // Loses by five.
+        ] {
+            copies(costs, 1800, &[(150, &[], &[(24, 4)]), (1500, subs, insertions)], &[0, subs.len()]);
+            copies(costs, 1800, &[(150, subs, insertions), (1500, &[], &[(24, 4)])], &[0, subs.len()]);
+        }
+        // Only the second copy, or neither of them, scores high enough.
+        let long = [(24, 6), (60, 5)];
+        copies(costs, 1800, &[(150, &[], &long), (1500, &[30, 54], &[])], &[0, 2]);
+        copies(costs, 1800, &[(150, &[], &long), (1500, &[30, 54, 78], &[(60, 1)])], &[0, 3]);
+        // After a copy without its last byte only a perfect one is better.
+        copies([1, 4, 6, 1, 6, 1], 1800, &[(150, &[149], &[]), (1500, &[149], &[])], &[0, 0]);
+    }
+
+    #[test]
+    fn a_broken_seed_may_cost_less_than_a_match() {
+        // Four broken seeds lose 4 through insertions of a single byte.
+        let four = [(30, 1), (54, 1), (78, 1), (102, 1)];
+        copies([3, 1, 0, 1, 0, 1], 1800, &[(150, &[], &[(24, 5)]), (1500, &[], &four)], &[0, 4]);
+    }
+
+    #[test]
+    fn crops_without_room_leave_the_rest_to_the_full_search() {
+        // Two crops fit and each copy loses 29. The third copy lacks four
+        // seeds, yet loses 28 or 31. Only the full search can tell.
+        let first = [(24, 6), (60, 1)];
+        for n in [1, 2] {
+            let last = [(30, 1), (54, 1), (78, 1), (102, n)];
+            copies([3, 5, 4, 3, 18, 1], 790, &[(0, &[], &first), (310, &[], &first), (620, &[], &last)], &[0, 0, 4]);
+        }
+    }
 
     #[test]
     fn sparse_run_ends_must_pay_for_the_cheapest_bridge() {

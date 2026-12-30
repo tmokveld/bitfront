@@ -3,7 +3,7 @@ use crate::{AlignmentSteps, CigarFormat, MappedPosition, Op, local};
 
 mod affine;
 pub(crate) mod oracle;
-mod two_piece;
+pub(crate) mod two_piece;
 use oracle::smith_waterman;
 
 pub(crate) fn check_spans(q: &[u8], t: &[u8], a: &std::ops::Range<usize>, b: &std::ops::Range<usize>, edits: usize, score: usize) {
@@ -202,6 +202,24 @@ fn unequal_lengths_and_late_inexact_hit_in_either_order() {
         assert_eq!((hit.score, hit.edits), (13, 1));
         assert_eq!(hit.query.start + hit.target.start, 99_989);
         assert_eq!(local::score_at_least(q, t, 14), Ok(None));
+    }
+}
+
+#[test]
+fn a_distant_copy_with_fewer_seeds_can_win() {
+    let q: Vec<_> = (0..150).map(|i| (i * 37 % 251) as u8).collect();
+    // Four bytes between two seeds lose 8, two mismatches only 6.
+    let mut whole = q.clone();
+    whole.splice(24..24, [253; 4]);
+    let mut broken = q.clone();
+    for i in [30, 54] { broken[i] = 254; }
+    for [first, second] in [[&whole, &broken], [&broken, &whole]] {
+        let mut t = vec![255; 1800];
+        t[150..150 + first.len()].copy_from_slice(first);
+        t[1500..1500 + second.len()].copy_from_slice(second);
+        assert_eq!(local::score(&q, &t), Ok(294));
+        check(&q, &t, true);
+        check(&t, &q, true);
     }
 }
 

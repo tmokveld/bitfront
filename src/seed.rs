@@ -3,7 +3,7 @@
 
 pub(crate) const MAX_SEEDS: usize = 256;
 // One KiB of candidate storage. Denser or wider hits use the exact backend.
-const MAX_REGIONS: usize = 64;
+pub(crate) const MAX_REGIONS: usize = 64;
 
 // Keep the *unexpanded* range of seed diagonals. A better score in one
 // region can shrink the drift allowance for the others without a rescan.

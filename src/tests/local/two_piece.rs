@@ -3,7 +3,7 @@ use crate::{AlignmentSteps, CigarFormat, MappedPosition, affine::Gap};
 use crate::local::{AffineAlignment, AffineError, AffineLocation, Aligner};
 use std::ops::Range;
 
-type Costs = [usize; 6];
+pub(crate) type Costs = [usize; 6];
 const DUAL: Costs = [2, 6, 4, 2, 24, 1];
 
 fn aligner([reward, mismatch, o1, e1, o2, e2]: Costs) -> Result<Aligner, AffineError> {
@@ -47,7 +47,7 @@ fn check(a: &mut Aligner, q: &[u8], t: &[u8], costs: Costs, cutoffs: bool) -> Af
     path
 }
 
-fn both(a: &mut Aligner, q: &[u8], t: &[u8], costs: Costs) {
+pub(crate) fn both(a: &mut Aligner, q: &[u8], t: &[u8], costs: Costs) {
     check(a, q, t, costs, true);
     check(a, t, q, costs, true);
 }
