@@ -1,4 +1,5 @@
 import itertools
+import os
 import re
 import subprocess
 import sys
@@ -313,7 +314,10 @@ class ProgressiveTests(unittest.TestCase):
         self.assertEqual(list(rows), [[None] * 3, [45, 0, 255], [None] * 3])
         self.assertEqual(list(rows), [])
 
-    @unittest.skipUnless(sys.platform == "linux", "requires Linux address-space limits")
+    @unittest.skipUnless(
+        sys.platform == "linux" and os.access("/proc/self/statm", os.R_OK),
+        "requires Linux address-space limits and readable /proc/self/statm",
+    )
     def test_storage_failure_keeps_reads_and_pending_rows(self):
         # Limit only this process. A long insertion needs both a path and
         # new vertices. There is still room for another short addition.

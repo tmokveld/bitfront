@@ -238,7 +238,10 @@ class SearchStreamTests(unittest.TestCase):
 
                 self.assertEqual(list(map(key, actual)), list(map(key, expected)))
 
-    @unittest.skipUnless(sys.platform == "linux", "requires Linux address-space limits")
+    @unittest.skipUnless(
+        sys.platform == "linux" and os.access("/proc/self/statm", os.R_OK),
+        "requires Linux address-space limits and readable /proc/self/statm",
+    )
     def test_native_error_after_valid_hits_is_independent_of_batch_size(self):
         # Force a real traceback allocation failure, without limiting the test runner.
         # An imperfect A*25000 hit needs a matrix larger than 2 GiB even on 32-bit.
