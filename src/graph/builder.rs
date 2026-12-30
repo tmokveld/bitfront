@@ -1,7 +1,7 @@
 //! Convenience construction with one stable ID per input byte.
 
 use super::{Dag, Error, SINK, SOURCE};
-use std::{collections::TryReserveError, fmt, ops::Range, sync::atomic::{AtomicUsize, Ordering}};
+use std::{collections::TryReserveError, fmt, ops::Range};
 
 /// Why graph preparation failed. IDs refer to the input graph.
 ///
@@ -73,11 +73,34 @@ impl From<BuildError> for Error {
     }
 }
 
+// A copied handle can outlive the builder. Keep tokens unique across
+// moves and drops, even in a long-running process with 32-bit IDs.
+#[cfg(target_has_atomic = "64")]
+type Owners = std::sync::atomic::AtomicU64;
+#[cfg(not(target_has_atomic = "64"))]
+type Owners = std::sync::Mutex<u64>;
+
+fn take_owner(next: &Owners) -> Option<u64> {
+    #[cfg(target_has_atomic = "64")]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        #[allow(deprecated, reason = "the try_update name is unstable on Rust 1.91.1")]
+        next.fetch_update(Relaxed, Relaxed, |n| n.checked_add(1)).ok()
+    }
+    #[cfg(not(target_has_atomic = "64"))]
+    {
+        let mut n = next.lock().ok()?;
+        let id = *n;
+        *n = id.checked_add(1)?;
+        Some(id)
+    }
+}
+
 /// A nonempty sequence in a [`DagBuilder`]. Copy the handle to branch or rejoin.
 /// Its IDs remain valid in the successfully built [`Dag`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
-    owner: usize,
+    owner: u64,
     first: usize,
     end: usize,
 }
@@ -117,7 +140,7 @@ impl Segment {
 /// ```
 #[derive(Debug)]
 pub struct DagBuilder {
-    owner: usize,
+    owner: u64,
     nodes: Vec<(usize, u8)>,
     edges: Vec<(usize, usize)>,
     empty: bool,
@@ -131,14 +154,11 @@ impl Default for DagBuilder {
 impl DagBuilder {
     /// Start with no sequences or connections.
     pub fn new() -> Self {
-        // Handles must survive moves of the builder. Never recycle a
-        // token, even after a builder is dropped. Tokens do not affect IDs.
-        static NEXT: AtomicUsize = AtomicUsize::new(1);
-        #[allow(deprecated, reason = "the try_update name is unstable on Rust 1.91.1")]
-        let owner = NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
+        static NEXT: Owners = Owners::new(1);
+        let owner = take_owner(&NEXT);
         Self {
             owner: owner.unwrap_or(0), nodes: Vec::new(), edges: Vec::new(), empty: false,
-            error: owner.is_err().then_some(BuildError::InputTooLong),
+            error: owner.is_none().then_some(BuildError::InputTooLong),
         }
     }
 
@@ -197,4 +217,17 @@ impl DagBuilder {
         }
         Dag::prepare(self.nodes, &self.edges, true)
     }
+}
+
+#[test]
+fn builder_tokens_cross_the_32_bit_boundary_and_never_wrap() {
+    let limit = u64::from(u32::MAX);
+    let next = Owners::new(limit);
+    assert_eq!(take_owner(&next), Some(limit));
+    assert_eq!(take_owner(&next), Some(limit + 1));
+
+    let last = Owners::new(u64::MAX - 1);
+    assert_eq!(take_owner(&last), Some(u64::MAX - 1));
+    assert_eq!(take_owner(&last), None);
+    assert_eq!(take_owner(&last), None);
 }
