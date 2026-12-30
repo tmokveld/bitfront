@@ -276,7 +276,15 @@ The queue groups events by price. Let $c$ be the largest single charge after cli
 
 Preparation takes $O(V+E)$ time and space. Apart from matches and edge scans, each removal takes constant amortized work. Buckets and the trace log grow geometrically, with a final partial reservation possible at each cap. There are at most two gap lines. Each diagonal slot has three or five field heads. Score calls store heights. Trace calls follow at most 64 strict advances per head. During recovery, a graph-consuming step moves to a smaller rank. Repeated insertions at one rank stay in the paid insertion state and need no further edge scan until the gap opens. If two consecutive insertions could form separately opened runs, a single line could cover both at no greater cost. That line would offer an extension, which wins the tie. Thus recovery adds $O(m+V+E)$ time, including the checks for tied predecessors.
 
-A full dynamic program takes $O((m+1)(V+E))$ time. Scores keep a fixed number of rows. For a long traceback, saving a border about every $\sqrt m$ rows and reconstructing one group at a time needs $O((V+1)(1+\sqrt m))$ cells. Each group is recomputed at most once. The temporary wavefront tables are released before a retry. The worker keeps at most 2 MiB of requested cell storage between calls. This limit excludes the graph, temporary allocations and the returned answer.
+A full dynamic program takes $O((m+1)(V+E))$ time. Scores keep a fixed number of rows. For a long traceback, saving a border about every $\sqrt m$ rows and reconstructing one group at a time needs $O((V+1)(1+\sqrt m))$ cells. Each group is recomputed at most once.
+
+### How much space does a score need?
+
+Let $W=V+1$ count the byte vertices and the source. Each position has $F$ prices, three for one gap line or five for two. The [wide solver](../../src/graph/scalar.rs) uses two rows of 16-byte prices. A [full-width strip](../../src/graph/strip.rs) uses one border and room for 64 rows, even for a shorter final strip. With two-byte prices the strip needs $65 \times 2FW$ bytes, compared with $2 \times 16FW$ for the wide rows.
+
+For example, take a prefix score with one gap line and 999 byte vertices. The two wide rows need 96,000 bytes. A full strip needs 390,000 bytes with two-byte prices or 195,000 with one-byte prices. These counts exclude spare capacity. Let the path spell 999 copies of `A`. Give the query one `B` among otherwise matching bytes, with mismatch cost 2 and gap cost $5+n$. At 127 query bytes a fresh worker uses the one-byte strip. At 128 it uses the two-byte strip. Both scores are 2. If the allocator refuses the packed workspace, [the worker](../../src/graph/adaptive.rs) can drop it and use the wide rows with the original cutoff.
+
+A worker keeps at most 2 MiB of requested cell storage between calls. A new wavefront can run while the worker still holds that storage. Its temporary tables are released before a retry. The retention limit excludes the graph, temporary allocations and the returned answer.
 
 ## Check the examples and boundaries
 
