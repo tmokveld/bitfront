@@ -66,7 +66,7 @@ jobs:
           /usr/bin/python3 tools/align-bench/revisions.py --baseline previous > results/previous/revisions.csv
           /usr/bin/python3 tools/align-bench/regressions.py results/previous/revisions.csv \
             --platform "${{ matrix.runner }}" | tee results/previous/regressions.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: regressions-${{ matrix.runner }}
           path: results/previous/
@@ -84,13 +84,13 @@ jobs:
             /usr/bin/python3 tools/align-bench/revisions.py --baseline "$baseline" > "$out/revisions.csv"
             /usr/bin/python3 tools/align-bench/plot_revisions.py "$out/revisions.csv" "$out" --platform "${{ matrix.runner }}"
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:
           name: revisions-${{ matrix.runner }}
           path: results/v0.1.0/
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:
           name: revisions-v0.2.0-${{ matrix.runner }}
@@ -141,7 +141,7 @@ jobs:
             "${bench[@]}" -- --two-piece --task "$task" --case global 10000 100 >> results/affine.md
           done
           cat results/affine.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alignment-tables-${{ matrix.table }}
           path: results/
@@ -153,7 +153,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/upload-artifact/merge@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alignment-tables
           pattern: alignment-tables-*
@@ -201,7 +201,7 @@ jobs:
           cargo bench --locked --manifest-path tools/align-bench/Cargo.toml --features "$features" \
             --bench figures -- --windows "$RUNNER_TEMP/grch38.bin" > results/search.csv
           /usr/bin/python3 tools/align-bench/plot_search.py results/search.csv results
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: search-plots-${{ matrix.runner }}
           path: results/
@@ -273,7 +273,7 @@ jobs:
           "${bench[@]}" --bench affine -- --panel matrix > results/matrix.csv
           /usr/bin/python3 tools/align-bench/affine_report.py results --platform "${{ matrix.runner }}" \
             | tee results/affine-report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alignment-plots-${{ matrix.runner }}
           path: results/
