@@ -195,6 +195,81 @@ fn paid_gaps_cross_tiles_in_both_directions() {
     compare(&mut ws, b"", b"x", costs, costs.gap(1));
 }
 
+// Two paths cost the same. Inside a tile the trace takes the shorter last
+// gap. With the edge of a tile one byte before the corner it first follows
+// the longer one, which is already open there. A deliberate change to these
+// rules may change the scripts below, but not what they cost.
+#[test]
+fn an_open_gap_goes_first_at_the_edge_of_a_tile() {
+    const EDGE: usize = 5 * super::TILE;
+    let ties = [
+        (b"0010".as_slice(), b"111001".as_slice(), 11, "3D3=1I", "2X2=2D"),
+        (b"110021", b"02110", 13, "3I3=2D", "2D3=3I"),
+    ];
+    let mut ws = Workspace::default();
+    for gaps in [[(1, 2), (3, 1)], [(3, 1), (1, 2)]] {
+        let costs = Costs { mismatch: 2, gaps: &gaps };
+        let model = Model::new(&costs.aligner()).unwrap();
+        for (a, b, score, inside, across) in ties {
+            for shift in 0..5 {
+                // The first bytes differ, so that nothing is trimmed.
+                let len = EDGE - 8 + shift;
+                let q = [b"x", vec![b'A'; len].as_slice(), a].concat();
+                let t = [b"y", vec![b'A'; len].as_slice(), b].concat();
+                assert!(!super::direct(q.len(), t.len()));
+                assert_eq!(global_score(&q, &t, costs), score);
+                ws.begin_global();
+                ws.load(&t).unwrap();
+                super::grow(&mut ws.edges, super::TILE + t.len() + super::PAD).unwrap();
+                assert_eq!(ws.banded::<true>(model, &q, &t, 100), Ok(score as i64));
+                let mut runs = Vec::new();
+                let region = super::Region::Global { prefix: 0, suffix: 0 };
+                let summary = ws.trace(model, region, &q, &t, score, Some(&mut runs)).unwrap();
+                runs.reverse();
+                let path = Alignment { query: 0..q.len(), target: 0..t.len(), score, runs };
+                assert_eq!(replay(&q, &t, Global, costs, &path), summary);
+                let edge = (len + a.len().max(b.len())) == EDGE;
+                let script = path.cigar(crate::CigarFormat::Extended).to_string();
+                assert!(script.ends_with(if edge { across } else { inside }), "{shift} {script}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cutoff_keeps_the_path_that_a_tile_edge_picked() {
+    if !super::SIMD { return; }
+    let costs = Costs { mismatch: 2, gaps: &[(1, 2), (3, 1)] };
+    let mut state = 1;
+    let mut below = |n: usize| {
+        state = (state * 48_271) % 0x7fff_ffff_u64;
+        state as usize % n
+    };
+    let mut reused = costs.aligner();
+    for (len, last) in [(1274, "2X2=2D"), (1275, "3D3=1I"), (2042, "2X2=2D")] {
+        // Enough changes to need tiles, then matches before the tie.
+        let mut q = vec![b'x'];
+        q.extend((0..len).map(|_| b"ACGT"[below(4)]));
+        let mut t = q.clone();
+        t[0] = b'y';
+        for b in &mut t[1..len - 40] { if below(5) < 2 { *b = b"ACGT"[below(4)]; } }
+        q.extend(b"0010");
+        t.extend(b"111001");
+        let path = costs.aligner().align(&q, &t, Global).unwrap();
+        assert_eq!(path.score, global_score(&q, &t, costs));
+        let script = path.cigar(crate::CigarFormat::Extended).to_string();
+        assert!(script.ends_with(last), "{len} no longer reaches the edge of a tile: {script}");
+        let summary = replay(&q, &t, Global, costs, &path);
+        assert_eq!(costs.aligner().align_at_most(&q, &t, Global, path.score - 1), Ok(None));
+        for k in [path.score, path.score + 1, 2 * path.score, 4 * path.score, usize::MAX] {
+            for a in [&mut costs.aligner(), &mut reused] {
+                assert_eq!(a.align_at_most(&q, &t, Global, k).unwrap().as_ref(), Some(&path));
+                assert_eq!(a.summary_at_most(&q, &t, Global, k).unwrap().as_ref(), Some(&summary));
+            }
+        }
+    }
+}
+
 #[test]
 fn tight_cutoff_preserves_tied_gaps_after_a_long_shift() {
     // The first and last substitutions prevent cancellation. Opposing

@@ -346,6 +346,8 @@ At byte five the best prefix costs $H=104$, but continuing the winning formula n
 
 In general, when a continuation wins over a fresh opening, its excess is $G-H=a-c$. [Grid traceback](../../src/affine/grid/trace.rs) carries that excess, direction and piece into the preceding tile. Until it finds the opening, it must recover this state, not switch to a cheaper prefix that cannot supply the continuation. The [byte difference proof](advanced-affine.md#recovering-scores-that-wrap-around-a-byte) explains how to recover the costs even when absolute values wrap.
 
+If two paths tie, the edge of a tile can decide which one is returned. Inside a tile, traceback takes the shortest gap that fits. At an edge it first follows a gap that is already open there. Align `0010` to `111001` with a mismatch of 2 and gaps of $\min(1+2n,3+n)$. Both `3D3=1I` and `2X2=2D` cost 9, and normally the one-byte gap at the end wins. With an edge just before the last target byte, the two-byte deletion wins. Either path is optimal. The tiles depend on the input and the build, not on the cutoff, so a cutoff that admits the path doesn't change it.
+
 ## Check the paths
 
 ```sh
