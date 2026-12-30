@@ -5,7 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use bitfront::affine::Gap;
-use bitfront::graph::{Aligner, Dag, Error, SINK, SOURCE, TwoPieceAligner};
+use bitfront::graph::{Aligner, Dag, Error, FreeEnds, LocalAligner, OverlapError, SINK, SOURCE, TwoPieceAligner};
 use bitfront::poa::Graph;
 
 #[derive(Clone, Copy)]
@@ -120,6 +120,62 @@ never_a_false_miss!(global_calls_survive_refusals, one(), score_at_most, align_a
 never_a_false_miss!(prefix_calls_survive_refusals, one(), score_prefix_at_most, align_prefix_at_most);
 never_a_false_miss!(infix_calls_survive_refusals, one(), score_infix_at_most, align_infix_at_most);
 never_a_false_miss!(two_piece_calls_survive_refusals, two(), score_at_most, align_at_most);
+
+never_a_false_miss!(two_piece_prefix_survives_refusals, two(), score_prefix_at_most, align_prefix_at_most);
+never_a_false_miss!(two_piece_infix_survives_refusals, two(), score_infix_at_most, align_infix_at_most);
+
+fn local() -> LocalAligner {
+    LocalAligner::two_piece(3, 4, Gap { open: 6, extend: 2 }, Gap { open: 24, extend: 1 }).unwrap()
+}
+
+fn underlying(error: OverlapError) -> Error {
+    match error {
+        OverlapError::Alignment(e) => e,
+        OverlapError::InvalidFreeEnds => unreachable!(),
+    }
+}
+
+#[test]
+fn clipped_calls_survive_refusals_including_output_growth() {
+    let (dag, mut q) = fork(196, true);
+    q[..17].fill(255);
+    for i in (41..190).step_by(12) { q[i] = 254; }
+    let free = FreeEnds { query_prefix: 17, graph_suffix: 9, ..FreeEnds::default() };
+    let price = two().score_overlap(&q, &dag, free).unwrap();
+    let high = local().score(&q, &dag).unwrap();
+    let mut failed = 0;
+    for k in [price - 1, price] {
+        failed += each(two, |a| a.score_overlap_at_most(&q, &dag, free, k).map_err(underlying)).1;
+        failed += each(two, |a| a.align_overlap_at_most(&q, &dag, free, k).map_err(underlying)).1;
+    }
+    for k in [high, high + 1] {
+        failed += each(local, |a| a.score_at_least(&q, &dag, k)).1;
+        failed += each(local, |a| a.align_at_least(&q, &dag, k)).1;
+    }
+    assert!(failed >= 8);
+}
+
+#[test]
+fn no_path_allocation_or_history_needed_for_clipped_scores() {
+    let (dag, q) = fork(176, true);
+    // Force the wide representation with a reward or fee above every
+    // lane. Either objective must fit exactly two rows. The overlap
+    // distances are a smaller, separate allocation.
+    let price = || Aligner::new(100_000, 80_000, 90_000).unwrap();
+    let high = || LocalAligner::new(100_000, 1, 0, 2).unwrap();
+    let free = FreeEnds { query_prefix: 2, graph_suffix: 7, ..FreeEnds::default() };
+    let bytes = 2 * (176 + 2) * 3 * 16;
+    for (limit, fits) in [(bytes, true), (bytes - 1, false)] {
+        let mut a = price();
+        let mut b = high();
+        let overlap = under(Rule::Above(limit), || a.score_overlap(&q, &dag, free)).0;
+        let similarity = under(Rule::Above(limit), || b.score(&q, &dag)).0;
+        assert_eq!(overlap, if fits { Ok(0) } else { Err(Error::InputTooLong.into()) });
+        assert_eq!(similarity, if fits { Ok(17_600_000) } else { Err(Error::InputTooLong) });
+        assert_eq!(a.score_overlap(&q, &dag, free), Ok(0));
+        assert_eq!(b.score(&q, &dag), Ok(17_600_000));
+    }
+}
 
 #[test]
 fn a_chain_needs_a_border_and_65_tiles() {

@@ -62,7 +62,10 @@ use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod adaptive;
 mod builder;
+mod clipped;
 mod dag;
+mod local;
+mod overlap;
 mod placement;
 mod pieces;
 mod restrict;
@@ -77,6 +80,8 @@ pub(crate) mod tests;
 pub use builder::{BuildError, DagBuilder, Segment};
 pub use dag::Dag;
 pub(crate) use dag::reserved;
+pub use local::LocalAligner;
+pub use overlap::{FreeEnds, OverlapError};
 pub use pieces::TwoPieceAligner;
 pub use placement::{Cut, Placement};
 use placement::Ends;
@@ -92,11 +97,11 @@ pub const SINK: usize = usize::MAX;
 pub enum Error {
     /// The vertices or edges do not form a valid graph.
     InvalidGraph,
-    /// Mismatch or gap extension costs zero.
+    /// The mismatch cost, gap extension or local match reward is zero.
     InvalidPenalties,
     /// Dimensions, IDs, counts or required buffers cannot be accommodated.
     InputTooLong,
-    /// The unbounded optimum exceeds `usize::MAX`.
+    /// The requested cost or maximum similarity exceeds `usize::MAX`.
     ScoreOverflow,
 }
 
@@ -104,9 +109,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidGraph => "invalid graph topology or vertex identifier",
-            Self::InvalidPenalties => "mismatch and gap-extension penalties must be positive",
+            Self::InvalidPenalties => "mismatch and gap-extension penalties and any local reward must be positive",
             Self::InputTooLong => "graph dimensions, counts or buffers exceed available limits",
-            Self::ScoreOverflow => "alignment cost exceeds usize::MAX",
+            Self::ScoreOverflow => "alignment score exceeds usize::MAX",
         })
     }
 }
@@ -117,13 +122,14 @@ impl From<TryReserveError> for Error {
     fn from(_: TryReserveError) -> Self { Self::InputTooLong }
 }
 
-/// The whole query aligned to an ordered walk of byte IDs. Match,
+/// A query range aligned to an ordered walk of byte IDs. Match,
 /// mismatch and deletion each consume a node. Insertion consumes none.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Alignment {
-    /// Cost of aligning the query to this walk.
+    /// Minimum cost, or maximum similarity for [local alignment](LocalAligner).
     pub score: usize,
-    /// Half-open range `0..query.len()`.
+    /// Half-open range of charged query bytes. Only overlap and local
+    /// alignment can omit query flanks.
     pub query: Range<usize>,
     /// Stable byte IDs in forward order, including deletions.
     /// The unlabelled source and sink are omitted.

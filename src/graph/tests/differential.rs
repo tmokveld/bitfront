@@ -291,6 +291,9 @@ fn whole_cases(seed: u64, count: usize) {
         let mut one = Aligner::new(mismatch, o, e).unwrap();
         let mut two = TwoPieceAligner::new(mismatch,
             Gap { open: o, extend: e }, Gap { open: a, extend: b }).unwrap();
+        for gaps in [&lines[..1], &lines[..]] {
+            super::clipped::matrix(&reference, &dag, &q, pair::Costs { mismatch, gaps }, trial);
+        }
         for ends in [Ends::Global, Ends::Prefix, Ends::Infix] {
             let costs = pair::Costs { mismatch, gaps: &lines[..1] };
             let want = reference.solve(&q, ends, costs);
@@ -303,7 +306,7 @@ fn whole_cases(seed: u64, count: usize) {
             compare(&mut two.core, ends, &q, &dag, &both);
         }
     }
-    eprintln!("whole gap reference seed {seed:#x}, {count} DAGs, six whole-query configurations");
+    eprintln!("whole gap reference seed {seed:#x}, {count} DAGs, six whole-query and four clipped configurations");
 }
 
 #[test]

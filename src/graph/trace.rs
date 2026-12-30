@@ -12,8 +12,13 @@ use crate::{Op, Run};
 struct Lines<const N: usize>([bool; N]);
 
 impl<const N: usize> Lines<N> {
-    fn attaining(self, from: [u128; N], fee: [u128; N], to: [u128; N]) -> Option<Self> {
-        let keep = std::array::from_fn(|f| self.0[f] && from[f].saturating_add(fee[f]) == to[f]);
+    fn attaining<const LOCAL: bool>(
+        self, from: [u128; N], fee: [u128; N], to: [u128; N],
+    ) -> Option<Self> {
+        // A local gap is traced only at positive scores. Reversing
+        // the equality excludes every offer that was clipped at zero.
+        let (low, high) = if LOCAL { (to, from) } else { (from, to) };
+        let keep = std::array::from_fn(|f| self.0[f] && low[f].saturating_add(fee[f]) == high[f]);
         keep.contains(&true).then_some(Self(keep))
     }
 }
@@ -152,37 +157,68 @@ impl<const N: usize> Cursor<N> {
         // an anchored first slab walks through row zero to the source.
         // For an infix, the rank there names the selected starting cut.
         while i != 0 || (to_source && self.rank != 0) {
-            let prev = if i == 0 { R::default() } else { row(i - 1) };
-            let v = self.rank;
-            let op = self.step(prices, dag, &query[..i], prev, row(i));
-            let path = &mut self.path;
-            if op != Op::Delete { i -= 1; }
-            if op != Op::Insert {
-                path.walk.try_reserve(1)?;
-                path.walk.push(dag.id(v));
-            }
-            if let Some(last) = path.runs.last_mut().filter(|run| run.op == op) {
-                // A run cannot be longer than the input it consumes.
-                last.len += 1;
-            } else {
-                path.runs.try_reserve(1)?;
-                path.runs.push(Run { op, len: 1 });
-            }
+            i -= self.take::<false, _>(prices, 0, dag, &query[..i], &row)?;
         }
         Ok(())
     }
 
-    fn step<R: Row<N>>(
-        &mut self, prices: Prices<N>, dag: &Dag, q: &[u8], prev: R, row: R,
+    // The winning endpoint can be in any slab. Return true at a
+    // restart and leave a noninitial seam for the previous slab.
+    pub fn clipped<const LOCAL: bool, R: Row<N>>(
+        &mut self, prices: Prices<N>, reward: u128, dag: &Dag, begin: usize,
+        part: &[u8], row: impl Fn(usize) -> R,
+    ) -> Result<bool, Error> {
+        let mut i = part.len();
+        while i != 0 || begin == 0 {
+            // On a cost axis, H=0 identifies exactly the free starts.
+            // Interior zero costs may include real matches.
+            if matches!(self.state, State::Best) && (LOCAL || i == 0 || self.rank == 0)
+                && row(i).at(self.rank).best == 0
+            {
+                self.path.query.start = begin + i;
+                return Ok(true);
+            }
+            i -= self.take::<LOCAL, _>(prices, reward, dag, &part[..i], &row)?;
+        }
+        Ok(false)
+    }
+
+    // Emit one backward edit and return the number of query bytes used.
+    fn take<const LOCAL: bool, R: Row<N>>(
+        &mut self, prices: Prices<N>, reward: u128, dag: &Dag, q: &[u8], row: &impl Fn(usize) -> R,
+    ) -> Result<usize, Error> {
+        let prev = if q.is_empty() { R::default() } else { row(q.len() - 1) };
+        let v = self.rank;
+        let op = self.step::<LOCAL, _>(prices, reward, dag, q, prev, row(q.len()));
+        let path = &mut self.path;
+        if op != Op::Insert {
+            path.walk.try_reserve(1)?;
+            path.walk.push(dag.id(v));
+        }
+        if let Some(last) = path.runs.last_mut().filter(|run| run.op == op) {
+            // A run cannot be longer than the input it consumes.
+            last.len += 1;
+        } else {
+            path.runs.try_reserve(1)?;
+            path.runs.push(Run { op, len: 1 });
+        }
+        Ok(usize::from(op != Op::Delete))
+    }
+
+    fn step<const LOCAL: bool, R: Row<N>>(
+        &mut self, prices: Prices<N>, reward: u128, dag: &Dag, q: &[u8], prev: R, row: R,
     ) -> Op {
         let v = self.rank;
         let here = row.at(v);
         if let State::Best = self.state {
             if v != 0 && let Some(&byte) = q.last() {
                 let equal = byte == dag.byte(v);
-                let fee = if equal { 0 } else { prices.mismatch };
+                let fee = if equal { reward } else { prices.mismatch };
                 if let Some((p, ())) = predecessor(dag, v, |p| {
-                    (prev.at(p).best.saturating_add(fee) == here.best).then_some(())
+                    let from = prev.at(p).best;
+                    let tied = if LOCAL && !equal { here.best + fee == from }
+                        else { from.saturating_add(fee) == here.best };
+                    tied.then_some(())
                 }) {
                     self.rank = p;
                     return if equal { Op::Match } else { Op::Mismatch };
@@ -200,13 +236,13 @@ impl<const N: usize> Cursor<N> {
                 // Search every incoming edge for an extension before
                 // considering even the lowest-ID opening.
                 if let Some((p, kept)) = predecessor(dag, v, |p| {
-                    lines.attaining(row.at(p).delete, prices.extend, here.delete)
+                    lines.attaining::<LOCAL>(row.at(p).delete, prices.extend, here.delete)
                 }) {
                     self.rank = p;
                     self.state = State::Delete(kept);
                 } else {
                     let (p, _) = predecessor(dag, v, |p| {
-                        lines.attaining([row.at(p).best; N], prices.first, here.delete)
+                        lines.attaining::<LOCAL>([row.at(p).best; N], prices.first, here.delete)
                     }).expect("a reachable deletion has an opening or extension");
                     self.rank = p;
                     self.state = State::Best;
@@ -215,10 +251,10 @@ impl<const N: usize> Cursor<N> {
             }
             State::Insert(lines) => {
                 let above = prev.at(v);
-                if let Some(kept) = lines.attaining(above.insert, prices.extend, here.insert) {
+                if let Some(kept) = lines.attaining::<LOCAL>(above.insert, prices.extend, here.insert) {
                     self.state = State::Insert(kept);
                 } else {
-                    debug_assert!(lines.attaining([above.best; N], prices.first, here.insert).is_some());
+                    debug_assert!(lines.attaining::<LOCAL>([above.best; N], prices.first, here.insert).is_some());
                     self.state = State::Best;
                 }
                 Op::Insert

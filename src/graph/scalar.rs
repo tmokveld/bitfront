@@ -94,12 +94,24 @@ impl<const N: usize> Prices<N> {
     // only insertions can advance the query. A gap can open from any best
     // state, including a gap in the opposite direction.
     pub(super) fn layer(self, dag: &Dag, above: Option<(&[Cell<N>], u8)>, row: &mut [Cell<N>]) {
-        row[0] = if let Some((prev, _)) = above {
+        self.seeded(dag, above, row, |_| false);
+    }
+
+    // A legal free cut on an axis dominates a paid arrival there.
+    // The next gap must pay a fresh opening, even on a longer branch.
+    pub(super) fn seeded(
+        self, dag: &Dag, above: Option<(&[Cell<N>], u8)>, row: &mut [Cell<N>],
+        free: impl Fn(usize) -> bool,
+    ) {
+        let origin = Cell { best: 0, ..Cell::DEAD };
+        row[0] = if let Some((prev, _)) = above && !free(0) {
             Cell::complete(INF, self.gap(prev[0].best, prev[0].insert), [INF; N])
-        } else {
-            Cell { best: 0, ..Cell::DEAD }
-        };
+        } else { origin };
         for v in 1..dag.width() {
+            if free(v) {
+                row[v] = origin;
+                continue;
+            }
             // Each open deletion can arrive on a different edge than
             // the best completed prefix or the other gap family.
             let (mut best, mut continuing, mut pair) = (INF, [INF; N], INF);

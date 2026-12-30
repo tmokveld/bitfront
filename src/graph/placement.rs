@@ -1,4 +1,4 @@
-//! Whole-query placements with an uncharged graph suffix.
+//! Cut coordinates and whole-query placements with a free graph suffix.
 
 use super::{Aligner, Alignment, Dag, Error, TwoPieceAligner};
 
@@ -37,11 +37,11 @@ impl Cut {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Placement {
     /// Cut before the charged walk. Always the source for a prefix.
-    /// For a nonempty infix walk there is an edge from this ID to its first byte.
+    /// For a nonempty walk there is an edge from this ID to its first byte.
     pub start: usize,
     /// Cut after the last consumed graph byte, or `start` for an empty walk.
     pub end: usize,
-    /// The entire query aligned to just the charged bytes of this path.
+    /// The charged query range aligned to the charged bytes of this path.
     pub alignment: Alignment,
 }
 

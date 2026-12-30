@@ -12,7 +12,7 @@ const CROSS: Costs<'static> = Costs { mismatch: 4, gaps: &[(0, 3), (4, 1)] };
 
 // All complete paths, legal intervals and scripts. Keep just one
 // canonical script per pair of strings, independent of the graph.
-fn panel(
+pub(super) fn panel(
     through: usize, costs: Costs<'_>, objective: Objective,
     mut check: impl FnMut(&Dag, &[u8], Objective, &Placement),
 ) {
