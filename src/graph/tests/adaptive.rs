@@ -347,6 +347,41 @@ fn exhausted(r: &Route) {
 }
 
 #[test]
+fn an_open_insertion_spans_two_strip_refills_and_a_partial_last_slab() {
+    use crate::affine::Gap;
+    use crate::graph::{Ends, TwoPieceAligner, adaptive::Worker};
+
+    fn check<const N: usize, const F: usize>(
+        core: &mut Worker<N, F>, ends: Ends, cuts: (usize, usize), cost: usize,
+    ) {
+        let g = Input::chain(b"ZABCDEFGHIJKLMNOPX");
+        let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+        // 16,385 bytes. Two strips per slab, one live lane in the last.
+        let mut q = b"ABCDEFGH".to_vec();
+        q.resize(8 + 16_369, 255);
+        q.extend(b"IJKLMNOP");
+        core.control.force = Force::Wide;
+        let want = core.place(ends, &q, &dag, usize::MAX).unwrap().unwrap();
+        assert_eq!(core.control.last.engine, Some(Engine::Wide));
+        assert_eq!((want.start, want.end), cuts);
+        assert_eq!(want.alignment.score, cost);
+        core.control.force = Force::Auto;
+        assert_eq!(core.place(ends, &q, &dag, cost), Ok(Some(want)));
+        direct(&core.control.last);
+        assert_eq!(core.score(ends, &q, &dag, cost - 1), Ok(None));
+        direct(&core.control.last);
+    }
+
+    let mut single = Aligner::new(11, 5, 1).unwrap();
+    check(&mut single.core, Ends::Prefix, (S, 17), 16_374 + 6);
+    check(&mut single.core, Ends::Infix, (1, 17), 16_374);
+    let short = Gap { open: 0, extend: 3 };
+    let long = Gap { open: 5, extend: 1 };
+    let mut two = TwoPieceAligner::new(11, short, long).unwrap();
+    check(&mut two.core, Ends::Global, (S, 18), 16_374 + 2 * 3);
+}
+
+#[test]
 fn free_ends_and_interior_starts_on_a_paid_branch() {
     let mut a = Aligner::new(2, 5, 1).unwrap();
     let mut wide = Aligner::new(2, 5, 1).unwrap();

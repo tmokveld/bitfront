@@ -26,9 +26,10 @@
 //! If even the longest continuation is too short, the query needs
 //! insertions. For infix alignment, the trial skips a start only if those
 //! insertions alone would exceed its budget. Equality stays eligible.
-//! At a jump between chains, each unavoidable insertion still costs at
-//! least one, on either gap line. The trial checks the remaining spelling
-//! after that jump, including when the jump itself was a free match.
+//! At a jump between chains, the trial checks the price of any
+//! unavoidable insertions after consuming the first byte of the
+//! next chain. When it checks inside a chain, it also credits any
+//! insertion already open on its own gap line.
 //! It also uses those lengths and the smaller of the caller's cutoff
 //! and its trial limit to size the diagonal tables.
 //!

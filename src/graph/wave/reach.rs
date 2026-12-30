@@ -13,15 +13,45 @@ struct Advance {
     depth: u8,
 }
 
+// The centers and widths are fixed once an event claims a slot.
+// Initializing a second interval cannot remap any previous key.
+enum Second { Disabled, Unused, At(i32) }
+
 struct Band {
-    first: i32,
-    base: usize,
-    width: usize,
+    first: Option<i32>,
+    second: Second,
+    base: u32,
+    width: u32,
+}
+
+impl Band {
+    // |k| <= 65534 and |start| <= 131068, including half the width.
+    // A negative difference cast to u32 fails the width test.
+    fn address(&self, k: i32) -> Option<usize> {
+        let offset = (k - self.first?) as u32;
+        if offset < self.width {
+            return Some((self.base + offset) as usize);
+        }
+        let Second::At(start) = self.second else { return None; };
+        let offset = (k - start) as u32;
+        (offset < self.width).then(|| (self.base + self.width + offset) as usize)
+    }
+
+    fn claim(&mut self, k: i32) -> Result<usize, Stop> {
+        let start = k - (self.width / 2) as i32;
+        self.first.get_or_insert(start);
+        if let Some(slot) = self.address(k) { return Ok(slot); }
+        if matches!(self.second, Second::Unused) {
+            self.second = Second::At(start);
+            return self.address(k).ok_or(Stop::Width);
+        }
+        Err(Stop::Width)
+    }
 }
 
 pub(super) struct Reach<'a, const F: usize> {
     layout: &'a Layout<'a>,
-    // A write outside a segment's interval refuses the entire attempt.
+    // A write outside a segment's storage refuses the entire attempt.
     bands: Vec<Band>,
     // Score uses height + 1. Trace uses a one-based link into advances.
     heads: Vec<[u32; F]>,
@@ -33,15 +63,14 @@ pub(super) struct Reach<'a, const F: usize> {
 impl<'a, const F: usize> Reach<'a, F> {
     pub fn new(layout: &'a Layout<'a>, l: Limits, m: usize, free: bool) -> Result<Self, Stop> {
         let count = layout.segments.len();
-        // For row i, local offset j and segment total T, the quantity
-        // i + T - j starts between min(m, total) - B and total, where
-        // B is the capped price. A jump checks the new deficit. Inside
-        // a segment matches and clips preserve the quantity, while
-        // each paid gap byte moves it by one. Even losing events fit
-        // [min(m, total) - 2B, total + B] before the slot cap.
+        // P = i + T - j never exceeds S + B, with S the longest
+        // spelling and T this segment's total. A checked destination
+        // has P >= m - B. Include the anchored source even if S < m.
+        // With only jumps checked a further B deletions can follow.
         let total = usize::from(layout.segments[0].longest);
         let budget = usize::from(l.price);
-        let span = total.saturating_sub(m) + 3 * budget + 1;
+        let below = if l.interior::<F>() { budget } else { 2 * budget };
+        let span = total.saturating_sub(m) + below + budget + 1;
         let pitch = (l.slots / count).min(span);
         if pitch == 0 { return Err(Stop::Width); }
         let mut bands = super::reserved(count)?;
@@ -51,16 +80,21 @@ impl<'a, const F: usize> Reach<'a, F> {
             let width = all.min(pitch);
             let low = -i32::from(part.len);
             let first = if width == all {
-                low
+                Some(low)
             } else if pitch == span {
-                let start = m.min(total) as i32 - i32::from(part.longest) - 2 * budget as i32;
-                start.clamp(low, m as i32 + 1 - width as i32)
+                let start = m.min(total) as i32 - i32::from(part.longest) - below as i32;
+                Some(start.clamp(low, m as i32 + 1 - width as i32))
             } else {
-                // Too little space to guarantee coverage. Center a
-                // smaller interval on this segment's first arrival.
-                i32::MIN
+                None
             };
-            bands.push(Band { first, base, width });
+            // Many free starts can be far from another cluster of
+            // arrivals via a join. If neither range fits, allow two
+            // fixed intervals in the original space, rounded down.
+            let split = free && first.is_none() && width >= 2;
+            let second = if split { Second::Unused } else { Second::Disabled };
+            let size = if split { width / 2 } else { width };
+            // base ≤ 2^20, width ≤ 1 + 2 * 65534.
+            bands.push(Band { first, second, base: base as u32, width: size as u32 });
             // Each addition is at most m + u16::MAX + 1 and the
             // preceding total never exceeds the checked slot cap.
             base += width;
@@ -73,12 +107,7 @@ impl<'a, const F: usize> Reach<'a, F> {
     }
 
     pub fn slot(&mut self, s: u16, i: u16, j: u16) -> Result<usize, Stop> {
-        let k = i32::from(i) - i32::from(j);
-        let band = &mut self.bands[s as usize];
-        if band.first == i32::MIN { band.first = k - (band.width / 2) as i32; }
-        let offset = (k - band.first) as usize;
-        if offset >= band.width { return Err(Stop::Width); }
-        Ok(band.base + offset)
+        self.bands[s as usize].claim(i32::from(i) - i32::from(j))
     }
 
     pub fn covered<const TRACE: bool>(&self, slot: usize, field: u16, j: u16) -> bool {
@@ -136,10 +165,8 @@ impl<const N: usize, const F: usize> Row<N> for Layer<'_, F> {
         let Some((r, i)) = self.0 else { return Cell::DEAD; };
         let (s, j) = r.layout.position(v);
         let band = &r.bands[s as usize];
-        if band.first == i32::MIN { return Cell::DEAD; }
-        let offset = (i as i32 - i32::from(j) - band.first) as usize;
-        if offset >= band.width { return Cell::DEAD; }
-        let heads = r.heads[band.base + offset];
+        let Some(slot) = band.address(i as i32 - i32::from(j)) else { return Cell::DEAD; };
+        let heads = r.heads[slot];
         Cell {
             best: r.price(heads[H as usize], j),
             insert: std::array::from_fn(|f| {

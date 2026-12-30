@@ -269,7 +269,9 @@ fn losing_open_line_must_cross_joins_and_checkpoints() {
         }
         assert_eq!(a.align_at_most(q, &dag, 344), Ok(None));
         assert_eq!(a.score(q, &dag), Ok(345));
-        assert!(a.core.capacities().0 * size_of::<Cell<2>>() <= scalar::KEEP_BYTES);
+        let (wide, packed) = a.core.capacities();
+        assert!(packed > 0);
+        assert!(wide * size_of::<Cell<2>>() + packed * size_of::<[u16; 5]>() <= scalar::KEEP_BYTES);
     }
     let empty = Dag::new(&[], &[(S, T)]).unwrap();
     assert_eq!(a.align(b"", &empty).unwrap().score, 0);

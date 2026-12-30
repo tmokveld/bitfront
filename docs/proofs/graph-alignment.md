@@ -117,25 +117,62 @@ For example, charge $5+n$ per gap and compare `AA` with `AAA`. Both global align
 | `AA` | `AAA` | The query is finished, so the tip cannot insert. | $I(2,1)=6$ |
 | `AAA` | `AA` | The segment is finished, so the tip cannot delete. | $D(1,2)=6$ |
 
-These are prices of prefixes. Neither is the completed answer. A solver that drops them could still report six on both examples. The [field tests](../../src/graph/wave/tests.rs) check that a trial with room for these prefixes represents both offers. A segment's first byte has no earlier byte **in that segment**. A clip must never invent a predecessor at local offset zero.
+These are prices of prefixes. Neither is the completed answer. A solver that drops them could still report six on both examples. The [field tests](../../src/graph/wave/tests.rs) check that an insertion offer can fit at six while the deletion needs a budget of thirteen to remain affordable. A segment's first byte has no earlier byte **in that segment**. A clip must never invent a predecessor at local offset zero.
 
 ### Can a free match lead to an unaffordable jump?
 
 Yes. Give a chain of 512 identical bytes an extra edge from 32 to 481. Suppose the query consists of 512 copies of that byte and the cutoff is zero. Starting at the source, a match across the shortcut reaches byte 481 after consuming 33 query bytes. Only 31 graph bytes remain. At least $512-33-31=448$ insertions would be needed. The ordinary walk through byte 480 can still finish at zero.
 
-When a move crosses into a new segment, use the destination **after** paying for the move. Write $i$ for the resulting query row, $v$ for the new cut and $w$ for the resulting price. The cut has already consumed the first byte of that segment. The worker can omit the arrival if
+When a move crosses into a new segment, use the destination **after** paying for the move. The new cut has already consumed the first byte of that segment. Write $i$ for the new row, $w$ for the price and $d=\max(0,m-i-L(v))$ for the number of query bytes that still cannot fit. Let $G(0)=0$ and $G(n)=\min_f(o_f+n e_f)$ for positive $n$. A pair or deletion that crosses can be skipped if
 
 $$
- w+\max(0,m-i-L(v))>B.
+w + G(d) > B.
 $$
 
-Every inserted byte costs at least one on either line, even if an opening was already paid. There is no opening in this test. A pair increments $i$. A deletion leaves $i$ unchanged and keeps its line. Equality stays in the search. The test is limited to actual crossings, where distant arrivals at a join might otherwise claim space needed by a useful path.
+Neither field has an insertion opening to its credit. Even a deletion extended across a join still needs to pay for a fresh insertion. Equality stays eligible.
 
-**Why both filters preserve ties.** A removed start or arrival can have cheap prefixes. We need exact prefix prices wherever they could complete within the drained price. At a cell put $d=\max(0,m-i-L(v))$. For a global or prefix trial use $R=d$ as the remaining charge. For an infix use $R=G(d)$ in $H$ and $D$, and $R=de$ in $I$. In an insertion the opening was already paid. For example, after paying six to insert one byte at $5+n$, one more byte can cost just one. Charging for a new gap would lose that possibility.
+### How much can an open insertion save?
 
-For a step $x\to y$ of cost $c$, the reserves satisfy $R(x)\le c+R(y)$. A pair consumes one byte on each side. A deletion reduces graph capacity. An insertion reduces the deficit by at most one and pays the opening if needed. Closing a gap cannot lower the reserve. At every whole-query end the reserve is zero.
+Charge a reserve $R$ for unavoidable insertions. Use $G(d)$ in $H$ and in both deletion fields. In $I_f$ use
 
-Suppose a field at $y$ has price $p$ and $p+R(y)$ is within the drained price. Every attaining predecessor $x$ has price $p-c$ and passes the corresponding test. Induction backwards reaches a retained start. Going forwards, the earlier-offset argument still supplies every ordinary and clipped departure within a segment. A crossing starts at the last byte of a segment or at the source. There is no later offset in that segment to hide it. The crossing test charges at most $R(y)$, even on an infix, so it permits that departure. Hence the collector covers the required field at its exact price.
+$$
+F_f(d) = \min\{G(d),d e_f\}.
+$$
+
+The current insertion has paid its opening. At $5+n$ the second byte can cost just one. On the other hand, a different line can still save money. Align `XAYYY` to `A` at mismatch price 13 with lines $3n$ and $4+n$. Insert `X` for three. Three query bytes still cannot fit. Continuing on the first tariff for three bytes would cost nine. Matching `A` and opening an insertion of `YYY` on the second tariff costs seven. At a budget of ten the first insertion must survive.
+
+To verify the bound, set the opening on line $f$ to zero and leave all other charges alone. The cheapest whole gap on that schedule costs $F_f$. As for $G$, splitting a gap cannot reduce its cost. Both functions are nondecreasing. For every $n\ge 0$,
+
+$$
+F_f(n+1)\le F_f(n)+e_f,\qquad
+F_f(n)\le G(n)\le o_f+F_f(n).
+$$
+
+The first inequality follows by paying for one extra byte on the modified line. The last follows by restoring its opening once if needed. These arguments include ties and crossovers.
+
+For a step $x\to y$ of price $c$ we therefore have $R(x)\le c+R(y)$.
+
+| Move | Why the bound holds |
+| --- | --- |
+| Pair | The row increases by one and the remaining capacity falls by at least one. The deficit cannot shrink. |
+| Open or extend a deletion | Only the remaining capacity decreases. Use monotonicity of $G$. |
+| Extend an insertion | The deficit decreases by at most one. Pay $e_f$. |
+| Open an insertion | Pay $o_f$ as well as the extension. |
+| Close an insertion | $F_f(d)\le G(d)$. |
+| Close a deletion | The reserve is unchanged. |
+
+At a whole-query end the deficit and reserve are zero. The worker checks every destination on a two-line trial and when the caller's cutoff fits within the trial price limit. On other one-line trials it uses the test only at jumps. The reserve still bounds the price of every completion even where the worker skips the test.
+
+### Which clips and ties must survive?
+
+On a segment with total $T$, the deficit is $\max(0,m-T-(i-j))$. At a fixed price, field and line, every legal point on the diagonal passes the same test. A local insertion lands one diagonal higher, a deletion one lower and a closure on the same one. Thus a departure from the tip and the corresponding departure from an earlier point have equal destination reserves. This includes the legal clips at a blocked tip. A crossing starts at the last byte of a segment or at the source, where no later offset can hide it.
+
+Two examples distinguish a cheap prefix from a required tie.
+
+* At one per edit, align `AB` globally to `BA`. A tip at $(1,2)$ costs one. Its clip through $(0,1)$ offers $D(0,2)=2$, but still needs two insertions. Testing that destination at budget two discards the offer. The optimum stays two.
+* Let `AB` fork to a final `B` or `C` with IDs 3 and 4. Align `AB` globally at mismatch price two and gap price $5+n$. Matching the first two bytes and deleting the third costs six. On the branch ending at 3, deleting the middle `B` and pairing the final `B` also costs six. This is the preferred script. The clip from $(2,2)$ via $(1,1)$ reaches $D(1,2)$ with one graph byte and one query byte left. Its reserve is zero. Dropping this offer can change the script even when the score and walk agree.
+
+Suppose a required field at $y$ has true price $p$ and $p+R(y)$ is within the drained price. Every attaining predecessor $x$ then has price $p-c$ and satisfies the corresponding bound. Following those steps backwards reaches retained starts. Going forwards, the earlier-offset argument supplies the necessary departures, the crossing test permits every required jump and the collector covers the field at its exact price.
 
 Conversely, coverage cannot understate a full price by the retreat argument. If a saved predecessor appears to tie, its true price is at most the saved price. It too passes the reserve test and is exact. Thus the incoming equalities used in recovery agree in both directions.
 
@@ -143,7 +180,7 @@ Suppose one branch spells `AB` and another spells `A`. For the exact prefix `A` 
 
 ### How wide should a diagonal table be?
 
-A window for winning walks can be too narrow for the events the queue actually visits. Align `CA` to an infix of `AA` at one per edit, with a cutoff of one. Inserting `C` and pairing the first `A` gives the preferred end. From the free start after the first `A` the trial can also delete the second `A` at price one. That [row-zero event](../../src/graph/wave/tests.rs) reaches diagonal $-2$ while draining the winning price. The event needs room even though traceback ignores that deletion.
+A window for winning walks can be too narrow for the events the queue actually visits. Consider a speculative one-line infix trial that checks only jumps. Align `CA` to `AA` at one per edit with trial budget one. Inserting `C` and pairing the first `A` gives the preferred end. From the free start after the first `A` the trial can also delete the second `A` at price one. That [row-zero event](../../src/graph/wave/tests.rs) reaches diagonal $-2$ while draining the winning price. Testing every interior move would remove that event. In either case the cursor reads a paid deletion on the free first row as absent. A free start is already available at its destination.
 
 Let $S$ be the longest complete spelling, $T$ the total of the current segment and $K=\min(S,m)$. At row $i$, offset $j$ and price $w\le B$, put $P=i+T-j$. This counts the query bytes consumed plus the remaining graph capacity. Every arrival satisfies
 
@@ -159,7 +196,9 @@ $$
 [K-T-2B,\ S-T+B].
 $$
 
-This uses at most $\max(0,S-m)+3B+1$ slots. The [table](../../src/graph/wave/reach.rs) keeps the interval within the physical range from minus the segment length to $m$, taking that whole range when shorter. Under a tighter slot cap it can try a smaller window centered on the first arrival. A write outside the allocated window cancels the entire attempt. A read outside a successfully completed window finds no recorded advance, since all offsets covered by a record share its segment and diagonal.
+This interval uses at most $\max(0,S-m)+3B+1$ slots per segment. If every destination is tested, every admitted deficit is at most $B$, even in a paid insertion. Keep the anchored source at $P=S$ as well. The lower end then tightens to $K-T-B$. This saves $B$ slots per segment before clamping.
+
+The [table](../../src/graph/wave/reach.rs) keeps the interval within the physical range from minus the segment length to $m$, taking that whole range when shorter. When neither range fits, the worker can center a smaller interval on the first arrival. For infix alignment this can leave too little room for another cluster arriving through a join. If there are at least two slots, use two equal intervals in the same space, rounding down. The first arrival outside the first interval sets the second. Neither moves. Reads and writes both try the first interval first, even when the second overlaps it. Distinct keys within an interval have distinct offsets, and the intervals occupy disjoint storage. A write with no slot cancels the attempt. An absent key in a completed table cannot hide an earlier offset, since all offsets covered by a record share its segment and diagonal.
 
 ## How SIMD strips reproduce the table
 
@@ -225,9 +264,13 @@ The [route tests](../../src/graph/tests/adaptive.rs) require both score and trac
 
 Let $V$ count byte vertices, $E$ edges and $m$ query bytes. A [trial](../../src/graph/adaptive.rs) has separate limits on prices, queue entries, outgoing edges examined, byte comparisons, diagonal slots and trace records. The trial can stop for any of these reasons. No caller has to predict the optimum.
 
+Denote the initial event allowance by $Q$. After draining a price, a speculative global or prefix trial that has reached at least two thirds of the query can increase the event allowance once. The new total cannot exceed $2Q$ or 400,000. The queue can then hold up to twice its initial capacity limit, capped at 32,768 entries for these trials. The independent limits on exit lists, local comparisons and saved advances stay fixed. The progress check concerns the furthest query row reached by any field. A promising prefix can still lead to a restart.
+
+An exit list costs its length once per expansion. The best field can use it for a pair and for a deletion on each line. An open deletion can only extend on its own line. Comparing the first byte across a jump is included in this work. Inside a chain, charge the number of matched bytes plus the first mismatch if present.
+
 The queue groups events by price. Let $c$ be the largest single charge after clipping charges greater than the budget to the budget plus one. While draining price $w$, all outstanding prices lie in $[w,w+c]$. A ring with more than $c$ buckets keeps those prices distinct. A free move goes into the current bucket. An empty bucket alone tells us nothing about larger prices.
 
-Preparation takes $O(V+E)$ time and space. Apart from matches and edge scans, each removal takes constant amortized work. Buckets and the trace log grow geometrically until their last permitted reservation. There are at most two gap lines. Each diagonal slot has three or five field heads. Score calls store heights. Trace calls follow at most 64 strict advances per head. During recovery, a graph-consuming step moves to a smaller rank. Repeated insertions at one rank stay in the paid insertion state and need no further edge scan until the gap opens. If two consecutive insertions could form separately opened runs, a single line could cover both at no greater cost. That line would offer an extension, which wins the tie. Thus recovery adds $O(m+V+E)$ time, including the checks for tied predecessors.
+Preparation takes $O(V+E)$ time and space. Apart from matches and edge scans, each removal takes constant amortized work. Buckets and the trace log grow geometrically, with a final partial reservation possible at each cap. There are at most two gap lines. Each diagonal slot has three or five field heads. Score calls store heights. Trace calls follow at most 64 strict advances per head. During recovery, a graph-consuming step moves to a smaller rank. Repeated insertions at one rank stay in the paid insertion state and need no further edge scan until the gap opens. If two consecutive insertions could form separately opened runs, a single line could cover both at no greater cost. That line would offer an extension, which wins the tie. Thus recovery adds $O(m+V+E)$ time, including the checks for tied predecessors.
 
 A full dynamic program takes $O((m+1)(V+E))$ time. Scores keep a fixed number of rows. For a long traceback, saving a border about every $\sqrt m$ rows and reconstructing one group at a time needs $O((V+1)(1+\sqrt m))$ cells. Each group is recomputed at most once. The temporary wavefront tables are released before a retry. The worker keeps at most 2 MiB of requested cell storage between calls. This limit excludes the graph, temporary allocations and the returned answer.
 
@@ -237,6 +280,6 @@ Run these from the Bitfront repository. The optimized suite includes exhaustive 
 
 ```sh
 cargo +1.91.1 test --locked --release --lib -- graph:: poa:: --include-ignored
-cargo +1.91.1 test --locked --no-default-features --test poa
+cargo +1.91.1 test --locked --no-default-features --test graph --test poa
 cargo +1.91.1 run --locked --no-default-features --example poa
 ```

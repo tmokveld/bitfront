@@ -268,20 +268,24 @@ fn reverse_matches_stop_at_joins_and_open_gaps() {
 
 #[test]
 fn packed_reservation_limit_and_refusal() {
-    let max = KEEP_BYTES / size_of::<State<u16>>();
-    let mut kept = Vec::<State<u16>>::new();
-    let mut spill = vec![];
-    storage(&mut kept, &mut spill, max - 1).unwrap();
-    storage(&mut kept, &mut spill, max).unwrap();
-    assert_eq!(kept.capacity(), max);
-    assert_eq!(spill.capacity(), 0);
-    storage(&mut kept, &mut spill, max + 1).unwrap();
-    assert_eq!((kept.capacity(), spill.capacity()), (max, max + 1));
-    let mut failed = Vec::new();
-    assert_eq!(storage(&mut kept, &mut failed, usize::MAX), Err(Error::InputTooLong));
-    assert_eq!(failed.capacity(), 0);
-    assert_eq!(storage(&mut kept, &mut failed, 9).unwrap().len(), 9);
-    assert_eq!(kept.capacity(), max);
+    fn check<const F: usize>() {
+        let max = KEEP_BYTES / size_of::<State<u16, F>>();
+        let mut kept = Vec::<State<u16, F>>::new();
+        let mut spill = vec![];
+        storage(&mut kept, &mut spill, max - 1).unwrap();
+        storage(&mut kept, &mut spill, max).unwrap();
+        assert_eq!(kept.capacity(), max);
+        assert_eq!(spill.capacity(), 0);
+        storage(&mut kept, &mut spill, max + 1).unwrap();
+        assert_eq!((kept.capacity(), spill.capacity()), (max, max + 1));
+        let mut failed = Vec::new();
+        assert_eq!(storage(&mut kept, &mut failed, usize::MAX), Err(Error::InputTooLong));
+        assert_eq!(failed.capacity(), 0);
+        assert_eq!(storage(&mut kept, &mut failed, 9).unwrap().len(), 9);
+        assert_eq!(kept.capacity(), max);
+    }
+    check::<3>();
+    check::<5>();
 }
 
 #[test]

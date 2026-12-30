@@ -28,6 +28,12 @@ pub(super) struct Limits {
     pub records: usize,
 }
 
+impl Limits {
+    // A caller's own limit or a second tariff warrants testing every
+    // destination. Use the same choice when sizing the diagonal table.
+    fn interior<const F: usize>(self) -> bool { F == 5 || self.probe.is_none() }
+}
+
 // None of these is a statement about the optimum or the caller's cutoff.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum Stop { Size, Price, Progress, Work, Width, Queue, History, Allocation }
@@ -105,7 +111,31 @@ fn required<const N: usize>(req: Request<'_, N>, price: u16) -> u16 {
     (req.query.len() as u16).saturating_sub(inserts as u16)
 }
 
+// Only an insertion can continue an already paid insertion. A
+// different line might still be cheaper after a crossover. Test both.
+// With positive deficit, first byte plus extensions is bounded by
+// 65534 * 4096 after capping fees at one past the trial price.
+fn affordable<const N: usize>(
+    deficit: u16, left: u16, field: u16, first: [u16; N], extend: [u16; N],
+) -> bool {
+    deficit == 0 || (0..N).any(|f| {
+        let fee = if field == ins(f) { extend[f] } else { first[f] };
+        u32::from(fee) + u32::from(deficit - 1) * u32::from(extend[f]) <= u32::from(left)
+    })
+}
+
 fn collect<const N: usize, const F: usize, const TRACE: bool>(
+    req: Request<'_, N>, l: Limits, layout: &Layout<'_>, reach: &mut Reach<'_, F>, minimum: u16,
+) -> Result<Option<(usize, usize)>, Stop> {
+    // Keep the choice out of the event loop and its local offers.
+    if l.interior::<F>() {
+        expand::<N, F, TRACE, true>(req, l, layout, reach, minimum)
+    } else {
+        expand::<N, F, TRACE, false>(req, l, layout, reach, minimum)
+    }
+}
+
+fn expand<const N: usize, const F: usize, const TRACE: bool, const LOCAL: bool>(
     req: Request<'_, N>, l: Limits, layout: &Layout<'_>, reach: &mut Reach<'_, F>, minimum: u16,
 ) -> Result<Option<(usize, usize)>, Stop> {
     let Request { dag, query: q, ends, prices: p, .. } = req;
@@ -124,6 +154,7 @@ fn collect<const N: usize, const F: usize, const TRACE: bool>(
         layout.infix_starts(minimum, start)?;
     }
 
+    let mut can_grow = ends.anchored() && l.probe.is_some();
     let mut progress = 0;
     for price in 0..=l.price {
         let mut terminal = None;
@@ -144,16 +175,15 @@ fn collect<const N: usize, const F: usize, const TRACE: bool>(
             }
             progress = progress.max(i);
             reach.record::<TRACE>(slot, field, j, price)?;
-            let mut offer = |to, i: u16, j, field, charge| {
+            let mut offer = |to: u16, i: u16, j, field, charge| {
                 let paid = price + charge;
                 if paid > l.price { return Ok(()); }
-                if to != s {
-                    // After crossing a real edge, j includes the first
-                    // byte of the new segment. Even inside an open gap
-                    // each unavoidable insertion costs at least one on
-                    // either line. Never apply this test to a clip.
-                    let left = layout.segments[to as usize].longest - j;
-                    if (m - i).saturating_sub(left) > l.price - paid { return Ok(()); }
+                if LOCAL || to != s {
+                    // Use the actual destination, including a consumed
+                    // first byte on a jump or a step back for a clip.
+                    let total = layout.segments[to as usize].longest;
+                    let deficit = (m - i).saturating_sub(total - j);
+                    if !affordable(deficit, l.price - paid, field, first, extend) { return Ok(()); }
                 }
                 queue.send(paid, Event { s: to, i, j, field })
             };
@@ -204,6 +234,13 @@ fn collect<const N: usize, const F: usize, const TRACE: bool>(
         }
         if let Some(v) = terminal { return Ok(Some((price as usize, v))); }
         if queue.pending == 0 { break; }
+        // A promising anchored trial can afford one more batch of
+        // events. Do not increase the arc, comparison or trace caps.
+        if can_grow && m - progress <= m / 3 {
+            can_grow = false;
+            queue.work += l.work.min(400_000usize.saturating_sub(l.work));
+            queue.space += l.queued.min((32 * 1024usize).saturating_sub(l.queued));
+        }
         // An internal start may still pay a gap near the beginning.
         // A costly prefix can fool either forecast. The only consequence
         // is a restart at the original limit.
@@ -242,7 +279,7 @@ pub(super) fn attempt<const N: usize, const F: usize, const TRACE: bool>(
     };
     let hit = if TRACE {
         // The full DP cursor tests incoming equalities at affordable
-        // suffixes. No omitted start or crossing can attain such an
+        // suffixes. No omitted start or offer can attain such an
         // equality, even if the prefix itself would have been cheap.
         let mut cursor = Cursor::for_compact(q.len(), score, rank);
         cursor.trace(p, dag, q, ends.anchored(), |i| reach.row(i))?;

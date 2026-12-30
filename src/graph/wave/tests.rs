@@ -16,20 +16,35 @@ fn tails(dag: &Dag) -> Vec<usize> {
     remaining
 }
 
+fn whole<const N: usize>(p: Prices<N>, n: u128) -> u128 {
+    if n == 0 { return 0; }
+    (0..N).map(|f| p.first[f] - p.extend[f] + n * p.extend[f]).min().unwrap()
+}
+
 fn fields<const N: usize, const F: usize>(req: Request<'_, N>, ceilings: &[u16]) {
-    let Request { dag, prices, query, ends, .. } = req;
+    let Request { dag, query, ends, .. } = req;
     let free = ends == Ends::Infix;
     let mut prev = vec![Cell::DEAD; dag.width()];
     let mut next = prev.clone();
     let layout = Layout::new(dag).unwrap();
     let remaining = tails(dag);
     for &ceiling in ceilings {
-        for full in [false, true] {
-            // Also require every prefix through the original ceiling.
-            // Admit all starts and leave enough extra room to pay the
-            // largest possible unit reserve on any jump through it.
-            let price = if full { ceiling + query.len() as u16 } else { ceiling };
-            let limits = Limits { price, ..LIMITS };
+        for (full, probe) in [(false, None), (false, Some(4095)), (true, None)] {
+            // The first two trials use the real fees, including usize::MAX.
+            // For a third, require *every* field through ceiling. Clipping
+            // unaffordable fees to ceiling + 1 preserves that sublevel and
+            // lets even a small trial pay the largest possible reserve.
+            let mut prices = req.prices;
+            let mut price = ceiling;
+            if full {
+                let clip = |x: u128| x.min(u128::from(ceiling) + 1);
+                prices.first = prices.first.map(clip);
+                prices.extend = prices.extend.map(clip);
+                price += u16::try_from(whole(prices, query.len() as u128)).unwrap();
+                assert!(price <= 4095);
+            }
+            let req = Request { prices, ..req };
+            let limits = Limits { price, probe, ..LIMITS };
             let need = if full { 0 } else { required(req, price) };
             let mut reach = Reach::<F>::new(&layout, limits, query.len(), free).unwrap();
             let end = collect::<N, F, true>(req, limits, &layout, &mut reach, need).unwrap();
@@ -43,10 +58,7 @@ fn fields<const N: usize, const F: usize>(req: Request<'_, N>, ceilings: &[u16])
                 for (v, want) in prev.iter().enumerate() {
                     let got: Cell<N> = reach.row(i).at(v);
                     let d = (query.len() - i).saturating_sub(remaining[v]) as u128;
-                    let (fresh, paid) = if full || d == 0 { (0, 0) } else if free {
-                        let more = d * prices.extend[0];
-                        (more + (prices.first[0] - prices.extend[0]), more)
-                    } else { (d, d) };
+                    let fresh = if full { 0 } else { whole(prices, d) };
                     let check = |a: u128, b: u128, reserve| {
                         assert!(a >= b, "row {i}, vertex {v}, price {price}");
                         if b.saturating_add(reserve) <= cap {
@@ -56,6 +68,7 @@ fn fields<const N: usize, const F: usize>(req: Request<'_, N>, ceilings: &[u16])
                     if i == 0 && free { assert_eq!(got.best == 0, fresh <= u128::from(price)); }
                     check(got.best, want.best, fresh);
                     for f in 0..N {
+                        let paid = fresh.min(prices.extend[f] * d);
                         check(got.insert[f], want.insert[f], paid);
                         check(got.delete[f], want.delete[f], fresh);
                     }
@@ -94,7 +107,7 @@ fn every_live_line_before_and_after_a_join() {
 }
 
 #[test]
-fn a_blocked_tip_still_offers_the_previous_gap() {
+fn a_blocked_tip_offers_only_the_required_previous_gap() {
     let prices = Prices::new(2, [Gap { open: 5, extend: 1 }]).unwrap();
     for (text, query, i, j) in [
         (b"AAA".as_slice(), b"AA".as_slice(), 2, 1),
@@ -103,15 +116,219 @@ fn a_blocked_tip_still_offers_the_previous_gap() {
         let input = Input::chain(text);
         let dag = Dag::new(&input.nodes, &input.edges).unwrap();
         let layout = Layout::new(&dag).unwrap();
-        let req = Request { prices, ends: Ends::Global, dag: &dag, query, cutoff: 6 };
-        let limits = Limits { price: 6, ..LIMITS };
-        let mut reach = Reach::<3>::new(&layout, limits, query.len(), false).unwrap();
-        let end = collect::<1, 3, true>(req, limits, &layout, &mut reach, 0).unwrap();
-        assert_eq!(end, Some((6, text.len())));
-        // Only a clip from (2,2) through (1,1) can offer this field at six.
-        let here: Cell<1> = reach.row(i).at(j);
-        assert_eq!(if i > j { here.insert[0] } else { here.delete[0] }, 6);
+        for price in [6, 12, 13] {
+            let req = Request { prices, ends: Ends::Global, dag: &dag, query, cutoff: price as usize };
+            let limits = Limits { price, ..LIMITS };
+            let mut reach = Reach::<3>::new(&layout, limits, query.len(), false).unwrap();
+            let end = collect::<1, 3, true>(req, limits, &layout, &mut reach, 0).unwrap();
+            assert_eq!(end, Some((6, text.len())));
+            // Only a clip from (2,2) through (1,1) can offer this field
+            // at six. D(1,2) would still need two inserted bytes.
+            let here: Cell<1> = reach.row(i).at(j);
+            if i > j {
+                assert_eq!(here.insert[0], 6);
+            } else {
+                assert_eq!(here.delete[0], if price < 13 { u128::MAX } else { 6 });
+            }
+        }
     }
+}
+
+#[test]
+fn a_cheap_but_unusable_deletion_can_disappear() {
+    let g = Input::chain(b"BA");
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let layout = Layout::new(&dag).unwrap();
+    let prices = Prices::new(1, [Gap { open: 0, extend: 1 }]).unwrap();
+    let req = Request { prices, ends: Ends::Global, dag: &dag, query: b"AB", cutoff: usize::MAX };
+    for price in [2, 3, 4] {
+        let l = Limits { price, ..LIMITS };
+        let mut reach = Reach::<3>::new(&layout, l, 2, false).unwrap();
+        assert_eq!(collect::<1, 3, true>(req, l, &layout, &mut reach, 0).unwrap(), Some((2, 2)));
+        let tip: Cell<1> = reach.row(1).at(2);
+        let clip: Cell<1> = reach.row(0).at(2);
+        assert_eq!(tip.best, 1);
+        assert_eq!(clip.delete[0], if price < 4 { u128::MAX } else { 2 });
+    }
+}
+
+#[test]
+fn a_deletion_clip_can_decide_the_final_pair_at_a_fork() {
+    use crate::{Op, Run};
+    let g = Input::new(b"ABBC", &[(S, 1), (1, 2), (2, 3), (2, 4), (3, T), (4, T)]);
+    let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let prices = Prices::new(2, [Gap { open: 5, extend: 1 }]).unwrap();
+    for _ in 0..2 {
+        let req = Request { prices, ends: Ends::Global, dag: &dag, query: b"AB", cutoff: 6 };
+        let hit = attempt::<1, 3, true>(req, LIMITS).unwrap().unwrap().hit.unwrap();
+        assert_eq!((hit.alignment.score, hit.alignment.walk), (6, vec![1, 2, 3]));
+        // Greedy pairing reaches (2,2), but pairing the last B wins
+        // the tie. Its only predecessor is the clipped deletion (1,2).
+        let pair = Run { op: Op::Match, len: 1 };
+        assert_eq!(hit.alignment.runs, [pair, Run { op: Op::Delete, len: 1 }, pair]);
+        dag.reverse_incoming();
+    }
+}
+
+#[test]
+fn paying_an_opening_neither_loses_credit_nor_forces_that_line() {
+    let a = Gap { open: 0, extend: 3 };
+    let b = Gap { open: 4, extend: 1 };
+    let empty = Dag::new(&[], &[(S, T)]).unwrap();
+    let one = Dag::new(&[(1, b'A')], &[(S, 1), (1, T)]).unwrap();
+    for lines in [[a, b], [b, a]] {
+        let prices = Prices::new(13, lines).unwrap();
+        let req = Request { prices, ends: Ends::Global, dag: &empty, query: b"XX", cutoff: 6 };
+        // The first byte costs three or five. Both paid lines can
+        // finish at six, even though another opening would be too dear.
+        let l = Limits { price: 6, ..LIMITS };
+        let layout = Layout::new(&empty).unwrap();
+        let mut reach = Reach::<5>::new(&layout, l, 2, false).unwrap();
+        assert_eq!(collect::<2, 5, true>(req, l, &layout, &mut reach, 0).unwrap(), Some((6, 0)));
+        let tip: Cell<2> = reach.row(2).at(0);
+        assert_eq!(tip.insert, [6, 6]);
+
+        // After X, continuing on its tariff for the remaining deficit
+        // costs nine. Closing, matching A, and opening the other costs seven.
+        let change = Request { dag: &one, query: b"XAYYY", cutoff: 10, ..req };
+        let hit = attempt::<2, 5, true>(change, LIMITS).unwrap().unwrap().hit.unwrap();
+        assert_eq!(hit.alignment.score, 10);
+        assert_eq!(hit.alignment.walk, [1]);
+        assert_eq!(hit.alignment.runs, [
+            crate::Run { op: crate::Op::Insert, len: 1 },
+            crate::Run { op: crate::Op::Match, len: 1 },
+            crate::Run { op: crate::Op::Insert, len: 3 },
+        ]);
+        let low = Request { cutoff: 9, ..change };
+        assert!(attempt::<2, 5, false>(low, LIMITS).unwrap().is_none());
+    }
+}
+
+#[test]
+fn clipped_fees_compare_like_full_precision_whole_gaps() {
+    let rates = [
+        Gap { open: 0, extend: 3 },
+        Gap { open: 4, extend: 1 },
+        Gap { open: usize::MAX, extend: 1 },
+        Gap { open: usize::MAX, extend: usize::MAX },
+        Gap { open: 1, extend: 4094 },
+    ];
+    for a in rates {
+        for b in rates {
+            let p = Prices::new(1, [a, b]).unwrap();
+            for budget in [0, 1, 6, 7, 8, 31, 4095] {
+                let clip = |x: u128| x.min(u128::from(budget) + 1) as u16;
+                let (first, extend) = (p.first.map(clip), p.extend.map(clip));
+                for d in [0, 1, 2, 3, 4, 31, 4094, 4095, 65534] {
+                    let fresh = whole(p, u128::from(d));
+                    for field in [H, ins(0), del(0), ins(1), del(1)] {
+                        let mut want = fresh;
+                        for f in 0..2 {
+                            if field == ins(f) { want = want.min(p.extend[f] * u128::from(d)); }
+                        }
+                        for left in [0, budget / 2, budget] {
+                            assert_eq!(affordable(d, left, field, first, extend), want <= u128::from(left));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_infix_intervals_keep_the_first_address_on_overlap() {
+    let g = Input::chain(&[42; 64]);
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let layout = Layout::new(&dag).unwrap();
+    let (s, j) = layout.position(17);
+    // Eight slots per segment, fewer than all or the predicted span.
+    // Distant arrivals can use two four-slot intervals. Their physical
+    // storage never overlaps, even when some diagonal keys do.
+    for (p, q) in [(0, 2), (0, -3), (0, -13), (14, -9), (-13, 14)] {
+        let mut reach = Reach::<3>::new(&layout, Limits { slots: 16, ..LIMITS }, 40, true).unwrap();
+        let intervals = [p - 2..p + 2, q - 2..q + 2];
+        let row = |k: i32| (k + i32::from(j)) as u16;
+        let mut head = std::collections::BTreeMap::new();
+        for k in [p, q].into_iter().chain(-16..=22).chain((-16..=22).rev()) {
+            let got = reach.slot(s, row(k), j);
+            if !intervals.iter().any(|r| r.contains(&k)) {
+                assert_eq!(got, Err(Stop::Width));
+                let cell: Cell<1> = reach.row(row(k) as usize).at(17);
+                assert_eq!(cell.best, u128::MAX);
+                continue;
+            }
+            let slot = got.unwrap();
+            assert_eq!(*head.entry(k).or_insert(slot), slot);
+            if !reach.covered::<true>(slot, H, j) {
+                reach.record::<true>(slot, H, j, row(k)).unwrap();
+            }
+            for (&key, &old) in &head {
+                let cell: Cell<1> = reach.row(row(key) as usize).at(17);
+                assert_eq!(cell.best, u128::from(row(key)));
+                assert_eq!(slot == old, key == k);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_third_infix_arrival_can_invalidate_a_zero_price_winner() {
+    let prices = Prices::new(2, [Gap { open: 5, extend: 1 }]).unwrap();
+    for first in [b'B', b'A'] {
+        let dag = Dag::new(
+            &[(9, first), (1, b'A'), (8, b'A')], &[(S, 9), (9, 1), (1, 8), (8, T)],
+        ).unwrap();
+        let req = Request { prices, ends: Ends::Infix, dag: &dag, query: b"A", cutoff: 0 };
+        for slots in [4, 6] {
+            let l = Limits { slots, ..LIMITS };
+            let score = attempt::<1, 3, false>(req, l);
+            let trace = attempt::<1, 3, true>(req, l);
+            // Two single-slot intervals suffice for starts after 1
+            // and 9. A free match from the source takes one of them
+            // first, so we can run out before seeing the best end.
+            if slots == 4 && first == b'A' {
+                assert_eq!(score.err(), Some(Stop::Width));
+                assert_eq!(trace.err(), Some(Stop::Width));
+            } else {
+                let answer = score.unwrap().unwrap();
+                assert_eq!(answer.score, 0);
+                assert!(answer.hit.is_none());
+                let hit = trace.unwrap().unwrap().hit.unwrap();
+                assert_eq!((hit.start, hit.end, hit.alignment.score), (9, 1, 0));
+                assert_eq!(hit.alignment.walk, [1]);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_good_anchored_progress_can_extend_the_queue_once() {
+    // One source, one jump, then exactly one event per mismatch.
+    // The first drain enqueues the first mismatch as its third event.
+    let solve = |query: &[u8], ends, cutoff, work, queued| {
+        let g = Input::chain(&vec![b'A'; query.len()]);
+        let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+        let prices = Prices::new(1, [Gap { open: 5, extend: 1 }]).unwrap();
+        let req = Request { prices, ends, dag: &dag, query, cutoff };
+        let limits = Limits { price: 5, probe: Some(1), work, queued, ..LIMITS };
+        attempt::<1, 3, false>(req, limits).map(|answer| answer.unwrap().score)
+    };
+    let q = b"AAAAAABBB";
+    let unbounded = usize::MAX;
+    for ends in [Ends::Global, Ends::Prefix] {
+        assert_eq!(solve(q, ends, unbounded, 3, 100), Ok(3));
+        assert_eq!(solve(q, ends, 3, 3, 100), Err(Stop::Work));
+        assert_eq!(solve(b"AAAAABBBB", ends, unbounded, 3, 100), Err(Stop::Work));
+        // Six events fit. A seventh cannot get a second extension.
+        assert_eq!(solve(b"AAAAAAAABBBB", ends, unbounded, 3, 100), Ok(4));
+        assert_eq!(solve(b"AAAAAAAAAABBBBB", ends, unbounded, 3, 100), Err(Stop::Work));
+        // Ten bucket slots cover prices zero and one before progress.
+        assert_eq!(solve(q, ends, unbounded, 100, 10), Ok(3));
+        assert_eq!(solve(q, ends, 3, 100, 10), Err(Stop::Queue));
+        assert_eq!(solve(q, ends, unbounded, 100, 8), Err(Stop::Queue));
+    }
+    assert_eq!(solve(q, Ends::Infix, unbounded, 3, 100), Err(Stop::Work));
 }
 
 #[test]
@@ -126,21 +343,23 @@ fn diagonal_windows_separate_keys_on_both_sides_of_a_join() {
     let longest = remaining[S];
     for m in [0, 1, 12, 26, 27, 28, 58] {
         for price in [0, 1, 2, 7, 18, 4095] {
-            let mut reach = Reach::<3>::new(&layout, Limits { price, ..LIMITS }, m, true).unwrap();
-            let lower = m.min(longest).saturating_sub(2 * usize::from(price));
-            let upper = longest + usize::from(price);
-            let mut keys = vec![None; LIMITS.slots];
-            let mut slots = std::collections::BTreeMap::new();
-            for (v, &tail) in remaining.iter().enumerate() {
-                let (s, j) = layout.position(v);
-                for i in (0..=m).rev() {
-                    // Allow even losing arrivals, on either edge of
-                    // the interval. Compute tails on the raw byte DAG.
-                    if !(lower..=upper).contains(&(i + tail)) { continue; }
-                    let key = (s, i as i32 - i32::from(j));
-                    let at = reach.slot(s, i as u16, j).unwrap();
-                    assert_eq!(*slots.entry(key).or_insert(at), at);
-                    assert_eq!(*keys[at].get_or_insert(key), key);
+            for (probe, scale) in [(None, 1), (Some(4095), 2)] {
+                let mut reach = Reach::<3>::new(&layout, Limits { price, probe, ..LIMITS }, m, true).unwrap();
+                let lower = m.min(longest).saturating_sub(scale * usize::from(price));
+                let upper = longest + usize::from(price);
+                let mut keys = vec![None; LIMITS.slots];
+                let mut slots = std::collections::BTreeMap::new();
+                for (v, &tail) in remaining.iter().enumerate() {
+                    let (s, j) = layout.position(v);
+                    for i in (0..=m).rev() {
+                        // Allow even losing arrivals, on either edge of
+                        // the interval. Compute tails on the raw byte DAG.
+                        if !(lower..=upper).contains(&(i + tail)) { continue; }
+                        let key = (s, i as i32 - i32::from(j));
+                        let at = reach.slot(s, i as u16, j).unwrap();
+                        assert_eq!(*slots.entry(key).or_insert(at), at);
+                        assert_eq!(*keys[at].get_or_insert(key), key);
+                    }
                 }
             }
         }
@@ -148,22 +367,34 @@ fn diagonal_windows_separate_keys_on_both_sides_of_a_join() {
 }
 
 #[test]
-fn a_paid_deletion_from_a_free_start_fits_the_last_price() {
-    // From the cut after A, deleting the second A also costs one.
-    // Its event reaches diagonal -2 during the winning drain, even
-    // though row-zero deletions do not participate in infix recovery.
+fn a_paid_deletion_from_a_free_start_can_reach_the_last_diagonal() {
     let g = Input::chain(b"AA");
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let layout = Layout::new(&dag).unwrap();
     let prices = Prices::new(1, [Gap { open: 0, extend: 1 }]).unwrap();
-    let req = Request { dag: &dag, query: b"CA", prices, ends: Ends::Infix, cutoff: 1 };
-    let limits = Limits { price: 1, ..LIMITS };
-    let hit = attempt::<1, 3, true>(req, limits).unwrap().unwrap().hit.unwrap();
-    assert_eq!((hit.start, hit.end, hit.alignment.score), (S, 1, 1));
-    assert_eq!(hit.alignment.walk, [1]);
-    assert_eq!(hit.alignment.runs, [
-        crate::Run { op: crate::Op::Insert, len: 1 },
-        crate::Run { op: crate::Op::Match, len: 1 },
-    ]);
+    for (cutoff, probe, price, kept) in [
+        (1, None, 1, false),
+        (usize::MAX, Some(1), 1, true),
+        (3, None, 3, true),
+    ] {
+        let req = Request { dag: &dag, query: b"CA", prices, ends: Ends::Infix, cutoff };
+        let l = Limits { price, probe, ..LIMITS };
+        let hit = attempt::<1, 3, true>(req, l).unwrap().unwrap().hit.unwrap();
+        assert_eq!((hit.start, hit.end, hit.alignment.score), (S, 1, 1));
+        assert_eq!(hit.alignment.walk, [1]);
+        assert_eq!(hit.alignment.runs, [
+            crate::Run { op: crate::Op::Insert, len: 1 },
+            crate::Run { op: crate::Op::Match, len: 1 },
+        ]);
+        // A row-zero deletion is hidden from the traceback cursor.
+        // Inspect the actual write at diagonal -2 before that mask.
+        let mut r = Reach::<3>::new(&layout, l, 2, true).unwrap();
+        let starts = required(req, price);
+        assert_eq!(collect::<1, 3, true>(req, l, &layout, &mut r, starts).unwrap(), Some((1, 1)));
+        let (s, j) = layout.position(2);
+        let at = r.slot(s, 0, j);
+        assert_eq!(at.is_ok_and(|slot| r.covered::<true>(slot, del(0), j)), kept);
+    }
 }
 
 #[test]
