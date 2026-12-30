@@ -10,14 +10,15 @@
 [![CI](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml/badge.svg?branch=main)](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tmokveld/bitfront/blob/main/LICENSE)
 
-Bitfront is a Rust library and command-line tool for exact pairwise sequence alignment and approximate string matching in FASTA, FASTQ and plain text. You choose the scoring model and the result you need. Bitfront [selects an algorithm for each pair](#how-it-works) and can switch algorithms mid-alignment without changing the optimal score.
+Bitfront provides exact pairwise and sequence-to-graph alignment in Rust and Python. Its command-line tool aligns pairs and searches for approximate matches in FASTA, FASTQ and plain text. You choose the scoring model and the result you need. Bitfront [selects an algorithm for each pair](#how-it-works) and can switch algorithms mid-alignment without changing the optimal score.
 
-[CLI](#command-line-alignment-and-search) · [Python](#python) · [Rust](#rust-api) · [C and C++](#c-and-c) · [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) · [Proofs](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/README.md) · [Benchmarks on GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
+[CLI](#command-line-alignment-and-search) · [Python](#python) · [Rust](#rust-api) · [Graphs and consensus](#align-reads-to-a-graph) · [C and C++](#c-and-c) · [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) · [Proofs](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/README.md) · [Benchmarks on GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 
 ## Common use cases
 
 - **Fast pairwise alignment:** Compare sequences end to end (global), find the most similar regions (local) or align overlapping ends. Compute just the score or recover the full alignment as a CIGAR string.
 - **Approximate sequence search:** Screen both strands for primers, adapters or sequence motifs. Search for many patterns at once, allowing substitutions, insertions and deletions.
+- **Align reads to a graph** to compare alternative paths, or add reads in order to build a multiple alignment and extract a consensus.
 - **High-throughput read processing:** Align batches of reads to a shared reference or filter FASTQ records by sequence while preserving quality scores.
 - **Fuzzy text search:** Find words or phrases within a given edit distance, even when the spelling varies.
 
@@ -68,7 +69,7 @@ assert hit.cigar == "3=1D3="
 
 Use `locate` for a score and ranges without a path. For a stream of reads, [`align_iter` and `distance_iter`](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#stream-independent-pairs) preserve input order and return `None` for each cutoff miss.
 
-For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads.
+For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `GraphAligner`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
 
 ```python
 import bitfront
@@ -101,6 +102,8 @@ fn main() -> Result<(), bitfront::Error> {
 The cutoff is inclusive. A distance above the limit returns `Ok(None)`. Use [`infix_align`](https://github.com/tmokveld/bitfront/blob/main/docs/alignment.md#reading-the-edit-path) for the edit path or [`batch::Aligner`](https://github.com/tmokveld/bitfront/blob/main/docs/alignment.md#processing-pairs-in-rust) to process many reads against one reference.
 
 #### Align reads to a graph
+
+If your crate version lacks graph support, point your project at a local checkout with `cargo add --path /path/to/bitfront`.
 
 The Rust module [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md) aligns the whole query to a path through a byte-labelled DAG. Connect sequences with `DagBuilder`, or use `Dag::new` for explicit IDs and edges. Use `align` for a complete path, `align_prefix` for a prefix, or `align_infix` for any contiguous interval. Prefix and infix placements give both boundary IDs and the walk, including deletions. For global alignment with two gap penalties, `graph::TwoPieceAligner` charges the cheaper line for each whole gap.
 

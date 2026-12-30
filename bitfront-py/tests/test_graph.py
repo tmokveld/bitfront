@@ -199,8 +199,22 @@ class GraphTests(unittest.TestCase):
             self.a.align("A", g, mode="local")
         with self.assertRaises(TypeError):
             self.a.score("A", "AC")
-        with self.assertRaises(OverflowError):
-            self.a.score(b"AC", g, max_score=-1)
+
+    def test_unsigned_arguments(self):
+        g = PoaGraph("AC")
+        for n in (-1, Dag.SINK + 1):
+            with self.subTest(value=n):
+                with self.assertRaises(OverflowError):
+                    GraphAligner(n, 1, 1)
+                with self.assertRaises(OverflowError):
+                    GraphAligner(1, 1, 1, second_gap=(n, 1))
+                with self.assertRaises(OverflowError):
+                    Dag([(n, 65)], [(0, n), (n, Dag.SINK)])
+                with self.assertRaises(OverflowError):
+                    g.node(n)
+                with self.assertRaises(OverflowError):
+                    self.a.score(b"AC", g, max_score=n)
+        self.assertIsNone(g.node(Dag.SINK - 1))
         self.assertEqual(self.a.score(b"AC", g), 0)
 
     def test_overflow_and_reuse(self):

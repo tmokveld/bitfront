@@ -149,11 +149,13 @@ assert a.score("A", old) == 6
 assert a.score("A", g) == 0
 ```
 
-`add` returns a `PoaAddition` containing the alignment to the **previous graph** and a copy of the newly recorded read path. `paths()` copies all recorded paths. `node(id)` returns the integer `byte`, stable `column` ID and read `support`, or `None` for an endpoint or unknown ID. `edges()` gives triples of predecessor ID, successor ID and count. `columns()` lists the column IDs in alignment order. `msa()` streams one row at a time in read order. A gap is `None` and a dash is the byte 45. Finish iterating before adding another read. A change during iteration raises `RuntimeError` on the next pending row.
+`add` returns a `PoaAddition` containing the alignment to the **previous graph** and a copy of the newly recorded read path. `paths()` copies all recorded paths. `node(id)` returns the integer `byte`, stable `column` ID and read `support`, or `None` for an endpoint or an unknown ID in range. `edges()` gives triples of predecessor ID, successor ID and count. `columns()` lists the column IDs in alignment order. `msa()` streams one row at a time in read order. A gap is `None` and a dash is the byte 45. Finish iterating before adding another read. A change during iteration raises `RuntimeError` on the next pending row.
 
 Each alignment is exact. The multiple alignment depends on read order. `consensus()` uses [edge support](graph.md#grow-the-graph) and can combine parts of different reads. Its `sequence` is always `bytes`. The result owns its `walk`, `edge_support` and `total_support`, including counts for the endpoint transitions. These counts have no confidence calibration.
 
-Invalid topology, penalties or modes raise `ValueError`. An unbounded optimum beyond the platform's unsigned integer range raises `OverflowError`. With `max_score`, a true score above that limit gives `None` even if it would overflow. A storage failure can still raise an error. If an addition fails, the graph keeps its previous reads. An exception from an input iterator stops `from_reads` without returning a partial graph.
+Graph IDs, penalties and `max_score` must be integers from 0 through `Dag.SINK`, the platform's largest unsigned pointer-sized integer. Byte values in `Dag(nodes, edges)` range from 0 through 255. An integer outside these ranges raises `OverflowError` before graph validation. Within range, the two endpoint IDs are reserved. An invalid topology, a zero mismatch or extension penalty, or an unsupported mode raises `ValueError`. Gap openings may be zero.
+
+An unbounded optimum above `Dag.SINK` raises `OverflowError`. With `max_score`, a true score above that limit gives `None` even if it would overflow. A storage failure can still raise an error. If an addition fails, the graph keeps its previous reads. An exception from an input iterator stops `from_reads` without returning a partial graph.
 
 The graph stores all read paths. Calling `paths()` copies those paths again. Streaming `msa()` materializes one row at a time. A pending iterator keeps its graph alive until the last row, an error or the iterator's release.
 
