@@ -1,11 +1,13 @@
 #![no_main]
 
-use bitfront::{Op, Run, graph::{self, Aligner, Error}, poa::{self, Graph}};
+use bitfront::{CigarFormat, Op, Run, graph::{self, Aligner, Error}, poa::{self, Graph}};
 use bitfront_fuzz::{affine_oracle, graph_oracle as oracle};
 use libfuzzer_sys::fuzz_target;
 
 #[path = "../../src/graph/tests/scripts.rs"]
 mod scripts;
+#[path = "shared/modes.rs"]
+mod modes;
 #[path = "../../src/poa/tests/reference.rs"]
 mod reference;
 #[path = "../../src/poa/tests/choices.rs"]
@@ -84,6 +86,10 @@ fuzz_target!(|data: &[u8]| {
             let expected = tiny.then(|| state.best(read, model));
             if tiny && state.nodes.len() + read.len() <= 7 {
                 placement(&mut a, &saved, &state, read, model, flags & 8 != 0);
+                let keys = [flags ^ i as u8, bytes.first().copied().unwrap_or(flags), i as u8, flags];
+                modes::tiny([g.dag(), &saved], &state.input().paths().unwrap(), read, model, keys);
+            } else if adaptive && i == 2 {
+                modes::scaled([g.dag(), &saved], read, bytes[..4].try_into().unwrap());
             }
             let cost = a.score(read, &saved);
             let result = if flags & 16 == 0 {

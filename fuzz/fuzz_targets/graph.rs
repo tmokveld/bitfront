@@ -1,11 +1,16 @@
 #![no_main]
 
-use bitfront::{affine::Gap, graph::{Aligner, Dag, DagBuilder, Error, TwoPieceAligner}};
+use bitfront::{CigarFormat, Op, Run, affine::Gap, graph::{self, Aligner, Dag, DagBuilder, Error, TwoPieceAligner}};
 use bitfront_fuzz::affine_oracle::{Costs, global_score};
 use bitfront_fuzz::graph_oracle::{
     Input, Model, Path, S, T, cheapest, fixed_price, minimum, replay, replay_costs,
 };
 use libfuzzer_sys::fuzz_target;
+use bitfront_fuzz::{affine_oracle, graph_oracle as oracle};
+#[path = "../../src/graph/tests/scripts.rs"]
+mod scripts;
+#[path = "shared/modes.rs"]
+mod modes;
 
 fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
@@ -16,6 +21,13 @@ fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {
         let hit = path.unwrap();
         assert_eq!(hit.query, 0..q.len());
         assert_eq!(hit.score, price);
+        if g.nodes.len() + q.len() <= 7 {
+            let paths = g.paths().unwrap();
+            let all = paths.iter().map(|p| scripts::tiny(q, &p.text, model)).collect::<Vec<_>>();
+            let (p, s) = scripts::winner(&paths, all.iter());
+            assert_eq!(hit.walk, p.ids);
+            assert_eq!(hit.runs, s.runs());
+        }
         assert_eq!(replay(q, &g.spell(&hit.walk), model, &hit.runs), price as u128);
         if price > 0 {
             assert_eq!(a.score_at_most(q, &dag, price - 1), Ok(None));
@@ -56,6 +68,11 @@ fn placements(g: &Input, paths: &[Path], q: &[u8], model: Model) {
             assert_eq!(path.query, 0..q.len());
             let span = spans().find(|s| s.start == hit.start && s.ids == path.walk).unwrap();
             assert_eq!(span.end(), end);
+            if g.nodes.len() + q.len() <= 7 {
+                let offers = spans().map(|s| scripts::tiny(q, s.text, model)).collect::<Vec<_>>();
+                let (best, script) = scripts::placed(spans().zip(&offers));
+                assert_eq!((hit.start, hit.end, &hit.alignment.runs), (best.start, best.end(), &script.runs()));
+            }
             assert_eq!(replay(q, span.text, model, &path.runs), price as u128);
             if price > 0 {
                 assert_eq!(bounded(&mut a, q, &dag, price - 1), Ok(None));
@@ -136,6 +153,9 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
     if edits & 64 != 0 { q.splice(n / 3..n / 3, [bytes[1]; 8]); }
     if edits & 128 != 0 { q.reverse(); }
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    if flags & 8 != 0 {
+        modes::scaled([&dag; 2], &q, [flags, edits, limit, count]);
+    }
     let solve = |scale| {
         let mut a = Aligner::new(2 * scale, 5 * scale, scale).unwrap();
         let (start, end, mut hit) = match mode {
@@ -320,6 +340,14 @@ fuzz_target!(|data: &[u8]| {
         _ => (penalty(x).max(1), penalty(o), penalty(e).max(1)),
     };
     if n <= 6 && q.len() <= 10 { placements(&g, &paths, q, model); }
+    if n + q.len() <= 7 {
+        let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+        let mut flipped = g.clone();
+        flipped.nodes.reverse();
+        flipped.edges.reverse();
+        let other = Dag::new(&flipped.nodes, &flipped.edges).unwrap();
+        modes::tiny([&dag, &other], &paths, q, model, [x ^ flags, o, e, count]);
+    }
     let other = if flags & 2 == 0 { (0, 3) } else { (usize::from(count % 12), 1) };
     let costs = Costs { mismatch: model.0, gaps: &[(model.1, model.2), other] };
     pieces(&g, q, costs, paths.iter().filter_map(|p| fixed_price(q, &p.text, costs)).min());
