@@ -180,3 +180,73 @@ fn every_connection_pattern_on_three_multibyte_segments() {
         }
     }
 }
+
+#[test]
+fn graph_workers_use_stable_cuts_across_objectives() -> Result<(), Box<dyn std::error::Error>> {
+    use bitfront::{Op, Run, affine::Gap, graph::{FreeEnds, LocalAligner, OverlapError, TwoPieceAligner}};
+    let ids = [400, 23, 78, 9, 11, 3];
+    let nodes = ids.into_iter().zip(*b"-A\0BC-").collect::<Vec<_>>();
+    let mut edges = vec![(SOURCE, 400), (3, SINK), (SOURCE, SINK), (11, SINK)];
+    edges.extend(ids.windows(2).map(|p| (p[0], p[1])));
+    let dag = Dag::new(&nodes, &edges)?;
+    let short = Gap { open: 0, extend: 3 };
+    let long = Gap { open: 4, extend: 1 };
+    let mut cost = TwoPieceAligner::new(15, short, long)?;
+    let mut local = LocalAligner::two_piece(6, 15, long, short)?;
+    let q = b"A\0xxxxxBC";
+    let hit = cost.align_infix_at_most(q, &dag, 9)?.unwrap();
+    assert_eq!(cost.score_infix(q, &dag)?, 9);
+    assert_eq!(cost.score_infix_at_most(q, &dag, 8)?, None);
+    assert_eq!(hit.cuts(), (Cut::After(400), Cut::After(11)));
+    assert_eq!(hit.alignment.walk, ids[1..5]);
+    assert_eq!(hit.alignment.runs, [
+        Run { op: Op::Match, len: 2 }, Run { op: Op::Insert, len: 5 }, Run { op: Op::Match, len: 2 },
+    ]);
+    let free = FreeEnds { graph_prefix: 1, ..FreeEnds::default() };
+    assert_eq!(cost.score_overlap_at_most(q, &dag, free, 9)?, Some(9));
+    assert_eq!(cost.align_overlap(q, &dag, free)?, hit);
+    let invalid = FreeEnds { query_prefix: q.len() + 1, ..free };
+    assert_eq!(cost.align_overlap(q, &dag, invalid), Err(OverlapError::InvalidFreeEnds));
+    let prefix = cost.align_prefix(b"-A\0xxxxxBC", &dag)?;
+    assert_eq!(prefix.start, SOURCE);
+    assert_eq!(prefix.end, hit.end);
+    assert_eq!(prefix.cigar(Extended).to_string(), "3=5I2=");
+    assert_eq!(cost.score_prefix_at_most(b"-A\0xxxxxBC", &dag, 9)?, Some(9));
+    assert_eq!(cost.align_prefix_at_most(b"-A\0xxxxxBC", &dag, 8)?, None);
+    let q = b"_A\0xxxxxBC!";
+    let best = local.align_at_least(q, &dag, 15)?.unwrap();
+    assert_eq!(local.score(q, &dag)?, 15);
+    assert_eq!(local.score_at_least(q, &dag, 16)?, None);
+    assert_eq!(best.alignment.query, 1..10);
+    assert_eq!(best.cuts(), hit.cuts());
+    assert_eq!(best.alignment.runs, hit.alignment.runs);
+    assert_eq!(best.cigar(Standard).to_string(), "2M5I2M");
+    let empty = cost.align_overlap(b"", &dag, FreeEnds::default())?;
+    assert_eq!(empty.cuts(), (Cut::Source, Cut::Source));
+    assert!(empty.alignment.walk.is_empty() && empty.alignment.runs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn distinct_validation_and_true_overflow_errors() {
+    use bitfront::graph::{FreeEnds, LocalAligner, OverlapError};
+    // Preserve compatibility with callers exhaustively matching the original error.
+    let name = |e: Error| match e {
+        Error::InvalidGraph => "graph",
+        Error::InvalidPenalties => "penalties",
+        Error::ScoreOverflow => "overflow",
+        Error::InputTooLong => "storage",
+    };
+    let dag = Dag::new(&[(3, b'A'), (9, b'A')], &[(SOURCE, 3), (3, 9), (9, SINK)]).unwrap();
+    let top = usize::MAX;
+    let mut local = LocalAligner::new(top, 1, 0, 1).unwrap();
+    assert_eq!(name(local.align_at_least(b"AA", &dag, top).unwrap_err()), "overflow");
+    assert_eq!(local.align(b"A", &dag).unwrap().alignment.score, top);
+    let mut price = Aligner::new(1, top - 1, 1).unwrap();
+    let zero = FreeEnds::default();
+    assert_eq!(price.align_overlap_at_most(b"", &dag, zero, top), Ok(None));
+    let e = price.score_overlap(b"", &dag, zero).unwrap_err();
+    assert_eq!(e, OverlapError::Alignment(Error::ScoreOverflow));
+    assert_eq!(std::error::Error::source(&e).unwrap().to_string(), Error::ScoreOverflow.to_string());
+    assert_eq!(price.score_overlap(b"A", &dag, zero), Ok(top));
+}

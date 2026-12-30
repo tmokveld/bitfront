@@ -230,3 +230,36 @@ fn borrowed_path_and_previous_walk_differ_on_deleted_bytes() -> Result<(), Error
     assert_eq!(g.node(2).unwrap().support, 2);
     Ok(())
 }
+
+#[test]
+fn query_clipping_uses_borrowed_and_owned_dags_read_only() -> Result<(), Box<dyn std::error::Error>> {
+    use bitfront::{affine::Gap, graph::{FreeEnds, LocalAligner, TwoPieceAligner}};
+    let reads: &[&[u8]] = &[b"zABC!DEFww", b"zAXC!DEFww", b"zABC!DEFww"];
+    let mut build = Aligner::new(2, 3, 1)?;
+    let mut graph = Graph::from_reads(reads, &mut build)?;
+    let control = Graph::from_reads(reads, &mut Aligner::new(2, 3, 1)?)?;
+    let saved = graph.snapshot()?;
+    let mut high = LocalAligner::new(2, 1, 0, 2)?;
+    let mut cost = TwoPieceAligner::new(2, Gap { open: 3, extend: 1 }, Gap { open: 0, extend: 3 })?;
+    let free = FreeEnds { query_prefix: 2, graph_suffix: 2, ..FreeEnds::default() };
+    let local = high.align_at_least(b"xxABCDEFy", graph.dag(), 10)?.unwrap();
+    let hit = cost.align_overlap(b"__zABC!DEF", graph.dag(), free)?;
+    for dag in [graph.dag(), &saved] {
+        assert_eq!(high.align(b"xxABCDEFy", dag)?, local);
+        assert_eq!(local.alignment.query, 2..8);
+        assert_eq!(local.cigar(CigarFormat::Extended).to_string(), "3=1D3=");
+        assert_eq!(cost.align_overlap_at_most(b"__zABC!DEF", dag, free, 0)?.as_ref(), Some(&hit));
+        assert_eq!(hit.alignment.query, 2..10);
+        assert_eq!(hit.alignment.walk, cost.align_prefix(b"zABC!DEF", dag)?.alignment.walk);
+        assert_eq!(cost.align_infix(b"ABC!DEF", dag)?.alignment.walk, local.alignment.walk);
+        assert_eq!(build.score_overlap(b"__zABC!DEF", dag, free)?, 0);
+    }
+    assert!(graph.paths().eq(control.paths()));
+    assert_eq!(graph.edges(), control.edges());
+    assert_eq!(graph.columns(), control.columns());
+    assert_eq!(graph.consensus()?, control.consensus()?);
+    graph.add(&mut build, b"zABCDEFww")?;
+    assert_eq!(high.align(b"xxABCDEFy", &saved)?, local);
+    assert_eq!(high.score(b"xxABCDEFy", graph.dag())?, 12);
+    Ok(())
+}
