@@ -334,6 +334,10 @@ pub(super) fn engines<const N: usize, const F: usize>(
         }
     }
     core.control.force = Force::Auto;
+    // Ignore the small-input dispatch threshold. Every trial limit takes
+    // several passes, so unoptimized builds check a part of the panel.
+    let skip = cfg!(debug_assertions) && !(want.score + dag.width()).is_multiple_of(7);
+    if !q.is_empty() && !skip { crate::graph::strip::tests::both_widths(core, ends, dag, q, cuts, want); }
 }
 
 fn direct(r: &Route) {

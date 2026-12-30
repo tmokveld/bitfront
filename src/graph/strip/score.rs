@@ -59,7 +59,7 @@ fn save<T: Lane, const F: usize>(border: &mut [State<T, F>], tiles: &[Tile<T, F>
 // row only when nothing can read its old one. That is the moment when
 // its tile becomes free, and for the source the end of the strip.
 pub(super) fn solve<T: Lane, const N: usize, const F: usize>(
-    req: Request<'_, N>, fees: Fees<T, N>, mask: Option<Envelope>, limit: usize, ring: Ring,
+    req: Request<'_, N>, fees: Fees<T, N>, mask: Option<Envelope<'_>>, limit: usize, ring: Ring,
     cache: &mut Vec<State<u16, F>>,
 ) -> Result<Option<usize>, Error> {
     let Request { dag, query, ends, .. } = req;
@@ -69,7 +69,7 @@ pub(super) fn solve<T: Lane, const N: usize, const F: usize>(
     fees.start(ends, dag, border);
     let mut old = 0..width;
     for (j, part) in query.chunks(STRIP).enumerate() {
-        let span = mask.as_ref().map_or(0..width, |mask| mask.strip(j, m));
+        let span = mask.map_or(0..width, |mask| mask.strip(j, m));
         if span.is_empty() { return Ok(None); }
         let letters = lanes(part);
         let row = part.len() - 1;
@@ -110,6 +110,7 @@ pub(super) fn solve<T: Lane, const N: usize, const F: usize>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::Lengths;
     use super::*;
     use crate::affine::Gap;
     use crate::graph::tests::oracle::Input;
@@ -127,15 +128,16 @@ mod tests {
         rings.extend([1, 2, 3, 7, 32].map(|batch| Ring::new(dag.reach(), width, batch)));
         // Reused storage starts with prices that look attractive.
         let mut cache = vec![[0; F]; 7];
+        let lengths = Lengths::new(dag).unwrap().unwrap();
         for &ring in &rings {
             let req = Request { prices, ends, query: q, dag, cutoff: usize::MAX };
             assert_eq!(solve::<T, N, F>(req, fees, None, limit, ring, &mut cache), Ok(expected), "{ring:?}");
             cache.fill([0; F]);
-            if N == 1 && ends == Ends::Global {
+            if ends.anchored() {
                 // The mask keeps every path within its own budget.
                 for k in [want, want + 1, want.saturating_sub(1), limit] {
                     let k = k.min(limit);
-                    let mask = Envelope::new(dag, q.len(), k / prices.extend[0] as usize).unwrap();
+                    let mask = Envelope::new(&lengths, q.len(), prices.gaps(k), ends);
                     let Some(mask) = mask else { assert!(want > k); continue };
                     let pitch = (0..q.len().div_ceil(STRIP)).map(|j| mask.strip(j, q.len()).len()).max().unwrap_or(0);
                     let ring = ring.slots.map_or(Ring { tiles: pitch, ..ring }, |_| Ring::new(dag.reach(), pitch, ring.batch));
@@ -159,7 +161,9 @@ mod tests {
             }
             for other in [Gap { open: o + 4, extend: 1 }, Gap { open: 0, extend: 3 }] {
                 let p = Prices::new(x, [gap, other]).unwrap();
-                rings += agree::<u8, 2, 5>(&dag, q, p, Ends::Global) + agree::<u16, 2, 5>(&dag, q, p, Ends::Global);
+                for ends in [Ends::Global, Ends::Prefix] {
+                    rings += agree::<u8, 2, 5>(&dag, q, p, ends) + agree::<u16, 2, 5>(&dag, q, p, ends);
+                }
             }
         }
         rings

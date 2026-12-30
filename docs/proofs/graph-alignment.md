@@ -220,17 +220,40 @@ At row seven the raw scan for $a$ offers 18 from row one. Its best offer is 16 f
 
 With lane maximum $T$ and $N$ lanes, subtracting a bias from a saturated value can leave as little as $T-(N-1)\max_f e_f$. Accept only a price **strictly below** that value. Nonnegative future charges cannot turn a clipped high price into an accepted winner. For unit extension the largest accepted scores are 239 for sixteen byte lanes and 65,527 for eight halfword lanes. Unsupported fees or inconclusive trials lead to a wider calculation.
 
-### The global length mask
+### Which cells can a narrow trial skip
 
-Only one-line global strips use the [length mask](../../src/graph/strip/envelope.rs). Let $r=\lfloor k/e\rfloor$ for the strip budget $k$. A path within that budget uses at most $r$ gap bytes. Let $[S,L]$ give the minimum and maximum complete spelling lengths. Write $[s,t]$ for the corresponding extremes after a cut. A stop offers zero even when there are also outgoing bytes. Suppose $n$ gap bytes have been used by row $i$. The remaining query length $m-i$ lies at distance $d=\max(0,m-i-t,i+s-m)$ from $[s,t]$, so at least $d$ more gap bytes are needed.
-
-Concatenating a prefix with either extreme suffix gives $i+t\le L+n$, $i+s\ge S-n$ and $t-s\le L-S$. Also $i+t\ge m-d$ and $i+s\le m+d$. Adding the two lower bounds, and using $2(i+t)=(i+t)+(i+s)+(t-s)$ for the upper bound, yields
+A trial with a price limit $k$ can leave out every vertex that no alignment within $k$ visits. The [length mask](../../src/graph/strip/envelope.rs) finds them from path lengths alone. First count the gap bytes that $k$ can buy. Line $f$ opens for $o_f$ and extends for $e_f$ per byte. All $n$ gap bytes of an alignment, however many gaps and lines they use, cost at least $\min_f(o_f+e_fn)$, because merging two gaps or moving one to the flatter line never costs more. So $n\le r$ with
 
 $$
-m-A\le i+t\le L+A,\qquad A=\left\lfloor (m+r-S)/2\right\rfloor
+r=\max_f\left\lfloor\frac{k-o_f}{e_f}\right\rfloor,
 $$
 
-because $n+d\le r$. Retain the union across the strip, including equality. A pair into its first row reads the previous border even outside the new span. Every affordable walk survives, including ties. Binary search for the active ranks requires the longest remaining lengths to be nonincreasing. A topological order alone need not have that property. For instance, [a one-byte branch](../../src/graph/strip/tests.rs) can precede the first byte of a 128-byte branch. Their remaining lengths are zero and 127. The worker checks the order and can retry on the full width.
+taking a line as zero when $k<o_f$. Let $[S,L]$ give the fewest and the most bytes on a complete path and $[s,t]$ the same after a vertex, where a stop offers zero even when there are also outgoing bytes. Suppose an alignment has consumed $i$ query bytes at that vertex and used $n$ gap bytes. Its path so far and the longest suffix form a complete path, so $S-n\le i+t\le L+n$. If $i+t<m$, the remaining query needs at least $d=m-i-t$ more gap bytes. With $n+d\le r$,
+
+$$
+i+t\ge m-r,\qquad i+t\ge S-r,\qquad 2(i+t)\ge m+S-r,\qquad i+t\le L+r.
+$$
+
+The third bound adds $i+t\ge S-n$ to $i+t\ge m-d$. A prefix alignment may stop at any vertex, and these are all the bounds it has. A global alignment must also spell at least $s$ more bytes. It needs $i+s-m$ gap bytes if that is positive, which adds $i+s\le m+d$. With $s$ and $t$ at the same vertex, $t+S\le L+s$. Adding these to $i+t\le L+n$ and rounding down gives
+
+$$
+i+t\le L+\left\lfloor (m+r-S)/2\right\rfloor .
+$$
+
+If the length difference alone exceeds $r$, no alignment costs $k$ or less and there is no mask. Every bound includes equality, so all walks within $k$ keep all their cells. Tied ends and tied predecessors survive too. An infix can start anywhere, so it has no mask.
+
+Retain the union of these ranks across a strip. A pair into its first row reads the previous border even outside the new span. Binary search for the ranks requires the longest remaining lengths to be nonincreasing. A topological order alone need not have that property. For instance, [a one-byte branch](../../src/graph/strip/tests.rs) can precede the first byte of a 128-byte branch. Their remaining lengths are zero and 127. The worker checks the order and can retry on the full width.
+
+### One narrow trial after a wavefront
+
+One-line global alignments of at least 128 bytes always begin their strips with a mask. For prefixes, infixes and two gap lines the worker does so [only after a wavefront has given up](../../src/graph/strip.rs). It makes at most one such trial.
+
+1. Look for the largest limit whose mask holds at most half of the cells. If that is at least twice what one-byte prices can report, use two-byte prices with that limit and mask.
+2. Otherwise use one-byte prices up to their own limit, with the mask if there is one.
+
+Both cost at most about half of a full table with two-byte prices, since a register holds twice as many one-byte prices. A successful trial saves the rest. After an unsuccessful one the worker fills the full table. The choice uses lengths and prices only. How far the wavefront came is a poor guide, since its errors can all lie at one end.
+
+For example, align 1,152 query bytes to a prefix of a chain of as many bytes, with mismatches at 2 and gaps at $5+2n$. One-byte lanes can report a price of up to 224, since the insertion scan needs some headroom. A mask with half of the cells allows more than twice that, so the trial uses two-byte prices. On a chain of 512 bytes a mask for such a limit would hold most cells, and the trial uses one-byte prices. [The test](../../src/graph/strip/tests.rs) follows both choices on a branching graph, each with a query that the trial can finish and one that it cannot.
 
 ## What a failed trial means
 

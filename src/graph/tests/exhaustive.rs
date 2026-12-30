@@ -114,10 +114,6 @@ fn panel(through: usize) {
                             super::adaptive::engines(&mut worker.core, crate::graph::Ends::Global,
                                                      &dag, q, (0, end), &hit);
                         }
-                        if !q.is_empty() && (through == 4 || n <= 2) {
-                            // Ignore the small-input dispatch threshold.
-                            super::super::strip::tests::both_widths(worker.core.prices, &dag, q, &hit);
-                        }
                         if paths.len() == 1 {
                             assert_eq!(pairwise.score(q, &walk.text, affine::Mode::Global), Ok(price));
                         }

@@ -165,6 +165,7 @@ impl<const N: usize, const F: usize> Worker<N, F> {
     }
 
     fn fast<const TRACE: bool>(&mut self, req: Request<'_, N>) -> ControlFlow<Option<Answer>> {
+        let mut refused = false;
         if let Some(l) = self.plan(req, TRACE) {
             let trial = wave::attempt::<N, F, TRACE>(req, l);
             #[cfg(test)]
@@ -174,6 +175,7 @@ impl<const N: usize, const F: usize> Worker<N, F> {
                 { self.control.last.engine = Some(Engine::Wave); }
                 return Break(answer);
             }
+            refused = true;
         }
         let selected = strip::eligible(req.prices, req.dag, req.query.len());
         #[cfg(test)]
@@ -185,7 +187,7 @@ impl<const N: usize, const F: usize> Worker<N, F> {
         if selected {
             #[cfg(test)]
             { self.control.last.strips = true; }
-            if let Some(answer) = strip::solve(req, TRACE, self.packed()) {
+            if let Some(answer) = strip::solve(req, TRACE, refused, self.packed()) {
                 #[cfg(test)]
                 { self.control.last.engine = Some(Engine::Strips); }
                 return Break((answer.score <= req.cutoff).then_some(answer));

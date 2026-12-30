@@ -35,8 +35,10 @@
 //!
 //! The worker can also start directly with SIMD strips. If a wavefront
 //! exceeds its trial budget, the worker drops it and starts dynamic
-//! programming with the original cutoff. Wide scalar prices handle
-//! unsupported or inconclusive packed computations. A bounded call
+//! programming with the original cutoff. It may first try once with a
+//! lower price limit, which allows narrower lanes or fewer vertices.
+//! Wide scalar prices handle unsupported or inconclusive packed
+//! computations. A bounded call
 //! returns `Ok(None)` only once the optimum is known to exceed the
 //! inclusive limit. Insufficient storage for the required computation
 //! returns [`Error::InputTooLong`].

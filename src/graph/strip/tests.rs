@@ -1,16 +1,38 @@
 use super::*;
-use crate::graph::{Aligner, Alignment, SINK, SOURCE, tests::oracle::Input};
+use crate::graph::{Aligner, Alignment, SINK, SOURCE, adaptive::Worker, tests::oracle::Input};
 
-// Called on the script enumeration panel. No dispatch and no retry
-// can hide a bad narrow answer or an unnecessary refusal.
-pub(in crate::graph) fn both_widths(p: Prices, dag: &Dag, q: &[u8], want: &Alignment) {
+// Called on the script enumeration panels. No dispatch and no retry
+// can hide a bad narrow answer or an unnecessary refusal. Move the
+// limit of a mask through the best price. Report the full placement.
+pub(in crate::graph) fn both_widths<const N: usize, const F: usize>(
+    core: &Worker<N, F>, ends: Ends, dag: &Dag, q: &[u8], (start, end): (usize, usize), want: &Alignment,
+) {
+    let p = core.prices;
     let path = Some(want.score);
     let mut cache = Vec::new();
-    let req = Request { prices: p, ends: Ends::Global, query: q, dag, cutoff: want.score };
-    let byte = attempt::<u8, 1, 3>(req, path, path, &mut cache).unwrap().unwrap();
-    let word = attempt::<u16, 1, 3>(req, path, None, &mut cache).unwrap().unwrap();
-    assert_eq!(byte.hit.as_ref().map(|p| &p.alignment), Some(want));
-    assert_eq!(word.hit.as_ref().map(|p| &p.alignment), Some(want));
+    let req = Request { prices: p, ends, query: q, dag, cutoff: want.score };
+    let lengths = Lengths::new(dag).unwrap().unwrap();
+    let mut trials = vec![(true, Trial::FULL)];
+    for limit in [want.score.saturating_sub(1), want.score, want.score + 1, want.score + 7] {
+        if !ends.anchored() { continue; }
+        // No mask means that even the necessary gaps cost too much.
+        match Envelope::new(&lengths, q.len(), p.gaps(limit), ends) {
+            Some(mask) => trials.push((limit >= want.score, Trial { limit, mask: Some(mask) })),
+            None => assert!(limit < want.score),
+        }
+    }
+    for (found, trial) in trials {
+        for path in [path, None] {
+            let byte = attempt::<u8, N, F>(req, path, trial, &mut cache).unwrap();
+            let word = attempt::<u16, N, F>(req, path, trial, &mut cache).unwrap();
+            for answer in [byte, word] {
+                assert_eq!(answer.as_ref().map(|a| a.score), found.then_some(want.score));
+                let Some(Answer { hit, .. }) = answer else { continue };
+                let hit = hit.as_ref().map(|p| (p.start, p.end, &p.alignment));
+                assert_eq!(hit, path.map(|_| (start, end, want)));
+            }
+        }
+    }
 }
 
 fn fields<T: Lane>(input: &Input, q: &[u8], p: Prices, k: Option<usize>) {
@@ -33,7 +55,8 @@ fn scatter<T: Lane, const N: usize, const F: usize>(
     for &(u, v) in &input.edges {
         if v != SINK { next[rank(u)].push(rank(v)); }
     }
-    let mask = k.map(|k| Envelope::new(&dag, q.len(), k / p.extend[0] as usize).unwrap().unwrap());
+    let lengths = Lengths::new(&dag).unwrap().unwrap();
+    let mask = k.map(|k| Envelope::new(&lengths, q.len(), p.gaps(k), ends).unwrap());
     let span = |j: usize| mask.as_ref().map_or(0..w, |b| {
         b.span(j * STRIP + 1, q.len().min((j + 1) * STRIP))
     });
@@ -172,8 +195,8 @@ fn ceilings_are_exclusive_and_retries_are_exact() {
         let want = compare(&input, &q, (2, 5, 1));
         assert_eq!(want.score, n);
         let req = Request { prices: p, ends: Ends::Global, query: &q, dag: &dag, cutoff: n };
-        let byte = attempt::<u8, 1, 3>(req, Some(n), None, &mut Vec::new()).unwrap();
-        let word = attempt::<u16, 1, 3>(req, Some(n), None, &mut Vec::new()).unwrap();
+        let byte = attempt::<u8, 1, 3>(req, Some(n), Trial::FULL, &mut Vec::new()).unwrap();
+        let word = attempt::<u16, 1, 3>(req, Some(n), Trial::FULL, &mut Vec::new()).unwrap();
         assert_eq!(byte.and_then(|a| a.hit).map(|p| p.alignment).as_ref(), (n < 240).then_some(&want));
         assert_eq!(word.and_then(|a| a.hit).map(|p| p.alignment).as_ref(), (n < 65_528).then_some(&want));
     }
@@ -200,9 +223,10 @@ fn joins_and_gaps_across_checkpoints() {
 fn refills<T: Lane>(dag: &Dag, q: &[u8], p: Prices, want: &Alignment) {
     let fees = Fees::<T>::new(p).unwrap();
     let count = q.len().div_ceil(STRIP);
+    let lengths = Lengths::new(dag).unwrap().unwrap();
     for groups in 1..=count {
         let saved = count.div_ceil(groups);
-        let mask = Envelope::new(dag, q.len(), want.score).unwrap().unwrap();
+        let mask = Envelope::new(&lengths, q.len(), p.gaps(want.score), Ends::Global).unwrap();
         let pitch = (0..count).map(|j| {
             mask.span(j * STRIP + 1, q.len().min((j + 1) * STRIP)).len()
         }).max().unwrap();
@@ -307,8 +331,8 @@ fn a_topological_order_can_still_require_unmasked_strips() {
     let mut a = Aligner::new(2, 5, 1).unwrap();
     let want = a.align(&q, &original).unwrap();
     assert_eq!(want.score, 2);
-    assert!(Envelope::new(&original, q.len(), 2).unwrap().is_some());
-    assert!(Envelope::new(&dag, q.len(), 2).unwrap().is_none());
+    assert!(Lengths::new(&original).unwrap().is_some());
+    assert!(Lengths::new(&dag).unwrap().is_none());
     let direct = Route { wave: None, strips: true, engine: Some(Engine::Strips) };
     for k in [1, 2, 3] {
         assert_eq!(a.score_at_most(&q, &dag, k), Ok((k >= 2).then_some(2)));
@@ -393,24 +417,30 @@ fn inclusive_cutoff_survives_width_changes() {
 fn mask_covers_every_affordable_walk_cut() {
     // Enumerate complete paths on raw IDs. Charge only the unavoidable
     // gap bytes on each side of a cut. Include calls that could start
-    // or finish at an internal vertex and the direct empty path.
-    let mut cuts = 0;
+    // or finish at an internal vertex and the direct empty path. A
+    // prefix may stop after any byte of a path.
+    let mut cuts = [0; 2];
     for n in 0..=4 {
         crate::graph::tests::exhaustive::ordered(n, |input| {
             let Some(paths) = input.paths() else { return };
             let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+            let lengths = Lengths::new(&dag).unwrap().unwrap();
             let mut rank = vec![0; n + 1];
             for v in 1..dag.width() { rank[dag.id(v)] = v; }
             for m in 1..=5 {
                 for gaps in 0..=5 {
-                    let mask = Envelope::new(&dag, m, gaps).unwrap();
-                    for i in 1..=m {
-                        let active = mask.as_ref().map_or(0..0, |h| h.span(i, i));
-                        for path in &paths {
-                            for (j, v) in [SOURCE].into_iter().chain(path.ids.iter().copied()).enumerate() {
-                                if i.abs_diff(j) + (m - i).abs_diff(path.ids.len() - j) <= gaps {
-                                    assert!(active.contains(&rank[v]));
-                                    cuts += 1;
+                    for (ends, cuts) in [Ends::Global, Ends::Prefix].into_iter().zip(&mut cuts) {
+                        let mask = Envelope::new(&lengths, m, gaps, ends);
+                        for i in 1..=m {
+                            let active = mask.as_ref().map_or(0..0, |h| h.span(i, i));
+                            for path in &paths {
+                                let len = path.ids.len();
+                                for (j, v) in [SOURCE].into_iter().chain(path.ids.iter().copied()).enumerate() {
+                                    let stop = if ends == Ends::Global { len..=len } else { j..=len };
+                                    if stop.into_iter().any(|end| i.abs_diff(j) + (m - i).abs_diff(end - j) <= gaps) {
+                                        assert!(active.contains(&rank[v]));
+                                        *cuts += 1;
+                                    }
                                 }
                             }
                         }
@@ -419,7 +449,7 @@ fn mask_covers_every_affordable_walk_cut() {
             }
         });
     }
-    assert_eq!(cuts, 2_937_439);
+    assert_eq!(cuts, [2_937_439, 3_387_339]);
 }
 
 #[test]
@@ -484,5 +514,91 @@ fn paid_fields_across_crossovers_saturation_and_free_borders() {
             scatter::<u8, 1, 3>(&input, &q[..n], p, None, ends);
             scatter::<u16, 1, 3>(&input, &q[..n], p, None, ends);
         }
+    }
+}
+
+// Which narrow trial follows a refused front, and does it finish? Every
+// answer must match the wide engine at the original cutoff.
+fn after_a_refusal<const N: usize, const F: usize>(
+    core: &mut Worker<N, F>, ends: Ends, dag: &Dag, q: &[u8], (narrow, masked, found): (bool, bool, bool),
+) {
+    use crate::graph::adaptive::{Engine, Force, Route};
+    core.control.force = Force::Wide;
+    let want = core.place(ends, q, dag, usize::MAX).unwrap().unwrap();
+    let best = want.alignment.score;
+    core.control.force = Force::Auto;
+    let req = Request { prices: core.prices, ends, query: q, dag, cutoff: usize::MAX };
+    let lengths = Lengths::new(dag).unwrap().filter(|_| ends.anchored());
+    let (bytes, trial) = retry(req, lengths.as_ref()).unwrap();
+    assert_eq!((bytes, trial.mask.is_some(), best <= trial.limit), (narrow, masked, found));
+    if bytes { assert_eq!(trial.limit, 255 - 15 * *core.prices.extend.iter().max().unwrap() as usize - 1); }
+    if let Some(mask) = trial.mask {
+        let all = dag.width() * q.len().div_ceil(STRIP);
+        assert!(mask.tiles(q.len()) <= if bytes { all } else { all / 2 });
+    }
+    for path in [None, Some(usize::MAX)] {
+        let mut cache = Vec::new();
+        let answer = if bytes {
+            attempt::<u8, N, F>(req, path, trial, &mut cache)
+        } else {
+            attempt::<u16, N, F>(req, path, trial, &mut cache)
+        };
+        assert_eq!(answer.unwrap().map(|a| a.score), found.then_some(best));
+    }
+    for k in [best - 1, best, usize::MAX] {
+        assert_eq!(core.score(ends, q, dag, k), Ok((k >= best).then_some(best)));
+        assert!(matches!(core.control.last, Route { wave: Some(Err(_)), engine: Some(Engine::Strips), .. }));
+        assert_eq!(core.place(ends, q, dag, k).unwrap().as_ref(), (k >= best).then_some(&want));
+        assert!(matches!(core.control.last, Route { wave: Some(Err(_)), engine: Some(Engine::Strips), .. }));
+    }
+}
+
+#[test]
+fn one_narrow_trial_follows_a_refused_front() {
+    use crate::affine::Gap;
+    use crate::graph::TwoPieceAligner;
+    let mut one = Aligner::new(2, 5, 2).unwrap();
+    let mut two = TwoPieceAligner::new(2, Gap { open: 5, extend: 2 }, Gap { open: 20, extend: 1 }).unwrap();
+    // On the longer graph half of the ranks can hold over twice the
+    // price of a byte. Few edits fit in either trial. When all later
+    // bytes differ, only the whole table can answer.
+    for (n, narrow) in [(512, true), (1152, false)] {
+        let text: Vec<u8> = (0..n).map(|i| (i * 73 % 251) as u8).collect();
+        let mut input = Input::chain(&text);
+        input.nodes.push((n + 1, 252));
+        input.edges.extend([(150, n + 1), (n + 1, 152)]);
+        let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+        for (step, found) in [(12, true), (1, false)] {
+            let mut q = text.clone();
+            q[150] = 252;
+            for i in (100..n).step_by(step) { q[i] = 254; }
+            after_a_refusal(&mut one.core, Ends::Prefix, &dag, &q, (narrow, true, found));
+            after_a_refusal(&mut two.core, Ends::Global, &dag, &q, (narrow, true, found));
+            // Without a common start there is no mask.
+            after_a_refusal(&mut one.core, Ends::Infix, &dag, &q, (true, false, found));
+        }
+    }
+}
+
+#[test]
+fn a_failed_trial_leaves_no_storage_beside_a_larger_table() {
+    let n = 6000;
+    let input = Input::chain(&vec![b'A'; n]);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    // Insert the entire query. That exceeds what bytes can report, and
+    // the halfword table for traceback exceeds the retained size.
+    let q = [b'B'; 128];
+    let prices = Aligner::new(9, 5, 2).unwrap().core.prices;
+    let req = Request { prices, ends: Ends::Infix, query: &q, dag: &dag, cutoff: usize::MAX };
+    let (_, trial) = retry(req, None).unwrap();
+    let mut cache = Vec::new();
+    assert!(attempt::<u8, 1, 3>(req, Some(usize::MAX), trial, &mut cache).unwrap().is_none());
+    let used = cache.capacity();
+    assert!(used > 0 && 66 * (n + 1) * size_of::<State<u16>>() > KEEP_BYTES);
+    // Storage from an earlier call stays if the trial can use it.
+    for (before, after) in [(0, 0), (10, 0), (used, used)] {
+        let mut cache = Vec::<State<u16>>::with_capacity(before);
+        assert_eq!(solve(req, true, true, &mut cache).map(|a| a.score), Some(5 + 2 * 128));
+        assert_eq!(cache.capacity(), after);
     }
 }

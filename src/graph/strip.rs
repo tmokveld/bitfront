@@ -11,7 +11,7 @@ mod kernel;
 mod score;
 #[cfg(test)]
 pub(super) mod tests;
-use envelope::Envelope;
+use envelope::{Envelope, Lengths};
 
 const STRIP: usize = 64;
 const H: usize = 0;
@@ -150,7 +150,7 @@ struct Table<'a, T, const N: usize, const F: usize> {
     dag: &'a Dag,
     query: &'a [u8],
     fees: Fees<T, N>,
-    envelope: Option<Envelope>,
+    envelope: Option<Envelope<'a>>,
     limit: usize,
     // Save a complete border at the start of every slab. A single
     // slab holds all intermediate borders and tiles.
@@ -274,21 +274,28 @@ fn storage<'a, const F: usize>(
     Ok(&mut buffer[..words])
 }
 
+// Prices above the limit are of no interest, nor is any rank outside
+// the mask. The mask must keep every walk within the limit.
+#[derive(Clone, Copy)]
+struct Trial<'a> {
+    limit: usize,
+    mask: Option<Envelope<'a>>,
+}
+
+impl Trial<'_> {
+    const FULL: Self = Self { limit: usize::MAX, mask: None };
+}
+
 fn attempt<T: Lane, const N: usize, const F: usize>(
-    req: Request<'_, N>, path: Option<usize>, budget: Option<usize>,
+    req: Request<'_, N>, path: Option<usize>, trial: Trial<'_>,
     cache: &mut Vec<State<u16, F>>,
 ) -> Result<Option<Answer>, Error> {
     let Request { prices, dag, query, ends, .. } = req;
     let Some(fees) = Fees::<T, N>::new(prices) else { return Ok(None) };
-    let Some(mut limit) = fees.limit() else { return Ok(None) };
+    let Some(limit) = fees.limit() else { return Ok(None) };
+    let limit = limit.min(trial.limit);
+    let envelope = trial.mask;
     let m = query.len();
-    let mut envelope = None;
-    if let Some(k) = budget {
-        debug_assert!(N == 1 && ends == Ends::Global);
-        limit = limit.min(k);
-        envelope = Envelope::new(dag, m, limit / fees.extend[0].into())?;
-        if envelope.is_none() { return Ok(None); }
-    }
 
     // The same rank spans drive both sizing and filling. Replaying a
     // prefix can shorten them but cannot enlarge them.
@@ -327,23 +334,87 @@ pub(super) fn eligible<const N: usize>(p: Prices<N>, dag: &Dag, m: usize) -> boo
     m >= 24 && dag.width() >= 16 && Fees::<u16, N>::new(p).and_then(Fees::limit).is_some()
 }
 
+impl<const N: usize> Prices<N> {
+    // The largest price that these lanes can report.
+    fn limit<T: Lane>(self) -> usize {
+        Fees::<T, N>::new(self).and_then(Fees::limit).unwrap_or(0)
+    }
+
+    // The most gap bytes a price can buy. Splitting them over several
+    // gaps or both lines never makes them cheaper.
+    fn gaps(self, price: usize) -> usize {
+        (0..N).map(|f| {
+            let open = self.first[f] - self.extend[f];
+            ((price as u128).saturating_sub(open) / self.extend[f]) as usize
+        }).max().unwrap_or(0)
+    }
+}
+
+// Many alignments that are too expensive for a wavefront still fit in
+// a byte. Filling every rank with byte lanes costs half as much as with
+// halfwords. Masked halfwords take their place if half of the ranks
+// allow at least twice the price. Both choices bound what a failure can
+// waste. They do not depend on where the front found its edits.
+fn retry<'a, const N: usize>(
+    req: Request<'_, N>, lengths: Option<&'a Lengths>,
+) -> Option<(bool, Trial<'a>)> {
+    let Request { prices, dag, query, ends, .. } = req;
+    let m = query.len();
+    let (bytes, words) = (prices.limit::<u8>(), prices.limit::<u16>());
+    if let Some(lengths) = lengths {
+        // Limits that cannot even pay for the difference in length have
+        // no mask. They precede all others, so search beyond them.
+        let mask = |k| Envelope::new(lengths, m, prices.gaps(k), ends);
+        let fits = |k| mask(k).is_none_or(|mask| mask.tiles(m) <= dag.width().saturating_mul(m.div_ceil(STRIP)) / 2);
+        let (mut k, mut end) = ((2 * bytes).max(1), words);
+        if k < end && fits(k) {
+            while end - k > k / 8 {
+                let mid = k + (end - k) / 2;
+                if fits(mid) { k = mid; } else { end = mid; }
+            }
+            if let Some(mask) = mask(k) { return Some((false, Trial { limit: k, mask: Some(mask) })); }
+        }
+        return mask(bytes).map(|mask| (true, Trial { limit: bytes, mask: Some(mask) }));
+    }
+    Some((true, Trial { limit: bytes, mask: None }))
+}
+
 // A path limit requests traceback only for a qualifying hit. No limit
 // here means score only. Outliers drop before the next attempt.
 pub(super) fn solve<const N: usize, const F: usize>(
-    req: Request<'_, N>, trace: bool, cache: &mut Vec<State<u16, F>>,
+    req: Request<'_, N>, trace: bool, refused: bool, cache: &mut Vec<State<u16, F>>,
 ) -> Option<Answer> {
     let path = trace.then_some(req.cutoff);
-    let m = req.query.len();
-    // Only a one-line global trial can use the suffix envelope. Free
-    // cuts and two-line prices use the complete topological span.
-    let masked = req.ends == Ends::Global && N == 1;
-    let trial = if masked && m >= 2048 {
-        attempt::<u16, N, F>(req, path, Some(m / 8), cache)
-    } else if masked || m < 128 {
-        let budget = (masked && m >= 128).then_some(usize::MAX);
-        attempt::<u8, N, F>(req, path, budget, cache)
-    } else { Ok(None) };
-    trial.ok().flatten().or_else(|| {
-        attempt::<u16, N, F>(req, path, None, cache).ok().flatten()
-    })
+    let Request { dag, query, prices, ends, .. } = req;
+    let m = query.len();
+    // A one-line global alignment always starts with a mask. Other
+    // prices and free cuts use one only after a refused front.
+    let global = N == 1 && ends == Ends::Global;
+    let lengths = if m >= 128 && (global || refused && ends.anchored()) {
+        Lengths::new(dag).ok().flatten()
+    } else { None };
+    let first = if m < 128 {
+        Some((true, Trial::FULL))
+    } else if global {
+        let (narrow, limit) = if m < 2048 {
+            (true, prices.limit::<u8>())
+        } else {
+            (false, prices.limit::<u16>().min(m / 8))
+        };
+        lengths.as_ref().and_then(|lengths| Envelope::new(lengths, m, prices.gaps(limit), ends))
+            .map(|mask| (narrow, Trial { limit, mask: Some(mask) }))
+    } else {
+        refused.then(|| retry(req, lengths.as_ref())).flatten()
+    };
+    let kept = cache.capacity();
+    let answer = first.and_then(|(narrow, trial)| if narrow {
+        attempt::<u8, N, F>(req, path, trial, cache)
+    } else {
+        attempt::<u16, N, F>(req, path, trial, cache)
+    }.ok().flatten());
+    if answer.is_some() { return answer; }
+    // Free what only the trial needed. A larger table would otherwise
+    // need its own storage beside it.
+    if cache.capacity() > kept { *cache = Vec::new(); }
+    attempt::<u16, N, F>(req, path, Trial::FULL, cache).ok().flatten()
 }
