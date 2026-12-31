@@ -77,15 +77,24 @@ pub fn tiny(views: [&Dag; 2], paths: &[Path], q: &[u8], (mismatch, o, e): Model,
     }
 }
 
-// Force wide rows by scaling every reward and penalty. Keep the
-// intervals, ties and cutoffs identical in the two units.
+// Compare with wide rows at a larger price unit. Clipped workers can
+// divide out a common factor, so add one to a strictly losing price.
+// Either the second line loses at every positive length, or a mismatch
+// costs more than an insertion and a deletion (merging runs only helps).
+// Thus every optimal script and tie survives, and the large trial has
+// coprime fees above the lane limit.
 pub fn scaled(views: [&Dag; 2], q: &[u8], bytes: [u8; 4]) {
     let mode = choose(bytes, q.len());
     let unbounded = if matches!(mode, Local(_)) { 0 } else { usize::MAX };
     let solve = |scale, limit| {
         let mode = if let Local(r) = mode { Local(r * scale) } else { mode };
-        let lines = [(0, 3 * scale), (4 * scale, scale)];
-        let costs = Costs { mismatch: 6 * scale, gaps: &lines };
+        let (mismatch, second) = match mode {
+            Local(_) | Overlap(_) if bytes[1] & 1 == 0 => (2 * scale, (0, 3 * scale + 1)),
+            Local(_) | Overlap(_) => (6 * scale + 1, (4 * scale, scale)),
+            Prefix | Infix => (6 * scale, (4 * scale, scale)),
+        };
+        let lines = [(0, 3 * scale), second];
+        let costs = Costs { mismatch, gaps: &lines };
         bounded(views, q, costs, mode, limit)
     };
     let mut want = solve(65_536, unbounded).unwrap();
