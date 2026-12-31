@@ -43,13 +43,13 @@ impl Sequence {
         }
     }
 
-    fn item(obj: Bound<'_, PyAny>, index: u64, name: &str) -> PyResult<Self> {
+    pub(super) fn item(obj: Bound<'_, PyAny>, index: u64, name: &str) -> PyResult<Self> {
         let py = obj.py();
         Self::new(obj).map_err(|e| indexed(py, e, index, name))
     }
 }
 
-fn indexed(py: Python<'_>, err: PyErr, index: u64, name: &str) -> PyErr {
+pub(super) fn indexed(py: Python<'_>, err: PyErr, index: u64, name: &str) -> PyErr {
     let message = format!("item {index}{name}: {}", err.value(py));
     if err.is_instance_of::<PyTypeError>(py) {
         PyTypeError::new_err(message)
@@ -185,10 +185,10 @@ impl Source {
         })
     }
 
-    fn batch<'py, T>(
+    pub(super) fn batch<'py, T>(
         &mut self,
         py: Python<'py>,
-        parse: impl Fn(Bound<'py, PyAny>, u64) -> PyResult<(T, usize)>,
+        mut parse: impl FnMut(Bound<'py, PyAny>, u64) -> PyResult<(T, usize)>,
     ) -> PyResult<Vec<T>> {
         if let Some(err) = self.pending.take() {
             return Err(PyErr::from_value(err.into_bound(py).into_any()));

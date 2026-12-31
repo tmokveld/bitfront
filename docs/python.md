@@ -191,6 +191,41 @@ assert (empty.score, empty.query, empty.walk, empty.runs) == (0, (0, 0), [], [])
 assert empty.start_cut == empty.end_cut == Dag.SOURCE
 ```
 
+## Stream queries against one graph
+
+`GraphAligner` and `GraphLocalAligner` both provide `score_iter` and
+`align_iter`. Each returns one item per read, with `None` for a miss.
+`score_many` and `align_many` collect the same stream into a list.
+Only the iterators let you use earlier results if a later query fails.
+
+```python
+import bitfront as bf
+
+a = bf.GraphAligner(2, 5, 1)
+g = bf.PoaGraph.from_reads(["AC", "AGC", "AC"], a)
+target = g.snapshot()
+reads = (q for q in ["AC", "AGC", "TT"])
+assert list(a.score_iter(reads, target, max_score=0)) == [0, 0, None]
+hits = a.align_many(["AC", "AGC"], target)
+assert [hit.cigar for hit in hits] == ["2=", "3="]
+assert a.score_many(["TT", "TT"], target, bounds=[0, None]) == [None, 4]
+local = bf.GraphLocalAligner()
+assert list(local.score_iter(["AC", "AC"], g, bounds=[4, 5])) == [4, None]
+```
+
+Use the scalar `mode` or `free_ends` keywords and one shared `max_score`
+or local `min_score`. Alternatively pass `bounds=` with one inclusive
+threshold or `None` (unbounded) per read. Short and long bound streams
+raise `ValueError` at the first unmatched index. Only one surplus bound
+is read to diagnose a long stream.
+
+A `Dag` is shared. For a `PoaGraph` the call takes one independent
+snapshot before opening the iterators. Even if the generator adds reads
+between yields, every query sees the starting graph. Reuse a snapshot
+across calls to avoid that copy. Each stream has its own native workers.
+Only query bytes count toward `batch_bytes`. See [pull limits and
+errors](#pull-limits-workers-and-errors) for scheduling and cancellation.
+
 ## Build a multiple alignment
 
 `PoaGraph.from_reads(reads, aligner)` consumes a nonempty iterable once, in order. Empty reads are valid. To grow a graph incrementally, seed it with `PoaGraph(read)`. Each addition aligns one whole read globally with a single gap penalty. Pass a `PoaGraph` directly to `score` or `align`, or keep an independent frozen target with `snapshot()`.
@@ -224,7 +259,7 @@ An unbounded cost or any local similarity above `Dag.SINK` raises `OverflowError
 
 The graph stores all read paths. Calling `paths()` copies those paths again. Streaming `msa()` materializes one row at a time. A pending iterator keeps its graph alive until the last row, an error or the iterator's release.
 
-Graph computations release the GIL. Calls sharing a `GraphAligner` or `GraphLocalAligner` serialize access to its scratch space. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
+Graph computations release the GIL. Scalar calls sharing a `GraphAligner` or `GraphLocalAligner` serialize access to its scratch space. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
 
 ## Search independent records
 
@@ -246,7 +281,7 @@ Hits follow record order, then `pattern_index`, forward (`"+"`) before reverse (
 
 ## Pull limits, workers and errors
 
-The following details apply to pairwise and search streams.
+The following details apply to graph, pairwise and search streams.
 
 - Creating an iterator validates options and obtains the input iterator. It pulls records only when you ask for a result. Each batch stops at `batch_size` records or once it reaches `batch_bytes` input bytes, whichever comes first. Both controls must be positive. Pair bytes include both sequences, except a shared reference. A record is never split and can exceed the byte target. Empty records still count toward `batch_size`.
 - The Python caller pulls and validates each batch. Native alignment and search release the GIL and use the Rayon worker pool. Set `RAYON_NUM_THREADS=1` before starting Python for a single worker, or choose another positive worker count. There is no background reader or queue of future batches. Use `batch_size=1` to minimize read-ahead. One `next()` on a search iterator may scan many batches of misses before it can return a hit.
