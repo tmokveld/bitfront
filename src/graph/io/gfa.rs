@@ -41,7 +41,7 @@ fn name(s: &str, line: u64, field: usize) -> Result<String, Error> {
         return Err(invalid(
             line,
             field,
-            "expected a printable segment or path name without ',' or ';'",
+            "expected a printable name without commas, semicolons or a leading * or =",
         ));
     }
     copy(s)
@@ -53,6 +53,11 @@ fn field<'a>(fields: &mut Split<'a, char>, line: u64, i: usize) -> Result<&'a st
         .ok_or_else(|| invalid(line, i, "missing required field"))
 }
 
+struct First {
+    id: usize,
+    field: usize,
+}
+
 // Ignore uninterpreted tag payloads. Validate the framing and reject
 // repeats even for tags that do not participate in graph construction.
 fn tags(
@@ -61,7 +66,7 @@ fn tags(
     start: usize,
     kind: &str,
     length: usize,
-) -> Result<Option<usize>, Error> {
+) -> Result<Option<First>, Error> {
     let mut seen = [0u128; 128];
     let mut first = None;
     for (i, tag) in fields.enumerate() {
@@ -92,14 +97,20 @@ fn tags(
                 return Err(err("LN:i length disagrees with segment sequence"));
             }
             ("S", "bi") => {
-                let id = value.parse::<usize>().ok();
-                if *ty != b'Z'
-                    || !value.bytes().all(|b| b.is_ascii_digit())
-                    || id.is_none_or(|id| id == SOURCE || id.checked_add(length).is_none())
-                {
-                    return Err(err("bi:Z must give a positive, non-reserved first byte ID"));
-                }
-                first = id;
+                let id = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&id| {
+                        *ty == b'Z'
+                            && value.bytes().all(|b| b.is_ascii_digit())
+                            && id != SOURCE
+                            && id.checked_add(length).is_some()
+                    })
+                    .ok_or_else(|| err("bi:Z must give a positive, non-reserved first byte ID"))?;
+                first = Some(First {
+                    id,
+                    field: start + i,
+                });
             }
             _ => {}
         }
@@ -111,7 +122,7 @@ struct Sequence {
     line: u64,
     name: String,
     text: String,
-    first: Option<usize>,
+    first: Option<First>,
 }
 struct Link {
     line: u64,
@@ -135,7 +146,12 @@ struct Records {
 impl Records {
     fn parse(&mut self, line: u64, data: &[u8]) -> Result<(), Error> {
         if !data.is_ascii() {
-            return Err(invalid(line, 1, "expected ASCII GFA1"));
+            let field = 1 + data
+                .iter()
+                .take_while(|c| c.is_ascii())
+                .filter(|&&c| c == b'\t')
+                .count();
+            return Err(invalid(line, field, "expected ASCII GFA1"));
         }
         if data.is_empty() || data[0] == b'#' {
             return Ok(());
@@ -226,17 +242,23 @@ impl Records {
         self.segments
             .sort_unstable_by(|a, b| (&a.name, a.line).cmp(&(&b.name, b.line)));
         let mut segments: Vec<Segment> = space(self.segments.len())?;
-        let mut lines = space(self.segments.len())?;
+        let mut positions = space(self.segments.len())?;
         let mut nodes = space(self.bytes)?;
         let mut edges = space(self.bytes - self.segments.len())?;
         for s in self.segments {
             if segments.last().is_some_and(|last| last.name == s.name) {
                 return Err(invalid(s.line, 2, "duplicate segment name"));
             }
+            // Point to the actual tag, or the segment name for a missing tag.
+            let field = s.first.as_ref().map_or(2, |first| first.field);
             if s.first.is_some() != explicit {
-                return Err(invalid(s.line, 4, "supply bi:Z on every segment or none"));
+                return Err(invalid(
+                    s.line,
+                    field,
+                    "supply bi:Z on every segment or none",
+                ));
             }
-            let start = s.first.unwrap_or(nodes.len() + 1);
+            let start = s.first.map_or(nodes.len() + 1, |first| first.id);
             let end = start.checked_add(s.text.len()).ok_or(Error::TooLarge)?;
             for (id, b) in (start..end).zip(s.text.bytes()) {
                 nodes.push((id, b));
@@ -248,13 +270,14 @@ impl Records {
                 name: s.name,
                 ids: start..end,
             });
-            lines.push(s.line);
+            positions.push((s.line, field));
         }
         let mut map = Mapping::index(segments)?;
         if explicit {
             for pair in map.by_id.windows(2) {
                 if map.segments[pair[0]].ids.end > map.segments[pair[1]].ids.start {
-                    return Err(invalid(lines[pair[1]], 4, "overlapping byte ID ranges"));
+                    let (line, field) = positions[pair[0]].max(positions[pair[1]]);
+                    return Err(invalid(line, field, "overlapping byte ID ranges"));
                 }
             }
             nodes.sort_unstable_by_key(|n| n.0);
@@ -315,7 +338,7 @@ impl Records {
             BuildError::Cycle(id) => {
                 let segment = map.at(id).unwrap();
                 invalid(
-                    lines[map.find(&segment.name).unwrap()],
+                    positions[map.find(&segment.name).unwrap()].0,
                     2,
                     "cycle through this segment",
                 )
@@ -367,7 +390,7 @@ impl Target {
     /// Write deterministic forward GFA with the original segment names,
     /// boundaries and named paths. Native DAGs use [`Dag::write_gfa`].
     pub fn write_gfa(&self, out: impl Write) -> Result<(), Error> {
-        write(&self.dag, self.mapping.as_ref(), None, out)
+        write(&self.dag, self.mapping.as_ref(), out)
     }
 }
 
@@ -376,7 +399,7 @@ impl Dag {
     /// sparse IDs through reimport. Use [`Dag::write_snapshot`] for an
     /// empty path, an internal start/stop or labels outside `[A-Za-z=.]`.
     pub fn write_gfa(&self, out: impl Write) -> Result<(), Error> {
-        write(self, None, None, out)
+        write(self, None, out)
     }
 }
 
@@ -384,17 +407,47 @@ impl crate::poa::Graph {
     /// Export this DAG and one P record per original read, named `read<N>`
     /// by zero-based input index. Duplicate reads remain separate paths.
     /// The same representation limits as [`Dag::write_gfa`] apply.
-    pub fn write_gfa(&self, out: impl Write) -> Result<(), Error> {
-        write(self.dag(), None, Some(self), out)
+    pub fn write_gfa(&self, mut out: impl Write) -> Result<(), Error> {
+        self.dag().write_gfa(&mut out)?;
+        for (index, path) in self.paths().enumerate() {
+            read_path(index, path, &mut out)?;
+        }
+        Ok(())
+    }
+
+    /// Write a single GFA P record for the zero-based read `index`.
+    /// Append these to the output of [`Dag::write_gfa`] on the same version
+    /// of the DAG. Later additions do not change earlier read paths.
+    /// Use [`Self::write_gfa`] to export the graph and all reads at once.
+    ///
+    /// Returns an error if the read is missing, empty or cannot be written.
+    pub fn write_gfa_path(&self, index: usize, out: impl Write) -> Result<(), Error> {
+        let path = self
+            .paths()
+            .nth(index)
+            .ok_or(Error::Unrepresentable("unknown POA read index"))?;
+        read_path(index, path, out)
     }
 }
 
-fn write(
-    dag: &Dag,
-    map: Option<&Mapping>,
-    reads: Option<&crate::poa::Graph>,
-    mut out: impl Write,
-) -> Result<(), Error> {
+fn read_path(index: usize, path: &[usize], mut out: impl Write) -> Result<(), Error> {
+    if path.is_empty() {
+        return Err(Error::Unrepresentable(
+            "GFA cannot represent an empty path, use a snapshot",
+        ));
+    }
+    write!(out, "P\tread{index}\t")?;
+    for (j, id) in path.iter().enumerate() {
+        if j != 0 {
+            out.write_all(b",")?;
+        }
+        write!(out, "v{id}+")?;
+    }
+    writeln!(out, "\t*")?;
+    Ok(())
+}
+
+fn write(dag: &Dag, map: Option<&Mapping>, mut out: impl Write) -> Result<(), Error> {
     // Check the complete graph before writing the header.
     let nodes = sorted_nodes(dag)?;
     let edges = sorted_edges(dag)?;
@@ -459,18 +512,6 @@ fn write(
                     out.write_all(b",")?;
                 }
                 write!(out, "{}+", m.segments[step].name)?;
-            }
-            writeln!(out, "\t*")?;
-        }
-    }
-    if let Some(g) = reads {
-        for (index, path) in g.paths().enumerate() {
-            write!(out, "P\tread{index}\t")?;
-            for (j, id) in path.iter().enumerate() {
-                if j != 0 {
-                    out.write_all(b",")?;
-                }
-                write!(out, "v{id}+")?;
             }
             writeln!(out, "\t*")?;
         }

@@ -116,6 +116,9 @@ fn gfa_rejects_bad_records_with_locations() {
         ("S\tX\t*", 3),
         ("S\tX\t", 3),
         ("S\tX\tA-", 3),
+        ("S\tX\tÅ", 3),
+        ("S\tX\tA\tRC:i:1\tXX:Z:λ", 5),
+        ("S\tX\tA\tRC:i:1\tbi:Z:9", 5),
         ("S\tX\tA\tLN:i:2", 4),
         ("S\tX\tA\tLN:Z:1", 4),
         ("S\tX\tA\tLN:i:1\tLN:i:1", 5),
@@ -156,6 +159,13 @@ fn gfa_rejects_bad_records_with_locations() {
             matches!(err,Error::Gfa {line:4, field:f,..} if f==field),
             "{text}: {err}"
         );
+    }
+    for (data, expected) in [
+        ("S\tfirst\tAC\tbi:Z:91\nS\tsecond\tGT\tRC:i:2\tbi:Z:90", 5),
+        ("S\tfirst\tAC\tbi:Z:91\nS\tsecond\tGT\tLN:i:2", 2),
+    ] {
+        assert!(matches!(Target::read_gfa(data.as_bytes()),
+            Err(Error::Gfa { line: 2, field, .. }) if field == expected));
     }
     for data in [
         "",
@@ -216,6 +226,20 @@ fn progressive_read_paths_are_separate_from_frozen_topology() {
     assert_eq!(rows, [b"A-C", b"AGC", b"A-C"]);
     let mut bytes = vec![];
     g.write_gfa(&mut bytes).unwrap();
+    let mut streamed = vec![];
+    g.dag().write_gfa(&mut streamed).unwrap();
+    for index in 0..g.paths().len() {
+        g.write_gfa_path(index, &mut streamed).unwrap();
+    }
+    assert_eq!(bytes, streamed);
+    assert!(g.write_gfa_path(3, &mut streamed).is_err());
+    assert!(
+        Graph::from_read(b"")
+            .unwrap()
+            .write_gfa_path(0, &mut streamed)
+            .is_err()
+    );
+    assert_eq!(bytes, streamed);
     let t = Target::read_gfa(bytes.as_slice()).unwrap();
     let paths: BTreeMap<_, _> = t
         .paths()

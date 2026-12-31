@@ -39,7 +39,7 @@ can precede segments. The reader requires at least one segment.
 
 | Record | Accepted data |
 | --- | --- |
-| `H` | Optional header. If present, `VN:Z:` must specify `1.0`, `1.1` or `1.2`. |
+| `H` | Header with optional tags. A `VN:Z:` tag must specify `1.0`, `1.1` or `1.2`. |
 | `S` | Unique name and a nonempty sequence of ASCII letters, `=` or `.`. Every byte is literal. `*` cannot stand for missing sequence. |
 | `L` | Two defined names, each followed by `+`, then the explicit overlap `0M`. No repeated links or cycles. |
 | `P` | Unique name, comma-separated forward steps such as `a+,b+`, then `*` or one `0M` per join, comma-separated. Every join needs an L record. A single step takes `*`. |
@@ -77,7 +77,9 @@ line order, optional tags and `*` for P overlaps. `Target::segments` and
 `Target::paths` expose attached metadata in name order. `Target::into_dag`
 drops it. `Dag::write_gfa` names each byte `v<ID>` with a `bi` tag.
 `poa::Graph::write_gfa` adds a distinct path `read<N>` for every input
-index, including duplicate reads. Path records preserve read multiplicity.
+index, including duplicate reads. Alternatively, write the DAG first,
+then call `graph.write_gfa_path(index, writer)` once per stored read.
+Path records preserve read multiplicity.
 An imported target has no mutable POA support counts or column order.
 
 Export fails before writing the header for an explicit empty spelling,

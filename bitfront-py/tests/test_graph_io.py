@@ -119,12 +119,42 @@ class GraphIOTests(unittest.TestCase):
         self.assertEqual(bf.Dag.from_gfa(out.getvalue()).paths(), [("read0", ["v1", "v2"])])
         self.assertEqual(len(g.paths()), 2)
 
+    def test_multibuffer_export_preserves_the_original_path_prefix(self):
+        a = bf.GraphAligner(2, 5, 1)
+        g = bf.PoaGraph.from_reads(["ACGT" * 100] * 12, a)
+        before = g.to_gfa().encode()
+
+        class ChangeDuringHeader(io.BytesIO):
+            def write(self, data):
+                if not self.tell():
+                    # Change representability before the first path is fetched.
+                    self.first = data
+                    g.add(a, b"")
+                return super().write(data[:137])
+
+        out = ChangeDuringHeader()
+        g.write_gfa(out)
+        self.assertNotIn(b"\nP\t", out.first)
+        self.assertEqual(out.getvalue(), before)
+        self.assertEqual(len(bf.Dag.from_gfa(before).paths()), 12)
+        self.assertEqual(len(g.paths()), 13)
+        with self.assertRaisesRegex(bf.GraphFormatError, "snapshot"):
+            g.to_gfa()
+
     def test_locations_and_file_contract(self):
         with self.assertRaises(bf.GraphFormatError) as cm:
             bf.Dag.from_gfa("# test\nS\tone\t*\n")
         e = cm.exception
         self.assertIsInstance(e, ValueError)
         self.assertEqual((e.line, e.field, e.section, e.record), (2, 3, None, None))
+        data = "# header\nS\tone\tGÅT"
+        for raw in (data, data.encode(), io.BytesIO(data.encode())):
+            with self.assertRaises(bf.GraphFormatError) as non_ascii:
+                (bf.Dag.read if isinstance(raw, io.BytesIO) else bf.Dag.from_gfa)(raw)
+            self.assertEqual((non_ascii.exception.line, non_ascii.exception.field), (2, 3))
+        with self.assertRaises(bf.GraphFormatError) as tagged:
+            bf.Dag.from_gfa("S\tA\tAC\tbi:Z:3\nS\tB\tGA\tLN:i:2\tbi:Z:4\n")
+        self.assertEqual((tagged.exception.line, tagged.exception.field), (2, 5))
         target = bf.Dag.from_gfa(BRANCH)
         with self.assertRaises(bf.GraphFormatError) as cm:
             bf.Dag.from_snapshot(target.to_snapshot()[:52])

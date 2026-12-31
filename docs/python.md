@@ -300,9 +300,10 @@ target without segment metadata.
 Use `g.snapshot().write_snapshot(file)` for a lossless frozen POA target.
 It cannot resume additions. Keep `g.paths()` and `g.msa()` separately.
 `g.to_gfa()` and `g.write_gfa(file)` include one named path per read when
-the graph fits the profile. The mutable graph stages the whole GFA document
-before calling a writer, so a callback can add reads without changing the
-export in progress. An immutable `Dag` writes incrementally.
+the graph fits the profile. Both `Dag` and `PoaGraph` write incrementally.
+A mutable graph copies its DAG and remembers the read count at the start.
+It buffers at most one encoded read path at a time in addition to the
+file buffer. A callback can add reads without changing the export in progress.
 
 Catch `GraphFormatError` (a `ValueError`) for malformed data or unsupported
 exports. Look for `line` and `field` on GFA errors (one-based), `section`

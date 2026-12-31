@@ -105,7 +105,7 @@ pub(super) fn read(file: &Bound<'_, PyAny>, format: &str) -> PyResult<Target> {
         .map_err(|e| error(py, e))
 }
 
-pub(super) fn write<T: Send>(
+pub(crate) fn write<T: Send>(
     file: &Bound<'_, PyAny>,
     encode: impl FnOnce(&mut dyn Write) -> Result<T, Error> + Send,
 ) -> PyResult<T> {
@@ -142,13 +142,12 @@ impl Write for Buffer {
 }
 
 impl Buffer {
-    pub(crate) fn send(&self, file: &Bound<'_, PyAny>) -> PyResult<()> {
-        write(file, |out| {
-            for chunk in self.0.chunks(8192) {
-                out.write_all(chunk)?;
-            }
-            Ok(())
-        })
+    pub(crate) fn drain(&mut self, out: &mut dyn Write) -> io::Result<()> {
+        for chunk in self.0.chunks(8192) {
+            out.write_all(chunk)?;
+        }
+        self.0.clear();
+        Ok(())
     }
 
     pub(crate) fn text<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyString>> {

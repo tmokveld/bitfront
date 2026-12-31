@@ -103,7 +103,12 @@ impl Dag {
     #[staticmethod]
     fn from_gfa(data: &Bound<'_, PyAny>) -> PyResult<Self> {
         let py = data.py();
-        let bytes = sequence(data)?;
+        // Let the GFA reader locate non-ASCII fields in either input type.
+        let bytes = if let Ok(text) = data.cast::<PyString>() {
+            text.to_str()?.as_bytes()
+        } else {
+            sequence(data)?
+        };
         py.detach(|| graph::io::Target::read_gfa(bytes))
             .map(Self)
             .map_err(|e| io::error(py, e))

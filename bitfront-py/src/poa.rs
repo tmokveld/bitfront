@@ -77,14 +77,6 @@ impl PoaAddition {
 pub(super) struct PoaGraph(Mutex<poa::Graph>);
 
 impl PoaGraph {
-    // Stage one coherent export. Python file callbacks may add reads.
-    fn gfa(&self, py: Python<'_>) -> PyResult<crate::graph::io::Buffer> {
-        let mut out = crate::graph::io::Buffer::default();
-        self.read(py, |g| Ok(g.write_gfa(&mut out)))?
-            .map_err(|e| crate::graph::io::error(py, e))?;
-        Ok(out)
-    }
-
     pub(super) fn read<T: Send>(
         &self,
         py: Python<'_>,
@@ -177,12 +169,31 @@ impl PoaGraph {
 
     /// Export forward GFA with one path per input index where representable.
     fn to_gfa<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyString>> {
-        self.gfa(py)?.text(py)
+        let mut out = crate::graph::io::Buffer::default();
+        self.read(py, |g| Ok(g.write_gfa(&mut out)))?
+            .map_err(|e| crate::graph::io::error(py, e))?;
+        out.text(py)
     }
 
-    /// Stage one GFA document with read paths, then write it to a binary file object.
+    /// Stream the current DAG and its read paths to a binary file object.
     fn write_gfa(&self, file: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.gfa(file.py())?.send(file)
+        let (dag, count) = self.read(file.py(), |g| {
+            Ok((g.snapshot().map_err(failure)?, g.paths().len()))
+        })?;
+        crate::graph::io::write(file, |out| {
+            dag.write_gfa(&mut *out)?;
+            // Each addition only appends to the path list. Capture the
+            // original prefix one row at a time, dropping the guard before
+            // any file callback can add another read.
+            let mut row = crate::graph::io::Buffer::default();
+            for index in 0..count {
+                workspace(&self.0)
+                    .map_err(std::io::Error::other)?
+                    .write_gfa_path(index, &mut row)?;
+                row.drain(out)?;
+            }
+            Ok(())
+        })
     }
 
     /// Byte, stable column ID and support, or None for an unknown ID or endpoint.
