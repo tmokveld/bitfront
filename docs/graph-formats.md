@@ -126,6 +126,12 @@ canonical scores, cuts, walks and CIGARs, including when IDs decrease
 along a path. Portability across word sizes requires representable IDs,
 sizes and scores on the receiving host.
 
+The [147-byte example](../tests/fixtures/graph/reads.bfg) freezes the
+[three reads](../tests/fixtures/graph/reads.fq) `AC`, `AGC` and `AC`.
+It has three vertices (`1 A`, `2 C`, `3 G`), five edges (`0 → 1`, `1 → 2`,
+`1 → 3`, `2 → sink`, `3 → 2`) and no segment or path records. The inserted
+`G` keeps its ID 3 even though the walk `1, 3, 2` ends at ID 2.
+
 ## GAF placements
 
 `Target::write_gaf` writes one [GAF](https://github.com/lh3/gfatools/blob/master/doc/rGFA.md#the-graph-alignment-format-gaf)

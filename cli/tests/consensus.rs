@@ -87,6 +87,10 @@ fn ordered_build_preserves_duplicate_reads_and_distinguishes_both_walks() {
     let mut native = Vec::new();
     g.dag().write_snapshot(&mut native).unwrap();
     assert_eq!(fs::read(&graph).unwrap(), native);
+    assert_eq!(
+        native.as_slice(),
+        include_bytes!("../../tests/fixtures/graph/reads.bfg")
+    );
     let target = Target::read_snapshot(native.as_slice()).unwrap();
     let report = cli(
         &[

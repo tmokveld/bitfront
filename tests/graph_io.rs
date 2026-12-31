@@ -256,7 +256,11 @@ fn progressive_read_paths_are_separate_from_frozen_topology() {
     assert_dag(g.dag(), t.dag());
     bytes.clear();
     g.dag().write_snapshot(&mut bytes).unwrap();
-    let frozen = Target::read(bytes.as_slice()).unwrap();
+    // Hand-encoded BFG v1. Three nodes (1 A, 2 C, 3 G) and the edges
+    // (0,1), (1,2), (1,3), (2,SINK), (3,2). No segment metadata.
+    let wire = include_bytes!("fixtures/graph/reads.bfg");
+    assert_eq!(bytes.as_slice(), wire);
+    let frozen = Target::read(wire.as_slice()).unwrap();
     assert_dag(g.dag(), frozen.dag());
     assert_eq!(frozen.paths().len(), 0);
     g.add(&mut a, b"G").unwrap();

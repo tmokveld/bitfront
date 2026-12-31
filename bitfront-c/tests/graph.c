@@ -9,9 +9,9 @@ static bitfront_bytes text(const char *s) {
     return bytes;
 }
 
-static bitfront_graph *load_fixture(void) {
+static bitfront_graph *load_fixture(const char *path) {
     uint8_t data[1024];
-    FILE *in = fopen(BRANCH_GFA, "rb");
+    FILE *in = fopen(path, "rb");
     bitfront_graph *graph;
     bitfront_bytes file;
     CHECK(in != NULL);
@@ -44,7 +44,7 @@ static void exact_branch(const bitfront_graph_results *r, size_t i, size_t branc
 }
 
 static void mapped(void) {
-    bitfront_graph *g = load_fixture();
+    bitfront_graph *g = load_fixture(GRAPH_FIXTURES "/branch.gfa");
     bitfront_options o;
     bitfront_graph_results *r, *batch;
     bitfront_graph_hit h;
@@ -87,6 +87,40 @@ static void mapped(void) {
     CHECK(bitfront_graph_results_get(batch, 4, &h) == BITFRONT_OUT_OF_RANGE);
     CHECK(bitfront_graph_results_vertex(batch, SIZE_MAX, 0, &vertex) == BITFRONT_OUT_OF_RANGE);
     bitfront_graph_results_free(batch);
+}
+
+/* The snapshot of AC, AGC, AC uses the inserted vertex between IDs 1 and 2. */
+static void frozen(void) {
+    bitfront_graph *g = load_fixture(GRAPH_FIXTURES "/reads.bfg");
+    const bitfront_bytes queries[] = {text("AC"), text("AGC"), text("TT")};
+    const size_t walks[][3] = {{1,2,0}, {1,3,2}, {1,2,0}};
+    const char *cigars[] = {"2=", "3=", "2X"};
+    bitfront_options o;
+    bitfront_graph_results *r;
+    bitfront_score_result scores[3];
+    CHECK(bitfront_options_init(&o, sizeof o) == BITFRONT_OK);
+    o.scoring = BITFRONT_AFFINE;
+    o.mismatch = 2;
+    o.gap_open = 5;
+    o.gap_extend = 1;
+    CHECK(bitfront_graph_score_many(g, queries, 3, &o, NULL, scores) == BITFRONT_OK);
+    CHECK(bitfront_graph_align_many(g, queries, 3, &o, NULL, &r) == BITFRONT_OK);
+    bitfront_graph_free(g);
+    CHECK(bitfront_graph_results_count(r) == 3);
+    for (size_t i = 0; i < 3; ++i) {
+        bitfront_graph_hit h;
+        CHECK(bitfront_graph_results_get(r, i, &h) == BITFRONT_OK);
+        CHECK(scores[i].status == BITFRONT_OK && scores[i].score == h.score);
+        CHECK(h.score == (i == 2 ? 4 : 0) && !strcmp(h.cigar, cigars[i]));
+        CHECK(h.start_cut == 0 && h.end_cut == 2 && h.walk_len == queries[i].len);
+        CHECK(h.query_start == 0 && h.query_end == queries[i].len);
+        for (size_t j = 0; j < h.walk_len; ++j) {
+            size_t v;
+            CHECK(bitfront_graph_results_vertex(r, i, j, &v) == BITFRONT_OK);
+            CHECK(v == walks[i][j]);
+        }
+    }
+    bitfront_graph_results_free(r);
 }
 
 static void recoverable_slots(void) {
@@ -145,7 +179,7 @@ static void malformed(void) {
     CHECK(bitfront_graph_read(text("S\ta\t*\n"), &g) == BITFRONT_INVALID_GRAPH && !g);
     CHECK(bitfront_graph_read(bad, &g) == BITFRONT_INVALID_ARGUMENT && !g);
     CHECK(bitfront_graph_read(empty, NULL) == BITFRONT_INVALID_ARGUMENT);
-    g = load_fixture();
+    g = load_fixture(GRAPH_FIXTURES "/branch.gfa");
     CHECK(bitfront_graph_score_many(g, NULL, 0, NULL, NULL, NULL) == BITFRONT_OK);
     CHECK(bitfront_graph_align_many(g, NULL, 0, NULL, NULL, &r) == BITFRONT_OK);
     CHECK(r && !bitfront_graph_results_count(r));
@@ -182,6 +216,7 @@ static void malformed(void) {
 
 int main(void) {
     mapped();
+    frozen();
     recoverable_slots();
     malformed();
     return 0;

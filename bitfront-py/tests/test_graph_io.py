@@ -98,7 +98,9 @@ class GraphIOTests(unittest.TestCase):
         mapped = bf.Dag.from_gfa(g.to_gfa())
         self.assertEqual(mapped.paths(), [
             (f"read{i}", [f"v{v}" for v in path]) for i, path in enumerate(g.paths())])
-        frozen = bf.Dag.from_snapshot(g.snapshot().to_snapshot())
+        wire = (FIXTURES / "reads.bfg").read_bytes()
+        self.assertEqual(g.snapshot().to_snapshot(), wire)
+        frozen = bf.Dag.from_snapshot(wire)
         self.assertEqual(frozen.paths(), [])
         self.assertEqual(a.score_many([x, y, z], frozen), [0, 0, 0])
         self.assertEqual(frozen.edges(), mapped.edges())
