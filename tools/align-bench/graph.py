@@ -16,7 +16,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -342,6 +342,8 @@ class Arm:
             example = tree / "examples" / "graph_bench"
             shutil.copytree(BENCH / "graph", example, copy_function=shutil.copyfile)
             features = ["--no-default-features"]
+            if tool == "accuracy":
+                shutil.copyfile(example / "accuracy.rs", example / "main.rs")
             if tool in ("batch", "batch-heap"):
                 # Compile the real record reader and output routines alongside
                 # the benchmark. Use the current checkout's locked CLI feature.
@@ -349,7 +351,7 @@ class Arm:
                 shutil.copyfile(example / "batch.rs", example / "main.rs")
                 shutil.copyfile(tree / "cli/src/input.rs", example / "input.rs")
                 shutil.copytree(tree / "cli/src/input", example / "input")
-            flags = {"timed": [], "heap": ["--cfg", "heap"], "route": ["--cfg", "routes"],
+            flags = {"accuracy": [], "timed": [], "heap": ["--cfg", "heap"], "route": ["--cfg", "routes"],
                      "batch": [], "batch-heap": ["--cfg", "heap"]}[tool]
             if (tree / "src" / "graph" / "clipped.rs").exists():
                 flags += ["--cfg", "graph_modes"]
@@ -793,6 +795,54 @@ def smoke(args):
     print(f"{len(rows)} cases passed")
 
 
+def accuracy(args):
+    """Measure reconstruction separately from the alignment scores used to grow the graph."""
+    if not 0 <= args.seed < 2**32 or not 1 <= args.replicates < 2**16:
+        raise Failure("choose a u32 seed and 1 to 65535 replicates")
+    out = args.out.resolve()
+    if any((out / name).exists() for name in ("cases.tsv", "summary.tsv", "environment.json")):
+        raise Failure(f"{out} already holds results")
+    out.mkdir(parents=True, exist_ok=True)
+    arm = Arm("work", out / "build")
+    build([arm], ["accuracy"])
+    info = environment([arm], args, "accuracy")
+    info.update(replicates=args.replicates, tree=tree_hash(), construction=[2, 5, 1])
+    (out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
+    fields = ("model bytes depth replicate order method floor edits excess delta length_bias "
+              "insertions deletions substitutions").split()
+    command = [arm.binary("accuracy"), str(args.seed), str(args.replicates)]
+    with (out / "cases.tsv").open("w") as f:
+        print(*fields, sep="\t", file=f, flush=True)
+        subprocess.run(command, stdout=f, check=True)
+    groups = defaultdict(Counter)
+    with (out / "cases.tsv").open() as f:
+        for r in csv.DictReader(f, delimiter="\t"):
+            n, floor, error, delta = (int(r[k]) for k in ("bytes", "floor", "edits", "delta"))
+            for model, size, depth in (("all", "all", "all"), (r["model"], "all", "all"),
+                                       (r["model"], r["bytes"], r["depth"])):
+                stats = groups[model, size, depth, r["order"], r["method"]]
+                stats.update(cases=1, bytes=n, spellable=int(floor == 0), exact=int(error == 0),
+                             at_floor=int(error == floor), floor=floor, edits=error, rates=error / n,
+                             wins=int(delta < 0), ties=int(delta == 0), losses=int(delta > 0),
+                             serious=int(delta >= 5 or 50 * delta >= n))
+                for key in ("length_bias", "insertions", "deletions", "substitutions"):
+                    stats[key] += int(r[key])
+                stats["worst"] = max(delta, stats.get("worst", delta))
+    rows = []
+    for key, t in sorted(groups.items()):
+        rows.append((*key, t["cases"], t["spellable"], t["exact"], t["at_floor"], t["floor"], t["edits"],
+                     t["edits"] - t["floor"], t["rates"] / t["cases"], t["edits"] / t["bytes"],
+                     t["wins"], t["ties"], t["losses"], t["worst"], t["serious"], t["length_bias"],
+                     t["insertions"], t["deletions"], t["substitutions"]))
+    header = ("model bytes depth order method cases spellable exact at_floor floor edits excess "
+              "mean_error pooled_error wins ties losses max_delta serious length_bias "
+              "insertions deletions substitutions").split()
+    tsv(out / "summary.tsv", header, rows)
+    for model, _, _, order, method, n, _, exact, _, _, errors, excess, *_ in rows:
+        if model == "all":
+            print(f"{order:8} {method:14} {exact:4}/{n} exact, {errors:5} edits, {excess:5} above floor")
+
+
 def batch(args):
     """One shared target per workload. The time and heap probes run separately."""
     if args.threads < 2 or args.rounds < 0 or not 1 <= args.ms * 1e6 < 2**64 or not 0 <= args.seed < 2**64:
@@ -852,6 +902,11 @@ def main():
     p = commands.add_parser("smoke", help="check the harness and the working tree, whatever the timings")
     p.add_argument("--out", type=Path, default=BENCH / "target" / "graph-smoke")
     p.set_defaults(run=smoke)
+    p = commands.add_parser("accuracy", help="compare consensus rules on synthetic ordered reads")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--replicates", type=int, default=8, help="templates per model, size and depth")
+    p.add_argument("--seed", type=int, default=71, help="u32 seed for templates, noise and shuffles")
+    p.set_defaults(run=accuracy, rounds=0, ms=0)
     p = commands.add_parser("batch", help="verify and compare reused scalar and batch graph workers")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--build", type=Path, help="reuse builds in this directory")

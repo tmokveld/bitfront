@@ -280,3 +280,60 @@ fn score_every_assignment_on_a_fork_and_an_empty_alternative() {
         }
     }
 }
+
+#[test]
+fn equal_lengths_can_hide_shifted_deletions() {
+    // Each read lacks five consecutive letters, starting at 0, 10 or 21.
+    // At every raw offset two reads agree, but the plurality loses KLMNO.
+    let truth = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let reads = [0, 10, 21].map(|i| [&truth[..i], &truth[i + 5..]].concat());
+    let g = graph(&reads.each_ref().map(Vec::as_slice));
+    let draft: Vec<_> = (0..reads[0].len()).map(|i| {
+        let [x, y, z] = reads.each_ref().map(|r| r[i]);
+        if x == y || x == z { x } else { assert_eq!(y, z); y }
+    }).collect();
+    assert_eq!(draft, b"ABCDEFGHIJPQRSTUVWXYZ");
+    let mut unit = Aligner::new(1, 0, 1).unwrap();
+    let hit = unit.align(&draft, g.dag()).unwrap();
+    assert_eq!(hit.score, 0);
+    let chosen = g.consensus_from_walk(&hit.walk).unwrap();
+    assert_eq!(chosen.sequence, draft);
+    assert_eq!(bitfront::distance(truth, &chosen.sequence).unwrap(), 5);
+    let recovered = g.consensus().unwrap();
+    assert_eq!(recovered.sequence, truth);
+    assert!(g.paths().all(|p| p != recovered.walk));
+    replay(&g, &chosen);
+    replay(&g, &recovered);
+}
+
+#[test]
+fn projecting_a_draft_can_move_away_from_a_reachable_truth() {
+    // The only spellings are empty and AA. Each costs one against A.
+    let g = graph(&[b"", b"AA"]);
+    let mut unit = Aligner::new(1, 0, 1).unwrap();
+    let hit = unit.align(b"A", g.dag()).unwrap();
+    assert_eq!(hit.score, 1);
+    assert!(hit.walk.is_empty()); // source is the smaller terminal predecessor
+    assert!(g.consensus_from_walk(&[1]).is_err());
+    let projected = g.consensus_from_walk(&hit.walk).unwrap();
+    assert_eq!(projected.edge_support, [1]);
+    assert_eq!(bitfront::distance(&projected.sequence, b"AA").unwrap(), 2);
+    assert_eq!(unit.score(b"AA", g.dag()).unwrap(), 0);
+    replay(&g, &projected);
+}
+
+#[test]
+fn an_extra_copy_can_outweigh_a_majority() {
+    // Both labels are possible. Scoring the same evidence against a
+    // different label changes which rule wins, without changing a vote.
+    let g = graph(&[b"XY", b"XY", b"XYXY"]);
+    let a = g.consensus().unwrap();
+    let b = g.consensus_with(HeaviestPath).unwrap();
+    assert_eq!(a.sequence, b"XY");
+    assert_eq!(a.edge_support, [2, 3, 3]);
+    assert_eq!(b.sequence, b"XYXY");
+    assert_eq!(b.edge_support, [1, 1, 1, 3, 3]);
+    assert_eq!(bitfront::distance(&a.sequence, &b.sequence).unwrap(), 2);
+    for c in [&a, &b] { replay(&g, c); }
+    assert_eq!(g.consensus().unwrap(), a);
+}

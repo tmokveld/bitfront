@@ -210,6 +210,58 @@ Memory comes from a separate build that counts requested bytes, without allocato
 
 To use other reads, pass `--reads FILE` with one stream per line, a name without dots followed by its reads, separated by tabs. It replaces the schedule. The harness times the stream, its last addition, and all four alignments of the last read to the graph of the others.
 
+### Consensus accuracy
+
+Run the [synthetic comparison](graph/accuracy.rs) on the current checkout.
+It needs only the root library dependencies and the graph harness tools.
+Choose a fresh output directory.
+
+```sh
+python3 tools/align-bench/graph.py accuracy --out target/consensus-accuracy
+```
+
+By default `--seed 71 --replicates 8` gives 224 templates. Each of
+seven models crosses lengths 64 and 192 with depths four and twelve.
+Use the generator in [cases.rs](graph/cases.rs) for exact copies,
+mixed events at 10%, substitutions at 12%, run length changes, mixed
+events on a tandem repeat, and one insertion or deletion of 12 bytes
+per read. On runs of at least three bytes the chance of a one-byte
+length change is 40%. A mixed event substitutes a byte or inserts or
+deletes up to three. Rates describe the generator. The minimum number
+of edits can differ. The mixed model relabels the four generated symbols
+as zero, a literal dash, 128 and 255 after mutation.
+
+For each template, score the original order and a seeded shuffle
+separately. Each order builds one graph with mismatch 2 and gap cost
+5 + k. Compare incoming, heaviest path, weighted (twice the edge count
+minus destination byte support), squared edge counts, and a read medoid
+(the first read minimizing total unit edit distance to all reads).
+See the [selection rules](../../docs/graph.md#choose-a-consensus).
+Every output must replay using counts reconstructed from recorded paths.
+
+* `cases.tsv` reports global unit edits to the template, the smallest
+  possible error on this graph (`floor`), the difference (`excess`),
+  change in edits from incoming (`delta`), and output length minus
+  template length. Insertions, deletions and substitutions transform
+  template to output. Traceback breaks ties by pairing two bytes first,
+  then deleting, then inserting. The [reference solver](graph/oracle.rs) finds a
+  closest supported walk using the complete query and unit costs.
+  Its score must match the library. A separate scalar edit table checks
+  distances to the chosen spellings.
+* `summary.tsv` reports exact and floor hits, the number of spellable
+  templates (zero floor), total edits, mean of per-template error rates,
+  pooled edits per template byte, wins, ties and losses vs incoming,
+  the largest signed change, serious losses (at least five extra edits
+  or at least 2% of the template length in extra edits), and totals for
+  length bias and each edit type. Two orders of one read set are paired
+  observations. Inspect each model, length and depth alongside the totals.
+* `environment.json` records the seed, replicates, construction prices,
+  compiler and build. Repeat with those settings to reproduce the TSVs.
+
+The graph can rule out exact recovery. Even when it contains the template,
+two different originals can give the same reads. The comparison describes
+these particular synthetic workloads.
+
 ### Many queries on one DAG
 
 Run the [batch panel](graph/batch.rs) on a quiet machine in a fresh output

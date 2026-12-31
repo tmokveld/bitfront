@@ -354,6 +354,9 @@ Run `cargo run --no-default-features --example consensus` for a
 [longest read, linked choices and custom scores](../examples/consensus.rs).
 See [why a single edge score cannot express every linked choice](proofs/consensus.md)
 and the [Python examples](python.md#customize-consensus).
+The [synthetic accuracy benchmark](../tools/align-bench/README.md#consensus-accuracy)
+measures exact recovery and counts the edits that a better walk on the
+same graph could still avoid.
 
 ## Reuse a worker
 
