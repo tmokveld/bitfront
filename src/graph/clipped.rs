@@ -107,7 +107,8 @@ impl<const N: usize, const LOCAL: bool> Region<'_, N, LOCAL> {
     fn solve<const F: usize>(
         self, worker: &mut Worker<N, F>, trace: bool,
     ) -> Result<Option<Answer>, Error> {
-        let selected = strip::region::eligible(self);
+        let (trial, unit) = strip::region::units(self);
+        let selected = strip::region::eligible(trial);
         #[cfg(test)]
         let selected = {
             use super::adaptive::{Force, Route};
@@ -121,7 +122,7 @@ impl<const N: usize, const LOCAL: bool> Region<'_, N, LOCAL> {
         if selected {
             #[cfg(test)]
             { worker.control.last.strips = true; }
-            if let Some(answer) = strip::region::attempt(self, trace, worker.packed()) {
+            if let Some(answer) = strip::region::attempt(trial, unit, trace, worker.packed()) {
                 #[cfg(test)]
                 { worker.control.last.engine = Some(super::adaptive::Engine::Strips); }
                 let take = if LOCAL { answer.score >= self.limit } else { answer.score <= self.limit };

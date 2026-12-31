@@ -487,3 +487,77 @@ fn every_seam_before_inside_and_after_an_island() {
         }
     }
 }
+
+#[test]
+fn common_price_unit_preserves_placements_and_unrounded_bounds() {
+    let target = [vec![b'A'; 58], vec![b'C'; 30], vec![b'Z'; 5]].concat();
+    let mut g = Input::chain(&target);
+    // Two ways to enter C after the long insertion crosses a strip.
+    g.nodes.push((T - 1, b'C'));
+    g.edges.extend([(58, T - 1), (T - 1, 60)]);
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let table = whole::Reference::new(&g);
+    let paths = g.paths().unwrap();
+    let limits = [2, 0, 0, 5];
+    let u = 100_003;
+    for n in [2, 13] {
+        let q = [vec![b'T'; 2], vec![b'A'; 58], vec![b'X'; n], vec![b'C'; 30]].concat();
+        let lines = [(0, 3 * u), (4 * u, u)];
+        for gaps in [&lines[..1], &lines[..]] {
+            let costs = Costs { mismatch: 15 * u, gaps };
+            let mode = Overlap(limits);
+            let hit = table.region(&q, mode, costs);
+            intervals::replay(&q, &paths, costs, mode, &hit);
+            let mut a = Cost::new(costs, false);
+            a.check(&q, &dag, ends(limits), &hit);
+            forced_cost(&mut Cost::new(costs, true), mode, &dag, &q, &hit);
+            for r in [6 * u, 6 * u + 1] {
+                let hit = table.region(&q, Local(r), costs);
+                intervals::replay(&q, &paths, costs, Local(r), &hit);
+                let mut worker = local(costs, r, false);
+                similarity(&mut worker, &q, &dag, &hit);
+                // The adjacent reward has no common factor with these fees.
+                if r == 6 * u { forced_local(&mut local(costs, r, true), r, &dag, &q, &hit); }
+            }
+        }
+    }
+}
+
+#[test]
+fn restoring_a_price_can_overflow_after_the_lanes_fit() {
+    let top = usize::MAX;
+    let g = Input::chain(&[b'A'; 64]);
+    let dag = Dag::new(&g.nodes, &g.edges).unwrap();
+    let free = FreeEnds::default();
+    // The first byte charge overflows usize before division.
+    let mut cost = Aligner::new(top, top, top).unwrap();
+    let mut high = LocalAligner::new(top, top, top, top).unwrap();
+    let mut q = [b'A'; 64];
+    let mut t = [b'B'; 64];
+    for n in [1, 2, 1] {
+        q[22..24].fill(b'A');
+        t[22..24].fill(b'B');
+        q[22..22 + n].fill(b'B');
+        t[22..22 + n].fill(b'A');
+        if n == 1 {
+            assert_eq!(cost.score_overlap(&q, &dag, free), Ok(top));
+            assert_eq!(cost.align_overlap(&q, &dag, free).unwrap().alignment.score, top);
+            assert_eq!(cost.core.control.last.engine, Some(Engine::Strips));
+            assert_eq!(high.score_at_least(&t, &dag, top), Ok(Some(top)));
+            let hit = high.align(&t, &dag).unwrap();
+            assert_eq!((hit.alignment.score, hit.alignment.query, hit.end), (top, 22..23, 1));
+            let Core::One(a) = &high.core else { unreachable!() };
+            assert_eq!(a.control.last.engine, Some(Engine::Strips));
+        } else {
+            assert_eq!(cost.align_overlap_at_most(&q, &dag, free, top), Ok(None));
+            assert_eq!(cost.score_overlap(&q, &dag, free), Err(OverlapError::Alignment(Error::ScoreOverflow)));
+            assert_eq!(high.score(&t, &dag), Err(Error::ScoreOverflow));
+            assert_eq!(high.align_at_least(&t, &dag, top), Err(Error::ScoreOverflow));
+            let Core::One(a) = &high.core else { unreachable!() };
+            for route in [&cost.core.control.last, &a.control.last] {
+                assert!(route.strips);
+                assert_eq!(route.engine, Some(Engine::Wide));
+            }
+        }
+    }
+}

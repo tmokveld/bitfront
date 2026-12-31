@@ -408,6 +408,16 @@ class PlacementTests(unittest.TestCase):
                 self.assertIsNone(f("AA", empty, max_score=top, **options))
             self.assertEqual(p.score("AA", g, **options), 0)
 
+    def test_limits_between_multiples_of_the_score_unit(self):
+        u = 100_003
+        q = "TT" + "A" * 58 + "X" * 13 + "C" * 30
+        g = PoaGraph("A" * 58 + "C" * 30 + "Z" * 5)
+        cost = GraphAligner(15 * u, 0, 3 * u, second_gap=(4 * u, u))
+        local = GraphLocalAligner(6 * u, 15 * u, 0, 3 * u, second_gap=(4 * u, u))
+        walk = list(range(1, 89))
+        self.verify(cost, q, g, 17 * u, (2, 103), (0, 88), walk, "58=13I30=", free_ends=(2, 0, 0, 5))
+        self.verify(local, q, g.snapshot(), (6 * 88 - 17) * u, (2, 103), (0, 88), walk, "58=13I30=")
+
     def test_shared_workers_and_long_paid_gap(self):
         worker = GraphAligner(6, 0, 3, second_gap=(4, 1))
         local = GraphLocalAligner(3, 6, 0, 3, second_gap=(4, 1))

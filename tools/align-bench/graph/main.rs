@@ -54,7 +54,7 @@ impl Case {
             "prefix" | "prefix2" => Mode::Prefix,
             "infix" | "infix2" => Mode::Infix,
             "local" | "local2" => Mode::Local(match self.fees.as_str() {
-                "wide" => 80_000, "high" => 700, "cross" => 4, _ => 2,
+                "wide" => 80_000, "high" | "coprime" => 700, "cross" => 4, _ => 2,
             }),
             "overlap" | "overlap2" => {
                 let k = self.n / 5;
@@ -71,6 +71,8 @@ impl Case {
         let two = self.op == "two" || self.op.ends_with('2');
         let (x, gaps): (_, &[_]) = match (&*self.fees, two) {
             ("usual", false) if self.op == "local" => (1, &[(0, 2)]),
+            ("coprime", false) => (301, &[(300, 150)]),
+            ("coprime", true) => (301, &[(300, 150), (900, 70)]),
             ("high", false) => (300, &[(300, 150)]),
             ("high", true) => (300, &[(300, 150), (900, 70)]),
             ("usual", false) => (2, &[(5, 1)]),

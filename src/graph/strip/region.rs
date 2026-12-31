@@ -13,6 +13,31 @@ mod similarity;
 
 const TOP: u16 = u16::MAX;
 
+// A positive common unit preserves every price comparison, including
+// zero resets and ties. Only the trial works in smaller units. Leave
+// the threshold in the caller's units and convert the winning value back
+// before any cutoff decision. A refused trial still has the original job.
+pub(in crate::graph) fn units<const N: usize, const LOCAL: bool>(
+    mut job: Region<'_, N, LOCAL>,
+) -> (Region<'_, N, LOCAL>, usize) {
+    use crate::affine::gcd;
+    let p = &mut job.prices;
+    if p.mismatch == 1 || p.extend.contains(&1) { return (job, 1); }
+    let mut unit = gcd(p.mismatch as usize, job.reward as usize);
+    for f in 0..N {
+        // The first byte can exceed usize::MAX, the original fees cannot.
+        let open = (p.first[f] - p.extend[f]) as usize;
+        unit = gcd(unit, gcd(open, p.extend[f] as usize));
+    }
+    if unit > 1 {
+        let d = unit as u128;
+        job.reward /= d;
+        p.mismatch /= d;
+        for f in 0..N { p.first[f] /= d; p.extend[f] /= d; }
+    }
+    (job, unit)
+}
+
 pub(in crate::graph) fn eligible<const N: usize, const LOCAL: bool>(job: Region<'_, N, LOCAL>) -> bool {
     let (m, w) = (job.query.len(), job.dag.width());
     if m < 24 || w < 16 { return false; }
@@ -27,7 +52,7 @@ pub(in crate::graph) fn eligible<const N: usize, const LOCAL: bool>(job: Region<
 }
 
 pub(in crate::graph) fn attempt<const N: usize, const F: usize, const LOCAL: bool>(
-    job: Region<'_, N, LOCAL>, trace: bool, cache: &mut Vec<State<u16, F>>,
+    job: Region<'_, N, LOCAL>, unit: usize, trace: bool, cache: &mut Vec<State<u16, F>>,
 ) -> Option<Answer> {
     let Region { dag, query, prices, .. } = job;
     let m = query.len();
@@ -38,7 +63,8 @@ pub(in crate::graph) fn attempt<const N: usize, const F: usize, const LOCAL: boo
     if !trace {
         let ring = Ring::new(dag.reach(), width, BATCH);
         let value = score(job, fees, ring, cache)?;
-        return (value <= limit as u128).then_some(Answer { score: value as usize, hit: None });
+        if value > limit as u128 { return None; }
+        return Some(Answer { score: (value as usize).checked_mul(unit)?, hit: None });
     }
     let groups = (m.isqrt() / STRIP).max(1);
     let saved = m.div_ceil(groups * STRIP);
@@ -54,7 +80,8 @@ pub(in crate::graph) fn attempt<const N: usize, const F: usize, const LOCAL: boo
         table.region(job, j, j + 1 < count, Some(&mut end));
     }
     if end.value > limit as u128 { return None; }
-    let score = end.value as usize;
+    let score = (end.value as usize).checked_mul(unit)?;
+    end.value = score as u128;
     if end.accept::<LOCAL>(job.limit).ok()?.is_none() {
         return Some(Answer { score, hit: None });
     }

@@ -157,6 +157,10 @@ def mode_schedule():
         if overlap:
             profiles += [("chain", 2048, "left409+one", "usual"), ("arms", 815, "right163+one", "usual"),
                          ("chain", 256, "apart", "high"), ("chain", 640, "apart", "high")]
+        if local or overlap:
+            # The same high gap charges with no common price unit.
+            profiles += [("chain", 192, "one", "coprime") if local else
+                         ("chain", 640, "apart", "coprime")]
         for j, (shape, n, edit, fees) in enumerate(profiles, 1):
             for phase, limit in (("first", "at"), ("warm", "at"), ("warm", "max"),
                                  ("warm", "above" if local else "below")):

@@ -183,13 +183,13 @@ List the baseline first. `work` is the working tree. `+direct` rebuilds a revisi
 python3 tools/align-bench/graph.py compare --modes --arms HEAD+wide HEAD \
     --rounds 10 --ms 5 --out "$out/modes"
 python3 tools/align-bench/graph.py compare --modes --arms work+wide work \
-    --only '^(overlap2|local2)\..*\.high\.' --rounds 16 --ms 10 --out "$out/repeat"
+    --only '^(overlap2?|local2?)\..*\.(high|coprime)\.' --rounds 16 --ms 10 --out "$out/repeat"
 ```
 
-`+wide` disables wavefronts and packed trials only in the exported copy. The driver checks the observed route. The baseline still has to match the independent answer. `--modes` selects its own 704 cases. Both arms need these operations. For older operations omit `--modes` and supply the starting revision first.
+`+wide` disables wavefronts and packed trials only in the exported copy. The driver checks the observed route. The baseline still has to match the independent answer. `--modes` selects its own 736 cases. Both arms need these operations. For older operations omit `--modes` and supply the starting revision first.
 
 - `prefix2` and `infix2` use two gap lines. `local`, `local2`, `overlap` and `overlap2` compare one and two lines on the same inputs. Each operation measures scores and paths on fresh and reused workers. `at` accepts equality. `below` subtracts one from a positive cost, `above` adds one to a similarity and `max` leaves the objective unrestricted.
-- `island31` preserves 31 central bytes between disjoint flanks. `left409` and `right163` shift the query and permit one orientation of overlap. The default overlap bounds are one fifth of the generated length at each end. `cross` inserts one short and one long run. `wide` and `high` exercise direct wide and range-limit cases.
+- `island31` preserves 31 central bytes between disjoint flanks. `left409` and `right163` shift the query and permit one orientation of overlap. The default overlap bounds are one fifth of the generated length at each end. `cross` inserts one short and one long run. `wide` and `high` exercise large prices with a common divisor. `coprime` raises the mismatch from 300 to 301 so the clipped worker must handle the large prices as given.
 - `cases.tsv` reports the trial and finishing engine. Count `PackedRetry/Wide` for a clipped trial that needed wide rows. A wavefront refusal names its reason and the finishing engine. `-/Wide` and `-/Strips` indicate direct calls. Compare like objectives and inspect individual outliers, including their peak and retained bytes.
 - The reference scores local scripts by minimizing penalties plus the reward forgone on each unmatched or skipped query byte. It checks graph flanks with two breadth-first searches. The digest includes the charged query range, both cuts, walk, runs and score on every path call.
 

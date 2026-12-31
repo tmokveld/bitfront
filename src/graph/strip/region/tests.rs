@@ -9,7 +9,7 @@ fn check<const N: usize, const F: usize, const LOCAL: bool>(job: Region<'_, N, L
     let width = job.dag.width();
     let mut cache = vec![[if LOCAL { TOP } else { 0 }; F]; 1024];
     let want = job.place(&mut Vec::new(), 13).unwrap().unwrap();
-    let hit = attempt(job, true, &mut cache).unwrap();
+    let hit = attempt(job, 1, true, &mut cache).unwrap();
     assert_eq!(hit.hit, want.hit);
     // A live maximum at a rank due for eviction must survive all
     // subsequent batches. Poison the reused storage in either direction.
