@@ -20,15 +20,17 @@ const I: usize = 1;
 const D: usize = 2;
 type State<T, const F: usize = 3> = [T; F];
 type Tile<T, const F: usize = 3> = [[T; STRIP]; F];
+type Storage<'a, T, const F: usize> = (&'a mut [State<T, F>], &'a mut [Tile<T, F>]);
 
 trait Lane: Pod + Default + Ord + Into<usize> + From<u8> + TryFrom<u128> {
     const LANES: usize;
     const TOP: Self;
     fn add(self, fee: Self) -> Self;
-    // Fill these ranks in order. No path enters from below rank lo.
+    // Fill these ranks in order. Within this strip, ignore predecessors
+    // below place.first(). They can still contribute on the border.
     fn fill<const N: usize, const F: usize, P: Place>(
         c: Fees<Self, N>, dag: &Dag, part: &[Self; STRIP], border: Border<'_, Self, F>,
-        tiles: &mut [Tile<Self, F>], place: P, lo: usize, ranks: Range<usize>,
+        tiles: &mut [Tile<Self, F>], place: P, ranks: Range<usize>,
     );
 }
 
@@ -40,6 +42,8 @@ fn lanes<T: Lane>(part: &[u8]) -> [T; STRIP] {
 
 // Where the tile of each rank is stored.
 trait Place: Copy {
+    // The first rank of the strip, even when filling a later batch.
+    fn first(self) -> usize;
     fn of(self, rank: usize) -> usize;
 }
 
@@ -48,6 +52,8 @@ trait Place: Copy {
 struct Flat(usize);
 
 impl Place for Flat {
+    fn first(self) -> usize { self.0 }
+
     #[inline(always)]
     fn of(self, rank: usize) -> usize { rank - self.0 }
 }
@@ -212,7 +218,7 @@ impl<T: Lane, const N: usize, const F: usize> Table<'_, T, N, F> {
         let next = self.offset(j + 1);
         let border = self.border(self.borders, j, end);
         let tiles = &mut self.tiles[(j % self.groups) * self.pitch..][..span.len()];
-        T::fill(self.fees, self.dag, &lanes(part), border, tiles, Flat(span.start), span.start, span);
+        T::fill(self.fees, self.dag, &lanes(part), border, tiles, Flat(span.start), span);
         if !save { return true; }
         let row = &mut self.borders[next..][..tiles.len()];
         let mut best = T::TOP;
@@ -330,7 +336,7 @@ fn attempt<T: Lane, const N: usize, const F: usize>(
 // All offsets fit once the combined reservation succeeds.
 fn divide<'a, T: Lane, const F: usize>(
     cache: &'a mut Vec<State<u16, F>>, spill: &'a mut Vec<State<u16, F>>, states: usize, tiles: Option<usize>,
-) -> Result<(&'a mut [State<T, F>], &'a mut [Tile<T, F>]), Error> {
+) -> Result<Storage<'a, T, F>, Error> {
     let count = tiles.and_then(|n| n.checked_mul(STRIP)).and_then(|n| n.checked_add(states));
     let words = count.and_then(|n| n.checked_mul(size_of::<T>())).ok_or(Error::InputTooLong)?.div_ceil(2);
     let data: &mut [T] = cast_slice_mut(storage(cache, spill, words)?.as_flattened_mut());

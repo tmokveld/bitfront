@@ -611,7 +611,7 @@ fn infix_seed_budget_charges_whole_gaps_and_allows_drift() {
     let q: Vec<u8> = (1..=64).collect();
     // Four two-byte gaps each straddle two seeds. One long gap can
     // instead touch all eight. Neither leaves an intact eight-byte seed.
-    let pairs: Vec<_> = q.chunks_exact(16).flat_map(|s| s[..7].iter().chain(&s[9..])).copied().collect();
+    let pairs: Vec<_> = q.as_chunks::<16>().0.iter().flat_map(|s| s[..7].iter().chain(&s[9..])).copied().collect();
     let middle = [&q[..7], &q[63..]].concat();
     for (costs, core, k) in [
         (Costs { mismatch: 10, gaps: &[(2, 1)] }, &pairs[..], 16),

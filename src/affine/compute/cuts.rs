@@ -1,7 +1,7 @@
 //! Solve a long global pair piece by piece between safe cuts. No gap is
 //! open at a cut, so the prices add up and the scripts join.
 
-use super::{Aligner, Error, Goal, Hit, Path, Search, near::LONG, proof::changes};
+use super::{Aligner, Error, Flanks, Goal, Hit, Path, Search, near::LONG, proof::changes};
 use crate::affine::grid::{self, Model, Node, Plan, Rule};
 use crate::affine::Mode;
 use crate::alignment::push_run;
@@ -25,6 +25,8 @@ pub(super) struct Pieces {
     matches: usize,
 }
 
+type Piece = ([Range<usize>; 2], usize);
+
 impl Pieces {
     fn matched(&mut self, len: usize, runs: Option<&mut Vec<Run>>) -> Result<(), Error> {
         self.matches += len;
@@ -34,7 +36,7 @@ impl Pieces {
 
     // The next piece that costs anything and the price of a known script.
     // A free one is a matched stretch.
-    fn next(&mut self, mut runs: Option<&mut Vec<Run>>) -> Result<Option<([Range<usize>; 2], usize)>, Error> {
+    fn next(&mut self, mut runs: Option<&mut Vec<Run>>) -> Result<Option<Piece>, Error> {
         while let Some(to) = self.cuts.pop() {
             let Some(from) = self.cuts.last() else { break };
             if from.sum == to.sum {
@@ -74,8 +76,8 @@ impl Aligner {
     /// Like the forecasts this only picks a solver. A break without an
     /// answer or an error has left the pieces in `plan`.
     pub(super) fn split<const TRACE: bool>(
-        &mut self, model: Model, q: &[u8], t: &[u8], (prefix, suffix): (usize, usize), cutoff: usize, estimate: usize,
-        plan: &mut Option<Pieces>,
+        &mut self, model: Model, (q, t): (&[u8], &[u8]), (prefix, suffix): Flanks,
+        cutoff: usize, estimate: usize, plan: &mut Option<Pieces>,
     ) -> ControlFlow<Result<Option<Hit>, Error>> {
         let (n, m) = (q.len(), t.len());
         let rule = self.rule();
@@ -112,7 +114,7 @@ impl Aligner {
 
     #[inline(always)]
     fn join<const TRACE: bool>(
-        &mut self, search: Search<'_>, cutoff: usize, required: usize, mut flanks: Option<(usize, usize)>,
+        &mut self, search: Search<'_>, cutoff: usize, required: usize, mut flanks: Option<Flanks>,
         mut runs: Option<&mut Vec<Run>>,
     ) -> Result<Option<Hit>, Error> {
         if search.starts.lo == 0 && search.starts.hi == 0 && search.ends.lo == search.ends.hi {
@@ -169,7 +171,7 @@ impl Aligner {
 
     #[inline(always)]
     fn cut_or_solve<const TRACE: bool>(
-        &mut self, search: Search<'_>, cutoff: usize, required: usize, flanks: Option<(usize, usize)>,
+        &mut self, search: Search<'_>, cutoff: usize, required: usize, flanks: Option<Flanks>,
         runs: Option<&mut Vec<Run>>,
     ) -> Result<Option<Hit>, Error> {
         let mut plan = None;

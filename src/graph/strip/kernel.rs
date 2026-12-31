@@ -49,7 +49,7 @@ macro_rules! lanes {
 
             fn fill<const L: usize, const F: usize, P: Place>(
                 c: Fees<Self, L>, dag: &Dag, part: &[Self; STRIP], border: Border<'_, Self, F>,
-                tiles: &mut [Tile<Self, F>], place: P, lo: usize, ranks: Range<usize>,
+                tiles: &mut [Tile<Self, F>], place: P, ranks: Range<usize>,
             ) {
                 type V = $vector;
                 const N: usize = $n;
@@ -67,6 +67,7 @@ macro_rules! lanes {
                     V::from_array(from_fn(|i| if i < S { <$t>::MAX } else { x.as_array()[i - S] }))
                 }
 
+                let lo = place.first();
                 let query: [V; K] = cast(*part);
                 if ranks.start == 0 { tiles[place.of(0)] = source(c, border.at(0), 0); }
                 let first = c.first.map(V::splat);

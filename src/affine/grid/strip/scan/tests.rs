@@ -754,9 +754,9 @@ fn sharp<const ROWS: usize>(g: &Guide, model: Model, q: &[u8], t: &[u8], rate: R
     let q = packed(q).unwrap();
     let indexes = rate.indexes(t).unwrap();
     bounds::<1, ROWS>(g, model, t.len(), Balance::diagonal(model, rate.k), |start, stop, marks| {
-        for i in start..stop {
-            for &j in indexes.iter().flat_map(|x| x.hits(q[i])) {
-                if j != g.paired[i] { marks[j as usize] = 1; }
+        for (&word, &paired) in q[start..stop].iter().zip(&g.paired[start..stop]) {
+            for &j in indexes.iter().flat_map(|x| x.hits(word)) {
+                if j != paired { marks[j as usize] = 1; }
             }
         }
         Some(0..marks.len())
@@ -771,9 +771,9 @@ fn indexed<const ROWS: usize>(g: &Guide, model: Model, q: &[u8], t: &[u8], rate:
     let indexes = rate.indexes(t).unwrap();
     bounds::<BIN, ROWS>(g, model, t.len(), Balance::diagonal(model, rate.k), |start, stop, marks| {
         let (lo, hi) = (start.saturating_sub(left), (stop + right).min(t.len()));
-        for i in start..stop {
-            for &j in indexes.iter().flat_map(|x| x.hits(q[i])) {
-                if (lo..hi).contains(&(j as usize)) { witness(marks, g.paired[i], j); }
+        for (&word, &paired) in q[start..stop].iter().zip(&g.paired[start..stop]) {
+            for &j in indexes.iter().flat_map(|x| x.hits(word)) {
+                if (lo..hi).contains(&(j as usize)) { witness(marks, paired, j); }
             }
         }
         Some(lo / BIN..hi / BIN + 1)

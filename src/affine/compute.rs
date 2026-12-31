@@ -44,6 +44,9 @@ struct Indels {
 
 const EMPTY: Indels = Indels { insert: UNREACHABLE, delete: UNREACHABLE };
 
+// Lengths of the matching prefix and suffix.
+type Flanks = (usize, usize);
+
 pub(super) struct Hit {
     pub score: usize,
     pub path: Path,
@@ -360,7 +363,7 @@ impl Aligner {
     #[inline(always)]
     fn trivial<const REVERSE: bool>(
         &self, search: &Search<'_>, cutoff: usize,
-    ) -> ControlFlow<Option<Hit>, (usize, Option<(usize, usize)>)> {
+    ) -> ControlFlow<Option<Hit>, (usize, Option<Flanks>)> {
         let (query, target) = (search.query, search.target);
         // At the first legal diagonal no other zero-cost end can rank
         // earlier. Avoid setting up either scoring scheme on equal inputs.
@@ -398,7 +401,7 @@ impl Aligner {
 
     // Stop at certified cuts only with room to return them.
     fn solve_or_split<const TRACE: bool, const REVERSE: bool>(
-        &mut self, search: &Search<'_>, mut cutoff: usize, required: usize, flanks: Option<(usize, usize)>,
+        &mut self, search: &Search<'_>, mut cutoff: usize, required: usize, flanks: Option<Flanks>,
         plan: Option<&mut Option<cuts::Pieces>>,
     ) -> Result<Option<Hit>, Error> {
         let (query, target) = (search.query, search.target);

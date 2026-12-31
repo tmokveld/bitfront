@@ -152,7 +152,7 @@ fn infix_indels_move_both_edges_of_the_candidate_window() {
     // require the full cutoff on either side of the inferred diagonal.
     for intact in [0, 5, 11] {
         let mut target = vec![253; 191];
-        for (i, block) in query.chunks_exact(16).enumerate() {
+        for (i, block) in query.as_chunks::<16>().0.iter().enumerate() {
             target.extend_from_slice(&block[..8]);
             if i != intact { target.push(255); }
             target.extend_from_slice(&block[8..]);

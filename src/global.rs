@@ -40,17 +40,15 @@ fn hybrid(a: &[u8], b: &[u8]) -> Result<usize, Error> {
         }
         // With at least as many insertions as query bytes, a few other edits
         // can still be cheaper to certify than a multiword Myers pass.
-        if gap >= short.len() && short.len() > u64::BITS as usize {
-            if let Some(extra) = near_subsequence(short, long) {
-                return Ok(gap + extra);
-            }
+        if gap >= short.len() && short.len() > u64::BITS as usize
+            && let Some(extra) = near_subsequence(short, long)
+        {
+            return Ok(gap + extra);
         }
     }
     if short.len() <= u64::BITS as usize {
-        if gap <= 3 {
-            if let Some(d) = within_three(short, long) {
-                return Ok(d);
-            }
+        if gap <= 3 && let Some(d) = within_three(short, long) {
+            return Ok(d);
         }
         return rust_edlib::distance(short, long).map_err(Error::from_edlib);
     }
@@ -206,10 +204,9 @@ fn bidirectional<'a>(a: &'a [u8], b: &'a [u8], first: usize, diagonal: &mut Opti
             let reached = f.furthest() as u64 + r.furthest() as u64;
             if end == 0 && diagonal.is_none()
                 && (dispatch::try_diagonal(upper, score, reached) || paid_scan(upper, score))
+                && let Some(d) = diagonal.insert(GlobalProbe::new(a, b)).diagonal_score()
             {
-                if let Some(d) = diagonal.insert(GlobalProbe::new(a, b)).diagonal_score() {
-                    return Probe::Hit(d);
-                }
+                return Probe::Hit(d);
             }
             let next = policy.inspect(a, b, score, reached);
             if let Some(result) = crate::partition::sampled_score(

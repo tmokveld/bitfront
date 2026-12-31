@@ -22,7 +22,7 @@ const _: () = {
 fn repetitive(q: &[u8]) -> bool {
     let mut counts = [0u8; 1024];
     let shift = 64 - counts.len().ilog2();
-    q.chunks_exact(16 * SEED).any(|word| {
+    q.as_chunks::<{ 16 * SEED }>().0.iter().any(|word| {
         let count = &mut counts[bucket(word, shift)];
         *count += 1;
         *count == 32
@@ -144,20 +144,18 @@ fn solve(q: &[u8], t: &[u8], limit: usize, mut cuts: Option<&mut Vec<(Cut, usize
             loop {
                 let window = &seeds[(pos.0 - start) / SEED..];
                 let next = cut(q, t, window, pos, span);
-                if let Some(next) = next {
-                    if let Some(d) = piece(q, t, window, pos, next) {
-                        if reopened != 0 { saved = 0; }
-                        recent[saved % LOOKBACK] = (pos, score);
-                        saved += 1;
-                        score += d;
-                        if score > budget { return None; }
-                        if let Some(cuts) = &mut cuts {
-                            cuts.try_reserve(1).ok()?;
-                            cuts.push((next, d));
-                        }
-                        pos = next;
-                        break;
+                if let Some(next) = next && let Some(d) = piece(q, t, window, pos, next) {
+                    if reopened != 0 { saved = 0; }
+                    recent[saved % LOOKBACK] = (pos, score);
+                    saved += 1;
+                    score += d;
+                    if score > budget { return None; }
+                    if let Some(cuts) = &mut cuts {
+                        cuts.try_reserve(1).ok()?;
+                        cuts.push((next, d));
                     }
+                    pos = next;
+                    break;
                 }
                 if span < MAX_TILE && next.is_none_or(|p| p.0 < q.len()) {
                     span *= 2;
@@ -295,7 +293,7 @@ mod tests {
         // consumes 28 extra target bytes; its only witness is at the far end.
         let q: Vec<u8> = (0..=255).collect();
         let mut copy = Vec::new();
-        for (i, word) in q.chunks_exact(SEED).enumerate() {
+        for (i, word) in q.as_chunks::<SEED>().0.iter().enumerate() {
             copy.extend_from_slice(&word[..4]);
             if i < 28 { copy.push(0); }
             copy.extend_from_slice(&word[4..]);

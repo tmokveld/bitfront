@@ -114,13 +114,13 @@ impl Column {
             // Compare with opening at p-1, as at all other residues.
             run -= step;
             let mut prev = offset + p - 1;
-            for k in offset..offset + p {
+            for (k, tag) in (offset..offset + p).zip(&mut bits[offset..offset + p]) {
                 let fresh = self.base[prev] + open;
-                if TRACE && run < fresh { bits[k] |= MORE; }
+                if TRACE && run < fresh { *tag |= MORE; }
                 run = run.min(fresh) + step;
                 if run < self.best[k] {
                     self.best[k] = run;
-                    if TRACE { bits[k] |= STEEP; }
+                    if TRACE { *tag |= STEEP; }
                 }
                 prev = k;
             }

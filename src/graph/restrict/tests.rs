@@ -69,6 +69,7 @@ fn check(input: &Input, q: &[u8], fees: Model, width: usize) -> [usize; 4] {
         input, query: q, fees, width, tails: vec![],
         prices: vec![vec![[INF; 3]; n]; m + 1], exits: vec![vec![INF; n]; m + 1],
     };
+    assert_eq!(b.rows.len(), m + 1);
     for u in 0..n {
         let lengths = paths.iter().filter_map(|p| {
             let consumed = if u == S { 0 } else { p.ids.iter().position(|&v| v == u)? + 1 };
@@ -78,8 +79,8 @@ fn check(input: &Input, q: &[u8], fees: Model, width: usize) -> [usize; 4] {
         reference.tails.push(min..max + 1);
         assert_eq!(b.graph.id(u), u);
         assert_eq!((b.vertices[u].shortest, b.vertices[u].longest), (min, max));
-        for i in 0..=m {
-            assert_eq!(b.rows[i].contains(&u), reference.inside(u, i));
+        for (i, row) in b.rows.iter().enumerate() {
+            assert_eq!(row.contains(&u), reference.inside(u, i));
         }
     }
     reference.visit(S, 0, 0, 0);

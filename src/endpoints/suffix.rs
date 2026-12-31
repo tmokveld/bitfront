@@ -95,7 +95,7 @@ fn filter(
             // the rows need unpacking, hand just this tile to the verifier.
             marked_rows += 1;
             if marked_rows > 2 + row / 2 { return None; }
-            for (bits, scores) in marked.chunks_exact_mut(4).zip(best) {
+            for (bits, scores) in marked.as_chunks_mut::<4>().0.iter_mut().zip(best) {
                 for (mask, score) in bits.iter_mut().zip(scores.to_array()) {
                     if score <= k { *mask |= 1 << row; }
                 }

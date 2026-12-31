@@ -2,7 +2,7 @@
 //! the regular wavefront search still has to run. Only a proof or a
 //! completed exact search can break with a caller-visible miss.
 
-use super::{Aligner, Error, Hit, Path, Scoring, Search, cuts::Pieces, dense::{self, Bound}, span};
+use super::{Aligner, Error, Flanks, Hit, Path, Scoring, Search, cuts::Pieces, dense::{self, Bound}, span};
 use crate::affine::grid::{self, MAX_SPAN, Model, Region, SIMD};
 use crate::wavefront::matching_ends;
 use std::ops::ControlFlow::{self, Break, Continue};
@@ -181,7 +181,7 @@ impl Aligner {
     // between larger solvers.
     #[inline(always)]
     pub(super) fn adaptive<const TRACE: bool>(
-        &mut self, search: &Search<'_>, upper: &mut usize, required: usize, flanks: Option<(usize, usize)>,
+        &mut self, search: &Search<'_>, upper: &mut usize, required: usize, flanks: Option<Flanks>,
         plan: Option<&mut Option<Pieces>>,
     ) -> Decision {
         let cutoff = *upper;
@@ -349,7 +349,7 @@ impl Aligner {
                 if enough < cap && prefix + suffix >= super::cuts::ENDS
                     && let Some(slot) = plan.take()
                 {
-                    self.split::<TRACE>(model, q, t, (prefix, suffix), cutoff, enough, slot)?;
+                    self.split::<TRACE>(model, (q, t), (prefix, suffix), cutoff, enough, slot)?;
                     enough = cap;
                 }
                 let (mut bound, mut matched) = self.forecast::<false>(&core, model, cap.min(enough));
@@ -369,7 +369,7 @@ impl Aligner {
                     if let Some(plan) = plan.take()
                         && self.forecast::<true>(&core, model, enough).0.limit >= enough
                     {
-                        self.split::<TRACE>(model, q, t, (prefix, suffix), cutoff, enough, plan)?;
+                        self.split::<TRACE>(model, (q, t), (prefix, suffix), cutoff, enough, plan)?;
                     }
                     (bound, matched) = self.forecast::<false>(&core, model, cap);
                 }
@@ -405,7 +405,7 @@ impl Aligner {
                 }
             }
             if let Some(plan) = plan {
-                self.split::<TRACE>(model, q, t, (prefix, suffix), cutoff, estimate, plan)?;
+                self.split::<TRACE>(model, (q, t), (prefix, suffix), cutoff, estimate, plan)?;
             }
             // Below the threshold (at most cap), even a poor forecast
             // is a whole script. Restore both matching flanks for free.

@@ -180,7 +180,7 @@ fn stream_tile<const LEN: usize, const KEY: usize, const BUCKETS: usize, const L
             Probe::Switch(_) => false,
         }
     });
-    if !complete && !best.as_ref().is_some_and(|hit| hit.score == 0) {
+    if !complete && best.as_ref().is_none_or(|hit| hit.score != 0) {
         return Probe::Switch(None);
     }
     best.map_or(Probe::Exhausted { through: k }, Probe::Hit)

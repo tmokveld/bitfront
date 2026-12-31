@@ -582,8 +582,8 @@ impl Workspace {
                 return self.run::<N, false, false>(search, scoring, hit.score);
             }
         }
-        if TRACE && recovering {
-            if let Some(hit) = self.retrace(search, scoring, pad)? { return Ok(Some(hit)); }
+        if TRACE && recovering && let Some(hit) = self.retrace(search, scoring, pad)? {
+            return Ok(Some(hit));
         }
         let bound = if anchored && (global || TRACE) && !recovering && limit > pad
             && search.query.len().min(search.target.len()) - first as usize >= 128

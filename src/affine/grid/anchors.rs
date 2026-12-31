@@ -190,10 +190,10 @@ impl Chain {
         // A selected word needs the preceding tail as it was when
         // that word arrived. Undo newer replacements of that tail.
         // Any later successor has already been settled in this walk.
-        for pair in slots.chunks_exact(2).rev() {
-            let rank = pair[0] as usize;
+        for &[rank, previous] in slots.as_chunks::<2>().0.iter().rev() {
+            let rank = rank as usize;
             if tails.get(rank + 1).is_some_and(|&next| next < tails[rank]) {
-                tails[rank] = pair[1];
+                tails[rank] = previous;
             }
         }
         Ok(())
@@ -420,8 +420,7 @@ mod tests {
     #[test]
     fn dropping_a_detour_never_earns_missing_word_credit() {
         let model = Model::new(&crate::affine::Aligner::new(4, 6, 2).unwrap()).unwrap();
-        let mut chain = Chain::default();
-        chain.places = vec![0, 10, 20, 400, NOWHERE, 500, 510];
+        let mut chain = Chain { places: vec![0, 10, 20, 400, NOWHERE, 500, 510], ..Chain::default() };
         chain.for_cuts(model, 10, 440).unwrap();
         // A detour that helps pay the final displacement can stay.
         assert_eq!(chain.places[3], 400);

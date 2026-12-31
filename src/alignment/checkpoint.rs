@@ -32,7 +32,7 @@ const fn stride(depth: usize) -> usize {
 const FULL_DEPTH: usize = {
     let mut room = PER_END;
     let mut d = EARLY;
-    while 2 * d + 1 <= room {
+    while 2 * d < room {
         room -= 2 * d + 1;
         d += stride(d);
     }
@@ -297,20 +297,18 @@ pub(super) fn probe<'a>(
         if !room {
             return Ok(Probe::Switch(None));
         }
-        if f.upper >= m - r.upper {
-            if let Some((z, j)) = meeting(f.front, r.front, m - n, m) {
-                let i = j - z;
-                // Only saved rows feed replay. Workers keep their fronts,
-                // but temporary ones need not overlap the result allocation.
-                release(f.front, r.front);
-                let mut runs = frame.trace_runs(score, q.len().min(t.len()))?;
-                replay::<false>(q, t, &f.history, saved, f.depth, (i, j), &mut runs)?;
-                push_run(&mut runs, Op::Match, frame.prefix)?;
-                runs.reverse();
-                replay::<true>(q, t, &r.history, saved, r.depth, (n - i, m - j), &mut runs)?;
-                push_run(&mut runs, Op::Match, frame.suffix)?;
-                return Ok(Probe::Hit(Alignment { score, target: 0..frame.target_len, runs }));
-            }
+        if f.upper >= m - r.upper && let Some((z, j)) = meeting(f.front, r.front, m - n, m) {
+            let i = j - z;
+            // Only saved rows feed replay. Workers keep their fronts,
+            // but temporary ones need not overlap the result allocation.
+            release(f.front, r.front);
+            let mut runs = frame.trace_runs(score, q.len().min(t.len()))?;
+            replay::<false>(q, t, &f.history, saved, f.depth, (i, j), &mut runs)?;
+            push_run(&mut runs, Op::Match, frame.prefix)?;
+            runs.reverse();
+            replay::<true>(q, t, &r.history, saved, r.depth, (n - i, m - j), &mut runs)?;
+            push_run(&mut runs, Op::Match, frame.suffix)?;
+            return Ok(Probe::Hit(Alignment { score, target: 0..frame.target_len, runs }));
         }
         if score == inspect && score < limit {
             let reached = f.front.furthest() as u64 + r.front.furthest() as u64;

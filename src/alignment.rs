@@ -361,10 +361,8 @@ fn longer_path<const ANCHORED: bool, const REVERSE: bool>(
         };
         // A hit at a tighter bound is optimal. On a miss the original
         // cutoff still applies; don't try two bands of nearly equal width.
-        if let Some(k) = hint.filter(|&k| k <= limit / 2) {
-            if let Some(hit) = restart(Some(k))? {
-                return frame.restore::<REVERSE>(Some(hit));
-            }
+        if let Some(k) = hint.filter(|&k| k <= limit / 2) && let Some(hit) = restart(Some(k))? {
+            return frame.restore::<REVERSE>(Some(hit));
         }
         frame.restore::<REVERSE>(restart(cutoff)?)
     })

@@ -223,8 +223,8 @@ fn clipped_fees_compare_like_full_precision_whole_gaps() {
                     let fresh = whole(p, u128::from(d));
                     for field in [H, ins(0), del(0), ins(1), del(1)] {
                         let mut want = fresh;
-                        for f in 0..2 {
-                            if field == ins(f) { want = want.min(p.extend[f] * u128::from(d)); }
+                        for (f, &rate) in p.extend.iter().enumerate() {
+                            if field == ins(f) { want = want.min(rate * u128::from(d)); }
                         }
                         for left in [0, budget / 2, budget] {
                             assert_eq!(affordable(d, left, field, first, extend), want <= u128::from(left));
@@ -299,7 +299,7 @@ fn a_third_infix_arrival_can_invalidate_a_zero_price_winner() {
     }
     let a = Gap { open: 5, extend: 1 };
     let b = Gap { open: 0, extend: 3 };
-    for first in [b'B', b'A'] {
+    for first in *b"BA" {
         let dag = Dag::new(
             &[(9, first), (1, b'A'), (8, b'A')], &[(S, 9), (9, 1), (1, 8), (8, T)],
         ).unwrap();

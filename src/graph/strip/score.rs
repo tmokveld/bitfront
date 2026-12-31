@@ -12,12 +12,17 @@ pub(super) const BATCH: usize = 32;
 // The source has a tile of its own because its edges can end anywhere.
 // Other ranks take turns. The number of slots is a power of two.
 #[derive(Clone, Copy)]
-pub(super) struct Turn(usize);
+pub(super) struct Turn {
+    first: usize,
+    slots: usize,
+}
 
 impl Place for Turn {
+    fn first(self) -> usize { self.first }
+
     #[inline(always)]
     fn of(self, rank: usize) -> usize {
-        if rank == 0 { 0 } else { 1 + ((rank - 1) & (self.0 - 1)) }
+        if rank == 0 { 0 } else { 1 + ((rank - 1) & (self.slots - 1)) }
     }
 }
 
@@ -54,7 +59,7 @@ impl Ring {
         mut fill: impl FnMut(Turn, Range<usize>, &[State<T, F>], &mut [Tile<T, F>]),
         mut retire: impl FnMut(usize, &mut [State<T, F>], &[Tile<T, F>]),
     ) {
-        let place = Turn(self.slots.unwrap());
+        let place = Turn { first: span.start, slots: self.slots.unwrap() };
         let mut next = span.start;
         let mut done = span.start.max(1);
         while next < span.end {
@@ -108,12 +113,12 @@ pub(super) fn solve<T: Lane, const N: usize, const F: usize>(
             best = T::TOP;
             ring.visit(span.clone(), border, tiles, |place, ranks, border, tiles| {
                 let above = Border { first, cells: &border[old.clone()] };
-                T::fill(fees, dag, &letters, above, tiles, place, span.start, ranks);
+                T::fill(fees, dag, &letters, above, tiles, place, ranks);
             }, |_, cells, tiles| best = best.min(save(cells, tiles, row)));
         } else {
             let place = Flat(span.start);
             let above = Border { first, cells: &border[old.clone()] };
-            T::fill(fees, dag, &letters, above, tiles, place, span.start, span.clone());
+            T::fill(fees, dag, &letters, above, tiles, place, span.clone());
             best = save(&mut border[span.clone()], &tiles[..span.len()], row);
         }
         // Every complete walk passes through this query row.

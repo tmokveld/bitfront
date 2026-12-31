@@ -402,12 +402,12 @@ impl Workspace {
             // than the narrower storage saves.
             let prefer_bytes = N != 0 || !cfg!(all(target_arch = "x86_64", not(target_feature = "sse4.1")));
             if prefer_bytes && narrow && maximum <= u8::MAX as usize && byte_symbols(q, t) {
-                return solve::<i8, LOCATE, N>(q, t, minimum, costs, &mut self.bytes, None, &mut self.history, runs);
+                return solve::<i8, LOCATE, N>((q, t), minimum, costs, &mut self.bytes, None, &mut self.history, runs);
             }
             let bytes = (narrow && maximum > u8::MAX as usize).then_some(&mut self.bytes);
-            solve::<i16, LOCATE, N>(q, t, minimum, costs, &mut self.compact, bytes, &mut self.history, runs)
+            solve::<i16, LOCATE, N>((q, t), minimum, costs, &mut self.compact, bytes, &mut self.history, runs)
         } else {
-            solve::<i32, LOCATE, N>(q, t, minimum, costs, &mut self.wide, None, &mut self.history, runs)
+            solve::<i32, LOCATE, N>((q, t), minimum, costs, &mut self.wide, None, &mut self.history, runs)
         }
     }
 }
@@ -446,7 +446,7 @@ fn trial_rows<'a>(rows: &'a [u8], cols: &[u8]) -> Option<(usize, &'a [u8])> {
 }
 
 fn solve<T: Lane, const LOCATE: bool, const N: usize>(
-    q: &[u8], t: &[u8], minimum: usize, costs: Scoring, cells: &mut Vec<T>,
+    (q, t): (&[u8], &[u8]), minimum: usize, costs: Scoring, cells: &mut Vec<T>,
     bytes: Option<&mut Vec<i8>>, history: &mut Vec<Block>, runs: Option<&mut Vec<Run>>,
 ) -> Result<Option<Hit<(i32, i32)>>, Error> {
     let swapped = q.len() < t.len();
@@ -565,9 +565,9 @@ mod tests {
             if minimum > 2 * a.len().min(b.len()) { continue; }
             let want = (score >= minimum).then_some(score as i32);
             let mut history = vec![];
-            let run = solve::<T, false, 0>(a, b, minimum, Scoring::FIXED, &mut vec![], None, &mut history, None).unwrap();
+            let run = solve::<T, false, 0>((a, b), minimum, Scoring::FIXED, &mut vec![], None, &mut history, None).unwrap();
             assert_eq!(run.map(|h| h.score), want);
-            let located = solve::<T, true, 0>(a, b, minimum, Scoring::FIXED, &mut vec![], None, &mut history, None).unwrap();
+            let located = solve::<T, true, 0>((a, b), minimum, Scoring::FIXED, &mut vec![], None, &mut history, None).unwrap();
             assert_eq!(located.as_ref().map(|h| h.score), want);
             if let Some(h) = located {
                 let q = h.start.0 as usize..h.query_end as usize;

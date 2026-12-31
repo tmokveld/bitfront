@@ -38,13 +38,12 @@ pub(crate) fn common_end<const REVERSE: bool>(mut a: &[u8], mut b: &[u8]) -> usi
 pub(crate) fn matching_words<const REVERSE: bool>(a: &[u8], b: &[u8]) -> usize {
     #[inline]
     fn scan<'a, 'b, const REV: bool>(
-        words: impl Iterator<Item = (&'a [u8], &'b [u8])>,
+        words: impl Iterator<Item = (&'a [u8; 8], &'b [u8; 8])>,
         tail: impl Iterator<Item = (&'a u8, &'b u8)>,
     ) -> usize {
         let mut matched = 0;
         for (x, y) in words {
-            let xor = u64::from_le_bytes(x.try_into().unwrap())
-                ^ u64::from_le_bytes(y.try_into().unwrap());
+            let xor = u64::from_le_bytes(*x) ^ u64::from_le_bytes(*y);
             if xor != 0 {
                 let bits = if REV { xor.leading_zeros() } else { xor.trailing_zeros() };
                 return matched + bits as usize / 8;
@@ -55,15 +54,13 @@ pub(crate) fn matching_words<const REVERSE: bool>(a: &[u8], b: &[u8]) -> usize {
     }
     let n = a.len().min(b.len());
     if REVERSE {
-        let x = a[a.len() - n..].rchunks_exact(8);
-        let y = b[b.len() - n..].rchunks_exact(8);
-        let tail = x.remainder().iter().rev().zip(y.remainder().iter().rev());
-        scan::<true>(x.zip(y), tail)
+        let (tail_a, x) = a[a.len() - n..].as_rchunks::<8>();
+        let (tail_b, y) = b[b.len() - n..].as_rchunks::<8>();
+        scan::<true>(x.iter().zip(y).rev(), tail_a.iter().zip(tail_b).rev())
     } else {
-        let x = a[..n].chunks_exact(8);
-        let y = b[..n].chunks_exact(8);
-        let tail = x.remainder().iter().zip(y.remainder());
-        scan::<false>(x.zip(y), tail)
+        let (x, tail_a) = a[..n].as_chunks::<8>();
+        let (y, tail_b) = b[..n].as_chunks::<8>();
+        scan::<false>(x.iter().zip(y), tail_a.iter().zip(tail_b))
     }
 }
 

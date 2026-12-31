@@ -66,7 +66,7 @@ pub(crate) fn witnesses(q: &[u8], t: &[u8], start: usize, end: usize, budget: us
     let direct = shift == 48 && q[start..end].iter().take(64)
         .all(|v| matches!(v, b'A' | b'C' | b'G' | b'T'));
     let hash = |word: &[u8]| if direct { address(word) } else { bucket(word, shift) };
-    for (i, word) in q[start..end].chunks_exact(SEED).take(count).enumerate() {
+    for (i, word) in q[start..end].as_chunks::<SEED>().0.iter().take(count).enumerate() {
         let head = &mut heads[hash(word)];
         rows.push(Seed { next: *head, lo: i32::MAX, hi: i32::MIN });
         *head = i as u16 + 1;

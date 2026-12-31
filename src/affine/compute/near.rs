@@ -341,15 +341,13 @@ impl Reaches {
                     // Beyond both corners every further letter costs more.
                     let opposed = p.opposed != u32::MAX;
                     if worth || (opposed && at[from] >= k) {
-                        for to in c + 1..width {
-                            let j = at[to];
+                        for (to, &j) in at.iter().enumerate().skip(c + 1) {
                             if !worth && kept == 0 && j.abs_diff(k) < p.opposed { continue; }
                             if !jump(to, j) && j > d { break; }
                         }
                     }
                     if worth || (opposed && at[from] <= k) {
-                        for to in (0..c).rev() {
-                            let j = at[to];
+                        for (to, &j) in at[..c].iter().enumerate().rev() {
                             if !worth && kept == 0 && j.abs_diff(k) < p.opposed { continue; }
                             if !jump(to, j) && j < 0 { break; }
                         }

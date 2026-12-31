@@ -198,7 +198,7 @@ impl<'a, const N: usize, const LOCAL: bool> Block<'a, N, LOCAL> {
                 tiles[0] = kernel::source(self.fees, cells[0], free);
                 ranks.start = 1;
             }
-            u16::fill(self.fees, dag, &self.letters, border, tiles, place, 0, ranks);
+            u16::fill(self.fees, dag, &self.letters, border, tiles, place, ranks);
         }
     }
 

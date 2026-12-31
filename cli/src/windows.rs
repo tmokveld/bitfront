@@ -192,7 +192,7 @@ impl Windows {
         let advance = part.more.then(|| text.len() - self.overlap);
         let detail = writer.detail();
         if detail != Detail::Presence || !self.found {
-            self.found |= self.search.visit(searcher, part, buffers, cut, advance, detail, |event| {
+            self.found |= self.search.visit(searcher, part, buffers, (cut, advance), detail, |event| {
                 // Only formatted rows from later lanes have to wait for the
                 // first pattern's forward hits. Aggregates need no ordering.
                 let delay = matches!(&event, Event::Match(m) if m.pattern_index != 0 || m.strand != Strand::Forward);

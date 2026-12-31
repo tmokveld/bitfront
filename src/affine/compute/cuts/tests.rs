@@ -627,12 +627,12 @@ fn noisy_pairs_may_go_to_a_strip_first() {
         let price = old.score(&q, &t, Mode::Global).unwrap();
         for (s, l) in [(&q, &t), (&t, &q)] {
             let mut plan = None;
-            let kind = match a.split::<true>(model, s, l, (0, 0), price, price, &mut plan) {
+            let kind = match a.split::<true>(model, (s, l), (0, 0), price, price, &mut plan) {
                 Break(Ok(Some(hit))) => {
                     assert!(!repeated && plan.is_none() && matches!(hit.path, Path::Grid { .. }));
                     assert_eq!(hit.score, price);
                     // The same decision, then a miss.
-                    assert!(matches!(a.split::<true>(model, s, l, (0, 0), price - 1, price, &mut plan), Break(Ok(None))));
+                    assert!(matches!(a.split::<true>(model, (s, l), (0, 0), price - 1, price, &mut plan), Break(Ok(None))));
                     assert!(plan.is_none());
                     0
                 }
@@ -643,7 +643,7 @@ fn noisy_pairs_may_go_to_a_strip_first() {
             seen[kind] += 1;
             // The price alone follows the same plan and keeps no path.
             let mut plan = None;
-            match a.split::<false>(model, s, l, (0, 0), price, price, &mut plan) {
+            match a.split::<false>(model, (s, l), (0, 0), price, price, &mut plan) {
                 Break(Ok(Some(hit))) => assert!(kind == 0 && plan.is_none() && hit.score == price),
                 Break(Ok(None)) => assert!(kind == 1 && plan.is_some()),
                 Continue(()) => assert!(kind == 2 && plan.is_none()),

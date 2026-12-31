@@ -210,7 +210,7 @@ mod tests {
             (3, 0, 0, 212, 134), (5, 15, 0, 172, 168), (5, 7, 1, 206, 205),
         ] {
             let mut q = [0; 384];
-            for i in 0..64 { q[i] = i as u8; }
+            for (i, byte) in q[..64].iter_mut().enumerate() { *byte = i as u8; }
             for i in 64..384 { q[i] = q[i - 64] ^ if i % every == 0 { 2 } else { 0 }; }
             let mut t = q[..64].to_vec();
             t.extend_from_slice(&q[..320 + extra]);

@@ -47,10 +47,11 @@ pub struct WindowSearch {
 
 #[cfg(feature = "cli")]
 impl WindowSearch {
-    /// Visit a prepared FASTA window through the exclusive end `cut`.
-    /// For a continuation, the next window starts at `advance` and must
-    /// retain m+k bytes before the cut: a rise can select the cut itself.
-    /// Pass `None` at EOF. Ends increase per lane; strands may interleave.
+    /// Visit a prepared FASTA window with bounds `(cut, advance)`.
+    /// This window owns new match ends up to and including `cut`.
+    /// A continuation starts at byte `advance` and must retain m+k bytes
+    /// before the cut because a rise can select the cut itself.
+    /// Pass `None` at EOF. Ends increase per lane and strands may interleave.
     /// Returns whether this part selected any hits. The caller emits the
     /// single record-level `End` after the last part, even for presence.
     pub fn visit(
@@ -58,8 +59,7 @@ impl WindowSearch {
         searcher: &Searcher<'_>,
         record: &impl PreparedText,
         buffers: &mut Buffers,
-        cut: usize,
-        advance: Option<usize>,
+        (cut, advance): (usize, Option<usize>),
         detail: Detail,
         mut emit: impl FnMut(Event) -> std::io::Result<()>,
     ) -> std::io::Result<bool> {
