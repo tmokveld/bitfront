@@ -108,7 +108,15 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
     let middle = mode == 2 && flags & 4 != 0;
     let base = if middle { 768 } else if mode == 2 { 1056 } else { 384 };
     let n = base + usize::from(count);
-    let mut q: Vec<_> = bytes.iter().copied().cycle().take(n).collect();
+    let shift = 16 * usize::from(flags >> 4);
+    let mut state = 1u32;
+    // In a repeat a long gap could shrink to less than one period.
+    let mut q: Vec<_> = if shift == 0 { bytes.iter().copied().cycle().take(n).collect() } else {
+        (0..n).map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            bytes[(state >> 16) as usize % bytes.len()]
+        }).collect()
+    };
     let mut g = Input::chain(&q);
     let forks = if middle { n / 48 } else { 1 + usize::from(bytes[0] % 4) };
     let spacing = if middle { forks + 1 } else { 5 };
@@ -134,6 +142,15 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
         q[at] ^= b | 1;
     }
     if edits & 64 != 0 { q.splice(n / 3..n / 3, [bytes[1]; 8]); }
+    // Swap a block with the bytes beside it. Two long gaps then lead the
+    // path away from the diagonal and back. If few bytes lie between them,
+    // a path inside a table that is too narrow costs only a little more.
+    if shift != 0 {
+        let len = (shift + usize::from(bytes[3])).min(q.len());
+        let at = (q.len() - len) * usize::from(bytes[2]) / 256;
+        let part = &mut q[at..at + len];
+        if bytes[4] & 1 == 0 { part.rotate_left(shift); } else { part.rotate_right(shift); }
+    }
     if edits & 128 != 0 { q.reverse(); }
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
     let solve = |scale| {
@@ -156,7 +173,10 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
     };
     let expected = solve(65536);
     assert_eq!(solve(1), expected);
-    assert_eq!(solve(33), expected);
+    // A factor of 33 is too much for a wavefront. Small ones allow it and
+    // its narrower retry, but may need more than a byte per price.
+    let factor = if shift == 0 { 33 } else if mode < 2 { 5 } else { 2 };
+    assert_eq!(solve(factor), expected);
 
     // Reuse the worker for a full bounded recovery after the score.
     // Small bounds can change the set of infix starts.
