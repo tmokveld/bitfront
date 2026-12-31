@@ -131,8 +131,8 @@ bitfront_status bitfront_align(bitfront_bytes query, bitfront_bytes target,
                                const bitfront_options *options, bitfront_results **out);
 
 typedef struct bitfront_score_result {
-    uint64_t score;         /* 0 on MISS */
-    bitfront_status status; /* OK or MISS */
+    uint64_t score;         /* 0 on MISS or per-query error */
+    bitfront_status status; /* OK or MISS for pairs. See bitfront_graph_score_many below. */
     uint32_t reserved;      /* 0 */
 } bitfront_score_result;
 
