@@ -40,6 +40,8 @@ Choose search options before running:
 
 ## Graphs
 
+Build one consensus from ordered reads with `bitfront consensus reads.fq --msa-out alignment.fa --graph-out reads.bfg`. Use new side files. Read order matters. Quality values do not affect scoring. The snapshot accepts new queries. Keep `--paths-out` and the multiple alignment separately for read history.
+
 Use forward GFA1 with explicit `0M` links or a BFG snapshot. `bitfront graph convert ref.gfa --output-format snapshot` writes binary stdout. Query indices start at zero. `start_cut` and `end_cut` are IDs. Read the charged graph length from `walk`. GAF omits misses and unpaired alignments. Graph costs default to `--affine 2,5,1`. Use `--max-cost` for costs and `--min-score` for local similarity.
 
 ## Search

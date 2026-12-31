@@ -2,6 +2,7 @@
 
 mod aggregate;
 mod args;
+mod consensus;
 mod diagnostic;
 mod graph;
 mod input;
@@ -235,6 +236,7 @@ fn run(cli: Cli) -> io::Result<bool> {
             return Ok(true);
         }
         Command::Graph(graph) => return graph.run(cli.threads),
+        Command::Consensus(consensus) => return consensus.run(),
         Command::Align {
             pair,
             score_only,

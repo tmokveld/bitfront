@@ -1,4 +1,5 @@
 mod conformance;
+mod consensus;
 mod diagnostic;
 mod graph;
 mod jsonl;

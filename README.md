@@ -10,7 +10,7 @@
 [![CI](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml/badge.svg?branch=main)](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tmokveld/bitfront/blob/main/LICENSE)
 
-Bitfront provides exact pairwise and sequence-to-graph alignment in Rust and Python. Its command-line tool aligns pairs and searches for approximate matches in FASTA, FASTQ and plain text. You choose the scoring model and the result you need. Bitfront [selects an algorithm for each pair](#how-it-works) and can switch algorithms mid-alignment without changing the optimal score.
+Bitfront provides exact pairwise and sequence-to-graph alignment in Rust and Python. Its command-line tool aligns pairs or reads against a graph, builds consensus and searches FASTA, FASTQ and plain text for approximate matches. You choose the scoring model and the result you need. Bitfront [selects an algorithm for each pair](#how-it-works) and can switch algorithms mid-alignment without changing the optimal score.
 
 [CLI](#command-line-alignment-and-search) · [Python](#python) · [Rust](#rust-api) · [Graphs and consensus](#align-reads-to-a-graph) · [C and C++](#c-and-c) · [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) · [Proofs](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/README.md) · [Benchmarks on GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 
@@ -47,6 +47,30 @@ To find the best hit within one edit in a FASTA record:
 printf '>ref\nTTACGATACGG\n' | bitfront search -p ACGTAC -k 1 --best
 ```
 
+#### From reads to consensus and new placements
+
+With this checkout built (`cargo build --release --locked`), run the following
+from the repository root. The commands use a fresh directory for the data.
+
+```sh
+bf=target/release/bitfront
+work=$(mktemp -d)
+printf '@r\nAC\n+\n!!\n@ins\nAGC\n+\n###\n@r\nAC\n+\nII\n' > "$work/reads.fq"
+printf '>a\nAC\n>b\nAGC\n>c\nTT\n' > "$work/queries.fa"
+"$bf" consensus "$work/reads.fq" --msa-out "$work/alignment.fa" \
+  --paths-out "$work/paths.jsonl" --graph-out "$work/reads.bfg" > "$work/consensus.fa"
+cat "$work/consensus.fa" "$work/alignment.fa"
+"$bf" graph align "$work/reads.bfg" "$work/queries.fa" -k 0 -j 4 --output-format jsonl
+```
+
+The consensus is `AC` and the rows are `A-C`, `AGC` and `A-C`.
+The first two new reads match exactly. `TT` misses the zero cost limit.
+[Consensus](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#building-a-consensus)
+adds each read once in order. A saved graph supports independent parallel
+queries. To use original segment coordinates, pass a forward GFA1 file to
+`graph align --mode infix --output-format gaf`. See
+[graph formats](https://github.com/tmokveld/bitfront/blob/main/docs/graph-formats.md).
+
 ### Python
 
 Install with `python -m pip install bitfront` or `uv add bitfront`. [PyPI](https://pypi.org/project/bitfront/) has wheels for standard CPython 3.11 and newer on Linux (x86-64 and ARM64), macOS (Intel and Apple silicon) and Windows (x86-64). The x86-64 wheels use AVX2 when the processor has it.
@@ -69,7 +93,7 @@ assert hit.cigar == "3=1D3="
 
 Use `locate` for a score and ranges without a path. For a stream of reads, [`align_iter` and `distance_iter`](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#stream-independent-pairs) preserve input order and return `None` for each cutoff miss.
 
-For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `GraphAligner`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
+For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `GraphAligner.score_iter`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
 
 ```python
 import bitfront
@@ -78,6 +102,8 @@ a = bitfront.GraphAligner(2, 5, 1)
 g = bitfront.PoaGraph.from_reads(["AC", "AGC", "AC"], a)
 assert g.consensus().sequence == b"AC"
 assert a.align("AGC", g).walk == [1, 3, 2]
+dag = bitfront.Dag.from_snapshot(g.snapshot().to_snapshot())
+assert list(a.score_iter(["AC", "AGC", "TT"], dag, max_score=0)) == [0, 0, None]
 ```
 
 ### Rust API
@@ -103,7 +129,7 @@ The cutoff is inclusive. A distance above the limit returns `Ok(None)`. Use [`in
 
 #### Align reads to a graph
 
-Choose a path through a byte-labelled DAG with [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md). Build the alternatives with `DagBuilder`, supply IDs and edges with `Dag::new`, or borrow a progressive graph with `g.dag()`.
+Choose a path through a byte-labelled DAG with [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md). Build the alternatives with `DagBuilder`, supply IDs and edges with `Dag::new`, or borrow a progressive graph with `g.dag()`. Load GFA1 or a snapshot with `graph::io::Target::read`. Use [`graph::batch::Aligner`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#align-independent-reads-in-order) to share one prepared target across an ordered stream.
 
 | What should match? | Rust | Python | Score |
 | --- | --- | --- | --- |
@@ -269,6 +295,7 @@ For **graph alignment**, the choice of path matters when the next read will use 
 - [Alignment proofs](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/README.md): check optimal scores by hand, see why a narrow search can be exact and [move edits without changing the distance](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/algorithm-selection.md)
 - [Python](https://github.com/tmokveld/bitfront/blob/main/docs/python.md): reusable aligners, statistics and streaming
 - [Rust alignment](https://github.com/tmokveld/bitfront/blob/main/docs/alignment.md): scoring, CIGAR, coordinate mapping and batches
+- [Graph interchange](https://github.com/tmokveld/bitfront/blob/main/docs/graph-formats.md) covers GFA1, binary snapshots and GAF coordinates.
 - [Rust search](https://github.com/tmokveld/bitfront/blob/main/docs/search.md): compiled patterns, strands, hit selection and [why filtering keeps every qualifying end](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/lossless-search.md)
 - [C and C++](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md): linking, ownership and ABI compatibility
 - [Benchmark methodology](https://github.com/tmokveld/bitfront/blob/main/docs/benchmarks.md): reproduce the workloads and interpret timing and memory results from [GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)

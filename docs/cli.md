@@ -179,6 +179,62 @@ Both limits must be positive. A chunk ends at `--batch-size` pairs (default 1,02
 
 Invalid scoring options fail even on an empty stream. A bad record, unequal counts, input failure or computation error stops the batch with status 2. Diagnostics for individual failures identify the zero-based pair index. For example, a free-end limit larger than a particular input length fails at that pair. Completed earlier rows are flushed, including the valid prefix of the current chunk; no later results are emitted. Output failures can leave a partial row. A completed stream exits 0 even if it was empty or every pair missed.
 
+## Building a consensus
+
+`bitfront consensus` reads one file in order. Omit it or use `-` for
+stdin. Use [record formats](#formats-and-command-discovery) including
+gzip. An empty file is an error. An empty record is a valid read.
+The first read seeds the graph. Each later read aligns globally with
+`--affine M,O,E` (default `2,5,1`) and updates the graph once. The read
+order can affect the outcome. `-j` has no effect on additions. FASTQ
+quality lengths are checked but quality values do not affect scoring.
+
+From the repository root, with a binary built from this checkout on `PATH`,
+try the shared files.
+
+```sh
+out=$(mktemp -d)
+bitfront consensus tests/fixtures/graph/reads.fq --msa-out "$out/msa.fa" \
+  --paths-out "$out/paths.jsonl" --graph-out "$out/reads.bfg" > "$out/consensus.fa"
+bitfront graph align "$out/reads.bfg" tests/fixtures/graph/frozen.fa -j 4
+bitfront consensus tests/fixtures/graph/reads.fq --output-format json
+```
+
+The default stdout is FASTA with ID `consensus`. The last command prints
+
+```json
+{"reads":3,"columns":3,"sequence":"AC","walk":[1,2],"edge_support":[3,2,3],"total_support":8}
+```
+
+`walk` contains stable byte IDs. `edge_support` includes both endpoint
+transitions. These are traversal counts with no confidence calibration.
+See [the selection rule](graph.md#grow-the-graph). Non-UTF-8 data give
+`sequence: null` with an additional lowercase `sequence_hex` string.
+
+| Side file | Contents |
+| --- | --- |
+| `--msa-out FILE` | Aligned FASTA, one row per input, with `>index:id` headers and `-` gaps. Indexing starts at zero. Header IDs use TSV escaping. The example gives `A-C`, `AGC` and `A-C`. |
+| `--msa-out FILE --msa-format jsonl` | One object per read with `read_index`, `read_id` and `row`. Each cell is a byte value or `null` for a gap. A dash is 45. |
+| `--paths-out FILE` | JSON Lines with `read_index`, `read_id` and `path`. This is the stored path of the added read, including inserted bytes. For the second read, the old alignment walked `[1,2]` and the new read follows `[1,3,2]`. |
+| `--graph-out FILE` | A [frozen target](graph-formats.md#bfg-snapshot-version-1) by default. Use `--graph-format gfa` for a representable graph with one named path per input index. |
+
+Keep the MSA and paths to retain the individual reads. A frozen target
+has no POA votes or column order. The graph holds the stored paths in
+memory. The writer streams MSA cells from the graph. A literal dash in
+aligned FASTA is ambiguous, so use JSONL for those rows. For any FASTA
+output, a leading `>` in a sequence or a CR or LF byte requires structured
+output as well.
+
+Choose distinct **new** side files in existing directories. `-` is reserved
+for stdin. Files are staged on each destination filesystem and flushed
+before the final names appear. Parse and encoding failures discard staged
+data. A closed stdout pipe also stops the command before publication.
+Each final name is created with a hard link, so the filesystem must
+support them. A concurrent creator cannot be overwritten. Publishing
+several names is not atomic as a group. A crash or a race during this
+last step can leave a subset of complete files. Shell redirection of
+stdout is separate and may truncate a file before Bitfront starts.
+
 ## Aligning against a fixed graph
 
 Use `graph score` to skip traceback, `graph align` for placements and
@@ -390,7 +446,7 @@ Bitfront automatically groups short patterns of the same length (up to 64 bytes)
 
 Use global `--error-format json` before or after the command to get a single JSON diagnostic on the last line of stderr for exit 2. The default is `text`. Argument errors have `kind: "usage"` and may include `argument`, `value`, `valid_values`, `suggestion`, `subcommand` or `conflicts_with`. Failures during execution have `kind: "runtime"`. Both include a machine-readable `code` (for example `unknown_argument`, `invalid_value`, `invalid_input`, `invalid_data` or `not_found`) and a `message` for humans. This setting does not change help, version output, context lines, histograms or misses.
 
-- `0`: A literal pairwise result was reported, a pair or graph batch completed (even empty or all misses), a graph was converted, or at least one record was selected by a search command (with `-v`, at least one record had no match).
+- `0`: A literal pairwise result was reported, a pair or graph batch completed (even empty or all misses), a graph was converted, consensus was built, or at least one record was selected by a search command (with `-v`, at least one record had no match).
 - `1`: A literal pairwise cutoff was missed or a search command selected no records.
 - `2`: Error. If input parsing fails, output may already contain partial results, including hits from a streamed record. A broken pipe (for example, piping into `head`) is treated as success.
 

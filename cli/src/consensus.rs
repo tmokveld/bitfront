@@ -1,0 +1,218 @@
+//! Reads modify the same graph exactly once in input order. After the
+//! last addition, derive every output from that one version.
+
+use crate::{
+    args::{at, numbers},
+    graph::{GraphFormat, codec_error},
+    input::{Format, Record, Records},
+    line,
+};
+use bitfront::{graph::Aligner, poa::Graph};
+use clap::{Args, ValueEnum};
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+mod side;
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ResultFormat {
+    Fasta,
+    Json,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Rows {
+    Fasta,
+    Jsonl,
+}
+
+#[derive(Clone, Copy)]
+enum Export {
+    Msa(Rows),
+    Paths,
+    Graph(GraphFormat),
+}
+
+#[derive(Args)]
+pub struct Consensus {
+    /// One ordered FASTA, FASTQ or text input, optionally gzipped. Quality is ignored.
+    #[arg(default_value = "-")]
+    reads: PathBuf,
+    /// Input record format. Use text for literal lines starting with > or @.
+    #[arg(long, value_enum, default_value_t = Format::Auto)]
+    input_format: Format,
+    /// Global mismatch and gap penalties for each addition. Default 2,5,1.
+    #[arg(long, value_name = "MISMATCH,OPEN,EXTEND", value_parser = numbers::<3>)]
+    affine: Option<[usize; 3]>,
+    /// Consensus to stdout. JSON includes the walk and uncalibrated edge counts.
+    #[arg(long, value_enum, default_value_t = ResultFormat::Fasta)]
+    output_format: ResultFormat,
+    /// Write one aligned row per read to a new file, in input order.
+    #[arg(long, value_name = "FILE")]
+    msa_out: Option<PathBuf>,
+    /// Aligned FASTA (default, '-' is a gap) or JSON Lines (byte values and null gaps).
+    #[arg(long, value_enum, requires = "msa_out")]
+    msa_format: Option<Rows>,
+    /// Write each recorded read path with index and ID to a new JSON Lines file.
+    #[arg(long, value_name = "FILE")]
+    paths_out: Option<PathBuf>,
+    /// Save a frozen alignment target to a new file. It cannot resume additions.
+    #[arg(long, value_name = "FILE")]
+    graph_out: Option<PathBuf>,
+    /// Binary snapshot (default), or forward GFA1 with read paths where representable.
+    #[arg(long, value_enum, requires = "graph_out")]
+    graph_format: Option<GraphFormat>,
+}
+
+impl Consensus {
+    pub fn run(self) -> io::Result<bool> {
+        let [mismatch, open, extend] = self.affine.unwrap_or([2, 5, 1]);
+        let mut aligner = Aligner::new(mismatch, open, extend)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let mut outputs = side::Outputs::default();
+        if self.reads != Path::new("-") {
+            self.reads.metadata().map_err(|e| at(&self.reads, e))?;
+        }
+        if let Some(path) = &self.msa_out {
+            outputs.add(path, Export::Msa(self.msa_format.unwrap_or(Rows::Fasta)))?;
+        }
+        if let Some(path) = &self.paths_out {
+            outputs.add(path, Export::Paths)?;
+        }
+        if let Some(path) = &self.graph_out {
+            outputs.add(
+                path,
+                Export::Graph(self.graph_format.unwrap_or(GraphFormat::Snapshot)),
+            )?;
+        }
+        let mut out = crate::batch_stdout()?;
+        let (graph, ids) = self.build(&mut aligner).map_err(|e| at(&self.reads, e))?;
+        let consensus = graph.consensus().map_err(io::Error::other)?;
+        outputs.write(|export, file| match export {
+            Export::Msa(format) => msa(file, &graph, &ids, format),
+            Export::Paths => paths(file, &graph, &ids),
+            Export::Graph(GraphFormat::Snapshot) => {
+                graph.dag().write_snapshot(file).map_err(codec_error)
+            }
+            Export::Graph(GraphFormat::Gfa) => graph.write_gfa(file).map_err(codec_error),
+        })?;
+        match self.output_format {
+            ResultFormat::Fasta => {
+                if consensus.sequence.starts_with(b">")
+                    || consensus
+                        .sequence
+                        .iter()
+                        .any(|b| matches!(b, b'\r' | b'\n'))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "ambiguous consensus FASTA, use --output-format json",
+                    ));
+                }
+                out.write_all(b">consensus\n")?;
+                out.write_all(&consensus.sequence)?;
+                writeln!(out)?;
+            }
+            ResultFormat::Json => {
+                write!(
+                    out,
+                    r#"{{"reads":{},"columns":{}"#,
+                    graph.paths().len(),
+                    graph.columns().len()
+                )?;
+                line::sequence(&mut out, true, "sequence", &consensus.sequence)?;
+                out.write_all(b",\"walk\":")?;
+                serde_json::to_writer(&mut out, &consensus.walk)?;
+                out.write_all(b",\"edge_support\":")?;
+                serde_json::to_writer(&mut out, &consensus.edge_support)?;
+                writeln!(out, ",\"total_support\":{}}}", consensus.total_support)?;
+            }
+        }
+        out.flush()?;
+        outputs.publish()?;
+        Ok(true)
+    }
+
+    fn build(&self, aligner: &mut Aligner) -> io::Result<(Graph, Vec<String>)> {
+        let mut reader = Records::open(&self.reads, self.input_format)?;
+        let keep_ids = self.msa_out.is_some() || self.paths_out.is_some();
+        let mut ids = Vec::new();
+        let mut graph: Option<Graph> = None;
+        let mut record = Record::default();
+        loop {
+            let index = graph.as_ref().map_or(0, |g| g.paths().len());
+            let indexed = |e: io::Error| io::Error::new(e.kind(), format!("read {index}: {e}"));
+            if !reader.next(&mut record, false).map_err(indexed)? {
+                break;
+            }
+            let failed = |e| indexed(io::Error::other(e));
+            if let Some(g) = &mut graph {
+                g.add(aligner, &record.data).map_err(failed)?;
+            } else {
+                graph = Some(Graph::from_read(&record.data).map_err(failed)?);
+            }
+            if keep_ids {
+                ids.try_reserve(1).map_err(io::Error::other)?;
+                ids.push(std::mem::take(&mut record.id));
+            }
+        }
+        let graph = graph.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "expected at least one read")
+        })?;
+        Ok((graph, ids))
+    }
+}
+
+fn identity(out: &mut impl Write, index: usize, id: &str) -> io::Result<()> {
+    write!(out, r#"{{"read_index":{index},"read_id":"#)?;
+    line::json_string(out, id)
+}
+
+fn paths(out: &mut impl Write, graph: &Graph, ids: &[String]) -> io::Result<()> {
+    for (index, path) in graph.paths().enumerate() {
+        identity(out, index, &ids[index])?;
+        out.write_all(b",\"path\":")?;
+        serde_json::to_writer(&mut *out, path)?;
+        writeln!(out, "}}")?;
+    }
+    Ok(())
+}
+
+fn msa(out: &mut impl Write, graph: &Graph, ids: &[String], format: Rows) -> io::Result<()> {
+    for (index, row) in graph.msa().enumerate() {
+        match format {
+            Rows::Fasta => {
+                write!(out, ">{index}:")?;
+                line::field(out, ids[index].as_bytes())?;
+                writeln!(out)?;
+                for (i, cell) in row.enumerate() {
+                    if matches!(cell, Some(b'-' | b'\r' | b'\n')) || (i == 0 && cell == Some(b'>'))
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "read {index}: ambiguous aligned FASTA byte, use --msa-format jsonl"
+                            ),
+                        ));
+                    }
+                    out.write_all(&[cell.unwrap_or(b'-')])?;
+                }
+                writeln!(out)?;
+            }
+            Rows::Jsonl => {
+                identity(out, index, &ids[index])?;
+                out.write_all(b",\"row\":[")?;
+                for (i, cell) in row.enumerate() {
+                    if i != 0 {
+                        out.write_all(b",")?;
+                    }
+                    line::number(out, true, cell)?;
+                }
+                writeln!(out, "]}}")?;
+            }
+        }
+    }
+    Ok(())
+}

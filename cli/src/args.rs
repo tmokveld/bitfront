@@ -24,11 +24,12 @@ Common tasks:
 #[command(
     name = "bitfront",
     version,
-    about = "Align pairs or graphs, or search FASTA, FASTQ and text for approximate matches",
+    about = "Align pairs and graphs, build consensus or search FASTA, FASTQ and text",
     after_help = "\
 Common tasks:
   Measure edit distance:        bitfront distance color colour
   Locate a query in a target:   bitfront align --mode infix ACGT TTACGTAA
+  Build consensus and a graph:  bitfront consensus reads.fq --graph-out reads.bfg
   Align to a graph:             bitfront graph align ref.gfa reads.fq --mode infix -j 4
   Score lines against a word:   bitfront distance --reference-string color --input-format text words.txt
   Count matching records:       bitfront search -p ACGT --count records reads.fq
@@ -87,6 +88,15 @@ Common tasks:
     /// Score or align independent reads against a fixed DAG, or convert graph files.
     #[command(subcommand)]
     Graph(crate::graph::Command),
+    /// Build a progressive graph in read order and report its consensus.
+    #[command(after_help = "\
+Examples:
+  bitfront consensus reads.fq --msa-out alignment.fa --graph-out reads.bfg > consensus.fa
+  bitfront consensus reads.fq --paths-out paths.jsonl --output-format json
+
+Read order matters. Each read is added once. -j never parallelizes additions.
+Use a distinct new path for each side file. For a literal dash, select --msa-format jsonl.")]
+    Consensus(crate::consensus::Consensus),
     /// Write ordered hits, per-record counts or totals across all input records.
     #[command(after_help = SEARCH_TASKS)]
     Search {

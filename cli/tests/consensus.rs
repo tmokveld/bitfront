@@ -1,0 +1,340 @@
+use super::{cli, invoke, pairs::gzip};
+use bitfront::{
+    CigarFormat,
+    graph::{Aligner, io::Target},
+    poa::Graph,
+};
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf};
+
+const READS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/graph/reads.fq");
+const QUERIES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/graph/frozen.fa"
+);
+const FASTQ: &[u8] = include_bytes!("../../tests/fixtures/graph/reads.fq");
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(test: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("bitfront-consensus-{test}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).into_os_string().into_string().unwrap()
+    }
+
+    fn files(&self) -> usize {
+        fs::read_dir(&self.0).unwrap().count()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn lines(bytes: &[u8]) -> Vec<Value> {
+    str::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect()
+}
+
+#[test]
+fn ordered_build_preserves_duplicate_reads_and_distinguishes_both_walks() {
+    let dir = Folder::new("workflow");
+    let msa = dir.path("alignment.fa");
+    let paths = dir.path("reads.jsonl");
+    let graph = dir.path("target.bfg");
+    let args = [
+        "consensus",
+        READS,
+        "--msa-out",
+        &msa,
+        "--paths-out",
+        &paths,
+        "--graph-out",
+        &graph,
+        "-j4",
+    ];
+    assert_eq!(cli(&args, b"", 0), b">consensus\nAC\n");
+    assert_eq!(dir.files(), 3);
+    assert_eq!(
+        fs::read(&msa).unwrap(),
+        b">0:r\nA-C\n>1:ins\nAGC\n>2:r\nA-C\n"
+    );
+    assert_eq!(
+        lines(&fs::read(&paths).unwrap()),
+        [
+            json!({"read_index":0,"read_id":"r","path":[1,2]}),
+            json!({"read_index":1,"read_id":"ins","path":[1,3,2]}),
+            json!({"read_index":2,"read_id":"r","path":[1,2]}),
+        ]
+    );
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let mut g = Graph::from_read(b"AC").unwrap();
+    let added = g.add_with_path(&mut a, b"AGC").unwrap();
+    assert_eq!(added.alignment.walk, [1, 2]);
+    assert_eq!(added.read_path, [1, 3, 2]);
+    g.add(&mut a, b"AC").unwrap();
+    let mut native = Vec::new();
+    g.dag().write_snapshot(&mut native).unwrap();
+    assert_eq!(fs::read(&graph).unwrap(), native);
+    let target = Target::read_snapshot(native.as_slice()).unwrap();
+    let report = cli(
+        &[
+            "graph",
+            "align",
+            &graph,
+            QUERIES,
+            "--output-format",
+            "jsonl",
+            "-j3",
+        ],
+        b"",
+        0,
+    );
+    let results = lines(&report);
+    assert_eq!(results.len(), 3);
+    for (i, query) in [b"AC".as_slice(), b"AGC", b"TT"].into_iter().enumerate() {
+        let h = a.align(query, g.dag()).unwrap();
+        assert_eq!(a.align(query, target.dag()).unwrap(), h);
+        let row = &results[i];
+        assert_eq!(row["score"], h.score);
+        assert_eq!(row["query_start"], h.query.start);
+        assert_eq!(row["query_end"], h.query.end);
+        assert_eq!(row["start_cut"], 0);
+        assert_eq!(row["end_cut"], *h.walk.last().unwrap());
+        assert_eq!(row["walk"], json!(h.walk));
+        assert_eq!(row["cigar"], h.cigar(CigarFormat::Extended).to_string());
+    }
+}
+
+#[test]
+fn gzip_fastq_quality_values_do_not_change_support_or_graph_exports() {
+    let dir = Folder::new("qualities");
+    let graph = dir.path("reads.gfa");
+    let msa = dir.path("rows.jsonl");
+    let opts = [
+        "consensus",
+        "--input-format",
+        "fastq",
+        "--affine",
+        "2,5,1",
+        "--output-format",
+        "json",
+    ];
+    let args = [
+        &opts[..],
+        &[
+            "--msa-out",
+            &msa,
+            "--msa-format",
+            "jsonl",
+            "--graph-out",
+            &graph,
+            "--graph-format",
+            "gfa",
+        ],
+    ]
+    .concat();
+    let summary = cli(&args, &gzip(FASTQ), 0);
+    assert_eq!(
+        lines(&summary),
+        [
+            json!({"reads":3,"columns":3,"sequence":"AC","walk":[1,2],"edge_support":[3,2,3],"total_support":8})
+        ]
+    );
+    let changed: Vec<_> = FASTQ
+        .iter()
+        .map(|&b| {
+            if matches!(b, b'!' | b'#' | b'I') {
+                b'~'
+            } else {
+                b
+            }
+        })
+        .collect();
+    assert_eq!(cli(&opts, &changed, 0), summary);
+    let rows = lines(&fs::read(msa).unwrap());
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["row"], json!([65, null, 67]));
+    assert_eq!(rows[1]["row"], json!([65, 71, 67]));
+    assert_eq!(rows[2]["row"], rows[0]["row"]);
+    let gfa = fs::read(graph).unwrap();
+    let t = Target::read_gfa(gfa.as_slice()).unwrap();
+    let names: Vec<_> = t
+        .paths()
+        .map(|(id, path)| (id, path.collect::<Vec<_>>()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("read0", vec!["v1", "v2"]),
+            ("read1", vec!["v1", "v3", "v2"]),
+            ("read2", vec!["v1", "v2"])
+        ]
+    );
+}
+
+#[test]
+fn distinguish_no_reads_from_empty_spelling_and_binary_cells() {
+    let dir = Folder::new("literals");
+    let graph = dir.path("empty.bfg");
+    let msa = dir.path("rows.jsonl");
+    let args = ["consensus", "-", "--graph-out", &graph, "--msa-out", &msa];
+    let out = invoke(&args, b"", 2);
+    assert!(out.stdout.is_empty());
+    assert!(
+        str::from_utf8(&out.stderr)
+            .unwrap()
+            .contains("at least one read")
+    );
+    assert_eq!(dir.files(), 0);
+    assert_eq!(cli(&args, b"\n", 0), b">consensus\n\n");
+    assert_eq!(fs::read(&msa).unwrap(), b">0:1\n\n");
+    assert_eq!(cli(&["graph","score",&graph,"-","-k0","--output-format","jsonl"],b"\n",0),
+        b"{\"query_index\":0,\"query_id\":\"1\",\"query_length\":0,\"objective\":\"global\",\"status\":\"ok\",\"score\":0}\n");
+    fs::remove_file(&msa).unwrap();
+    let bin = dir.path("binary.bfg");
+    let args = [
+        "consensus",
+        "--output-format",
+        "json",
+        "--graph-out",
+        &bin,
+        "--msa-out",
+        &msa,
+    ];
+    let input = b"\xff\0-\n";
+    let out = invoke(&args, input, 2);
+    assert!(out.stdout.is_empty());
+    assert!(
+        str::from_utf8(&out.stderr)
+            .unwrap()
+            .contains("--msa-format jsonl")
+    );
+    assert_eq!(dir.files(), 1);
+    let result = cli(&[&args[..], &["--msa-format", "jsonl"]].concat(), input, 0);
+    let summary = &lines(&result)[0];
+    assert_eq!(summary["sequence"], Value::Null);
+    assert_eq!(summary["sequence_hex"], "ff002d");
+    assert_eq!(
+        lines(&fs::read(msa).unwrap())[0]["row"],
+        json!([255, 0, 45])
+    );
+    let wire = fs::read(bin).unwrap();
+    let t = Target::read(wire.as_slice()).unwrap();
+    assert_eq!(
+        Aligner::new(2, 5, 1).unwrap().score(&input[..3], t.dag()),
+        Ok(0)
+    );
+}
+
+#[test]
+fn rejected_exports_leave_no_partial_files() {
+    let dir = Folder::new("errors");
+    let graph = dir.path("graph.gfa");
+    let msa = dir.path("msa.fa");
+    let paths = dir.path("paths.jsonl");
+    let args = [
+        "consensus",
+        "--msa-out",
+        &msa,
+        "--paths-out",
+        &paths,
+        "--graph-out",
+        &graph,
+    ];
+    let gfa = [&args[..], &["--graph-format", "gfa"]].concat();
+    let text = [&args[..], &["--input-format", "text"]].concat();
+    for (opts, input, reason) in [
+        (
+            &args[..],
+            b"@x\nAC\n+\n!!\n@y\nAGC\n+\n##\n".as_slice(),
+            "quality",
+        ),
+        (&gfa, b"AC\n\n", "snapshot"),
+        (&gfa, b"AC\nC\n", "snapshot"),
+        (&args, b"AC\nA-C\n", "--msa-format jsonl"),
+        (&text, b">A\n", "--msa-format jsonl"),
+        (&args, b"A\rB\n", "--msa-format jsonl"),
+    ] {
+        let out = invoke(opts, input, 2);
+        assert!(
+            str::from_utf8(&out.stderr).unwrap().contains(reason),
+            "{out:?}"
+        );
+        assert!(out.stdout.is_empty());
+        assert_eq!(dir.files(), 0);
+    }
+    let out = invoke(
+        &["consensus", "--paths-out", &paths, "--input-format", "text"],
+        b">a\n",
+        2,
+    );
+    assert!(out.stdout.is_empty());
+    assert_eq!(dir.files(), 0);
+}
+
+#[test]
+fn invalid_paths_and_options_fail_before_decoding_the_first_read() {
+    let dir = Folder::new("paths");
+    let input = dir.path("existing.fa");
+    fs::write(&input, FASTQ).unwrap();
+    let new = dir.path("file");
+    let alias = dir.path("./file");
+    let missing = dir.path("missing/child");
+    for options in [
+        &["--graph-out", &input][..],
+        &["--paths-out", &new, "--msa-out", &alias],
+        &["--msa-out", &new, "--graph-out", &missing],
+        &["--paths-out", "-"],
+        &["--graph-format", "gfa"],
+        &["--msa-format", "fasta"],
+        &["--affine", "0,5,1"],
+        &["--two-piece", "1,0,2,1,3"],
+    ] {
+        let args = [&["consensus", "--error-format", "json"][..], options].concat();
+        let out = invoke(&args, b"@bad\n", 2);
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let e: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert!(!e["message"].as_str().unwrap().contains("FASTQ"), "{e}");
+        assert_eq!(dir.files(), 1);
+        assert_eq!(fs::read(&input).unwrap(), FASTQ);
+    }
+    let out = invoke(&["consensus", &input, "--graph-out", &input], b"", 2);
+    assert!(out.stdout.is_empty());
+    assert_eq!(fs::read(&input).unwrap(), FASTQ);
+    #[cfg(unix)]
+    {
+        let link = dir.path("symlink");
+        std::os::unix::fs::symlink(&new, &link).unwrap();
+        let out = invoke(&["consensus", &input, "--graph-out", &link], b"", 2);
+        assert!(out.stdout.is_empty());
+        assert_eq!(dir.files(), 2);
+        assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stdout_failure_keeps_all_side_files_unpublished() {
+    use std::process::Command;
+    let dir = Folder::new("stdout");
+    let graph = dir.path("target");
+    let out = Command::new(env!("CARGO_BIN_EXE_bitfront"))
+        .args(["consensus", READS, "--graph-out", &graph])
+        .stdout(fs::File::open(READS).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(dir.files(), 0);
+}
