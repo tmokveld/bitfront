@@ -26,6 +26,8 @@
 //! avoid traceback. Append `_at_most` to set an inclusive maximum
 //! cost or `_at_least` for an inclusive minimum similarity.
 //!
+//! Use [`batch::Aligner`] for ordered, parallel queries against one fixed DAG.
+//!
 //! # Automatic alignment
 //!
 //! Global, prefix and infix calls can use a wavefront on long queries
@@ -80,6 +82,7 @@ use crate::Run;
 use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod adaptive;
+pub mod batch;
 mod builder;
 mod clipped;
 mod dag;

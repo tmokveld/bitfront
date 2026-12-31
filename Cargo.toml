@@ -17,7 +17,7 @@ categories = [
 ]
 include = [
     "/src/**/*.rs", "/cli/src/**/*.rs", "/cli/tests/**/*.rs", "/cli/tests/conformance.tsv", "!._*",
-    "/examples/poa.rs", "/examples/graph_modes.rs", "/tests/graph.rs", "/tests/poa.rs",
+    "/examples/poa.rs", "/examples/graph_modes.rs", "/tests/graph.rs", "/tests/graph_batch.rs", "/tests/poa.rs",
     "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/skills/bitfront/SKILL.md",
 ]
 

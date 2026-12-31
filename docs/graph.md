@@ -180,6 +180,53 @@ Empty overlaps are legal. For example, freeing all of the query prefix and all o
 
 With both query allowances zero, set the two graph allowances to `(0, 0)` for global, `(0, usize::MAX)` for prefix or `(usize::MAX, usize::MAX)` for infix. Scores, walks, cuts and runs agree, taking a global start at `SOURCE` and the global end after the last consumed vertex or at `SOURCE` if empty. Run all four [examples](../examples/graph_modes.rs) with `cargo run --no-default-features --example graph_modes`.
 
+## Align independent reads in order
+
+Use `graph::batch::Aligner` with any prepared target, including `graph.dag()`
+and `&graph.snapshot()?`. Here each query has its own inclusive maximum.
+An explicit `None` removes the shared bound for that query.
+
+```rust
+use bitfront::{graph::batch::{Aligner, Mode, Request, Scoring}, poa::Graph};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let g = Graph::from_read(b"TTACGT")?;
+    let mut a = Aligner::new(Scoring {
+        mode: Mode::Infix, bound: Some(0), ..Scoring::default()
+    })?;
+    let scores = a.scores_against(["AC", "ZZ"], g.dag()).collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(scores, [Some(0), None]);
+    let reads = [Request::new("AG", Some(1)), Request::new("AG", None)];
+    for (index, result) in a.alignments_against(reads, g.dag()).enumerate() {
+        println!("{index} {:?}", result?.map(|p| p.alignment.walk));
+    }
+    Ok(())
+}
+```
+
+The default is global with mismatch 2 and gap price `5 + n`. Set `gap`
+and optionally `second_gap` with `affine::Gap`. The other choices are
+`Mode::Prefix`, `Mode::Infix`, `Mode::Overlap(free)` and
+`Mode::Local { reward }`. A bound is a minimum for local and a maximum
+otherwise. The same [overflow rules](#choose-what-to-align) apply.
+A hit always returns a `Placement` for a path request. A global hit starts
+at the source. Each slot can independently be `Ok(None)` or an error,
+including a query too short for the overlap allowances.
+
+`scores_against` and `alignments_against` accept owned or borrowed byte
+strings. The caller pulls one chunk, stopping after 1,024 queries or
+reaching 1 MiB of query bytes. One whole query can exceed this target.
+Use `set_batch_limits` to change both limits. Drop the iterator to cancel
+after the current chunk. Already bounded slices can go directly to
+`score_batch` and `align_batch`, which process the entire slice.
+
+Use `RAYON_NUM_THREADS` or consume the iterator inside
+`rayon::ThreadPool::install`. A single worker runs serially. Worker
+scratch is reused by thread index up to the largest pool used by the
+aligner, with the [same retention limit](#reuse-a-worker) for each worker.
+Budget separately for the shared graph, input allocations, temporary
+storage and all returned walks in the chunk. Score calls skip traceback.
+
 ## Grow the graph
 
 For an ordered batch, `Graph::from_reads` takes any iterator of reads. Provide at least one read. A read may be empty. The first read seeds the graph. Each subsequent read is added globally with the same single-affine worker. Querying a borrowed `graph.dag()` or an owned `graph.snapshot()?` with any objective leaves the reads, topology and counts unchanged.
