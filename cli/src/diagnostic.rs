@@ -3,6 +3,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, ValueEnum};
 use serde_json::{Value, json};
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -76,6 +77,32 @@ fn report_usage(error: &clap::Error) {
     emit(diagnostic, message);
 }
 
+// Keep the zero-based input index separate from the formatted message.
+// Query indices continue across files, even if a later file cannot be opened.
+#[derive(Debug)]
+struct RecordError {
+    file: PathBuf,
+    kind: &'static str,
+    index: u64,
+    source: io::Error,
+}
+
+impl std::fmt::Display for RecordError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {} {}: {}", self.file.display(), self.kind, self.index, self.source)
+    }
+}
+
+impl std::error::Error for RecordError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+pub fn record(file: &Path, kind: &'static str, index: u64, source: io::Error) -> io::Error {
+    io::Error::new(source.kind(), RecordError { file: file.into(), kind, index, source })
+}
+
 pub fn report(format: ErrorFormat, error: &io::Error) {
     match format {
         ErrorFormat::Text => {
@@ -95,6 +122,10 @@ pub fn report(format: ErrorFormat, error: &io::Error) {
                 _ => "other",
             };
             let mut diagnostic = json!({"kind": "runtime", "code": code});
+            if let Some(record) = error.get_ref().and_then(|e| e.downcast_ref::<RecordError>()) {
+                diagnostic["file"] = record.file.to_string_lossy().as_ref().into();
+                diagnostic[format!("{}_index", record.kind)] = record.index.into();
+            }
             if let Some(input) = error
                 .get_ref()
                 .and_then(|e| e.downcast_ref::<crate::graph::ReadError>())

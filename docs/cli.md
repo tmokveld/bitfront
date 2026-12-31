@@ -188,6 +188,8 @@ The first read seeds the graph. Each later read aligns globally with
 `--affine M,O,E` (default `2,5,1`) and updates the graph once. The read
 order can affect the outcome. `-j` has no effect on additions. FASTQ
 quality lengths are checked but quality values do not affect scoring.
+With `--error-format json`, a failed read or addition reports `file` and
+zero-based `read_index`.
 
 From the repository root, with a binary built from this checkout on `PATH`,
 try the shared files.
@@ -315,9 +317,10 @@ then flushes results before the next batch. Count allocated ID and
 sequence buffers, including reused capacity. The last record can exceed
 the target. The prepared graph, parser buffers, worker scratch and results
 are separate. A late failure retains preceding rows and reports the
-query index. With `--error-format json`, malformed graph diagnostics
-include `file` and, when available, `line` and `field` or `section` and
-`record`. A complete all-miss batch succeeds.
+query index. With `--error-format json`, query failures include `file` and
+`query_index`. Malformed graph diagnostics include `file` and, when
+available, `line` and `field` or `section` and `record`. A complete
+all-miss batch succeeds.
 
 ## Choosing a search command
 

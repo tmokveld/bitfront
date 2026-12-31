@@ -3,6 +3,7 @@
 
 use crate::{
     args::{at, numbers},
+    diagnostic,
     graph::{GraphFormat, codec_error},
     input::{Format, Record, Records},
     line,
@@ -88,7 +89,7 @@ impl Consensus {
             )?;
         }
         let mut out = crate::batch_stdout()?;
-        let (graph, ids) = self.build(&mut aligner).map_err(|e| at(&self.reads, e))?;
+        let (graph, ids) = self.build(&mut aligner)?;
         let consensus = graph.consensus().map_err(io::Error::other)?;
         outputs.write(|export, file| match export {
             Export::Msa(format) => msa(file, &graph, &ids, format),
@@ -136,14 +137,15 @@ impl Consensus {
     }
 
     fn build(&self, aligner: &mut Aligner) -> io::Result<(Graph, Vec<String>)> {
-        let mut reader = Records::open(&self.reads, self.input_format)?;
+        let mut reader = Records::open(&self.reads, self.input_format)
+            .map_err(|e| diagnostic::record(&self.reads, "read", 0, e))?;
         let keep_ids = self.msa_out.is_some() || self.paths_out.is_some();
         let mut ids = Vec::new();
         let mut graph: Option<Graph> = None;
         let mut record = Record::default();
         loop {
             let index = graph.as_ref().map_or(0, |g| g.paths().len());
-            let indexed = |e: io::Error| io::Error::new(e.kind(), format!("read {index}: {e}"));
+            let indexed = |e| diagnostic::record(&self.reads, "read", index as u64, e);
             if !reader.next(&mut record, false).map_err(indexed)? {
                 break;
             }
@@ -154,12 +156,16 @@ impl Consensus {
                 graph = Some(Graph::from_read(&record.data).map_err(failed)?);
             }
             if keep_ids {
-                ids.try_reserve(1).map_err(io::Error::other)?;
+                ids.try_reserve(1)
+                    .map_err(|e| indexed(io::Error::other(e)))?;
                 ids.push(std::mem::take(&mut record.id));
             }
         }
         let graph = graph.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "expected at least one read")
+            at(
+                &self.reads,
+                io::Error::new(io::ErrorKind::InvalidData, "expected at least one read"),
+            )
         })?;
         Ok((graph, ids))
     }

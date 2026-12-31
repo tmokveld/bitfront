@@ -2,6 +2,7 @@
 
 use crate::{
     args::{HitFormat, at, numbers},
+    diagnostic::record,
     input::{Format, Record, Records, Source},
 };
 use bitfront::{
@@ -138,10 +139,6 @@ pub fn codec_error(error: Error) -> io::Error {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
-fn indexed(index: u64, error: io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("query {index}: {error}"))
 }
 
 impl Command {
@@ -294,7 +291,7 @@ impl Batch {
         if self.input.graph == stdin {
             // Diagnose a missing first query file even if the graph pipe is idle.
             let first = &self.reads[0];
-            first.metadata().map_err(|e| indexed(0, at(first, e)))?;
+            first.metadata().map_err(|e| record(first, "query", 0, e))?;
         }
         let target = self.input.read()?;
         crate::configure_threads(threads)?;
@@ -302,8 +299,8 @@ impl Batch {
         let mut index = 0u64;
         let mut slots = Vec::new();
         for path in &self.reads {
-            let mut reader =
-                Records::open(path, self.input_format).map_err(|e| indexed(index, at(path, e)))?;
+            let mut reader = Records::open(path, self.input_format)
+                .map_err(|e| record(path, "query", index, e))?;
             loop {
                 let mut n = 0;
                 let mut bytes = 0usize;
@@ -327,10 +324,8 @@ impl Batch {
                 if n != 0 {
                     let mut emit =
                         |i: usize, result: Result<Answer, bitfront::graph::batch::Error>| {
-                            let answer = result.map_err(|e| indexed(index, io::Error::other(e)))?;
-                            output
-                                .row(out, scoring.mode, &target, index, &slots[i], &answer)
-                                .map_err(|e| indexed(index, e))?;
+                            let answer = result.map_err(io::Error::other)?;
+                            output.row(out, scoring.mode, &target, index, &slots[i], &answer)?;
                             index = index
                                 .checked_add(1)
                                 .ok_or_else(|| invalid("too many queries"))?;
@@ -350,12 +345,12 @@ impl Batch {
                             .try_for_each(|(i, score)| emit(i, score.map(Answer::Score)))
                     };
                     out.flush()?;
-                    result.map_err(|e| at(path, e))?;
+                    result.map_err(|e| record(path, "query", index, e))?;
                     if slots[n - 1].storage() >= self.batch_bytes.get() {
                         slots.pop();
                     }
                 }
-                if !end.map_err(|e| indexed(index, at(path, e)))? {
+                if !end.map_err(|e| record(path, "query", index, e))? {
                     break;
                 }
             }

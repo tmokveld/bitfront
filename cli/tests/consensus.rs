@@ -285,6 +285,20 @@ fn rejected_exports_leave_no_partial_files() {
 }
 
 #[test]
+fn consensus_input_errors_give_a_read_index_and_file() {
+    let out = invoke(
+        &["consensus", "--error-format", "json"],
+        b"@x\nAC\n+\n!!\n@y\nT\n+\n",
+        2,
+    );
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["code"], "invalid_data");
+    assert_eq!(err["file"], "-");
+    assert_eq!(err["read_index"], 1);
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
 fn invalid_paths_and_options_fail_before_decoding_the_first_read() {
     let dir = Folder::new("paths");
     let input = dir.path("existing.fa");

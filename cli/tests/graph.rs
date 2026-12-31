@@ -137,6 +137,13 @@ fn snapshot_and_gfa_cross_read_with_rust_and_automatic_gzip() {
             "field",
             json!(3),
         ),
+        ("gfa", b"# graph\nS\tname\t\xFF\n", "field", json!(3)),
+        (
+            "gfa",
+            b"S\tA\tAC\tbi:Z:3\nS\tB\tGA\tLN:i:2\tbi:Z:4\n",
+            "field",
+            json!(5),
+        ),
         ("snapshot", &expected[..41], "section", json!("node")),
         ("snapshot", BRANCH, "section", json!("header")),
     ] {
@@ -354,6 +361,8 @@ fn late_query_and_parse_failures_flush_valid_prefix_in_order() {
                 2,
             );
             let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+            assert_eq!(err["query_index"], 1);
+            assert_eq!(err["file"], "-");
             let message = err["message"].as_str().unwrap();
             assert!(
                 message.contains("query 1") && message.contains(reason),
@@ -364,6 +373,31 @@ fn late_query_and_parse_failures_flush_valid_prefix_in_order() {
             assert_eq!(data[0]["query_id"], "x");
         }
     }
+}
+
+#[test]
+fn query_diagnostics_keep_the_index_across_file_boundaries() {
+    let missing = "tests/fixtures/graph/absent.fastq";
+    let out = invoke(
+        &[
+            "graph",
+            "score",
+            GRAPH,
+            READS,
+            missing,
+            "--error-format",
+            "json",
+            "--output-format",
+            "jsonl",
+        ],
+        b"",
+        2,
+    );
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["code"], "not_found");
+    assert_eq!(err["query_index"], 3);
+    assert_eq!(err["file"], missing);
+    assert_eq!(rows(&out.stdout).len(), 3);
 }
 
 #[test]
