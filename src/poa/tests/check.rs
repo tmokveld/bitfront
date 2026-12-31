@@ -81,6 +81,7 @@ pub fn observe(g: &Graph, reads: &[&[u8]]) -> State {
     snapshot(g.dag(), &state);
     let (walk, weights) = choices::expected(&state);
     let result = g.consensus().unwrap();
+    assert_eq!(g.consensus_from_walk(&walk).unwrap(), result);
     assert_eq!(result.walk, walk);
     assert!(result.sequence.iter().copied().eq(walk.iter().map(|v| state.nodes[v].0)));
     assert_eq!(result.edge_support, weights);

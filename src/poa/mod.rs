@@ -7,7 +7,9 @@
 //! Use [`Graph::from_reads`] for a batch or [`Graph::add_with_path`] to
 //! see how the new path differs from the alignment to the old graph.
 //! [Consensus](Graph::consensus) selects a supported path separately.
-//! It can combine parts of different reads. Support counts are
+//! It can combine parts of different reads. Use [named rules](Graph::consensus_with),
+//! [custom edge scores](Graph::consensus_by) or [a walk you choose](Graph::consensus_from_walk)
+//! to control selection. Support counts are
 //! observations, without any confidence calibration.
 //!
 //! ```
@@ -38,7 +40,7 @@ mod update;
 #[cfg(test)]
 mod tests;
 
-pub use consensus::Consensus;
+pub use consensus::{Consensus, ConsensusError, ConsensusMethod, ConsensusWeights};
 
 /// A labelled vertex and its evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

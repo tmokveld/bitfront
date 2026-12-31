@@ -87,6 +87,10 @@ fn argument(arg: &Arg) -> Value {
     } else if ty == TypeId::of::<usize>() || ty == TypeId::of::<NonZeroUsize>() {
         spec["minimum"] = usize::from(ty == TypeId::of::<NonZeroUsize>()).into();
         "integer"
+    } else if ty == TypeId::of::<i64>() {
+        spec["minimum"] = i64::MIN.into();
+        spec["maximum"] = i64::MAX.into();
+        "integer"
     } else if ty == TypeId::of::<f32>() {
         "number"
     } else if ty == TypeId::of::<[usize; 3]>()
@@ -102,7 +106,8 @@ fn argument(arg: &Arg) -> Value {
 }
 
 fn describe(cmd: &Command, root: bool) -> Value {
-    let mut spec = json!({"help": cmd.get_long_about().or(cmd.get_about()).map(ToString::to_string)});
+    let mut spec =
+        json!({"help": cmd.get_long_about().or(cmd.get_about()).map(ToString::to_string)});
     let mut options = Map::new();
     let mut positionals = Vec::new();
     let mut conflicts = Vec::new();
@@ -119,6 +124,18 @@ fn describe(cmd: &Command, root: bool) -> Value {
             if !other.is_hide_set() {
                 conflicts.push(json!([name(arg), name(other)]));
             }
+        }
+    }
+    // These defaults apply only when the weighted method was selected.
+    if cmd.get_name() == "consensus" {
+        let weights = bitfront::poa::ConsensusWeights::default();
+        for (name, default) in [
+            ("--edge-weight", weights.edge_weight.to_string()),
+            ("--node-weight", weights.node_weight.to_string()),
+            ("--min-edge-support", weights.min_edge_support.to_string()),
+        ] {
+            options[name]["requires_value"] = json!({"--method": "weighted"});
+            options[name]["default"] = default.into();
         }
     }
     spec["options"] = options.into();

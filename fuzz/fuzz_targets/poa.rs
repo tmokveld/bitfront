@@ -135,6 +135,13 @@ fuzz_target!(|data: &[u8]| {
         }
         let actual = check::observe(&g, &reads[..=i]);
         assert_eq!(actual, table.state());
+        let key = data[(i + 1) % data.len()].wrapping_add(flags);
+        choices::additive(&g, &actual, key);
+        let path = &actual.paths[i];
+        assert_eq!(g.consensus_from_walk(path).unwrap().sequence, read);
+        let mut broken = path.clone();
+        broken.insert(usize::from(key) % (path.len() + 1), graph::SINK);
+        assert!(g.consensus_from_walk(&broken).is_err());
         assert_eq!(a.score_at_most(read, g.dag(), 0), Ok(Some(0)));
     }
     let batch = Graph::from_reads(&reads, &mut a);

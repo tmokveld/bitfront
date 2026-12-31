@@ -123,3 +123,62 @@ fn wide_accumulation_preserves_the_winner() {
     check(&g, b"AGTC", &[1, 3, 4, 2], &[2*n, n, n, n, 2*n]);
     assert_eq!(g.consensus().unwrap().total_support, 7 * n as u128);
 }
+
+#[test]
+fn every_short_stream_has_the_best_signed_walk() {
+    // Exhaust all ordered streams of up to four words over two bytes,
+    // including absent, empty and recombined alternatives.
+    let words: &[&[u8]] = &[b"", b"A", b"B", b"AA", b"AB", b"BA", b"BB"];
+    let mut streams = 0;
+    for model in super::MODELS {
+        let mut worker = Aligner::new(model.0, model.1, model.2).unwrap();
+        for depth in 1..=4 {
+            for mut code in 0..words.len().pow(depth) {
+                let mut reads = Vec::new();
+                for _ in 0..depth {
+                    reads.push(words[code % words.len()]);
+                    code /= words.len();
+                }
+                let g = Graph::from_reads(&reads, &mut worker).unwrap();
+                let state = observe(&g, &reads);
+                for key in [0, 27, 28, 76, 91, 140, 201, 255] {
+                    super::choices::additive(&g, &state, key);
+                }
+                streams += 1;
+            }
+        }
+    }
+    assert_eq!(streams, 8_400);
+}
+
+#[test]
+fn weighted_products_and_sums_are_checked() {
+    use crate::poa::{ConsensusError, ConsensusMethod::Weighted, ConsensusWeights};
+    let mut g = Graph::from_read(b"AA").unwrap();
+    for e in &mut g.edges { e.support = usize::MAX; }
+    for weight in [i64::MIN, i64::MAX] {
+        let w = ConsensusWeights { edge_weight: weight, ..Default::default() };
+        let actual = g.consensus_with(Weighted(w));
+        if usize::BITS == 64 {
+            assert_eq!(actual, Err(ConsensusError::ScoreOverflow));
+        } else {
+            assert_eq!(actual.unwrap().sequence, b"AA");
+        }
+    }
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn overflowing_transition_fails_before_the_path_is_filtered_out() {
+    use crate::poa::{ConsensusError, ConsensusMethod::Weighted, ConsensusWeights};
+    let mut g = build(&[(b"A", 4)]);
+    // Both products fit. Their sum does not, even before accumulating
+    // a prefix. The sink edge is below threshold and cannot rescue it.
+    g.edges.iter_mut().find(|e| e.from == 0).unwrap().support = usize::MAX;
+    for weight in [i64::MIN, i64::MAX] {
+        let w = ConsensusWeights {
+            edge_weight: weight, node_weight: weight, min_edge_support: usize::MAX,
+        };
+        assert_eq!(g.consensus_with(Weighted(w)), Err(ConsensusError::ScoreOverflow));
+    }
+}

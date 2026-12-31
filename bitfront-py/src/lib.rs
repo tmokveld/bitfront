@@ -225,6 +225,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<graph::GraphAlignment>()?;
     m.add_class::<graph::GraphLocalAligner>()?;
     m.add_class::<poa::Consensus>()?;
+    m.add_class::<poa::ConsensusEvidence>()?;
     m.add_class::<poa::PoaAddition>()?;
     m.add_class::<poa::PoaGraph>()?;
     m.add_class::<poa::PoaNode>()?;

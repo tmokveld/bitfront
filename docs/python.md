@@ -261,6 +261,99 @@ The graph stores all read paths. Calling `paths()` copies those paths again. Str
 
 Graph computations release the GIL. Scalar calls sharing a `GraphAligner` or `GraphLocalAligner` serialize access to its scratch space. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
 
+## Customize consensus
+
+Select after adding reads. `g.consensus()` and
+`g.consensus(method="incoming")` prefer the most traversed edge at each
+destination, then accumulated prefix support and the smaller predecessor
+ID. `method="heaviest_path"` maximizes summed counts, which can favor
+long insertions. `method="weighted"` defaults to the same result. Only
+this last method accepts `edge_weight=1`, `node_weight=0` and
+`min_edge_support=0`. `None` leaves a setting unspecified. Each surviving
+edge contributes its weighted count plus the weighted support at its
+destination byte. Both endpoint edges count and must meet the minimum.
+The sink has no byte. See the [rules and ties](graph.md#choose-a-consensus).
+
+```python
+import bitfront as bf
+
+a = bf.GraphAligner(2, 5, 1)
+g = bf.PoaGraph.from_reads(["AC", "AGC", "AC"], a)
+
+def choose_walk(graph):
+    return max(graph.paths(), key=len)  # first read wins ties
+
+custom = g.consensus_from_walk(choose_walk(g))
+assert custom.sequence == b"AGC"
+assert custom.edge_support == [3, 1, 1, 3]
+assert custom.total_support == 8
+assert g.consensus().sequence == b"AC"
+
+g = bf.PoaGraph.from_reads(["A", "A", "A", "BCD", "BCD"], a)
+assert g.consensus(method="heaviest_path").sequence == b"BCD"
+assert g.consensus(method="weighted", min_edge_support=3).sequence == b"A"
+view = g.consensus_evidence()
+by_callback = g.consensus_by(lambda src, dst, count: count * count, evidence=view)
+scores = {(src, dst): n * n for src, dst, n in view.edges}
+by_table = g.consensus_from_scores(scores, evidence=view)
+assert by_callback.sequence == by_table.sequence == b"A"
+assert by_callback.edge_support == by_table.edge_support == [3, 3]
+assert by_callback.total_support == by_table.total_support == 6
+```
+
+The squared counts give 18 for `A` versus 16 for `BCD`. Changing
+the score leaves the reported traversal counts intact. For external
+bonuses and [choices based on two sites in the same read](../examples/consensus.py),
+run `python examples/consensus.py` from the checkout.
+
+* `consensus_from_walk(ids)` requires stable byte IDs without either
+  endpoint. All steps, including starting and stopping, must exist.
+  An empty walk needs the direct edge. Errors include the zero-based
+  position, counting the final step at the walk length. An iterable
+  is consumed up to the number of byte nodes plus one excess item.
+* `consensus_by(scorer)` calls `scorer(src, dst, count)` once per edge
+  in increasing `(src, dst)` order until an error. The count is the raw
+  vote. A scorer may consult `g.node(dst)` or other evidence. Return
+  an integer, including zero or a negative value, or `None` to exclude
+  the edge. No callback runs during recovery.
+* `consensus_from_scores(scores)` takes a mapping or iterable of
+  `((src, dst), value)` tuples. Include every edge exactly once, even
+  when excluded. Use `Dag.SOURCE` and `Dag.SINK` for endpoint keys.
+  Order is immaterial. The input is bounded at one excess entry. Duplicate
+  keys already collapsed by a dictionary cannot be detected. Use the
+  iterable form to check duplicates.
+
+The additive solver maximizes the total score with ties resolved by the
+smaller stable predecessor ID from sink to source. Built-ins run in Rust
+in O(V + E) time. Both custom score routes prepare O(E) entries and
+use keyed lookups, taking O(V + E log(E + 1)) time plus user code.
+Walk validation takes O((K + 1) log(E + 1)) time for K IDs. Only the
+owned result and any evidence you keep survive extraction.
+
+Weights are signed 64-bit integers. IDs and the minimum are unsigned
+pointer-sized integers. Scores and sums must fit signed 128-bit integers,
+including losing offers. Use integral values supporting `__index__`,
+excluding booleans. Range, arithmetic and native storage limits raise
+`OverflowError`. Invalid walks, missing or extra keys, incompatible
+settings and no eligible complete walk raise `ValueError`. Invalid types
+can raise `TypeError`. Exceptions raised during iteration, conversion or
+scoring propagate to the caller.
+
+IDs are graph-local. Bare IDs and tables apply to current counts. To guard
+work across calls, capture `view = g.consensus_evidence()` **before**
+reading other evidence. The view keeps that graph alive and exposes
+`read_count` and a copy of its edge triples via `view.edges`. Pass
+`evidence=view` to any of the three custom calls. A different graph raises
+`ValueError`. A successful addition since capture raises `RuntimeError`,
+even if only the counts changed.
+
+Each custom call also guards its own version. Scorer arguments come from
+a single copy of the edges. Iteration, numeric conversion and callbacks
+run without the graph lock and may call the graph again. Live lookups can
+see concurrent additions. An addition persists and prevents returning a
+mixed result. If user code raises, its exception takes precedence. Keep
+the graph fixed and use deterministic scores for reproducibility.
+
 ## Exchange graphs and write GAF
 
 ```python

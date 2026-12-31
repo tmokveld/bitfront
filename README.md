@@ -101,10 +101,13 @@ import bitfront
 a = bitfront.GraphAligner(2, 5, 1)
 g = bitfront.PoaGraph.from_reads(["AC", "AGC", "AC"], a)
 assert g.consensus().sequence == b"AC"
+assert g.consensus_from_walk(max(g.paths(), key=len)).sequence == b"AGC"
 assert a.align("AGC", g).walk == [1, 3, 2]
 dag = bitfront.Dag.from_snapshot(g.snapshot().to_snapshot())
 assert list(a.score_iter(["AC", "AGC", "TT"], dag, max_score=0)) == [0, 0, None]
 ```
+
+Choose an [objective](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#choose-a-consensus), score each edge or supply your own supported walk. See the [Python](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.py) and [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.rs) examples.
 
 ### Rust API
 

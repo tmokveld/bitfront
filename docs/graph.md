@@ -268,6 +268,93 @@ fn main() -> Result<(), bitfront::graph::Error> {
 
 Each read is aligned exactly to the graph it encounters. Read order can affect the multiple alignment. An MSA gap is `None`, so a literal dash remains `Some(b'-')`. The [consensus](../src/poa/consensus.rs) chooses incoming edges by traversal count and uses accumulated support and stable IDs to break ties. It can combine pieces of different reads. Its counts carry no confidence calibration. Run `cargo run --example poa` for [paths, snapshots and support](../examples/poa.rs).
 
+## Choose a consensus
+
+A progressive graph retains more than the frozen alignment target.
+`paths()` gives one stable node ID per input byte in read order. Use
+`node(id)` for the byte, its column and how many reads visit it.
+`columns()` lists the column IDs in alignment order. Node and column IDs
+stay valid through additions, even when their ranks move. `edges()` gives
+one `Edge { from, to, support }` per observed transition, in unspecified
+order. This includes both ends of each read. Empty reads count toward
+the direct edge. Duplicates count again. A snapshot keeps the labelled
+DAG and loses the votes, alignment columns and history.
+
+Choose once the graph is built. All rules leave it unchanged. The owned
+`Consensus` contains the literal `sequence`, byte-node `walk`, original
+`edge_support` from source through sink and their checked `u128` sum,
+`total_support`. A walk of length K has K + 1 counts. A supported walk
+can recombine reads. Its existence says nothing about whether it recovers
+an unknown original.
+
+| Rust choice | Rule |
+| --- | --- |
+| `consensus()` or `consensus_with(ConsensusMethod::Incoming)` | Start at zero. At each destination, including the sink, prefer the largest incoming count, then the greater accumulated count at the predecessor, then the smaller stable predecessor ID. Accumulate only along the winner. |
+| `ConsensusMethod::HeaviestPath` | Maximize summed counts over the entire walk, including both endpoint edges. |
+| `ConsensusMethod::Weighted(settings)` | Keep edges with at least `min_edge_support` traversals, even at the endpoints. Maximize the sum of `edge_weight * edge.support + node_weight * destination.support`. The sink contributes no node term. |
+
+`ConsensusWeights::default()` sets the edge weight to 1, node weight
+to 0 and minimum to 0, matching `HeaviestPath`. Weights are signed
+`i64`, the minimum is a `usize`. With mismatch 2 and a length k gap
+costing 5 + k, add `A, A, A, BCD, BCD` in that order. Incoming picks
+`A` on the final edge (3 versus 2). Heaviest picks `BCD` (4 × 2 beats
+2 × 3). Positive scores can also reward a long insertion on a minority
+of reads. Raising the minimum to 3 leaves `A`. At 4 no walk qualifies.
+
+```rust
+use bitfront::{graph::Aligner, poa::{ConsensusMethod, ConsensusWeights, Graph}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut a = Aligner::new(2, 5, 1)?;
+    let g = Graph::from_reads(["A", "A", "A", "BCD", "BCD"], &mut a)?;
+    let w = ConsensusWeights { min_edge_support: 3, ..Default::default() };
+    let filtered = g.consensus_with(ConsensusMethod::Weighted(w))?;
+    let squared = g.consensus_by(|e| Some((e.support as i128).pow(2)))?;
+    assert_eq!(filtered, squared);  // A wins 18 to 16
+    assert_eq!(squared.total_support, 6);
+    let longest = g.paths().rev().max_by_key(|p| p.len()).unwrap();
+    assert_eq!(g.consensus_from_walk(longest)?.sequence, b"BCD");
+    Ok(())
+}
+```
+
+### Supply a score or a walk
+
+`consensus_by` asks for `Option<i128>` on each `Edge`. Use `None` to
+exclude it. Use `g.node(e.to)` to inspect the destination or look up an
+external value by `(e.from, e.to)`. `try_consensus_by` accepts
+`Result<Option<i128>, E>` and reports the caller error and failing edge.
+Destinations follow `g.dag().nodes()` then the sink, with predecessors
+in decreasing stable ID order. Each edge is scored once, even at
+unreachable predecessors, until an error. Make scores deterministic
+for repeatable results. Caller arithmetic is the caller's responsibility.
+
+All additive rules use checked signed 128-bit totals. Zero and negative
+scores participate normally. Equal totals favor the smaller predecessor
+ID, recursively from sink to source, even for identical spellings. An
+empty walk wins an additive tie because the source has ID zero.
+`ConsensusError::ScoreOverflow` stops selection on an overflowing weight
+calculation or prefix offer from a reachable predecessor, even a losing
+offer. `NoPath` means no eligible complete walk. These methods take
+O(V + E) work and scratch for V byte nodes and E edges, plus any caller
+work. `InputTooLong` reports a size, allocation or raw-count failure.
+`consensus()` retains its original graph error type.
+
+For history-dependent rules, give `consensus_from_walk` the exact byte IDs
+in forward order, excluding `SOURCE` and `SINK`. An empty slice requires a
+direct edge. Unknown IDs, endpoints, repeats, excessive length and missing
+edges are errors. Positions start at zero and the final step has position
+K. Validation checks the actual pairs in O((K + 1) log(E + 1)) time and
+allocates O(K + 1) space for the result. A bare ID is meaningful only in
+this graph. Validation cannot detect a different origin or an earlier
+version when the same numbers still form a walk. Current counts apply.
+No selector substitutes another path on failure.
+
+Run `cargo run --no-default-features --example consensus` for a
+[longest read, linked choices and custom scores](../examples/consensus.rs).
+See [why a single edge score cannot express every linked choice](proofs/consensus.md)
+and the [Python examples](python.md#customize-consensus).
+
 ## Reuse a worker
 
 A worker can handle a different DAG or cutoff on every call, including after an error. It selects an algorithm automatically. Use a score call to avoid recording traceback history.

@@ -8,7 +8,10 @@ use crate::{
     input::{Format, Record, Records},
     line,
 };
-use bitfront::{graph::Aligner, poa::Graph};
+use bitfront::{
+    graph::Aligner,
+    poa::{ConsensusMethod, ConsensusWeights, Graph},
+};
 use clap::{Args, ValueEnum};
 use std::{
     io::{self, Write},
@@ -36,6 +39,17 @@ enum Export {
     Graph(GraphFormat),
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum Method {
+    /// At each destination prefer incoming count, then prefix support, then smaller ID.
+    Incoming,
+    /// Maximize summed edge counts. Long insertions can win.
+    HeaviestPath,
+    /// Sum edge weight times count plus node weight times destination support.
+    Weighted,
+}
+
 #[derive(Args)]
 pub struct Consensus {
     /// One ordered FASTA, FASTQ or text input, optionally gzipped. Quality is ignored.
@@ -47,6 +61,18 @@ pub struct Consensus {
     /// Global mismatch and gap penalties for each addition. Default 2,5,1.
     #[arg(long, value_name = "MISMATCH,OPEN,EXTEND", value_parser = numbers::<3>)]
     affine: Option<[usize; 3]>,
+    /// Select a walk on the finished graph, including both endpoint edges.
+    #[arg(long, value_enum, default_value_t = Method::Incoming)]
+    method: Method,
+    /// Signed multiplier for each edge count (--method weighted only, default 1).
+    #[arg(long, allow_negative_numbers = true)]
+    edge_weight: Option<i64>,
+    /// Signed multiplier for each byte's support (--method weighted only, default 0).
+    #[arg(long, allow_negative_numbers = true)]
+    node_weight: Option<i64>,
+    /// Require this many traversals per edge (--method weighted only, default 0).
+    #[arg(long)]
+    min_edge_support: Option<usize>,
     /// Consensus to stdout. JSON includes the walk and uncalibrated edge counts.
     #[arg(long, value_enum, default_value_t = ResultFormat::Fasta)]
     output_format: ResultFormat,
@@ -68,7 +94,31 @@ pub struct Consensus {
 }
 
 impl Consensus {
+    fn selection(&self) -> io::Result<ConsensusMethod> {
+        if !matches!(self.method, Method::Weighted)
+            && (self.edge_weight.is_some()
+                || self.node_weight.is_some()
+                || self.min_edge_support.is_some())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--edge-weight, --node-weight and --min-edge-support require --method weighted",
+            ));
+        }
+        let defaults = ConsensusWeights::default();
+        Ok(match self.method {
+            Method::Incoming => ConsensusMethod::Incoming,
+            Method::HeaviestPath => ConsensusMethod::HeaviestPath,
+            Method::Weighted => ConsensusMethod::Weighted(ConsensusWeights {
+                edge_weight: self.edge_weight.unwrap_or(defaults.edge_weight),
+                node_weight: self.node_weight.unwrap_or(defaults.node_weight),
+                min_edge_support: self.min_edge_support.unwrap_or(defaults.min_edge_support),
+            }),
+        })
+    }
+
     pub fn run(self) -> io::Result<bool> {
+        let selection = self.selection()?;
         let [mismatch, open, extend] = self.affine.unwrap_or([2, 5, 1]);
         let mut aligner = Aligner::new(mismatch, open, extend)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -90,7 +140,7 @@ impl Consensus {
         }
         let mut out = crate::batch_stdout()?;
         let (graph, ids) = self.build(&mut aligner)?;
-        let consensus = graph.consensus().map_err(io::Error::other)?;
+        let consensus = graph.consensus_with(selection).map_err(io::Error::other)?;
         outputs.write(|export, file| match export {
             Export::Msa(format) => msa(file, &graph, &ids, format),
             Export::Paths => paths(file, &graph, &ids),

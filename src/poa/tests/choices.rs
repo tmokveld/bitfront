@@ -79,3 +79,56 @@ pub fn expected(s: &State) -> (Vec<usize>, Vec<usize>) {
     weights.reverse();
     (walk, weights)
 }
+
+// Price complete paths from the reference rows, without a recurrence.
+// Bound enumeration by vertex count even on arbitrary fuzz inputs.
+pub fn additive(g: &crate::poa::Graph, s: &State, key: u8) {
+    use crate::poa::{ConsensusError, ConsensusMethod, ConsensusWeights};
+    if s.nodes.len() > 10 { return; }
+    let paths = s.input().paths().unwrap();
+    let one = ConsensusWeights {
+        edge_weight: i64::from(key & 7) - 3,
+        node_weight: i64::from((key >> 3) & 7) - 3,
+        min_edge_support: usize::from(key >> 6),
+    };
+    for w in [ConsensusWeights::default(), one] {
+        let winner = paths.iter().filter_map(|path| {
+            let mut last = S;
+            let mut value = 0i128;
+            for &v in path.ids.iter().chain([&T]) {
+                let count = s.edges[&(last, v)];
+                if count < w.min_edge_support { return None; }
+                let node = s.nodes.get(&v).map_or(0, |n| n.2);
+                value += count as i128 * w.edge_weight as i128 + node as i128 * w.node_weight as i128;
+                last = v;
+            }
+            Some((value, path))
+        }).max_by(|(x, a), (y, b)| {
+            x.cmp(y).then_with(|| b.ids.iter().rev().cmp(a.ids.iter().rev()))
+        });
+        let got = g.consensus_with(ConsensusMethod::Weighted(w));
+        if w == ConsensusWeights::default() {
+            assert_eq!(got, g.consensus_with(ConsensusMethod::HeaviestPath));
+        }
+        let callback = g.consensus_by(|e| {
+            let dest = g.node(e.to).map_or(0, |n| n.support);
+            (e.support >= w.min_edge_support).then_some(
+                e.support as i128 * w.edge_weight as i128 + dest as i128 * w.node_weight as i128,
+            )
+        });
+        assert_eq!(callback, got);
+        match winner {
+            None => assert_eq!(got, Err(ConsensusError::NoPath)),
+            Some((_, path)) => {
+                let c = got.unwrap();
+                assert_eq!(c.walk, path.ids);
+                assert_eq!(c.sequence, path.text);
+                let counts = [S].iter().chain(&path.ids).zip(path.ids.iter().chain([&T]))
+                    .map(|(&p, &v)| s.edges[&(p, v)]).collect::<Vec<_>>();
+                assert_eq!(c.edge_support, counts);
+                assert_eq!(c.total_support, counts.iter().map(|&n| n as u128).sum::<u128>());
+                assert_eq!(c, g.consensus_from_walk(&path.ids).unwrap());
+            }
+        }
+    }
+}

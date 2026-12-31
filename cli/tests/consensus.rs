@@ -356,3 +356,128 @@ fn stdout_failure_keeps_all_side_files_unpublished() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(dir.files(), 0);
 }
+
+#[test]
+fn choose_method_without_changing_the_graph_or_output_fields() {
+    let reads = b"A\nA\nA\nBCD\nBCD\n";
+    let dir = Folder::new("methods");
+    let a = json!({"reads":5,"columns":3,"sequence":"A","walk":[1],"edge_support":[3,3],"total_support":6});
+    let bcd = json!({"reads":5,"columns":3,"sequence":"BCD","walk":[2,3,4],"edge_support":[2,2,2,2],"total_support":8});
+    let mut first = None;
+    for (i, (extra, want)) in [
+        (&[][..], &a),
+        (&["--method", "incoming", "-j3"][..], &a),
+        (&["--method", "heaviest_path"][..], &bcd),
+        (&["--method", "weighted"][..], &bcd),
+        (
+            &[
+                "--method",
+                "weighted",
+                "--edge-weight",
+                "0",
+                "--node-weight",
+                "1",
+            ][..],
+            &bcd,
+        ),
+        (&["--method", "weighted", "--min-edge-support", "3"][..], &a),
+        (&["--method", "weighted", "--edge-weight", "-1"][..], &a),
+        (
+            &["--method", "weighted", "--edge-weight=-9223372036854775808"][..],
+            &a,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let graph = dir.path(&format!("g{i}"));
+        let paths = dir.path(&format!("p{i}"));
+        let msa = dir.path(&format!("m{i}"));
+        let flags = [
+            "consensus",
+            "--output-format",
+            "json",
+            "--graph-out",
+            &graph,
+            "--paths-out",
+            &paths,
+            "--msa-out",
+            &msa,
+        ];
+        let out = cli(&[&flags[..], extra].concat(), reads, 0);
+        assert_eq!(lines(&out), std::slice::from_ref(want));
+        let side = [graph, paths, msa].map(|p| fs::read(p).unwrap());
+        assert_eq!(&side, first.get_or_insert_with(|| side.clone()));
+    }
+    let out = cli(&["consensus", "--method", "heaviest_path"], reads, 0);
+    assert_eq!(out, b">consensus\nBCD\n");
+    let paths = dir.path("filtered");
+    let out = invoke(
+        &[
+            "consensus",
+            "--method",
+            "weighted",
+            "--min-edge-support",
+            "4",
+            "--paths-out",
+            &paths,
+            "--error-format",
+            "json",
+        ],
+        reads,
+        2,
+    );
+    assert!(out.stdout.is_empty());
+    assert!(
+        str::from_utf8(&out.stderr)
+            .unwrap()
+            .contains("no complete path")
+    );
+    assert!(!std::path::Path::new(&paths).exists());
+}
+
+#[test]
+fn validate_method_settings_before_input() {
+    for opts in [
+        &["--edge-weight", "1"][..],
+        &["--method", "incoming", "--node-weight", "0"],
+        &["--method", "heaviest_path", "--min-edge-support", "0"],
+        &["--method", "weighted", "--edge-weight", "0.5"],
+        &[
+            "--method",
+            "weighted",
+            "--node-weight",
+            "9223372036854775808",
+        ],
+        &["--method", "weighted", "--min-edge-support", "-1"],
+        &["--method", "custom"],
+        &["--method", "weighted", "--method", "incoming"],
+    ] {
+        let out = invoke(&[&["consensus"][..], opts].concat(), b"@bad\n", 2);
+        assert!(out.stdout.is_empty());
+        assert!(!str::from_utf8(&out.stderr).unwrap().contains("quality"));
+    }
+    let schema: Value = serde_json::from_slice(&cli(&["schema", "consensus"], b"", 0)).unwrap();
+    let options = &schema["commands"]["consensus"]["options"];
+    assert_eq!(
+        options["--method"]["choices"],
+        json!(["incoming", "heaviest_path", "weighted"])
+    );
+    assert_eq!(options["--method"]["default"], "incoming");
+    for (option, default) in [
+        ("--edge-weight", 1),
+        ("--node-weight", 0),
+        ("--min-edge-support", 0),
+    ] {
+        let arg = &options[option];
+        assert_eq!(arg["kind"], "integer");
+        assert_eq!(arg["requires_value"], json!({"--method":"weighted"}));
+        assert_eq!(arg["default"], default.to_string());
+        if option != "--min-edge-support" {
+            assert_eq!(arg["minimum"], i64::MIN);
+            assert_eq!(arg["maximum"], i64::MAX);
+        } else {
+            assert_eq!(arg["minimum"], 0);
+        }
+    }
+}

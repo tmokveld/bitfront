@@ -27,7 +27,7 @@ Use `--input-format` for record decoding and `--output-format` for result encodi
 
 `bitfront schema` prints a JSON description of the installed CLI. `bitfront schema search` restricts `commands` to the `search` entry. `bitfront schema graph` lists the nested graph actions in `commands.graph.commands`. Use `bitfront schema graph align` for just one action. All forms include `schema_version` (currently `1`), the executable's `name` and `version`, `exit_codes` and root `options`. Options marked `global` also apply to each subcommand.
 
-Each command describes its `options` by canonical spelling, ordered `positionals`, `conflicts` and argument `groups`. An argument's `arity` is `[minimum, maximum]` values per occurrence (`null` maximum means unbounded). `kind`, `choices`, `required`, `repeatable`, `aliases`, `default` and `help` describe how to build the command. Value defaults are strings, flag defaults are booleans. Check `help` for conditional rules such as which formats apply to batches. The schema describes arguments, not result rows.
+Each command describes its `options` by canonical spelling, ordered `positionals`, `conflicts` and argument `groups`. An argument's `arity` is `[minimum, maximum]` values per occurrence (`null` maximum means unbounded). `kind`, `choices`, `required`, `repeatable`, `aliases`, `default` and `help` describe how to build the command. Value defaults are strings, flag defaults are booleans. In `bitfront schema consensus`, `requires_value` maps a prerequisite option to its required value. A weight's default applies only with `--method weighted`. Check `help` for conditional rules such as which formats apply to batches. The schema describes arguments, not result rows.
 
 ## Aligning two strings
 
@@ -190,6 +190,25 @@ order can affect the outcome. `-j` has no effect on additions. FASTQ
 quality lengths are checked but quality values do not affect scoring.
 With `--error-format json`, a failed read or addition reports `file` and
 zero-based `read_index`.
+
+Use `--method` to change only the final [selection](graph.md#choose-a-consensus).
+The default `incoming` prefers the largest incoming count at each
+destination, then the greater accumulated prefix support and smaller
+predecessor ID. `heaviest_path` maximizes total edge support, which can
+favor long insertions. `weighted` maximizes the sum of edge count times
+`--edge-weight` (default 1) plus destination byte support times
+`--node-weight` (default 0). These signed 64-bit settings and
+`--min-edge-support` (unsigned pointer-sized integer, default 0) require `--method weighted`.
+Both endpoint edges count and must pass the minimum. The sink adds no
+node term. Equal additive totals prefer smaller predecessor IDs backwards
+from the sink. An overflowing signed 128-bit score or no qualifying walk
+is an error. JSON always reports the original counts. Use Rust or Python
+for custom functions.
+
+```sh
+printf 'A\nA\nA\nBCD\nBCD\n' | bitfront consensus --method heaviest_path  # BCD
+printf 'A\nA\nA\nBCD\nBCD\n' | bitfront consensus --method weighted --min-edge-support 3  # A
+```
 
 From the repository root, with a binary built from this checkout on `PATH`,
 try the shared files.

@@ -1,9 +1,15 @@
-//! One choice per vertex, including the sink. No alignment scores enter
-//! the decision and the supported graph does not change.
+//! Supported walks and read-only extraction of their original evidence.
 
-use super::{Error, Graph, reserved};
+use super::{Edge, Error, Graph, reserved};
 use crate::graph::{SINK, SOURCE};
 use std::cmp::Reverse;
+
+mod error;
+mod score;
+mod walk;
+
+pub use error::ConsensusError;
+pub use score::{ConsensusMethod, ConsensusWeights};
 
 /// A supported path and its evidence at the time of extraction.
 ///
@@ -23,13 +29,38 @@ pub struct Consensus {
     pub total_support: u128,
 }
 
+impl Consensus {
+    #[inline(always)]
+    fn allocate(steps: usize, total_support: u128) -> Result<Self, Error> {
+        // Every complete path includes at least the edge into the sink.
+        let bytes = steps.checked_sub(1).ok_or(Error::InvalidGraph)?;
+        Ok(Self {
+            walk: reserved(bytes)?,
+            sequence: reserved(bytes)?,
+            edge_support: reserved(steps)?,
+            total_support,
+        })
+    }
+
+    // Append the origin of each real edge and its unmodified count.
+    #[inline(always)]
+    fn push(&mut self, graph: &Graph, edge: Edge) {
+        self.edge_support.push(edge.support);
+        if edge.from != SOURCE {
+            self.walk.push(edge.from);
+            self.sequence.push(graph.node(edge.from).unwrap().byte);
+        }
+    }
+}
+
 fn accumulate(prefix: u128, count: usize) -> Result<u128, Error> {
     prefix.checked_add(count as u128).ok_or(Error::InputTooLong)
 }
 
 // IDs are dense starting at 1. Use the last slot for the unlabelled sink.
 // Index the actual supported edges without assuming any enumeration order.
-fn select(g: &Graph) -> Result<(Vec<usize>, u128), Error> {
+#[inline(always)]
+fn incoming(g: &Graph) -> Result<(Vec<usize>, Vec<usize>), Error> {
     let slots = g.dag().nodes().len().checked_add(2).ok_or(Error::InputTooLong)?;
     let sink = slots - 1;
     let end = g.edges.len();
@@ -42,6 +73,14 @@ fn select(g: &Graph) -> Result<(Vec<usize>, u128), Error> {
         incoming[v] = i;
     }
 
+    Ok((incoming, next))
+}
+
+fn select(g: &Graph) -> Result<(Vec<usize>, u128), Error> {
+    let (mut incoming, next) = incoming(g)?;
+    let slots = incoming.len();
+    let sink = slots - 1;
+    let end = g.edges.len();
     let mut total = reserved(slots)?;
     total.resize(slots, 0u128);
     for v in g.dag().nodes().map(|(id, _)| id).chain([sink]) {
@@ -86,7 +125,14 @@ impl Graph {
     /// Returns [`Error::InputTooLong`] if storage or counts cannot be accommodated.
     pub fn consensus(&self) -> Result<Consensus, Error> {
         let (selected, total_support) = select(self)?;
-        let selected = selected.as_slice();
+        self.recover(&selected, Some(total_support))
+    }
+
+    // Incoming already computed the checked total. For other objectives
+    // sum the original counts on the pass that sizes the result. Keep
+    // the two loops specialized so the default does no extra work.
+    #[inline(always)]
+    fn recover(&self, selected: &[usize], total: Option<u128>) -> Result<Consensus, Error> {
         let backward = || {
             let mut v = selected.len() - 1;
             std::iter::from_fn(move || {
@@ -98,21 +144,19 @@ impl Graph {
         };
         // Even the empty path has one edge. Size the result to the walk,
         // which can be much shorter than the graph.
-        let steps = backward().count();
-        let mut walk = reserved(steps - 1)?;
-        let mut sequence = reserved(steps - 1)?;
-        let mut edge_support = reserved(steps)?;
-        for edge in backward() {
-            edge_support.push(edge.support);
-            if edge.from != SOURCE {
-                walk.push(edge.from);
-                sequence.push(self.node(edge.from).unwrap().byte);
-            }
-        }
-        sequence.reverse();
-        walk.reverse();
-        edge_support.reverse();
-        Ok(Consensus { sequence, walk, edge_support, total_support })
+        let (steps, total) = match total {
+            Some(sum) => (backward().count(), sum),
+            None => backward().try_fold((0, 0), |(n, sum), e| {
+                // Each step descends in rank, hence at most V + 1 steps.
+                Ok::<_, Error>((n + 1, accumulate(sum, e.support)?))
+            })?,
+        };
+        let mut result = Consensus::allocate(steps, total)?;
+        for edge in backward() { result.push(self, edge); }
+        result.sequence.reverse();
+        result.walk.reverse();
+        result.edge_support.reverse();
+        Ok(result)
     }
 }
 

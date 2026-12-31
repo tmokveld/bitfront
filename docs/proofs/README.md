@@ -16,6 +16,7 @@ A path costing three edits proves that three suffice. To prove that three are **
 | [Can a seed filter or a window boundary hide a hit?](lossless-search.md) | An eleven-byte hit needs ten bytes of history. Three overlapping hits follow it, even if the filter stops early. |
 | [How can traceback cross a gap without reopening it?](traceback.md) | The formula that wins on a ten-byte gap loses on both five-byte halves. Checkpoint replay and bidirectional splits recover the whole run. |
 | [How can two algorithms return the same graph walk?](graph-alignment.md) | Either byte in `AA` can match a query `A`. Earliest prices recover the preferred deletion. Two-line length tests preserve ties. Shortest flanks identify legal overlaps, and local resets leave no paid gap behind. |
+| [Which consensus walks can edge scores select?](consensus.md) | The incoming rule and summed counts disagree even with two paths. A signed maximum needs reachability and a backwards tie order. Read linkage can require a different objective. |
 | [Why switch algorithms at the same edit distance?](algorithm-selection.md) | Move the same 81 edits and compare how far a wavefront gets before Bitfront decides whether to continue. |
 | [When do these checks save time or space?](measurements.md) | Four expensive requests account for most of the recovery time saved by a prefix price table. Other panels expose the cost of unsuccessful checks. |
 

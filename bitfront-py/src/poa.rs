@@ -1,6 +1,9 @@
 //! Progressive graphs. Mutations use the Rust update once. Python gets
 //! its own copy of the new read path and an owned prior alignment.
 
+mod selection;
+pub(crate) use selection::ConsensusEvidence;
+
 use crate::{
     aligner::workspace,
     graph::{Dag, GraphAligner, GraphAlignment, copy_items, failure},
@@ -243,9 +246,56 @@ impl PoaGraph {
         })
     }
 
-    /// Select a path by edge support. It can combine parts of different reads.
-    fn consensus(&self, py: Python<'_>) -> PyResult<Consensus> {
-        self.read(py, |g| g.consensus().map(Consensus).map_err(failure))
+    /// Capture a graph-bound version and its edge counts for use across calls.
+    fn consensus_evidence(slf: Py<Self>, py: Python<'_>) -> PyResult<ConsensusEvidence> {
+        Self::evidence(slf, py)
+    }
+
+    /// Validate stable byte IDs, including both implied endpoint transitions.
+    /// Pass evidence to reject any additions since it was captured.
+    #[pyo3(signature = (ids, *, evidence=None))]
+    fn consensus_from_walk(
+        &self,
+        ids: &Bound<'_, PyAny>,
+        evidence: Option<&ConsensusEvidence>,
+    ) -> PyResult<Consensus> {
+        self.validate_ids(ids, evidence)
+    }
+
+    /// Select by incoming edge priority (default), heaviest_path or weighted.
+    /// Only weighted accepts edge_weight (1), node_weight (0) and min_edge_support (0).
+    #[pyo3(signature = (*, method="incoming", edge_weight=None, node_weight=None, min_edge_support=None))]
+    fn consensus(
+        &self,
+        py: Python<'_>,
+        method: &str,
+        edge_weight: Option<&Bound<'_, PyAny>>,
+        node_weight: Option<&Bound<'_, PyAny>>,
+        min_edge_support: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Consensus> {
+        self.named(py, method, edge_weight, node_weight, min_edge_support)
+    }
+
+    /// Maximize the sum of scorer(src, dst, count), called once per edge
+    /// in sorted (src, dst) order. Return an integer or None to exclude.
+    #[pyo3(signature = (scorer, *, evidence=None))]
+    fn consensus_by(
+        &self,
+        scorer: &Bound<'_, PyAny>,
+        evidence: Option<&ConsensusEvidence>,
+    ) -> PyResult<Consensus> {
+        self.callback(scorer, evidence)
+    }
+
+    /// Use a mapping or ((src, dst), score) pairs. Supply every edge once,
+    /// including excluded edges (None). An addition invalidates the call.
+    #[pyo3(signature = (scores, *, evidence=None))]
+    fn consensus_from_scores(
+        &self,
+        scores: &Bound<'_, PyAny>,
+        evidence: Option<&ConsensusEvidence>,
+    ) -> PyResult<Consensus> {
+        self.bulk(scores, evidence)
     }
 }
 

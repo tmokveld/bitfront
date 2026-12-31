@@ -291,3 +291,32 @@ fn graph_files_return_allocation_failures_without_partial_targets() {
         }
     }
 }
+
+#[test]
+fn consensus_refusals_never_substitute_a_different_walk() {
+    use bitfront::poa::{ConsensusError, ConsensusMethod, ConsensusWeights};
+    let graph = Graph::from_reads(["AA", "ABA", "AA", "", "AA"], &mut one()).unwrap();
+    let baseline = graph.consensus().unwrap();
+    let walk = graph.paths().nth(1).unwrap();
+    let call = |method| match method {
+        0 => graph.consensus_with(ConsensusMethod::Incoming),
+        1 => graph.consensus_with(ConsensusMethod::HeaviestPath),
+        2 => graph.consensus_with(ConsensusMethod::Weighted(ConsensusWeights {
+            edge_weight: -1, min_edge_support: 2, ..Default::default()
+        })),
+        3 => graph.consensus_from_walk(walk),
+        _ => graph.consensus_by(|e| Some(e.support as i128)),
+    };
+    for method in 0..5 {
+        let (expected, n) = under(Rule::Never, || call(method));
+        assert!(expected.is_ok());
+        assert_eq!(n, if method == 3 { 3 } else { 6 });
+        for k in 0..n {
+            for rule in [Rule::Only(k), Rule::From(k)] {
+                assert_eq!(under(rule, || call(method)).0, Err(ConsensusError::InputTooLong));
+                assert_eq!(graph.consensus().unwrap(), baseline);
+                assert_eq!(call(method), expected);
+            }
+        }
+    }
+}
