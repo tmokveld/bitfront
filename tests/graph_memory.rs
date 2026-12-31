@@ -158,10 +158,10 @@ fn clipped_calls_survive_refusals_including_output_growth() {
 #[test]
 fn no_path_allocation_or_history_needed_for_clipped_scores() {
     let (dag, q) = fork(176, true);
-    // Force the wide representation with a reward or fee above every
-    // lane. Either objective must fit exactly two rows. The overlap
-    // distances are a smaller, separate allocation.
-    let price = || Aligner::new(100_000, 80_000, 90_000).unwrap();
+    // Keep the reward or mismatch above every lane even after removing
+    // common units. Either objective must fit exactly two wide rows.
+    // The overlap distances are a smaller, separate allocation.
+    let price = || Aligner::new(100_001, 80_000, 90_000).unwrap();
     let high = || LocalAligner::new(100_000, 1, 0, 2).unwrap();
     let free = FreeEnds { query_prefix: 2, graph_suffix: 7, ..FreeEnds::default() };
     let bytes = 2 * (176 + 2) * 3 * 16;
