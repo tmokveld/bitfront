@@ -10,6 +10,7 @@ from ._native import (
     DagSegment,
     GraphAligner,
     GraphAlignment,
+    GraphFormatError,
     GraphLocalAligner,
     Hit,
     LocalAligner,
@@ -35,7 +36,7 @@ from ._native import (
 
 __all__ = [
     "AffineAligner", "Alignment", "AlignmentStats", "Consensus", "Dag", "DagBuilder",
-    "DagSegment", "GraphAligner", "GraphAlignment", "GraphLocalAligner", "Hit", "LocalAligner", "Location",
+    "DagSegment", "GraphAligner", "GraphAlignment", "GraphFormatError", "GraphLocalAligner", "Hit", "LocalAligner", "Location",
     "PoaAddition", "PoaGraph", "PoaNode", "Searcher", "__version__", "align", "align_iter", "align_many",
     "distance", "distance_iter", "distance_many", "local_align", "local_align_iter",
     "local_locate", "local_score", "local_score_iter", "locate",

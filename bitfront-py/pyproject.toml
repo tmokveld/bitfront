@@ -37,6 +37,8 @@ assert list(bitfront.distance_iter(reads, reference="ACGT", max_distance=1)) == 
 a = bitfront.GraphAligner(2, 5, 1)
 g = bitfront.PoaGraph.from_reads(["AC", "AGC", "AC"], a)
 assert g.consensus().sequence == b"AC"
+dag = bitfront.Dag.from_snapshot(g.snapshot().to_snapshot())
+assert a.score_many(["AC", "AGC", "TT"], dag, max_score=0) == [0, 0, None]
 ```
 
 The Rust implementation selects the algorithm automatically. See the

@@ -74,7 +74,7 @@ impl Stream {
             .iter()
             .map(|r| Request::new(r.query.bytes(py), r.bound))
             .collect();
-        let dag = &self.dag.get().0;
+        let dag = self.dag.get().0.dag();
         let worker = &mut self.worker;
         match &mut self.rows {
             Rows::Scores(rows) => {
@@ -136,7 +136,7 @@ impl GraphIter {
             let snapshot = g
                 .get()
                 .read(py, |graph| graph.snapshot().map_err(failure))?;
-            Py::new(py, Dag(snapshot))?
+            Py::new(py, Dag::from(snapshot))?
         } else {
             return Err(PyTypeError::new_err("expected a Dag or PoaGraph target"));
         };

@@ -214,6 +214,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AlignmentStats>()?;
     m.add_class::<aligner::AffineAligner>()?;
     m.add_class::<aligner::LocalAligner>()?;
+    m.add(
+        "GraphFormatError",
+        m.py().get_type::<graph::io::GraphFormatError>(),
+    )?;
     m.add_class::<graph::Dag>()?;
     m.add_class::<graph::DagBuilder>()?;
     m.add_class::<graph::DagSegment>()?;

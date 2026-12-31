@@ -261,6 +261,54 @@ The graph stores all read paths. Calling `paths()` copies those paths again. Str
 
 Graph computations release the GIL. Scalar calls sharing a `GraphAligner` or `GraphLocalAligner` serialize access to its scratch space. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
 
+## Exchange graphs and write GAF
+
+```python
+import io
+import bitfront as bf
+
+target = bf.Dag.from_gfa("S\tleft\tGGA\nS\tright\tCTAA\nL\tleft\t+\tright\t+\t0M\n")
+assert target.coordinate(target.id_at("left", 2)) == ("left", 2)
+file = io.BytesIO()
+target.write_snapshot(file)
+file.seek(0)
+dag = bf.Dag.read(file)
+a = bf.GraphAligner(2, 5, 1)
+hit = a.align("ACT", dag, mode="infix", max_score=0)
+line = dag.gaf("q", "ACT", hit)
+assert line.split("\t")[5:9] == [">left>right", "7", "2", "5"]
+assert dag.gaf("q", "ZZZ", None) is None
+```
+
+`Dag.read(file)` accepts a binary reader such as `open(path, "rb")` or
+`gzip.open(path, "rb")`. It reads through EOF. Set `format="gfa"` or
+`format="snapshot"` to override detection. Use `write_gfa(file)`,
+`write_snapshot(file)` and `write_gaf(file, name, query, hit)` with
+binary writers. The caller flushes and closes the file. Pass the full
+original query. `write_gaf` returns `False` for a miss or an alignment
+without paired residues. `gaf` returns one line with LF or `None`.
+Use the [format guide](graph-formats.md) for supported graph records,
+GAF omissions, name escaping and path coordinates.
+
+In memory, `from_gfa` accepts ASCII text or bytes and `to_gfa` returns
+text. `from_snapshot` and `to_snapshot` use bytes. An imported target
+exposes `segments()` as `(name, first_id, exclusive_end_id)` triples
+and `paths()` as `(path_name, segment_names)` pairs. `coordinate(id)`
+and `id_at(name, offset)` return `None` for unknown coordinates or a
+target without segment metadata.
+
+Use `g.snapshot().write_snapshot(file)` for a lossless frozen POA target.
+It cannot resume additions. Keep `g.paths()` and `g.msa()` separately.
+`g.to_gfa()` and `g.write_gfa(file)` include one named path per read when
+the graph fits the profile. The mutable graph stages the whole GFA document
+before calling a writer, so a callback can add reads without changing the
+export in progress. An immutable `Dag` writes incrementally.
+
+Catch `GraphFormatError` (a `ValueError`) for malformed data or unsupported
+exports. Look for `line` and `field` on GFA errors (one-based), `section`
+and `record` on snapshot errors (zero-based), and `None` for unavailable
+locations. Exceptions raised by a file's `read` or `write` propagate.
+
 ## Search independent records
 
 `Searcher` compiles a panel once. `search_iter(records, *, batch_size=1024, batch_bytes=1048576)` yields a flat stream of `Hit` objects. Unlike pairwise streams, a record can yield zero or many results. `text_index` counts **all** records from zero, including misses, without resetting between batches. Record boundaries never join sequences.

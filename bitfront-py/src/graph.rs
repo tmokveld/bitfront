@@ -1,6 +1,7 @@
 //! Graph targets and their own alignment workers. Acquire the graph
 //! before the worker when sharing both, always with Python detached.
 
+pub(crate) mod io;
 mod stream;
 use self::stream::GraphIter;
 use crate::{Span, aligner::workspace, poa::PoaGraph, sequence, stream::Output};
@@ -13,7 +14,7 @@ use pyo3::exceptions::{PyOverflowError, PyRuntimeError, PyTypeError, PyValueErro
 use pyo3::prelude::*;
 use pyo3::{
     conversion::FromPyObjectOwned,
-    types::{PyList, PyString},
+    types::{PyBytes, PyList, PyString},
 };
 use std::{
     fmt::{self, Write},
@@ -67,7 +68,7 @@ pub(super) fn copy_items<T>(items: impl Iterator<Item = T>) -> PyResult<Vec<T>> 
 }
 
 fn prepared(result: Result<graph::Dag, graph::BuildError>) -> PyResult<Dag> {
-    result.map(Dag).map_err(|e| match e {
+    result.map(Dag::from).map_err(|e| match e {
         graph::BuildError::InputTooLong => failure(Error::InputTooLong),
         _ => PyValueError::new_err(e.to_string()),
     })
@@ -76,7 +77,13 @@ fn prepared(result: Result<graph::Dag, graph::BuildError>) -> PyResult<Dag> {
 /// Immutable target with (ID, byte value) nodes and explicit (from, to) edges.
 /// Use DagBuilder to connect sequences and infer the endpoint edges.
 #[pyclass(module = "bitfront", frozen)]
-pub(super) struct Dag(pub(super) graph::Dag);
+pub(super) struct Dag(graph::io::Target);
+
+impl From<graph::Dag> for Dag {
+    fn from(dag: graph::Dag) -> Self {
+        Self(dag.into())
+    }
+}
 
 #[pymethods]
 impl Dag {
@@ -92,14 +99,125 @@ impl Dag {
         prepared(py.detach(|| graph::Dag::new_detailed(&nodes, &edges)))
     }
 
+    /// Parse a forward GFA1 document with explicit 0M links.
+    #[staticmethod]
+    fn from_gfa(data: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = data.py();
+        let bytes = sequence(data)?;
+        py.detach(|| graph::io::Target::read_gfa(bytes))
+            .map(Self)
+            .map_err(|e| io::error(py, e))
+    }
+
+    /// Parse a binary BFG target. This cannot resume a progressive build.
+    #[staticmethod]
+    fn from_snapshot(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
+        py.detach(|| graph::io::Target::read_snapshot(data))
+            .map(Self)
+            .map_err(|e| io::error(py, e))
+    }
+
+    /// Read a binary file object through EOF, detecting GFA or BFG by default.
+    #[staticmethod]
+    #[pyo3(signature = (file, *, format="auto"))]
+    fn read(file: &Bound<'_, PyAny>, format: &str) -> PyResult<Self> {
+        io::read(file, format).map(Self)
+    }
+
+    /// Serialize this alignment target as BFG bytes.
+    fn to_snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let mut out = io::Buffer::default();
+        py.detach(|| self.0.write_snapshot(&mut out))
+            .map_err(|e| io::error(py, e))?;
+        out.bytes(py)
+    }
+
+    /// Return a GFA1 string preserving any imported segment and path names.
+    fn to_gfa<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyString>> {
+        let mut out = io::Buffer::default();
+        py.detach(|| self.0.write_gfa(&mut out))
+            .map_err(|e| io::error(py, e))?;
+        out.text(py)
+    }
+
+    /// Write BFG to an open binary file object.
+    fn write_snapshot(&self, file: &Bound<'_, PyAny>) -> PyResult<()> {
+        io::write(file, |out| self.0.write_snapshot(out))
+    }
+
+    /// Write forward GFA1 to an open binary file object.
+    fn write_gfa(&self, file: &Bound<'_, PyAny>) -> PyResult<()> {
+        io::write(file, |out| self.0.write_gfa(out))
+    }
+
+    /// Imported (segment name, first ID, exclusive end ID) triples.
+    fn segments(&self) -> PyResult<Vec<(&str, usize, usize)>> {
+        copy_items(
+            self.0
+                .segments()
+                .map(|(name, ids)| (name, ids.start, ids.end)),
+        )
+    }
+
+    /// Imported named paths as (name, list of forward segment names).
+    fn paths(&self) -> PyResult<Vec<(&str, Vec<&str>)>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(self.0.paths().len())
+            .map_err(|_| failure(Error::InputTooLong))?;
+        for (name, steps) in self.0.paths() {
+            out.push((name, copy_items(steps)?));
+        }
+        Ok(out)
+    }
+
+    /// Look up the imported segment name and zero-based offset of a byte ID.
+    fn coordinate(&self, id: usize) -> Option<(&str, usize)> {
+        self.0.coordinate(id)
+    }
+
+    /// Look up a stable byte ID by imported segment name and zero-based offset.
+    fn id_at(&self, name: &str, offset: usize) -> Option<usize> {
+        self.0.id_at(name, offset)
+    }
+
+    /// Return one GAF line including LF, or None for a miss or no paired residues.
+    fn gaf<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+        query: &Bound<'_, PyAny>,
+        hit: Option<&GraphAlignment>,
+    ) -> PyResult<Option<Bound<'py, PyString>>> {
+        let mut out = io::Buffer::default();
+        let q = sequence(query)?;
+        let emitted = py
+            .detach(|| self.0.write_gaf(&mut out, name, q, hit.map(|h| &h.0)))
+            .map_err(|e| io::error(py, e))?;
+        emitted.then(|| out.text(py)).transpose()
+    }
+
+    /// Write a GAF line to a binary file object. Return whether a line was written.
+    fn write_gaf(
+        &self,
+        file: &Bound<'_, PyAny>,
+        name: &str,
+        query: &Bound<'_, PyAny>,
+        hit: Option<&GraphAlignment>,
+    ) -> PyResult<bool> {
+        let q = sequence(query)?;
+        io::write(file, |out| {
+            self.0.write_gaf(out, name, q, hit.map(|h| &h.0))
+        })
+    }
+
     /// Stable IDs and byte values, in topological order.
     fn nodes(&self, py: Python<'_>) -> PyResult<Vec<(usize, u8)>> {
-        py.detach(|| copy_items(self.0.nodes()))
+        py.detach(|| copy_items(self.0.dag().nodes()))
     }
 
     /// Directed edges, including transitions at both endpoints.
     fn edges(&self, py: Python<'_>) -> PyResult<Vec<Span>> {
-        py.detach(|| copy_items(self.0.edges()))
+        py.detach(|| copy_items(self.0.dag().edges()))
     }
 }
 
@@ -253,7 +371,7 @@ fn on_graph<W: Send, T: Send>(
     let py = query.py();
     if let Ok(d) = target.cast::<Dag>() {
         let d = d.get();
-        py.detach(|| run(&d.0))
+        py.detach(|| run(d.0.dag()))
     } else if let Ok(g) = target.cast::<PoaGraph>() {
         g.get().read(py, |graph| run(graph.dag()))
     } else {
