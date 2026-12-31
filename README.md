@@ -185,7 +185,7 @@ int main(void) {
 }
 ```
 
-For just the distance, use `bitfront_score`. The [graph example](bitfront-c/examples/graph.c) uses an immutable target and `bitfront_graph_align_many`. Build the SDK from this checkout for the [new graph symbols](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#prepare-a-graph-and-align-independent-queries). See the [C guide](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md) for compilation, linking, ownership, cutoffs, parallel batches, reusable search panels and a Go example.
+For just the distance, use `bitfront_score`. The [graph example](https://github.com/tmokveld/bitfront/blob/main/bitfront-c/examples/graph.c) uses an immutable target and `bitfront_graph_align_many`. Build the SDK from this checkout for the [new graph symbols](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#prepare-a-graph-and-align-independent-queries). See the [C guide](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md) for compilation, linking, ownership, cutoffs, parallel batches, reusable search panels and a Go example.
 
 ## Choosing an alignment mode
 
