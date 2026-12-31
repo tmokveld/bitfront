@@ -46,9 +46,16 @@ set_property(TARGET c_shared c_static APPEND PROPERTY COMPILE_DEFINITIONS
 consume(cxx_shared consumer.cpp bitfront::bitfront Threads::Threads)
 consume(cxx_static consumer.cpp bitfront::bitfront_static Threads::Threads)
 
+consume(graph_c_shared graph.c bitfront::bitfront)
+consume(graph_c_static graph.c bitfront::bitfront_static)
+set_property(TARGET graph_c_shared graph_c_static APPEND PROPERTY COMPILE_DEFINITIONS
+    "BRANCH_GFA=\"${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/graph/branch.gfa\"")
+consume(graph_cxx_shared graph.cpp bitfront::bitfront Threads::Threads)
+consume(graph_cxx_static graph.cpp bitfront::bitfront_static Threads::Threads)
+
 # Use only sources shipped in the installed SDK, including after relocation.
 get_filename_component(sdk "${bitfront_DIR}/../../.." ABSOLUTE)
-foreach(example IN ITEMS distance alignment search)
+foreach(example IN ITEMS distance alignment search graph)
     consume(example_${example} "${sdk}/share/bitfront/examples/${example}.c" bitfront::bitfront)
 endforeach()
 

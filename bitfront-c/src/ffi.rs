@@ -46,7 +46,7 @@ pub(crate) unsafe fn borrow<'a, T>(p: *const T) -> Result<&'a T> {
     Ok(unsafe { &*p })
 }
 
-unsafe fn array<'a, T>(p: *const T, len: usize) -> Result<&'a [T]> {
+pub(crate) unsafe fn array<'a, T>(p: *const T, len: usize) -> Result<&'a [T]> {
     if len == 0 {
         return Ok(&[]);
     }

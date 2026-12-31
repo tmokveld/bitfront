@@ -29,6 +29,7 @@ typedef int32_t bitfront_status;
 #define BITFRONT_INVALID_PATTERN  (-4) /* empty panel, alphabet or edit limit */
 #define BITFRONT_OUT_OF_RANGE     (-5) /* result index out of bounds */
 #define BITFRONT_PANIC            (-6) /* internal failure */
+#define BITFRONT_INVALID_GRAPH    (-7) /* graph data, topology or ID */
 
 /* The ABI major is independent of the package version. Existing ABI 1
  * binaries can load newer ABI 1 libraries on the same platform. Version and
@@ -47,7 +48,7 @@ const char *bitfront_status_message(bitfront_status status);
  *
  * All functions are thread-safe. Handles are immutable and shareable; free
  * each owned handle exactly once, after all users (including readers of
- * borrowed CIGARs) finish. Both free functions accept NULL. Never mix handles
+ * borrowed CIGARs) finish. All free functions accept NULL. Never mix handles
  * or deallocators from different copies of the library.
  *
  * Keep the shared library loaded until process exit once parallel work has
@@ -62,7 +63,7 @@ typedef struct bitfront_bytes {
 typedef struct bitfront_results bitfront_results;
 typedef struct bitfront_searcher bitfront_searcher;
 
-/* The four edit modes consume the entire query. Free target ends: neither,
+/* For pairwise calls, the four edit modes consume the entire query. Free target ends: neither,
  * suffix, prefix, both. LOCAL can clip both inputs. ENDS_FREE is affine only. */
 #define BITFRONT_GLOBAL    0u
 #define BITFRONT_PREFIX    1u
@@ -209,6 +210,99 @@ size_t bitfront_results_count(const bitfront_results *results); /* NULL gives 0 
 bitfront_status bitfront_results_get(const bitfront_results *results, size_t index,
                                      bitfront_hit *out);
 void bitfront_results_free(bitfront_results *results);
+
+/* Immutable graph alignment. All input and output rules above also apply.
+ * Prepare once, call concurrently, then free after the last call. Neither
+ * construction method borrows any memory beyond its return. */
+typedef struct bitfront_graph bitfront_graph;
+typedef struct bitfront_graph_results bitfront_graph_results;
+#define BITFRONT_GRAPH_SOURCE ((size_t)0)
+#define BITFRONT_GRAPH_SINK   SIZE_MAX
+
+typedef struct bitfront_graph_node {
+    size_t id;    /* unique, excluding SOURCE and SINK */
+    uint8_t byte; /* literal, including 0 and 255 */
+} bitfront_graph_node;
+
+typedef struct bitfront_graph_edge {
+    size_t from;
+    size_t to;
+} bitfront_graph_edge;
+
+/* Supply all directed edges, including start/stop and any empty path.
+ * Each byte vertex must lie on a source-to-sink path. No duplicates or
+ * cycles. Alternatively read a complete forward GFA1 or BFG snapshot
+ * from uncompressed bytes. Graph calls report stable byte IDs. */
+bitfront_status bitfront_graph_new(const bitfront_graph_node *nodes, size_t node_count,
+                                   const bitfront_graph_edge *edges, size_t edge_count,
+                                   bitfront_graph **out);
+bitfront_status bitfront_graph_read(bitfront_bytes data, bitfront_graph **out);
+void bitfront_graph_free(bitfront_graph *graph);
+
+/* NULL options select global unit cost. Use AFFINE, 2,5,1 for the default
+ * graph CLI costs. GLOBAL, PREFIX, INFIX, LOCAL and affine ENDS_FREE are
+ * supported. For ENDS_FREE each query allowance must fit the query. The
+ * target allowances bound graph bytes, with no upper bound. SUFFIX is
+ * invalid. Single calls return MISS for an excluded optimum. */
+bitfront_status bitfront_graph_score(const bitfront_graph *graph, bitfront_bytes query,
+                                     const bitfront_options *options, uint64_t *out);
+bitfront_status bitfront_graph_align(const bitfront_graph *graph, bitfront_bytes query,
+                                     const bitfront_options *options, bitfront_graph_results **out);
+
+typedef struct bitfront_graph_bound {
+    uint64_t cutoff;
+    uint32_t has_cutoff; /* 0 = unbounded, 1 = inclusive cutoff */
+    uint32_t reserved;   /* set to 0 */
+} bitfront_graph_bound;
+
+/* Borrow count queries for one bounded batch. NULL bounds use the common
+ * options. Otherwise supply count bounds and clear options.has_cutoff.
+ * Invalid descriptors, flags or common options fail the call. On OK,
+ * inspect each score_result.status or graph_results_get return value:
+ * OK, MISS, INVALID_OPTIONS (query allowance) or OVERFLOW. A failed slot
+ * keeps its index and later slots. A non-OK score slot has score 0.
+ * Empty batches succeed. Parallel calls can start persistent workers. */
+bitfront_status bitfront_graph_score_many(const bitfront_graph *graph, const bitfront_bytes *queries,
+                                          size_t count, const bitfront_options *options,
+                                          const bitfront_graph_bound *bounds, bitfront_score_result *out);
+bitfront_status bitfront_graph_align_many(const bitfront_graph *graph, const bitfront_bytes *queries,
+                                          size_t count, const bitfront_options *options,
+                                          const bitfront_graph_bound *bounds, bitfront_graph_results **out);
+
+/* A graph hit owns no memory. Its extended CIGAR is borrowed until
+ * graph_results_free, even after graph_free. An empty CIGAR still points
+ * to a NUL. Cuts are stable IDs immediately before and after the walk.
+ * Query offsets alone are half-open byte coordinates. */
+typedef struct bitfront_graph_hit {
+    uint64_t score;
+    size_t query_start;
+    size_t query_end;
+    size_t start_cut;
+    size_t end_cut;
+    size_t walk_len;
+    size_t run_count;
+    const char *cigar;
+    size_t cigar_len; /* excluding the terminator */
+} bitfront_graph_hit;
+
+typedef struct bitfront_graph_run {
+    size_t len;
+    uint32_t op;       /* ASCII '=', 'X', 'I' (query only) or 'D' (graph only) */
+    uint32_t reserved; /* 0 */
+} bitfront_graph_run;
+
+/* All indices are zero-based. Single alignments use slot 0. Accessors
+ * check the slot, then its status, then the requested vertex or run.
+ * Deletions contribute vertices to the walk. Results are immutable,
+ * independent of the graph and shared safely until their last use. */
+size_t bitfront_graph_results_count(const bitfront_graph_results *results); /* NULL gives 0 */
+bitfront_status bitfront_graph_results_get(const bitfront_graph_results *results,
+                                           size_t index, bitfront_graph_hit *out);
+bitfront_status bitfront_graph_results_vertex(const bitfront_graph_results *results,
+                                              size_t index, size_t position, size_t *out);
+bitfront_status bitfront_graph_results_run(const bitfront_graph_results *results,
+                                           size_t index, size_t position, bitfront_graph_run *out);
+void bitfront_graph_results_free(bitfront_graph_results *results);
 
 #ifdef __cplusplus
 } /* extern "C" */

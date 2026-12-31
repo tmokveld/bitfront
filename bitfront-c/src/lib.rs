@@ -8,6 +8,7 @@ compile_error!("bitfront-c requires panic=unwind to report BITFRONT_PANIC");
 
 mod abi_v1;
 mod ffi;
+mod graph;
 mod pair;
 mod results;
 mod search;
@@ -52,6 +53,7 @@ errors! {
     Pattern = -4 => c"empty panel, invalid pattern for alphabet or cutoff not below every pattern length",
     Index = -5 => c"result index out of range",
     Panic = -6 => c"internal panic",
+    Graph = -7 => c"invalid graph data, topology or vertex ID",
 }
 
 fn flag(value: u32) -> Result<bool> {

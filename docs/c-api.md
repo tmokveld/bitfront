@@ -112,9 +112,79 @@ s = bitfront_score(query, target, &o, &edits);
 - `GLOBAL`, `PREFIX`, `SUFFIX` and `INFIX` consume the whole query and respectively all, a prefix, a suffix or a substring of the target. The allowed target span can be empty. Constants use the `BITFRONT_` prefix.
 - `UNIT` minimizes edits. `AFFINE` minimizes cost, with a positive `mismatch` and gaps priced as `gap_open + n * gap_extend`, **including the first extension**. `TWO_PIECE` uses the cheaper formula per whole gap, adding `second_gap_open` and `second_gap_extend` as the alternative. Extensions are positive; opens may be zero. With either affine model, `ENDS_FREE` accepts four separate [free-end limits](../README.md#aligning-an-overlap).
 - `LOCAL` maximizes similarity between substrings. `UNIT` uses +2 per match, −1 per mismatch and −2 per gap byte. With affine scoring, set positive `reward`, mismatch and gap penalties. When nothing matches, zero and two empty ranges at the origin are optimal.
-- With `has_cutoff = 1`, the bound is an **inclusive maximum** except for `LOCAL`, where it is an **inclusive minimum**. Zero is a valid bound. Tied optimal placements and paths are not canonical. Compare scores, not byte-identical CIGARs across versions, bounds or operations.
+- With `has_cutoff = 1`, the bound is an **inclusive maximum** except for `LOCAL`, where it is an **inclusive minimum**. Zero is a valid bound. Tied pairwise placements and paths are not canonical. Compare scores, not byte-identical CIGARs across versions, bounds or operations.
 
 All ranges are zero-based, half-open byte intervals in the original inputs. The CIGAR excludes clipped ends. `=` and `X` consume both inputs, `I` only query bytes and `D` only target bytes. For a reverse hit the CIGAR follows the forward target; the query coordinates still refer to the original pattern.
+
+### Prepare a graph and align independent queries
+
+The [installed graph example](../bitfront-c/examples/graph.c) shows
+construction, an ordered batch with a miss and cleanup. Build the SDK
+from this checkout if the installed header lacks `bitfront_graph`.
+An older ABI 1 binary can load the new library. A caller using new graph
+symbols needs a library exporting them.
+
+- Use `bitfront_graph_read(data, &graph)` with a complete, uncompressed
+  [forward GFA1 file or BFG snapshot](graph-formats.md). Results use the
+  stable byte IDs. The C API exposes placements, without segment metadata,
+  GAF output or progressive mutation.
+- Alternatively pass arrays of `bitfront_graph_node` and
+  `bitfront_graph_edge` to `bitfront_graph_new`. Give every literal byte
+  a unique `size_t` ID. Include explicit edges from `BITFRONT_GRAPH_SOURCE`
+  (0) and into `BITFRONT_GRAPH_SINK` (`SIZE_MAX`). An edge directly between
+  the two admits the empty path. Do not label the endpoints. See
+  [explicit endpoints](graph.md#supply-explicit-ids-and-endpoints).
+- A successful call owns its prepared graph and copies all input it needs.
+  Share the immutable handle across calls and threads. After the last call
+  use `bitfront_graph_free`. Each batch reuses workers within that call.
+  The public handle holds no mutable alignment scratch.
+
+`bitfront_graph_score` skips traceback and writes a `uint64_t`.
+`bitfront_graph_align` returns an owned `bitfront_graph_results` with
+one entry at index 0 on success. Both report a threshold miss directly.
+Pass `NULL` options for **global unit cost**. Use `bitfront_options_init`
+and set `scoring = BITFRONT_AFFINE`, `mismatch = 2`, `gap_open = 5` and
+`gap_extend = 1` to match the graph CLI's default costs.
+
+Use `BITFRONT_GLOBAL`, `BITFRONT_PREFIX`, `BITFRONT_INFIX`,
+`BITFRONT_LOCAL` or `BITFRONT_ENDS_FREE`. The same scoring and inclusive
+cutoff conventions as pairs apply. `SUFFIX` is unsupported. `ENDS_FREE`
+requires affine or two-piece costs. Its `target_prefix` and `target_suffix`
+bound free graph bytes and can exceed the longest path. Each query
+allowance must fit that query. See [graph endpoints and ties](graph.md).
+
+`bitfront_graph_score_many` and `bitfront_graph_align_many` take the
+prepared target, an array of `bitfront_bytes` queries, count, options,
+optional bounds and an output. Submit one bounded slice at a time. Calls
+join before returning. Keep graph, inputs and arrays live throughout.
+Use `NULL` bounds to share the options cutoff. Alternatively clear
+`options.has_cutoff` and pass one `bitfront_graph_bound` per query.
+Set `reserved` to zero, `has_cutoff` to 0 for unbounded or 1 to apply
+`cutoff`. An inclusive `UINT64_MAX` cost limit can still give a miss
+where an unbounded call reports overflow.
+
+Check the batch status first. A malformed descriptor, invalid shared
+configuration or invalid bound flag fails the call. Discard all outputs
+on such a failure. On `BITFRONT_OK` there is one slot per query, including
+misses and errors. Read each `bitfront_score_result.status` for scores,
+or call `bitfront_graph_results_get` for paths. `BITFRONT_INVALID_OPTIONS`
+can identify a query with excessive free ends. `BITFRONT_OVERFLOW` can
+identify an unrepresentable cost or similarity. Later entries remain
+accessible. A zero count succeeds and permits null arrays.
+
+The result handle owns all paths independently of the graph and queries.
+`bitfront_graph_results_count` counts slots. A successful
+`bitfront_graph_results_get` gives the charged query interval, stable
+`start_cut` and `end_cut` IDs, score, walk length, run count and a borrowed
+extended CIGAR. Its length excludes the final NUL. Use
+`bitfront_graph_results_vertex` for the ID at each walk position and
+`bitfront_graph_results_run` for each `(len, op)` pair. `op` is an ASCII
+code. Deletions consume a vertex and insertions consume a query byte.
+Both accessors check the row and element indices. A miss or error has
+no path. The result and CIGAR can be shared for reading until
+`bitfront_graph_results_free`. Free that handle exactly once, even when
+only some rows succeeded. Both graph destructors accept `NULL`. As with
+pair batches, keep the shared library loaded for the process lifetime.
 
 ### Compile and reuse a panel
 
@@ -124,13 +194,13 @@ Reuse the searcher with `bitfront_contains`, `bitfront_search` or `bitfront_sear
 
 ## Errors, memory and threads
 
-`bitfront_status` is a signed 32-bit integer. `BITFRONT_OK` (0) means success. `BITFRONT_MISS` (1) means the optimum was excluded. For batches, check the call first, then each score's `status` or the return from `bitfront_results_get`. A miss does not shift later indices. Negative values indicate errors: invalid arguments (−1), invalid options (−2), overflow or storage limits (−3), invalid panel or cutoff (−4), bad index (−5), or a caught panic (−6). Use `bitfront_status_message(s)` for display, never for control flow. No thread-local last-error state is needed.
+`bitfront_status` is a signed 32-bit integer. `BITFRONT_OK` (0) means success. `BITFRONT_MISS` (1) means the optimum was excluded. For batches, check the call first, then each score's `status` or the return from `bitfront_results_get`. A miss does not shift later indices. Negative values indicate errors: invalid arguments (−1), invalid options (−2), overflow or storage limits (−3), invalid panel or cutoff (−4), bad index (−5), a caught panic (−6), or invalid graph data or topology (−7). Use `bitfront_status_message(s)` for display, never for control flow. No thread-local last-error state is needed.
 
 - Keep each input and array readable, contiguous, initialized and unchanged through return. Counts are elements; lengths are bytes. `NULL` is valid for zero-length buffers and zero-count arrays. Positive lengths must fit `PTRDIFF_MAX` in bytes. Even valid sizes can exceed algorithm limits; for example, local alignment requires a combined length below `INT32_MAX`.
 - Output pointers must be writable, naturally aligned and disjoint from inputs and each other. Handle outputs require fresh slots and become `NULL` on miss or error. Do not read other outputs unless the call succeeded. Discard the entire batch on error.
 - The library checks nulls, alignment, size arithmetic and configuration values. It cannot detect forged or expired pointers, incorrect allocation sizes, races, or double frees. These violate the interface. Panics are caught at the boundary; fatal process failures such as allocator aborts are not recoverable statuses.
 - You may release the original patterns immediately after compilation. Results survive input changes and destruction of the searcher. Use `bitfront_results_count`, then `bitfront_results_get` for zero-based indices. Each copied `bitfront_hit` borrows its immutable NUL-terminated `cigar` **only until `bitfront_results_free`**. Its `cigar_len` excludes the terminator. Copy the bytes before freeing if needed later.
-- Free each owned handle exactly once with `bitfront_results_free` or `bitfront_searcher_free` from the same loaded library. Both accept `NULL`. Never call `free` on handles, CIGARs, status messages or version strings. Status and version strings remain valid while the library is loaded.
+- Free each owned handle exactly once with its matching destructor from the same loaded library. All accept `NULL`. Never call `free` on handles, CIGARs, status messages or version strings. Status and version strings remain valid while the library is loaded.
 - Independent calls can run concurrently. Immutable searchers and results can be shared across threads. Synchronize destruction with every call and borrowed view. Batch tasks finish before the call returns, but the worker threads stay available. Set `RAYON_NUM_THREADS` before starting the process to limit the worker pool.
 
 ## Binary compatibility
