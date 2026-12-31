@@ -416,6 +416,43 @@ fn independent_snapshot_lengths_topology_and_mapping_validation() {
 }
 
 #[test]
+fn wire_ids_and_lengths_do_not_wrap_on_narrow_hosts() {
+    // This is a real vertex on a wide host. Only u64::MAX denotes
+    // the wire sink, even when the native sink is 0xffff_ffff.
+    let v = u64::from(u32::MAX);
+    let mut bytes = b"\x89BFG\x01\0\0\0".to_vec();
+    for n in [1, 2, 0, 0, v] {
+        put(&mut bytes, n);
+    }
+    bytes.push(0xff);
+    for n in [0, v, v, u64::MAX] {
+        put(&mut bytes, n);
+    }
+    let result = Target::read_snapshot(bytes.as_slice());
+    if usize::BITS == 64 {
+        let t = result.unwrap();
+        assert_eq!(t.dag().nodes().next(), Some((v as usize, 0xff)));
+        assert_eq!(snapshot(&t), bytes);
+    } else {
+        assert_eq!(result.unwrap_err().snapshot_record(), Some(("node", 0)));
+    }
+
+    // Truncation to 32 bits would turn these corruptions into the original
+    // valid count, explicit start edge, explicit stop edge or path index.
+    for (offset, value) in [
+        (8, (1u64 << 32) + 2),
+        (66, (1u64 << 32) + 8),
+        (98, v),
+        (150, 1u64 << 32),
+    ] {
+        let mut bad = example();
+        set(&mut bad, offset, value);
+        let e = Target::read_snapshot(bad.as_slice()).unwrap_err();
+        assert!(e.snapshot_record().is_some(), "offset {offset}: {e}");
+    }
+}
+
+#[test]
 fn snapshot_topology_errors_locate_sparse_nodes_and_absent_endpoints() {
     let mut raw = example()[..58].to_vec();
     set(&mut raw, 24, 0);
