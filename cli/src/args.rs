@@ -24,11 +24,12 @@ Common tasks:
 #[command(
     name = "bitfront",
     version,
-    about = "Align strings or sequence pairs, or search FASTA, FASTQ and text for approximate matches",
+    about = "Align pairs or graphs, or search FASTA, FASTQ and text for approximate matches",
     after_help = "\
 Common tasks:
   Measure edit distance:        bitfront distance color colour
   Locate a query in a target:   bitfront align --mode infix ACGT TTACGTAA
+  Align to a graph:             bitfront graph align ref.gfa reads.fq --mode infix -j 4
   Score lines against a word:   bitfront distance --reference-string color --input-format text words.txt
   Count matching records:       bitfront search -p ACGT --count records reads.fq
   Count hits per record:        bitfront search -p ACGT --all --count hits-per-record reads.fq
@@ -83,6 +84,9 @@ Common tasks:
   Score tab-separated pairs, reporting misses above two edits:
     bitfront distance --pairs-tsv pairs.tsv -k 2 --output-format jsonl")]
     Distance(Pair),
+    /// Score or align independent reads against a fixed DAG, or convert graph files.
+    #[command(subcommand)]
+    Graph(crate::graph::Command),
     /// Write ordered hits, per-record counts or totals across all input records.
     #[command(after_help = SEARCH_TASKS)]
     Search {
@@ -137,6 +141,8 @@ Common tasks:
     Schema {
         /// Subcommand name, such as search or align.
         command: Option<String>,
+        /// Nested action, for example align in schema graph align.
+        action: Option<String>,
     },
 }
 
@@ -390,6 +396,19 @@ impl Input {
     }
 }
 
+pub fn numbers<const N: usize>(s: &str) -> Result<[usize; N], String> {
+    let invalid = || format!("expected {N} comma-separated nonnegative integers");
+    let mut fields = s.split(',');
+    let mut values = [0; N];
+    for value in &mut values {
+        *value = fields.next().and_then(|s| s.parse().ok()).ok_or_else(invalid)?;
+    }
+    if fields.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(values)
+}
+
 pub fn at(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
@@ -403,7 +422,10 @@ fn skill_inline_options_are_public() {
     let mut cli = Cli::command();
     cli.build();
     let mut names = std::collections::HashSet::new();
-    for command in std::iter::once(&cli).chain(cli.get_subcommands()) {
+    for command in std::iter::once(&cli)
+        .chain(cli.get_subcommands())
+        .chain(cli.get_subcommands().flat_map(|c| c.get_subcommands()))
+    {
         for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
             if let Some(long) = arg.get_long() {
                 names.insert(format!("--{long}"));

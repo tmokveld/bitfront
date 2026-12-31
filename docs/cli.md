@@ -25,7 +25,7 @@ From a source checkout, use `cargo install --locked --path .` in the repository 
 
 Use `--input-format` for record decoding and `--output-format` for result encoding. When migrating a script that uses `--format`, replace it with `--input-format` on `search`, `grep` and `filter`, or `--output-format` on `align` and `distance`. For example, `bitfront search -p log --input-format text --output-format jsonl app.log` reads plain text and emits JSON Lines. `agrep` always reads and writes text lines.
 
-`bitfront schema` prints a JSON description of the installed CLI. `bitfront schema search` restricts `commands` to the `search` entry. Both forms include `schema_version` (currently `1`), the executable's `name` and `version`, `exit_codes` and root `options`. Options marked `global` also apply to each subcommand.
+`bitfront schema` prints a JSON description of the installed CLI. `bitfront schema search` restricts `commands` to the `search` entry. `bitfront schema graph` lists the nested graph actions in `commands.graph.commands`. Use `bitfront schema graph align` for just one action. All forms include `schema_version` (currently `1`), the executable's `name` and `version`, `exit_codes` and root `options`. Options marked `global` also apply to each subcommand.
 
 Each command describes its `options` by canonical spelling, ordered `positionals`, `conflicts` and argument `groups`. An argument's `arity` is `[minimum, maximum]` values per occurrence (`null` maximum means unbounded). `kind`, `choices`, `required`, `repeatable`, `aliases`, `default` and `help` describe how to build the command. Value defaults are strings, flag defaults are booleans. Check `help` for conditional rules such as which formats apply to batches. The schema describes arguments, not result rows.
 
@@ -179,6 +179,90 @@ Both limits must be positive. A chunk ends at `--batch-size` pairs (default 1,02
 
 Invalid scoring options fail even on an empty stream. A bad record, unequal counts, input failure or computation error stops the batch with status 2. Diagnostics for individual failures identify the zero-based pair index. For example, a free-end limit larger than a particular input length fails at that pair. Completed earlier rows are flushed, including the valid prefix of the current chunk; no later results are emitted. Output failures can leave a partial row. A completed stream exits 0 even if it was empty or every pair missed.
 
+## Aligning against a fixed graph
+
+Use `graph score` to skip traceback, `graph align` for placements and
+`graph convert` to save a graph in a different format. If your binary lacks
+these commands, build this checkout as described under [installation](#installation).
+Run this example at the repository root in a shell with `bitfront` on `PATH`.
+
+```sh
+ref=tests/fixtures/graph/branch.gfa
+queries=tests/fixtures/graph/queries.fa
+bitfront graph score "$ref" "$queries" --mode infix -k 0 -j 4
+bitfront graph align "$ref" "$queries" --mode infix -k 0 --output-format gaf -j 4
+bitfront graph align "$ref" "$queries" --mode local --min-score 6 --output-format jsonl
+bitfront graph convert "$ref" --output-format snapshot |
+  bitfront graph align - "$queries" --mode infix -k 0
+```
+
+The first two queries match `ACT` and `AGT` through different segments.
+The last one, `ZZZ`, misses the zero cost limit. GAF emits only the two hits.
+
+```text
+same	3	0	3	+	>left>c>right	7	2	5	3	3	255	cg:Z:3=	NM:i:0
+same	3	0	3	+	>left>g>right	7	2	5	3	3	255	cg:Z:3=	NM:i:0
+```
+
+The graph is prepared once. Supply a [forward GFA1 or BFG snapshot](graph-formats.md).
+`--graph-format auto` treats an initial byte `0x89` as a snapshot. Force
+`gfa` or `snapshot` to override it. `graph convert` requires
+`--output-format gfa` or `--output-format snapshot`. Redirect the binary
+stream to a new file or pipe it to another command. A snapshot preserves
+sparse IDs, segment metadata and all native bytes and edges. It cannot
+resume a progressive alignment.
+
+Give one or more query files after the graph, with `--input-format auto`
+(default per file), `fasta`, `fastq` or `text`. Use `-` once, for the graph
+or queries. All inputs accept gzip, including concatenated members on stdin.
+The graph must reach EOF before queries begin. Comparisons use the literal
+bytes as supplied. FASTQ quality lengths are checked and scores ignore
+quality values.
+
+- `--mode global` (default), `prefix` and `infix` align the whole query
+  against a complete graph path, its prefix or an internal interval.
+- `--free-ends QPRE,QPOST,GPRE,GPOST` selects overlap. `--mode overlap`
+  is optional with these four allowances. Bound the free query and graph
+  flanks in bytes. Each query allowance must fit every query.
+  See [graph objectives](graph.md) for the anchor conditions.
+- These four objectives minimize cost. Default penalties are `--affine 2,5,1`.
+  Set an inclusive maximum with `-k N` or `--max-cost N`.
+- `--mode local` maximizes similarity over query and path intervals.
+  Defaults are `--match 2 --affine 1,0,2`. Use `--min-score N` for
+  an inclusive minimum. Zero is a successful similarity.
+- All five take `--affine M,O,E` or `--two-piece M,O1,E1,O2,E2`.
+  Each mismatch costs `M`. A gap of length `n` costs `O + n * E`,
+  taking the cheaper price for that entire gap with two lines. Only
+  opening penalties may be zero.
+
+`--output-format tsv` (default, with header) and `jsonl` preserve one row
+per query in input order. `query_index` starts at zero across files.
+`query_id` is the first UTF-8 header token or the one-based text line
+number within that file. Duplicates keep their indices. TSV escapes ASCII
+controls and backslash as `\xhh`. `query_length` counts bytes. `objective`
+names the mode, `status` is `ok` or `miss` and `score` is cost or similarity.
+
+`graph align` adds `query_start` and `query_end` (half-open byte range),
+`start_cut` and `end_cut` (stable IDs), `walk` (a JSON array of charged
+IDs even in TSV) and `cigar` (extended, query insertions use `I`).
+A cut identifies the preceding vertex, with 0 for the source. Subtracting
+IDs does not give a length. Misses have `.` in TSV or `null` in JSON
+for score and path fields. An empty walk is `[]` and can have insertions.
+An empty script has an empty CIGAR. `--output-format gaf` requires
+`graph align`. It omits misses and alignments without a paired column.
+See [GAF placements](graph-formats.md#gaf-placements) for coordinate,
+escaping and edit count rules.
+
+Use `-j N` for independent query workers. One caller reads whole records
+until `--batch-size` (1,024) or `--batch-bytes` (1,048,576) is reached,
+then flushes results before the next batch. Count allocated ID and
+sequence buffers, including reused capacity. The last record can exceed
+the target. The prepared graph, parser buffers, worker scratch and results
+are separate. A late failure retains preceding rows and reports the
+query index. With `--error-format json`, malformed graph diagnostics
+include `file` and, when available, `line` and `field` or `section` and
+`record`. A complete all-miss batch succeeds.
+
 ## Choosing a search command
 
 The [worked examples](examples.md) include input files and expected output for the four record-search commands.
@@ -306,7 +390,7 @@ Bitfront automatically groups short patterns of the same length (up to 64 bytes)
 
 Use global `--error-format json` before or after the command to get a single JSON diagnostic on the last line of stderr for exit 2. The default is `text`. Argument errors have `kind: "usage"` and may include `argument`, `value`, `valid_values`, `suggestion`, `subcommand` or `conflicts_with`. Failures during execution have `kind: "runtime"`. Both include a machine-readable `code` (for example `unknown_argument`, `invalid_value`, `invalid_input`, `invalid_data` or `not_found`) and a `message` for humans. This setting does not change help, version output, context lines, histograms or misses.
 
-- `0`: A literal pairwise result was reported, a pair batch completed (even empty or all misses), or at least one record was selected by a search command (with `-v`, at least one record had no match).
+- `0`: A literal pairwise result was reported, a pair or graph batch completed (even empty or all misses), a graph was converted, or at least one record was selected by a search command (with `-v`, at least one record had no match).
 - `1`: A literal pairwise cutoff was missed or a search command selected no records.
 - `2`: Error. If input parsing fails, output may already contain partial results, including hits from a streamed record. A broken pipe (for example, piping into `head`) is treated as success.
 

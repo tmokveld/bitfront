@@ -1,7 +1,6 @@
-use crate::line;
+use crate::line::{self, json_string, nullable as field, number, sequence};
 use bitfront::batch::Alignment;
 use bitfront::{AlignmentSteps, CigarFormat};
-use std::fmt::Display;
 use std::io::{self, Write};
 
 pub(super) enum Answer {
@@ -152,61 +151,6 @@ impl Output {
         }
         writeln!(out)
     }
-}
-
-fn sequence(out: &mut impl Write, json: bool, name: &str, bytes: &[u8]) -> io::Result<()> {
-    if !json {
-        out.write_all(b"\t")?;
-        return line::field(out, bytes);
-    }
-    write!(out, r#","{name}":"#)?;
-    match str::from_utf8(bytes) {
-        Ok(text) => json_string(out, text),
-        Err(_) => {
-            write!(out, r#"null,"{name}_hex":""#)?;
-            line::hex(out, bytes)?;
-            out.write_all(b"\"")
-        }
-    }
-}
-
-fn field(
-    out: &mut impl Write,
-    json: bool,
-    name: &str,
-    value: Option<impl Display>,
-) -> io::Result<()> {
-    if json {
-        write!(out, ",\"{name}\":")?;
-    } else {
-        out.write_all(b"\t")?;
-    }
-    number(out, json, value)
-}
-
-fn number(out: &mut impl Write, json: bool, value: Option<impl Display>) -> io::Result<()> {
-    match value {
-        Some(n) => write!(out, "{n}"),
-        None if json => out.write_all(b"null"),
-        None => out.write_all(b"."),
-    }
-}
-
-fn json_string(out: &mut impl Write, value: &str) -> io::Result<()> {
-    out.write_all(b"\"")?;
-    let mut start = 0;
-    for (i, c) in value.char_indices() {
-        if c.is_control() || matches!(c, '"' | '\\' | '\u{2028}' | '\u{2029}') {
-            out.write_all(&value.as_bytes()[start..i])?;
-            match c {
-                '"' | '\\' => write!(out, "\\{c}")?,
-                _ => write!(out, "\\u{:04x}", c as u32)?,
-            }
-            start = i + c.len_utf8();
-        }
-    }
-    out.write_all(&value.as_bytes()[start..])?;
-    out.write_all(b"\"")
 }
 
 // Keep each name one printable ASCII token; escape the escape marker too.

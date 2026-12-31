@@ -145,21 +145,36 @@ fn describe(cmd: &Command, root: bool) -> Value {
     spec
 }
 
-pub fn write(out: &mut impl Write, command: Option<&str>) -> io::Result<()> {
+pub fn write(out: &mut impl Write, command: Option<&str>, action: Option<&str>) -> io::Result<()> {
     // Resolve arity, groups and inherited options without Clap's synthetic help tree.
     let mut cli = Cli::command().disable_help_subcommand(true);
     cli.build();
     let commands: Map<_, _> = cli
         .get_subcommands()
         .filter(|cmd| !cmd.is_hide_set() && command.is_none_or(|n| cmd.get_name() == n))
-        .map(|cmd| (cmd.get_name().to_owned(), describe(cmd, false)))
+        .filter(|cmd| action.is_none_or(|name| cmd.find_subcommand(name).is_some()))
+        .map(|cmd| {
+            let mut description = describe(cmd, false);
+            let actions: Map<_, _> = cmd
+                .get_subcommands()
+                .filter(|sub| !sub.is_hide_set() && action.is_none_or(|n| sub.get_name() == n))
+                .map(|sub| (sub.get_name().to_owned(), describe(sub, false)))
+                .collect();
+            if !actions.is_empty() {
+                description["commands"] = actions.into();
+            }
+            (cmd.get_name().to_owned(), description)
+        })
         .collect();
     if let Some(name) = command
         && commands.is_empty()
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("unknown command '{name}'"),
+            match action {
+                Some(a) => format!("unknown command '{name} {a}'"),
+                None => format!("unknown command '{name}'"),
+            },
         ));
     }
     let mut schema = describe(&cli, true);

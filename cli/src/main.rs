@@ -3,6 +3,7 @@
 mod aggregate;
 mod args;
 mod diagnostic;
+mod graph;
 mod input;
 mod line;
 mod pair;
@@ -196,6 +197,19 @@ impl Writer {
     }
 }
 
+fn batch_stdout() -> io::Result<BufWriter<impl Write>> {
+    // Stdout silently discards Unix EBADF writes. A File reports a
+    // misdirected read-only descriptor, including on the final flush.
+    #[cfg(unix)]
+    let stdout = {
+        use std::os::fd::AsFd;
+        std::fs::File::from(io::stdout().as_fd().try_clone_to_owned()?)
+    };
+    #[cfg(not(unix))]
+    let stdout = io::stdout().lock();
+    Ok(BufWriter::new(stdout))
+}
+
 fn configure_threads(threads: Option<std::num::NonZeroUsize>) -> io::Result<usize> {
     let threads = threads.map_or_else(
         || std::thread::available_parallelism().map_or(1, usize::from),
@@ -214,12 +228,13 @@ fn run(cli: Cli) -> io::Result<bool> {
     let mut format = HitFormat::Tsv;
     let mut aggregate = None;
     let mut search = match cli.command {
-        Command::Schema { command } => {
+        Command::Schema { command, action } => {
             let mut out = BufWriter::new(io::stdout().lock());
-            schema::write(&mut out, command.as_deref())?;
+            schema::write(&mut out, command.as_deref(), action.as_deref())?;
             out.flush()?;
             return Ok(true);
         }
+        Command::Graph(graph) => return graph.run(cli.threads),
         Command::Align {
             pair,
             score_only,

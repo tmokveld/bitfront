@@ -1,5 +1,6 @@
 mod conformance;
 mod diagnostic;
+mod graph;
 mod jsonl;
 mod pairs;
 mod reports;

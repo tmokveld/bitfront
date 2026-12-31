@@ -117,7 +117,12 @@ impl Source {
         }
     }
 
-    pub fn records(self, format: Format) -> io::Result<Records> {
+    /// Decode optional concatenated gzip without interpreting the payload.
+    pub fn bytes(self) -> io::Result<Box<dyn BufRead + Send>> {
+        self.decoded(Format::Text).map(|(reader, _)| reader)
+    }
+
+    fn decoded(self, format: Format) -> io::Result<(Box<dyn BufRead + Send>, bool)> {
         let mut source = self.reader;
         let size = self.size;
         // A single LF can be a complete record on a pipe. Wait for a second
@@ -132,11 +137,17 @@ impl Source {
         let prefetch = fasta && !compressed && size.is_some_and(|n| n > (2 * fasta::BUFFER) as u64);
         let capacity = if prefetch { fasta::BUFFER } else { 64 * 1024 };
         let input = BufReader::with_capacity(capacity, io::Cursor::new(prefix).chain(source));
-        let mut reader: Box<dyn BufRead + Send> = if compressed {
+        let reader: Box<dyn BufRead + Send> = if compressed {
             Box::new(BufReader::with_capacity(64 * 1024, MultiGzDecoder::new(input)))
         } else {
             Box::new(input)
         };
+        Ok((reader, prefetch))
+    }
+
+    pub fn records(self, format: Format) -> io::Result<Records> {
+        let regular = self.size.is_some();
+        let (mut reader, prefetch) = self.decoded(format)?;
         let format = if format == Format::Auto {
             loop {
                 match reader.fill_buf() {
@@ -152,7 +163,7 @@ impl Source {
         };
         Ok(Records {
             reader,
-            regular: size.is_some(),
+            regular,
             prefetch,
             format,
             windows: fasta::Windows::default(),

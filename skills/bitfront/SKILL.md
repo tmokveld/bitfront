@@ -1,6 +1,6 @@
 ---
 name: bitfront
-description: Use Bitfront for Levenshtein edit distance, pairwise alignment, approximate search, literal occurrence positions and byte offsets (including overlaps), and counting or filtering text lines or FASTA/FASTQ records by one or more literals. Skip regex and semantic matching.
+description: Use Bitfront for Levenshtein edit distance, pairwise and graph alignment, approximate search, literal occurrence positions and byte offsets (including overlaps), and counting or filtering text lines or FASTA/FASTQ records by one or more literals. Skip regex and semantic matching.
 ---
 
 # Bitfront CLI
@@ -34,6 +34,13 @@ Choose search options before running:
 | Score every TSV pair, preserving cutoff misses | `bitfront distance --pairs-tsv pairs.tsv -k 1 --output-format jsonl` |
 | Compare each query to one target record | `bitfront distance --reference ref.fa queries.fq --output-format jsonl` |
 | Compare every line to a literal target | `bitfront distance --input-format text --reference-string WORD FILE --output-format jsonl` |
+| Align reads independently to a fixed graph, retaining misses | `bitfront graph align ref.gfa reads.fq --mode infix --output-format jsonl -j 4` |
+| Report hits in original segment coordinates | `bitfront graph align ref.gfa reads.fq --mode infix --output-format gaf` |
+| Score queries on a frozen graph | `bitfront graph score reads.bfg queries.fa --output-format jsonl` |
+
+## Graphs
+
+Use forward GFA1 with explicit `0M` links or a BFG snapshot. `bitfront graph convert ref.gfa --output-format snapshot` writes binary stdout. Query indices start at zero. `start_cut` and `end_cut` are IDs. Read the charged graph length from `walk`. GAF omits misses and unpaired alignments. Graph costs default to `--affine 2,5,1`. Use `--max-cost` for costs and `--min-score` for local similarity.
 
 ## Search
 

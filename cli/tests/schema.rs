@@ -90,3 +90,42 @@ fn unknown_command_is_an_error_not_an_empty_schema() {
     let error: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert!(error.to_string().contains("not-a-command"));
 }
+
+#[test]
+fn nested_graph_commands_expose_modes_formats_and_limits() {
+    let doc = schema(&["schema", "graph"]);
+    assert_eq!(doc["commands"].as_object().unwrap().len(), 1);
+    let sub = &doc["commands"]["graph"]["commands"];
+    assert_eq!(sub.as_object().unwrap().len(), 3);
+    let align = &sub["align"]["options"];
+    assert_eq!(
+        align["--mode"]["choices"],
+        json!(["global", "prefix", "infix", "overlap", "local"])
+    );
+    assert_eq!(
+        align["--graph-format"]["choices"],
+        json!(["auto", "gfa", "snapshot"])
+    );
+    assert_eq!(
+        align["--output-format"]["choices"],
+        json!(["tsv", "jsonl", "gaf"])
+    );
+    assert_eq!(align["--batch-bytes"]["default"], "1048576");
+    assert_eq!(align["--batch-size"]["minimum"], 1);
+    assert_eq!(align["--free-ends"]["kind"], "integer_csv");
+    assert_eq!(
+        sub["score"]["options"]["--output-format"]["choices"],
+        json!(["tsv", "jsonl"])
+    );
+    assert_eq!(
+        sub["convert"]["options"]["--output-format"]["required"],
+        true
+    );
+    let single = schema(&["schema", "graph", "align"]);
+    assert_eq!(
+        single["commands"]["graph"]["commands"],
+        json!({"align": sub["align"]})
+    );
+    let out = invoke(&["schema", "graph", "missing"], b"", 2);
+    assert!(out.stdout.is_empty());
+}

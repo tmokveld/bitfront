@@ -94,7 +94,26 @@ pub fn report(format: ErrorFormat, error: &io::Error) {
                 io::ErrorKind::StorageFull => "storage_full",
                 _ => "other",
             };
-            emit(json!({"kind": "runtime", "code": code}), error.to_string());
+            let mut diagnostic = json!({"kind": "runtime", "code": code});
+            if let Some(input) = error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<crate::graph::ReadError>())
+            {
+                use bitfront::graph::io::Error;
+                diagnostic["file"] = input.path.to_string_lossy().as_ref().into();
+                match &input.error {
+                    Error::Gfa { line, field, .. } => {
+                        diagnostic["line"] = (*line).into();
+                        diagnostic["field"] = (*field).into();
+                    }
+                    Error::Snapshot { section, record, .. } => {
+                        diagnostic["section"] = (*section).into();
+                        diagnostic["record"] = (*record).into();
+                    }
+                    _ => {}
+                }
+            }
+            emit(diagnostic, error.to_string());
         }
     }
 }

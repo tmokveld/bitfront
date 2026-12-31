@@ -1,4 +1,5 @@
-use crate::{args::Color, input::Format, render};
+use crate::args::{Color, numbers};
+use crate::{input::Format, render};
 use bitfront::CigarFormat;
 use bitfront::affine::{self, Gap};
 use bitfront::batch::{Aligner, Scoring};
@@ -88,19 +89,6 @@ pub struct Pair {
     min_score: Option<usize>,
 }
 
-fn numbers<const N: usize>(s: &str) -> Result<[usize; N], String> {
-    let invalid = || format!("expected {N} comma-separated nonnegative integers");
-    let mut fields = s.split(',');
-    let mut values = [0; N];
-    for value in &mut values {
-        *value = fields.next().and_then(|s| s.parse().ok()).ok_or_else(invalid)?;
-    }
-    if fields.next().is_some() {
-        return Err(invalid());
-    }
-    Ok(values)
-}
-
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -141,16 +129,7 @@ impl Pair {
                 stats,
                 include_sequences: self.include_sequences,
             };
-            // Stdout silently discards Unix EBADF writes. A File reports a
-            // misdirected read-only descriptor, including on the final flush.
-            #[cfg(unix)]
-            let stdout = {
-                use std::os::fd::AsFd;
-                std::fs::File::from(io::stdout().as_fd().try_clone_to_owned()?)
-            };
-            #[cfg(not(unix))]
-            let stdout = io::stdout().lock();
-            let mut out = BufWriter::new(stdout);
+            let mut out = crate::batch_stdout()?;
             self.stream(&mut aligner, &output, &mut out, threads)?;
             out.flush()?;
         } else {

@@ -8,7 +8,7 @@ mod startup;
 mod wire;
 use wire::{PATH, SCORES, STATS, replay};
 
-fn gzip(data: &[u8]) -> Vec<u8> {
+pub(super) fn gzip(data: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(data).unwrap();
     encoder.finish().unwrap()
@@ -611,7 +611,7 @@ fn partitions_and_workers_keep_order_after_large_pairs() {
     fs::remove_file(file).unwrap();
 }
 
-fn first_json_line(args: &[&str], bytes: &[u8]) -> String {
+pub(super) fn first_json_line(args: &[&str], bytes: &[u8]) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bitfront"))
         .args(args)
         .args(["--output-format", "jsonl", "-"])
