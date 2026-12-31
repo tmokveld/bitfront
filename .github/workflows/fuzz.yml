@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [levenshtein, affine, local, search, pairs]
+        target: [levenshtein, affine, local, search, pairs, graph, poa]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -26,7 +26,9 @@ jobs:
       - name: Check against independent oracles
         env:
           LIMIT: ${{ github.event_name == 'pull_request' && '-runs=5000' || github.event_name == 'workflow_dispatch' && '-runs=1000000' || '-max_total_time=300' }}
-        run: cargo +nightly fuzz run "${{ matrix.target }}" -- "$LIMIT" -timeout=10
+        # The last time limit counts. The first one ends a long manual run
+        # of a slow target before the job times out.
+        run: cargo +nightly fuzz run "${{ matrix.target }}" -- -max_total_time=3600 "$LIMIT" -timeout=10
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
