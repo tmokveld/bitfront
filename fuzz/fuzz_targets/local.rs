@@ -86,8 +86,56 @@ fn affine(q: &[u8], t: &[u8], limit: u8, dual: bool, [r, x, o, e, p, f]: [usize;
     });
 }
 
+// A configurable search crops a long input around each group of seeds in
+// turn. Arbitrary bytes rarely share one 12-byte seed, so spread edited
+// copies of a query over a target at least four times as long. An unedited
+// copy would end every call before the crops.
+fn copies(flags: u8, limit: u8, bytes: &[u8]) {
+    let Some((&[seed, len, room, shape, r, x, o, e, p, f], edits)) = bytes.split_first_chunk::<10>() else { return };
+    let mut state = 1 + u32::from(seed);
+    let mut letter = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) as u8 % 4
+    };
+    const OTHER: u8 = 4;
+    let n = 24 + usize::from(len % 97);
+    let count = 2 + usize::from(shape & 3);
+    let q: Vec<_> = (0..n).map(|_| letter()).collect();
+    // Without spare room the last crops do not fit and leave the rest to
+    // the full search.
+    let size = 4 * n + 3 * usize::from(room);
+    let mut t: Vec<_> = (0..size).map(|_| if shape & 4 == 0 { OTHER } else { letter() }).collect();
+    let mut copies = vec![q.clone(); count];
+    for edit in edits.chunks_exact(3).take(16) {
+        let copy = &mut copies[usize::from(edit[0]) % count];
+        let at = usize::from(edit[1]) % copy.len();
+        let k = 1 + usize::from(edit[2] >> 3 & 3);
+        match edit[2] % 8 {
+            0 | 1 => { copy.splice(at..at, std::iter::repeat_n(OTHER, k)); }
+            2 | 3 if copy.len() > k => { copy.drain(at..(at + k).min(copy.len())); }
+            4 => copy.truncate(at.max(12)),
+            _ => copy[at] = OTHER,
+        }
+    }
+    let edge = if shape & 8 == 0 { 0 } else { n / 4 };
+    for (i, copy) in copies.iter_mut().enumerate() {
+        if *copy == q { copy[n / 2] = OTHER; }
+        let at = edge + i * size.saturating_sub(copy.len() + 2 * edge) / (count - 1);
+        t[at..at + copy.len()].copy_from_slice(copy);
+    }
+    let (q, t) = if shape & 16 == 0 { (q, t) } else { (t, q) };
+    if flags & 3 == 0 { return fixed(&q, &t, limit); }
+    // The solver divides all prices by their common factor.
+    let factor = 1 + usize::from(shape >> 5);
+    let costs = [1 + r % 8, 1 + x % 16, o % 16, 1 + e % 8, p % 32, 1 + f % 8].map(|c| factor * usize::from(c));
+    affine(&q, &t, limit, flags & 2 != 0, costs);
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&[flags, split, limit], bytes)) = data.split_first_chunk::<3>() else { return };
+    if flags >> 4 == 5 { return copies(flags, limit, bytes); }
     let min_score = if limit == u8::MAX { usize::MAX } else { usize::from(limit) };
     if flags & 3 == 0 {
         let (q, t) = pair(bytes, split, 255, 384);
