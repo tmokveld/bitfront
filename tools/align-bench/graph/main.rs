@@ -467,23 +467,21 @@ fn time(id: &str, best: u64, count: usize, goal: u64) -> String {
 // graphs and queries are outside. A stream includes its own graph.
 fn memory(id: &str, best: u64) -> String {
     let mut job = Job::new(id, best);
-    let warm = Job::new(id, best);
-    // Start from a worker that has never run.
-    job.engine = warm.case.engine();
     let floor = heap::live();
-    let mut out = String::new();
-    let mut got = 0;
-    for i in 0..2 {
+    let mut sample = || {
         heap::reset();
         let (_, unit) = job.once();
         let u = heap::read(floor);
-        got = unit.digest();
+        let got = unit.digest();
         drop(unit);
-        let kept = heap::live() - floor;
-        write!(out, "{}{}\t{kept}\t{}\t{}", if i == 0 { "" } else { "\t" }, u.peak, u.traffic, u.requests).unwrap();
-    }
-    write!(out, "\t{got:016x}").unwrap();
-    out
+        (u, heap::live() - floor, got)
+    };
+    // Formatting the first sample earlier would count its buffer as scratch
+    // in both the peak and the retained bytes of the second call.
+    let (a, first, _) = sample();
+    let (b, kept, got) = sample();
+    format!("{}\t{first}\t{}\t{}\t{}\t{kept}\t{}\t{}\t{got:016x}",
+        a.peak, a.traffic, a.requests, b.peak, b.traffic, b.requests)
 }
 
 #[cfg(routes)]

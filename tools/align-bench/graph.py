@@ -740,7 +740,12 @@ def smoke(args):
         if r["input"] != was["input"]:
             raise Failure(f"{r['id']} no longer generates the frozen input")
     validate(rows, arm.binary("timed"))
-    heap(rows, arm.binary("heap"))
+    # Preparation drops its DAG and has no reusable scratch. This also
+    # catches report allocations leaking into the second measurement.
+    for r, sizes in zip(rows, heap(rows, arm.binary("heap"))):
+        usage = dict(zip(HEAP, sizes))
+        if r["id"].startswith("prep.") and (usage["first_kept"] or usage["kept"]):
+            raise Failure(f"{r['id']} retained bytes after dropping the prepared graph")
     found = routes(rows, arm.binary("route"))
     # Require actual wavefront answers with paid edits on branching graphs,
     # certified misses, same-call retries and direct dynamic programming.
