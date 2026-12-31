@@ -35,22 +35,43 @@ impl Graph {
             return Err(WalkTooLong { position: limit, id });
         }
         let steps = ids.len().checked_add(1).ok_or(InputTooLong)?;
+        // Try a consecutive hit when this walk would use at least
+        // half the edges. A miss always takes the full search.
+        if steps >= self.edges.len().div_ceil(2) {
+            self.copy_walk::<true>(ids, steps)
+        } else {
+            self.copy_walk::<false>(ids, steps)
+        }
+    }
+
+    fn copy_walk<const PROBE: bool>(
+        &self, ids: &[usize], steps: usize,
+    ) -> Result<Consensus, ConsensusError> {
         let mut result = Consensus::allocate(steps, 0).map_err(|_| InputTooLong)?;
         let mut from = SOURCE;
+        let mut hint = 0;
         for (position, &to) in ids.iter().chain([&SINK]).enumerate() {
             if position < ids.len() && self.node(to).is_none() {
                 return Err(InvalidNode { position, id: to });
             }
-            // Plan::edges maintains the private store in strict pair order.
-            // Every real step increases rank, so a repeat must fail lookup.
-            let index = self.edges.binary_search_by_key(&(from, to), |e| (e.from, e.to))
-                .map_err(|_| {
-                    if ids[..position].contains(&to) {
-                        RepeatedNode { position, id: to }
-                    } else {
-                        MissingEdge { position, from, to }
-                    }
-                })?;
+            // Plan::edges maintains strict pair order. A chain often
+            // continues in the next slot. Both IDs must still match.
+            let index = if PROBE && self.edges.get(hint)
+                .is_some_and(|e| (e.from, e.to) == (from, to))
+            {
+                hint
+            } else {
+                self.edges.binary_search_by_key(&(from, to), |e| (e.from, e.to))
+                    .map_err(|_| {
+                        // All steps increase rank, so a repeat must fail lookup.
+                        if ids[..position].contains(&to) {
+                            RepeatedNode { position, id: to }
+                        } else {
+                            MissingEdge { position, from, to }
+                        }
+                    })?
+            };
+            hint = index + 1;
             let edge = self.edges[index];
             result.total_support = accumulate(result.total_support, edge.support)
                 .map_err(|_| InputTooLong)?;

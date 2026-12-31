@@ -78,6 +78,20 @@ fn reject_bad_steps_without_changing_the_graph() {
 }
 
 #[test]
+fn adjacent_edges_can_share_just_one_endpoint() {
+    let g = graph(&[b"", b"", b"A"]);
+    // The neighboring source edge goes to the sink too, with count 2.
+    let a = g.consensus_from_walk(&[1]).unwrap();
+    assert_eq!(a.edge_support, [1, 1]);
+    replay(&g, &a);
+    let g = graph(&[b"AC", b"AGC", b"AC"]);
+    // A has two successors. ID 3 is followed by a lower ID.
+    let inserted = g.consensus_from_walk(&[1, 3, 2]).unwrap();
+    assert_eq!(inserted.edge_support, [3, 1, 1, 3]);
+    replay(&g, &inserted);
+}
+
+#[test]
 fn choose_the_objective_and_keep_raw_counts() {
     let g = graph(&[b"A", b"A", b"A", b"BCD", b"BCD"]);
     let a = g.consensus().unwrap();
