@@ -118,6 +118,14 @@ Smoke mode uses one round, small record counts and eight records per batch. The 
 
 [graph.py](../tools/align-bench/graph.py) compares graph alignment and progressive alignment across revisions, with time, live heap and the route of every case. For two-piece prefixes and infixes, local similarity and bounded overlaps, use `--modes --arms HEAD+wide HEAD` to compare automatic dispatch with exact wide rows on identical cases. See [how to run it](../tools/align-bench/README.md#graph-and-progressive-alignment). Every push checks the answers of the smoke panel. Timings are for local runs.
 
+To compare a reused scalar graph aligner with serial and parallel batches
+on the same DAG, run `python3 tools/align-bench/graph.py batch --threads 4 --out target/graph-batch`.
+The [batch panel](../tools/align-bench/README.md#many-queries-on-one-dag)
+checks full answers and records worker activity, read-ahead, throughput,
+live heap, preparation, parsing and output costs. Inspect both score and
+traceback rows, including the few-query control where scheduling can cost
+more than alignment.
+
 ## Reading the comparison plots
 
 Each [edit-rate sweep](../tools/align-bench/README.md#edit-rate-plots) produces separate **score** and **traceback** PNGs. Each point is the median time per pair over nine rounds on 48 seeded 1,000 bp templates. Lower is faster. The CSVs include all 20 edit rates and every round. The logarithmic axis omits the 0% control.

@@ -44,9 +44,9 @@ impl Output {
         target: &Target,
         index: u64,
         query: &Record,
-        answer: Answer,
+        answer: &Answer,
     ) -> io::Result<()> {
-        let (score, hit) = match &answer {
+        let (score, hit) = match answer {
             Answer::Score(score) => (*score, None),
             Answer::Path(p) => (p.as_ref().map(|p| p.alignment.score), p.as_ref()),
         };

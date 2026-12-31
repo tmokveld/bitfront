@@ -210,6 +210,63 @@ Memory comes from a separate build that counts requested bytes, without allocato
 
 To use other reads, pass `--reads FILE` with one stream per line, a name without dots followed by its reads, separated by tabs. It replaces the schedule. The harness times the stream, its last addition, and all four alignments of the last read to the graph of the others.
 
+### Many queries on one DAG
+
+Run the [batch panel](graph/batch.rs) on a quiet machine in a fresh output
+directory. It uses the working tree, the root lockfile and the same Rust
+1.91.1 release settings as the comparison above. Use `--rounds 0` to skip
+timing. There is no speed requirement.
+
+```sh
+python3 tools/align-bench/graph.py batch --threads 4 --rounds 9 --ms 20 \
+    --out tools/align-bench/target/graph-batch
+```
+
+Every arm uses the same prepared target, queries and inclusive bounds.
+One global affine worker (mismatch 2, gap `5 + length`) processes queries
+one at a time. The serial and parallel arms consume ordered batch iterators
+with the default record and byte limits in a prestarted Rayon pool. Each
+pass drops every result. The `first` phase constructs and drops the worker
+once per pass. The `reuse` phase starts with a complete untimed pass and
+keeps the worker. Pool startup and graph preparation are outside both.
+Shuffle the order of the arms within each round with `--seed`.
+
+| Workload | Input |
+| --- | --- |
+| `tiny` | Two exact queries of 8 bytes on a fork to expose scheduling overhead. |
+| `few` and `short` | 4 or 4,096 exact queries of 32 bytes on a fork. |
+| `skew` | One unrestricted noisy read on a 768-byte path followed by 31 cheap misses. |
+| `noisy` | 64 reads from a 1,024-byte path with a 6% rate of substitution and short indel events. |
+| `uneven` | 256 reads. Each group of 16 starts with an unrestricted noisy read on a 768-byte path. One exact match and fourteen 31-byte cutoff misses complete the group. |
+| `cutoff` | 1,024 reads of 1,536 bytes. One in 16 matches at zero cost. The rest have a disjoint alphabet and the same zero bound. |
+
+Before timing, compare all scores, misses and complete paths with scalar
+calls, replay hits and solve selected inputs with the independent table.
+`probes.tsv` gives work per Rayon index on a separate slice call and
+maximum read-ahead on the iterators. Check the whole distribution. Very
+small batches may finish before another worker gets a job.
+
+- `cases.tsv` lists sizes and misses. `samples.tsv` records elapsed
+  nanoseconds and complete passes. `summary.tsv` reports median time per
+  read, reads/s, query MiB/s and the median, minimum and maximum paired
+  speedup (scalar time divided by arm time). Below one means slower.
+- `heap.tsv` uses a separate binary and counts requested live heap above
+  the prepared inputs and pool, including buffered results. Reused peak
+  includes scratch from the first pass. `retained` counts bytes freed by
+  dropping the worker after pass two. `residual` measures the difference
+  from the initial floor after that drop. Allocation traffic and requests
+  cover the second pass alone. Stacks, allocator rounding and RSS are
+  outside the meter.
+- `io.tsv` and `io-samples.tsv` separate DAG preparation, graph decoding
+  including preparation, graph writing, CLI parsing of cached FASTA and
+  FASTQ files, and serialization of precomputed answers to a buffered
+  counting sink. Each pass covers one graph or all reads. GFA and GAF
+  use the native one-segment-per-byte representation. Longer imported
+  segments can produce much shorter paths. Output timing excludes disk
+  writes and uses the warmed coordinate index.
+- `environment.json` records the compiler, platform, source and binary
+  hashes and run settings. Reuse a build directory with `--build DIR`.
+
 ## Edit-rate plots
 
 CI produces separate score and traceback plots for all four Levenshtein modes and for global affine and two-piece affine alignment. To reproduce those plots with Python 3 and Pillow 9.1 or newer:

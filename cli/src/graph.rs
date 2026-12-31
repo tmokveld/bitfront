@@ -329,7 +329,7 @@ impl Batch {
                         |i: usize, result: Result<Answer, bitfront::graph::batch::Error>| {
                             let answer = result.map_err(|e| indexed(index, io::Error::other(e)))?;
                             output
-                                .row(out, scoring.mode, &target, index, &slots[i], answer)
+                                .row(out, scoring.mode, &target, index, &slots[i], &answer)
                                 .map_err(|e| indexed(index, e))?;
                             index = index
                                 .checked_add(1)

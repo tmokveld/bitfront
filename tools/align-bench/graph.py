@@ -314,14 +314,16 @@ class Arm:
         self.direct = bool(variant)
         self.wide = variant == "wide"
         self.commit = git("rev-parse", "HEAD" if self.revision == "work" else self.revision + "^{commit}")
-        self.dirty = self.revision == "work" and bool(git("status", "--porcelain", "src", "Cargo.toml", "Cargo.lock"))
+        self.dirty = self.revision == "work" and bool(git("status", "--porcelain", "src", "cli/src", "Cargo.toml", "Cargo.lock",
+                                                        "tools/align-bench/graph", "tools/align-bench/graph.py"))
         self.home = builds / re.sub(r"[^\w.+-]", "_", spec)
 
     def binary(self, tool):
         return self.home / tool
 
     def build(self, tools):
-        stamp = json.dumps([self.commit, self.direct, self.wide, sources(), self.revision == "work" and tree_hash()])
+        stamp = json.dumps([self.commit, self.direct, self.wide, sources(), os.environ.get("RUSTFLAGS"),
+                            self.revision == "work" and tree_hash()])
         for tool in tools:
             done = self.home / f"{tool}.stamp"
             if done.exists() and done.read_text() == stamp:
@@ -337,11 +339,21 @@ class Arm:
                 wide(tree)
             if tool == "route":
                 expose_routes(tree)
-            shutil.copytree(BENCH / "graph", tree / "examples" / "graph_bench", copy_function=shutil.copyfile)
-            flags = {"timed": [], "heap": ["--cfg", "heap"], "route": ["--cfg", "routes"]}[tool]
+            example = tree / "examples" / "graph_bench"
+            shutil.copytree(BENCH / "graph", example, copy_function=shutil.copyfile)
+            features = ["--no-default-features"]
+            if tool in ("batch", "batch-heap"):
+                # Compile the real record reader and output routines alongside
+                # the benchmark. Use the current checkout's locked CLI feature.
+                features = []
+                shutil.copyfile(example / "batch.rs", example / "main.rs")
+                shutil.copyfile(tree / "cli/src/input.rs", example / "input.rs")
+                shutil.copytree(tree / "cli/src/input", example / "input")
+            flags = {"timed": [], "heap": ["--cfg", "heap"], "route": ["--cfg", "routes"],
+                     "batch": [], "batch-heap": ["--cfg", "heap"]}[tool]
             if (tree / "src" / "graph" / "clipped.rs").exists():
                 flags += ["--cfg", "graph_modes"]
-            command = ["cargo", TOOLCHAIN, "rustc", "--release", "--locked", "--no-default-features",
+            command = ["cargo", TOOLCHAIN, "rustc", "--release", "--locked", *features,
                        "--example", "graph_bench", "--quiet", "--", *flags]
             env = os.environ | {
                 "CARGO_PROFILE_RELEASE_LTO": "thin", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1",
@@ -357,7 +369,8 @@ class Arm:
 
 def tree_hash():
     h = hashlib.sha256()
-    for path in [ROOT / "Cargo.toml", ROOT / "Cargo.lock", *sorted((ROOT / "src").rglob("*.rs"))]:
+    for path in [ROOT / "Cargo.toml", ROOT / "Cargo.lock", *sorted((ROOT / "src").rglob("*.rs")),
+                 *sorted((ROOT / "cli/src").rglob("*.rs"))]:
         h.update(path.read_bytes())
     return h.hexdigest()
 
@@ -515,7 +528,7 @@ def cpu():
     return platform.processor()
 
 
-def environment(arms, args):
+def environment(arms, args, tool="timed"):
     return {
         "date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cpu": cpu(), "machine": platform.machine(),
         "os": platform.platform(), "threads": 1, "python": platform.python_version(),
@@ -523,7 +536,7 @@ def environment(arms, args):
         "flags": os.environ.get("RUSTFLAGS", "-C target-cpu=native") + ", release, thin LTO, one codegen unit",
         "harness": sources(), "rounds": args.rounds, "ms": args.ms, "order_seed": args.seed,
         "arms": [{"spec": a.spec, "commit": a.commit, "modified": a.dirty, "wavefront": not a.direct, "wide": a.wide,
-                  "binary": hashlib.sha256(a.binary("timed").read_bytes()).hexdigest()} for a in arms],
+                  "binary": hashlib.sha256(a.binary(tool).read_bytes()).hexdigest()} for a in arms],
     }
 
 
@@ -780,12 +793,73 @@ def smoke(args):
     print(f"{len(rows)} cases passed")
 
 
+def batch(args):
+    """One shared target per workload. The time and heap probes run separately."""
+    if args.threads < 2 or args.rounds < 0 or not 1 <= args.ms * 1e6 < 2**64 or not 0 <= args.seed < 2**64:
+        raise Failure("choose at least two threads, nonnegative rounds, positive ms and a u64 seed")
+    out = args.out.resolve()
+    if (out / "cases.tsv").exists():
+        raise Failure(f"{out} already holds results")
+    out.mkdir(parents=True, exist_ok=True)
+    arm = Arm("work", (args.build or out / "build").resolve())
+    tools = ("batch-heap", "batch")
+    build([arm], tools)
+    info = environment([arm], args, "batch")
+    info.update(threads=[1, args.threads], tree=tree_hash(),
+                heap_binary=hashlib.sha256(arm.binary("batch-heap").read_bytes()).hexdigest())
+    (out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
+    data = defaultdict(list)
+    for tool in tools:
+        cmd = [arm.binary(tool), args.threads, args.rounds, int(args.ms * 1e6), args.seed]
+        for line in subprocess.check_output(list(map(str, cmd)), cwd=out, text=True).splitlines():
+            tag, *row = line.split("\t")
+            data[tag].append(row)
+    tsv(out / "probes.tsv", ("case", "op", "threads", "max_records", "max_bytes", "slice_jobs"), data["probe"])
+    tsv(out / "heap.tsv", ("case", "op", "arm", "first_peak", "first_live", "reuse_peak", "retained",
+                          "traffic", "requests", "residual"), data["heap"])
+    tsv(out / "samples.tsv", ("case", "op", "phase", "arm", "round", "passes", "ns"), data["time"])
+    tsv(out / "io-samples.tsv", ("case", "stage", "bytes", "round", "passes", "ns"), data["io"])
+    sizes = {name: (int(count), int(size)) for name, count, size, *_ in data["case"]}
+    print(f"Verified {sum(n for n, _ in sizes.values()):,} score and path pairs with 1 and {args.threads} workers")
+    times = defaultdict(dict)
+    for name, op, phase, arm, r, passes, ns in data["time"]:
+        times[name, op, phase, arm][r] = int(ns) / int(passes)
+    rows = []
+    for (name, op, phase, arm), samples in sorted(times.items()):
+        n, size = sizes[name]
+        scalar = times[name, op, phase, "scalar"]
+        dt = median(samples.values())
+        ratios = [scalar[r] / t for r, t in samples.items()]
+        rows.append((name, op, phase, arm, round(dt / n, 2), round(n * 1e9 / dt, 1),
+                     round(size * 1e9 / dt / 2**20, 3), *(round(f(ratios), 4) for f in (median, min, max))))
+        if phase == "reuse" and arm != "scalar":
+            print(f"{name:7} {op:5} {arm:8} {n * 1e9 / dt:11,.0f} reads/s   {median(ratios):5.2f}x vs scalar")
+    tsv(out / "summary.tsv", ("case", "op", "phase", "arm", "ns_read", "reads_s", "MiB_s",
+                              "speedup", "min_speedup", "max_speedup"), rows)
+    stages = defaultdict(list)
+    for name, stage, size, _, passes, ns in data["io"]:
+        stages[name, stage, int(size)].append(int(ns) / int(passes))
+    tsv(out / "io.tsv", ("case", "stage", "bytes", "us_pass", "MiB_s"),
+        [(name, stage, size, round(median(t) / 1e3, 3), round(size * 1e9 / median(t) / 2**20, 3) if size else "")
+         for (name, stage, size), t in stages.items()])
+    tsv(out / "cases.tsv", ("case", "reads", "query_bytes", "min", "p50", "max", "nodes", "edges", "misses"),
+        data["case"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     p = commands.add_parser("smoke", help="check the harness and the working tree, whatever the timings")
     p.add_argument("--out", type=Path, default=BENCH / "target" / "graph-smoke")
     p.set_defaults(run=smoke)
+    p = commands.add_parser("batch", help="verify and compare reused scalar and batch graph workers")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--build", type=Path, help="reuse builds in this directory")
+    p.add_argument("--threads", type=int, default=4, help="parallel worker count (also runs one worker)")
+    p.add_argument("--rounds", type=int, default=7, help="timing rounds, zero for correctness and memory only")
+    p.add_argument("--ms", type=float, default=20, help="minimum time per sample")
+    p.add_argument("--seed", type=int, default=117, help="shuffle order within a round")
+    p.set_defaults(run=batch)
     p = commands.add_parser("compare", help="validate, count memory and time two or more revisions")
     p.add_argument("--arms", nargs="+", default=[BASE, "work"], metavar="REV",
                    help="revisions or `work`, baseline first. Append +direct for no wavefront, +wide for wide DP")

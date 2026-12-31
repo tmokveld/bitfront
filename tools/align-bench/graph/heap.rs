@@ -1,4 +1,4 @@
-//! Requested allocation sizes of a single-threaded process. Compiled into
+//! Requested allocation sizes of the process, including Rayon workers. Compiled into
 //! the memory binary only.
 
 use std::alloc::{GlobalAlloc, Layout, System};
