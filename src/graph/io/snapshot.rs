@@ -2,7 +2,8 @@
 //! All counts, lengths, IDs and segment indices are little-endian u64.
 
 use super::{
-    Dag, Error, Mapping, Path, SINK, SOURCE, Segment, Target, gfa, push, sorted_edges, sorted_nodes,
+    BuildError, Dag, Error, Mapping, Path, SINK, SOURCE, Segment, Target, gfa, push, sorted_edges,
+    sorted_nodes,
 };
 use std::io::{self, Read, Write};
 
@@ -151,7 +152,19 @@ impl Target {
                 Err(e) => return Err(e.into()),
             }
         }
-        let dag = Dag::prepare(nodes, &edges, false)?;
+        // Keep the sorted node table available for diagnostics until
+        // preparation finishes. A stable ID need not equal a record number.
+        let dag = Dag::prepare(&nodes, &edges, false).map_err(|source| match source {
+            BuildError::MissingSourceEdge => header.error("no edge leaves the source"),
+            BuildError::MissingSinkEdge => header.error("no edge enters the sink"),
+            BuildError::MissingPredecessor(id)
+            | BuildError::MissingSuccessor(id)
+            | BuildError::Cycle(id) => Error::Topology {
+                source,
+                node: nodes.binary_search_by_key(&id, |n| n.0).ok(),
+            },
+            _ => source.into(),
+        })?;
         Ok(Self {
             dag,
             mapping,

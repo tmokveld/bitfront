@@ -52,9 +52,7 @@ impl Graph {
 
     fn read(data: &[u8]) -> Result<Self> {
         let target = Target::read(data).map_err(|e| match e {
-            io::Error::TooLarge | io::Error::Topology(graph::BuildError::InputTooLong) => {
-                Error::Overflow
-            }
+            io::Error::TooLarge => Error::Overflow,
             _ => Error::Graph,
         })?;
         Ok(Self(target.into_dag()))

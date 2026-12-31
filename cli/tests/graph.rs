@@ -170,6 +170,39 @@ fn snapshot_and_gfa_cross_read_with_rust_and_automatic_gzip() {
 }
 
 #[test]
+fn snapshot_cycle_reports_the_node_record_and_its_stable_id() {
+    let mut wire = *include_bytes!("../../tests/fixtures/graph/reads.bfg");
+    // Change the final edge from (3, 2) to (3, 3).
+    wire.last_chunk_mut::<8>()
+        .unwrap()
+        .copy_from_slice(&3u64.to_le_bytes());
+    let out = invoke(
+        &[
+            "graph",
+            "convert",
+            "-",
+            "--output-format",
+            "gfa",
+            "--error-format",
+            "json",
+        ],
+        &wire,
+        2,
+    );
+    assert!(out.stdout.is_empty());
+    let e: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(e["code"], "invalid_data");
+    assert_eq!(e["section"], "node");
+    assert_eq!(e["record"], 2);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("cycle through vertex 3")
+    );
+}
+
+#[test]
 fn all_objectives_and_two_piece_prices_match_scalar_placements() {
     let t = Target::read(BRANCH).unwrap();
     let dag = t.dag();

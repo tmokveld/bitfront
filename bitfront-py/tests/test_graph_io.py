@@ -143,6 +143,14 @@ class GraphIOTests(unittest.TestCase):
         with self.assertRaisesRegex(bf.GraphFormatError, "snapshot"):
             g.to_gfa()
 
+    def test_snapshot_cycle_has_a_zero_based_node_record(self):
+        wire = bytearray((FIXTURES / "reads.bfg").read_bytes())
+        struct.pack_into("<Q", wire, len(wire) - 8, 3)  # Last edge (3, 2) becomes (3, 3).
+        with self.assertRaisesRegex(bf.GraphFormatError, "cycle through vertex 3") as err:
+            bf.Dag.read(ShortFile(wire))
+        e = err.exception
+        self.assertEqual((e.line, e.field, e.section, e.record), (None, None, "node", 2))
+
     def test_locations_and_file_contract(self):
         with self.assertRaises(bf.GraphFormatError) as cm:
             bf.Dag.from_gfa("# test\nS\tone\t*\n")

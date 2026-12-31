@@ -334,7 +334,7 @@ impl Records {
             });
         }
         // Root and leaf inference is shared with DagBuilder.
-        let dag = Dag::prepare(nodes, &edges, true).map_err(|e| match e {
+        let dag = Dag::prepare(&nodes, &edges, true).map_err(|e| match e {
             BuildError::Cycle(id) => {
                 let segment = map.at(id).unwrap();
                 invalid(

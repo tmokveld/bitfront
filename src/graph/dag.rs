@@ -72,13 +72,13 @@ impl Dag {
         let mut by_id = buffer(nodes.len())?;
         by_id.extend_from_slice(nodes);
         by_id.sort_unstable_by_key(|n| n.0);
-        Self::prepare(by_id, edges, false)
+        Self::prepare(&by_id, edges, false)
     }
 
     // The explicit constructor sorts its own copy. The sequence builder
     // already owns sorted nodes and requests edges at roots and leaves.
     pub(super) fn prepare(
-        by_id: Vec<(usize, u8)>, edges: &[(usize, usize)], infer_ends: bool,
+        by_id: &[(usize, u8)], edges: &[(usize, usize)], infer_ends: bool,
     ) -> Result<Self, BuildError> {
         let count = by_id.len().checked_add(2).ok_or(BuildError::InputTooLong)?;
         let sink = count - 1;

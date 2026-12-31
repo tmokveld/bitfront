@@ -215,7 +215,7 @@ impl DagBuilder {
             self.edges.try_reserve(1)?;
             self.edges.push((SOURCE, SINK));
         }
-        Dag::prepare(self.nodes, &self.edges, true)
+        Dag::prepare(&self.nodes, &self.edges, true)
     }
 }
 

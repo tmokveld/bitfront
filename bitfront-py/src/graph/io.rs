@@ -29,12 +29,10 @@ pub(crate) fn error(py: Python<'_>, e: Error) -> PyErr {
         Error::TooLarge => PyOverflowError::new_err(e.to_string()),
         _ => {
             let err = GraphFormatError::new_err(e.to_string());
-            let (line, field, section, record) = match e {
-                Error::Gfa { line, field, .. } => (Some(line), Some(field), None, None),
-                Error::Snapshot {
-                    section, record, ..
-                } => (None, None, Some(section), Some(record)),
-                _ => (None, None, None, None),
+            let (section, record) = e.snapshot_record().unzip();
+            let (line, field) = match e {
+                Error::Gfa { line, field, .. } => (Some(line), Some(field)),
+                _ => (None, None),
             };
             let value = err.value(py);
             let attrs = value

@@ -60,13 +60,32 @@ pub enum Error {
         reason: &'static str,
     },
     /// A graph invariant failed. IDs refer to input vertices.
-    Topology(BuildError),
+    Topology {
+        /// Original diagnostic, including any stable vertex ID.
+        source: BuildError,
+        /// Zero-based node record in a snapshot when a vertex is implicated.
+        node: Option<usize>,
+    },
     /// This graph or name cannot be encoded in the requested format.
     Unrepresentable(&'static str),
     /// A placement is inconsistent with the query or graph.
     Alignment(&'static str),
     /// Input size, host width or available storage exceeded.
     TooLarge,
+}
+
+impl Error {
+    /// Section and zero-based record for a snapshot diagnostic. Includes the
+    /// node record for a cycle or an isolated vertex, even with sparse IDs.
+    pub fn snapshot_record(&self) -> Option<(&'static str, usize)> {
+        match *self {
+            Self::Snapshot {
+                section, record, ..
+            } => Some((section, record)),
+            Self::Topology { node: Some(i), .. } => Some(("node", i)),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -83,7 +102,13 @@ impl fmt::Display for Error {
                 record,
                 reason,
             } => write!(f, "snapshot {section} {record}: {reason}"),
-            Self::Topology(e) => write!(f, "graph topology: {e}"),
+            Self::Topology { source, node } => {
+                if let Some(i) = node {
+                    write!(f, "snapshot node {i}: {source}")
+                } else {
+                    write!(f, "graph topology: {source}")
+                }
+            }
             Self::Unrepresentable(reason) => f.write_str(reason),
             Self::Alignment(reason) => write!(f, "invalid graph alignment: {reason}"),
             Self::TooLarge => f.write_str("graph data exceed available storage or host limits"),
@@ -95,7 +120,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
-            Self::Topology(e) => Some(e),
+            Self::Topology { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -116,7 +141,10 @@ impl From<BuildError> for Error {
         if e == BuildError::InputTooLong {
             Self::TooLarge
         } else {
-            Self::Topology(e)
+            Self::Topology {
+                source: e,
+                node: None,
+            }
         }
     }
 }

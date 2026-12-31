@@ -1,7 +1,7 @@
 //! Interchange checks with hand-built wire data and independent GAF replay.
 use bitfront::{
     graph::{
-        Aligner, Dag, LocalAligner, Placement, SINK, SOURCE,
+        Aligner, BuildError, Dag, LocalAligner, Placement, SINK, SOURCE,
         batch::{self, Mode, Scoring},
         io::{Error, Target},
     },
@@ -402,10 +402,53 @@ fn independent_snapshot_lengths_topology_and_mapping_validation() {
     set(&mut bad, 32, 0);
     set(&mut bad, 16, 4);
     bad.splice(90..90, [9u64.to_le_bytes(), 8u64.to_le_bytes()].concat());
+    let problem = Target::read_snapshot(bad.as_slice()).unwrap_err();
+    let Error::Topology {
+        source: BuildError::Cycle(id),
+        node: Some(record),
+    } = problem
+    else {
+        panic!("{problem}")
+    };
+    assert!(matches!(id, 8 | 9));
+    assert_eq!(problem.snapshot_record(), Some(("node", id - 8)));
+    assert_eq!(record, id - 8);
+}
+
+#[test]
+fn snapshot_topology_errors_locate_sparse_nodes_and_absent_endpoints() {
+    let mut raw = example()[..58].to_vec();
+    set(&mut raw, 24, 0);
+    set(&mut raw, 32, 0);
+    let invalid = |edges: [u64; 6]| {
+        let mut bytes = raw.clone();
+        for value in edges {
+            put(&mut bytes, value);
+        }
+        Target::read_snapshot(bytes.as_slice()).unwrap_err()
+    };
+    let sink = u64::MAX;
+    let e = invalid([0, 8, 8, sink, 9, sink]);
+    assert_eq!(e.snapshot_record(), Some(("node", 1)));
     assert!(matches!(
-        Target::read_snapshot(bad.as_slice()),
-        Err(Error::Topology(_))
+        e,
+        Error::Topology {
+            source: BuildError::MissingPredecessor(9),
+            ..
+        }
     ));
+    let e = invalid([0, 8, 0, 9, 9, sink]);
+    assert_eq!(e.snapshot_record(), Some(("node", 0)));
+    assert!(matches!(
+        e,
+        Error::Topology {
+            source: BuildError::MissingSuccessor(8),
+            ..
+        }
+    ));
+    for edges in [[8, 9, 8, sink, 9, sink], [0, 8, 0, 9, 8, 9]] {
+        assert_eq!(invalid(edges).snapshot_record(), Some(("header", 0)));
+    }
 }
 
 fn wire(t: &Target, q: &[u8], p: Option<&Placement>) -> String {

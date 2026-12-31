@@ -132,16 +132,12 @@ pub fn report(format: ErrorFormat, error: &io::Error) {
             {
                 use bitfront::graph::io::Error;
                 diagnostic["file"] = input.path.to_string_lossy().as_ref().into();
-                match &input.error {
-                    Error::Gfa { line, field, .. } => {
-                        diagnostic["line"] = (*line).into();
-                        diagnostic["field"] = (*field).into();
-                    }
-                    Error::Snapshot { section, record, .. } => {
-                        diagnostic["section"] = (*section).into();
-                        diagnostic["record"] = (*record).into();
-                    }
-                    _ => {}
+                if let Error::Gfa { line, field, .. } = &input.error {
+                    diagnostic["line"] = (*line).into();
+                    diagnostic["field"] = (*field).into();
+                } else if let Some((section, record)) = input.error.snapshot_record() {
+                    diagnostic["section"] = section.into();
+                    diagnostic["record"] = record.into();
                 }
             }
             emit(diagnostic, error.to_string());

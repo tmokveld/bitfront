@@ -29,6 +29,9 @@ file handles. Writers accept `std::io::Write` and leave flushing to the
 caller. Check both the write and the final flush. The `graph::io::Error`
 variants distinguish I/O, GFA line and field (one-based), snapshot section
 and record (zero-based), topology, size, alignment and representation errors.
+`error.snapshot_record()` also locates a node with a missing predecessor,
+a missing successor or a cycle. Look up the node by record number in the
+snapshot. Its stable ID can be different.
 
 ## Forward GFA1 profile
 
