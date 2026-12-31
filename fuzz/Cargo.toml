@@ -63,3 +63,10 @@ path = "fuzz_targets/poa.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "graph_io"
+path = "fuzz_targets/graph_io.rs"
+test = false
+doc = false
+bench = false

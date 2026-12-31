@@ -1,0 +1,9 @@
+H	VN:Z:1.0
+S	left	GGA
+S	c	C
+S	g	G
+S	right	TAA
+L	left	+	c	+	0M
+L	left	+	g	+	0M
+L	c	+	right	+	0M
+L	g	+	right	+	0M

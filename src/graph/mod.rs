@@ -86,6 +86,7 @@ pub mod batch;
 mod builder;
 mod clipped;
 mod dag;
+pub mod io;
 mod local;
 mod overlap;
 mod placement;

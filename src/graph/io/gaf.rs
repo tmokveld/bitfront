@@ -1,0 +1,169 @@
+//! GAF uses the length of every full segment on the charged path. The
+//! stable cut before the walk can be outside that path.
+
+use super::{Error, SOURCE, Target, space};
+use crate::{AlignmentStats, CigarFormat, Op, graph::Placement};
+use std::io::{self, Write};
+
+fn ambiguous(name: &str) -> bool {
+    // An rGFA stable interval has a different meaning from a segment.
+    let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.contains(['<', '>'])
+        || name
+            .rsplit_once(':')
+            .and_then(|(_, rest)| rest.split_once('-'))
+            .is_some_and(|(a, b)| decimal(a) && decimal(b))
+}
+
+fn query_id(out: &mut impl Write, name: &str) -> io::Result<()> {
+    for b in name.bytes() {
+        if !b.is_ascii_graphic() || matches!(b, b'%' | b'*') {
+            write!(out, "%{b:02X}")?;
+        } else {
+            out.write_all(&[b])?;
+        }
+    }
+    Ok(())
+}
+
+impl Target {
+    fn index(&self) -> Result<&[(usize, usize)], Error> {
+        if let Some(ranks) = self.ranks.get() {
+            return Ok(ranks);
+        }
+        let mut ranks = space(self.dag.nodes().len())?;
+        ranks.extend(self.dag.nodes().enumerate().map(|(i, (id, _))| (id, i + 1)));
+        ranks.sort_unstable();
+        Ok(self.ranks.get_or_init(|| ranks))
+    }
+
+    // Public Placement fields can be assembled by a caller, or the result
+    // can be from a different graph. Validate before emitting the first byte.
+    fn replay(&self, query: &[u8], p: &Placement) -> Result<AlignmentStats, Error> {
+        let h = &p.alignment;
+        let q = query
+            .get(h.query.clone())
+            .ok_or(Error::Alignment("invalid query range"))?;
+        if p.end != h.walk.last().copied().unwrap_or(p.start) {
+            return Err(Error::Alignment("end cut disagrees with walk"));
+        }
+        let mut total = 0usize;
+        for run in &h.runs {
+            if run.len == 0 {
+                return Err(Error::Alignment("empty edit run"));
+            }
+            total = total.checked_add(run.len).ok_or(Error::TooLarge)?;
+        }
+        let stats = AlignmentStats::from_runs(&h.runs, query.len(), h.walk.len());
+        if total - stats.deletions != q.len() || total - stats.insertions != h.walk.len() {
+            return Err(Error::Alignment(
+                "edit lengths disagree with query range or walk",
+            ));
+        }
+        let ranks = self.index()?;
+        let rank = |id| {
+            ranks
+                .binary_search_by_key(&id, |r| r.0)
+                .map(|i| ranks[i].1)
+                .map_err(|_| Error::Alignment("unknown byte ID"))
+        };
+        let mut prev = if p.start == SOURCE { 0 } else { rank(p.start)? };
+        let mut pos = 0;
+        let mut walk = h.walk.iter();
+        for run in &h.runs {
+            if run.op == Op::Insert {
+                pos += run.len;
+                continue;
+            }
+            for &id in walk.by_ref().take(run.len) {
+                let v = rank(id)?;
+                if !self.dag.incoming(v).contains(&prev) {
+                    return Err(Error::Alignment("walk or start cut crosses a missing edge"));
+                }
+                if run.op != Op::Delete {
+                    if (q[pos] == self.dag.byte(v)) != (run.op == Op::Match) {
+                        return Err(Error::Alignment("edit disagrees with query or graph label"));
+                    }
+                    pos += 1;
+                }
+                prev = v;
+            }
+        }
+        Ok(stats)
+    }
+
+    /// Write one [GAF](https://github.com/lh3/gfatools/blob/master/doc/rGFA.md#the-graph-alignment-format-gaf)
+    /// line in the supplied query orientation (`+`). Use the full original
+    /// query. Returns `false` without output for a miss or no paired residues.
+    /// The extended `cg` CIGAR includes charged gaps and `NM` counts edits.
+    /// Query names are percent-escaped as in the CLI's PAF output.
+    ///
+    /// Returns an error for incompatible coordinates, edits, names or I/O.
+    /// The first hit builds a reusable O(V) ID index for replay.
+    pub fn write_gaf(
+        &self,
+        mut out: impl Write,
+        name: &str,
+        query: &[u8],
+        hit: Option<&Placement>,
+    ) -> Result<bool, Error> {
+        let Some(p) = hit else {
+            return Ok(false);
+        };
+        let stats = self.replay(query, p)?;
+        if stats.matches + stats.mismatches == 0 {
+            return Ok(false);
+        }
+        if name.is_empty() {
+            return Err(Error::Unrepresentable("GAF requires a nonempty query name"));
+        }
+        let h = &p.alignment;
+        let (mut start, mut end, mut length) = (0usize, h.walk.len(), h.walk.len());
+        if let Some(m) = &self.mapping {
+            start = self.coordinate(h.walk[0]).unwrap().1;
+            length = 0;
+            for (i, &id) in h.walk.iter().enumerate() {
+                let s = m.at(id).unwrap();
+                if i == 0 || id == s.ids.start {
+                    if ambiguous(&s.name) {
+                        return Err(Error::Unrepresentable(
+                            "ambiguous GAF segment name, use TSV or JSON Lines",
+                        ));
+                    }
+                    length = length.checked_add(s.ids.len()).ok_or(Error::TooLarge)?;
+                }
+                end = length - (s.ids.end - 1 - id);
+            }
+        }
+        query_id(&mut out, name)?;
+        write!(
+            out,
+            "\t{}\t{}\t{}\t+\t",
+            query.len(),
+            h.query.start,
+            h.query.end
+        )?;
+        for (i, &id) in h.walk.iter().enumerate() {
+            if let Some(m) = &self.mapping {
+                let s = m.at(id).unwrap();
+                if i == 0 || id == s.ids.start {
+                    write!(out, ">{}", s.name)?;
+                }
+            } else {
+                write!(out, ">v{id}")?;
+            }
+        }
+        write!(
+            out,
+            "\t{length}\t{start}\t{end}\t{}\t{}\t255\tcg:Z:{}",
+            stats.matches,
+            stats.aligned_columns,
+            p.cigar(CigarFormat::Extended)
+        )?;
+        if let Ok(edits) = u32::try_from(stats.edits) {
+            write!(out, "\tNM:i:{edits}")?;
+        }
+        writeln!(out)?;
+        Ok(true)
+    }
+}

@@ -2,6 +2,8 @@
 
 Use [`bitfront::graph`](../src/graph/mod.rs) when several reference sequences share stretches of bytes. Use [`bitfront::poa`](../src/poa/mod.rs) to grow the graph by adding reads. Both modules work without the default features. They compare all 256 byte values literally. Supply the intended orientation.
 
+See [graph formats](graph-formats.md) for GFA import and export, portable snapshots and GAF output.
+
 ## Prepare two alternatives
 
 Use `DagBuilder` to join sequences. This graph spells `ACTT` and `AGTT`. The paths share the first byte and the last two.

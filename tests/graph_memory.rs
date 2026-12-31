@@ -261,3 +261,33 @@ fn a_refused_addition_leaves_the_graph_alone() {
     }
     assert!(failed > 0);
 }
+
+#[test]
+fn graph_files_return_allocation_failures_without_partial_targets() {
+    use bitfront::graph::io::{Error as FormatError, Target};
+    let raw = b"P\tp\tleft+,right+\t*\nS\tright\tAC\nL\tleft\t+\tright\t+\t0M\nS\tleft\tGG\n";
+    let t = Target::read_gfa(&raw[..]).unwrap();
+    let mut snapshot = Vec::new();
+    t.write_snapshot(&mut snapshot).unwrap();
+    let q = b"GAC";
+    let hit = Aligner::new(2, 5, 1).unwrap().align_infix(q, t.dag()).unwrap();
+    for input in [&raw[..], snapshot.as_slice()] {
+        let run = || -> Result<usize, FormatError> {
+            let graph = Target::read(input)?;
+            graph.write_gfa(std::io::sink())?;
+            graph.write_snapshot(std::io::sink())?;
+            graph.write_gaf(std::io::sink(), "q", q, Some(&hit))?;
+            Ok(graph.id_at("right", 1).unwrap())
+        };
+        let (value, count) = under(Rule::Never, run);
+        assert_eq!(value.unwrap(), 4);
+        for k in 0..count {
+            for rule in [Rule::Only(k), Rule::From(k)] {
+                match under(rule, run).0 {
+                    Err(FormatError::TooLarge) | Ok(4) => {}
+                    other => panic!("refusal {k}/{count}: {other:?}"),
+                }
+            }
+        }
+    }
+}
