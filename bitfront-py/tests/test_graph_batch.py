@@ -193,6 +193,82 @@ class GraphBatchTests(unittest.TestCase):
         gc.collect()
         self.assertIsNone(ref())
 
+    def test_one_input_pull_spans_multiple_delivery_windows(self):
+        # Both batch limits are checked on input, even when placements
+        # are computed much later. The last record crosses the byte target.
+        seen = []
+        queries = ["AC"] * 1024 + ["AGC", "AC", ""]
+        bounds = [None, 0] * 513 + [None]
+
+        def reads():
+            for i, q in enumerate(queries):
+                seen.append(i)
+                yield q
+
+        stream = self.cost.align_iter(reads(), self.dag, batch_size=4096,
+                                      batch_bytes=2049, bounds=iter(bounds))
+        self.assertEqual(seen, [])
+        self.assertEqual(next(stream).walk, [1, 2])
+        self.assertEqual(len(seen), 1025)
+        for _ in range(1023):
+            self.assertEqual(next(stream).score, 0)
+        self.assertEqual(next(stream).walk, [1, 3, 2])
+        self.assertEqual(len(seen), 1025)
+        self.assertEqual(next(stream).score, 0)
+        self.assertEqual(len(seen), len(queries))
+        self.assertEqual(next(stream).cigar, "2D")
+        self.assertEqual(list(stream), [])
+        results = self.cost.align_many(queries, self.dag, batch_size=4096, bounds=bounds)
+        self.assertEqual(len(results), len(queries))
+        self.assertEqual(results[1024].walk, [1, 3, 2])
+
+    def test_indices_and_precedence_after_a_delivery_window(self):
+        def failing():
+            yield from itertools.repeat("AC", 1025)
+            yield ""
+            raise RuntimeError("late input failure")
+
+        stream = self.cost.align_iter(failing(), self.dag, batch_size=2048,
+                                      free_ends=(1, 0, 0, 0))
+        for _ in range(1025):
+            self.assertEqual(next(stream).score, 0)
+        with self.assertRaisesRegex(ValueError, "item 1025"):
+            next(stream)
+        self.assertEqual(list(stream), [])
+        for n, message in [(1025, "item 1025: missing"), (1027, "item 1026: extra")]:
+            stream = self.cost.align_iter(["AC"] * 1026, self.dag, batch_size=2048,
+                                          bounds=itertools.repeat(None, n))
+            for _ in range(min(1026, n)):
+                self.assertEqual(next(stream).score, 0)
+            with self.assertRaisesRegex(ValueError, message):
+                next(stream)
+            self.assertEqual(list(stream), [])
+
+    def test_unprocessed_sequence_owners_are_visible_to_gc(self):
+        class Marker:
+            pass
+
+        for base in (str, bytes):
+            class Read(base):
+                pass
+
+            def queries():
+                yield from itertools.repeat("AC", 1024)
+                q = Read("AC" if base is str else b"AC")
+                q.marker = marker
+                q.stream = stream
+                yield q
+
+            marker = Marker()
+            ref = weakref.ref(marker)
+            stream = self.cost.align_iter(queries(), self.dag, batch_size=1026)
+            self.assertEqual(next(stream).score, 0)
+            del marker
+            self.assertIsNotNone(ref())
+            del stream
+            gc.collect()
+            self.assertIsNone(ref())
+
     def test_exact_maximum_versus_unbounded(self):
         k = bf.Dag.SINK
         a = bf.GraphAligner(1, 0, k)

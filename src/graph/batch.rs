@@ -17,8 +17,10 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! The calling thread pulls one chunk. The current Rayon pool computes it,
-//! then the iterator yields one result per query in input order. Each slot
+//! The calling thread pulls one input chunk. Paths are computed in smaller
+//! [windows](placement_window) when a long walk could dwarf the query.
+//! The current Rayon pool joins each window before yielding its first slot.
+//! The iterator yields one result per query in input order. Each slot
 //! is a hit, a threshold miss (`Ok(None)`) or an error. Use `enumerate()`
 //! for indices. Dropping the iterator releases the source and any remaining
 //! results. There is no background producer. Use [`crate::poa::Graph::add`]
@@ -215,6 +217,30 @@ fn align<const N: usize, const F: usize>(
     cost(w.place(ends, q, d, k)?, bound)
 }
 
+const DEFAULT_RECORDS: usize = 1024;
+
+/// Maximum number of pending paths in a stream on the current Rayon pool.
+/// Adapters with their own input buffers can pass slices of this size to
+/// [`Aligner::align_batch`] and drain each result vector before the next call.
+///
+/// Budget 1 MiB of full-length walk IDs per worker, at least one path per
+/// worker, and at most 1,024 paths in total. This is a count selected from
+/// the graph size. Capacities and edit runs can exceed the estimate.
+/// If the largest live walk and edit vectors together occupy `B` bytes
+/// by capacity, at most `placement_window(dag) * B` bytes of such storage
+/// are pending, including work in flight. Input, slot headers, scratch
+/// and results already given to the caller are separate.
+pub fn placement_window(dag: &Dag) -> usize {
+    let ids = (1 << 20) / size_of::<usize>();
+    let per_worker = (ids / dag.nodes().len().max(1)).max(1);
+    if per_worker >= DEFAULT_RECORDS {
+        return DEFAULT_RECORDS;
+    }
+    per_worker
+        .saturating_mul(rayon::current_num_threads())
+        .min(DEFAULT_RECORDS)
+}
+
 /// Reusable batch worker. The graph is borrowed once and never copied.
 /// Use `rayon::ThreadPool::install` around consumption to choose a pool.
 /// With one thread or one query computation is serial. Each worker keeps
@@ -241,7 +267,7 @@ impl Aligner {
             scoring,
             first: Mutex::new(Engine::new(scoring)?),
             others: Vec::new(),
-            records: 1024,
+            records: DEFAULT_RECORDS,
             bytes: 1 << 20,
         })
     }
@@ -257,7 +283,8 @@ impl Aligner {
         self.compute(queries, dag, Engine::score)
     }
 
-    /// Align a caller-bounded slice in full. A global placement starts at
+    /// Align a caller-bounded slice in full. This owns every hit at once,
+    /// regardless of the stream limits. A global placement starts at
     /// the source and ends after the last consumed byte or at the source.
     pub fn align_batch(&mut self, queries: &[impl Query], dag: &Dag) -> Vec<Slot<Placement>> {
         self.compute(queries, dag, Engine::align)
@@ -269,16 +296,18 @@ impl Aligner {
         queries: impl IntoIterator<Item = Q>,
         dag: &Dag,
     ) -> impl Iterator<Item = Slot<usize>> {
-        self.stream(queries, dag, Engine::score)
+        self.stream(queries, dag, Engine::score, |_| usize::MAX)
     }
 
     /// Lazily align queries. The returned placements own their walks and edits.
+    /// Drain one [`placement_window`] before computing another, even within
+    /// one input chunk. Dropping the stream discards the unprocessed tail.
     pub fn alignments_against<Q: Query>(
         &mut self,
         queries: impl IntoIterator<Item = Q>,
         dag: &Dag,
     ) -> impl Iterator<Item = Slot<Placement>> {
-        self.stream(queries, dag, Engine::align)
+        self.stream(queries, dag, Engine::align, placement_window)
     }
 
     fn stream<Q: Query, T: Send>(
@@ -286,27 +315,43 @@ impl Aligner {
         queries: impl IntoIterator<Item = Q>,
         dag: &Dag,
         op: Operation<T>,
+        window: fn(&Dag) -> usize,
     ) -> impl Iterator<Item = Slot<T>> {
         let mut source = queries.into_iter().fuse();
         let mut inputs = Vec::new();
+        let mut at = 0;
         let mut results = Vec::new().into_iter();
         std::iter::from_fn(move || {
             if let Some(answer) = results.next() {
                 return Some(answer);
             }
-            let mut bytes = 0usize;
-            for q in source.by_ref().take(self.records) {
-                bytes = bytes.saturating_add(q.request(self.scoring.bound).0.len());
-                inputs.push(q);
-                if bytes >= self.bytes {
-                    break;
+            if inputs.is_empty() {
+                let mut bytes = 0usize;
+                for q in source.by_ref().take(self.records) {
+                    bytes = bytes.saturating_add(q.request(self.scoring.bound).0.len());
+                    inputs.push(q);
+                    if bytes >= self.bytes {
+                        break;
+                    }
+                }
+                if inputs.is_empty() {
+                    return None;
                 }
             }
-            if inputs.is_empty() {
-                return None;
+            // A consumer stalled anywhere in the group blocks admission of
+            // the next one. No worker or channel can outlive this join.
+            let rest = &inputs[at..];
+            let n = if rest.len() == 1 {
+                1
+            } else {
+                rest.len().min(window(dag))
+            };
+            results = self.compute(&rest[..n], dag, op).into_iter();
+            at += n;
+            if at == inputs.len() {
+                inputs.clear();
+                at = 0;
             }
-            results = self.compute(&inputs, dag, op).into_iter();
-            inputs.clear();
             results.next()
         })
     }

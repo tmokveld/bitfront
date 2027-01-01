@@ -31,11 +31,14 @@ struct Stream {
     shared: Option<usize>,
     dag: Py<Dag>,
     worker: Aligner,
+    // Only the uncomputed suffix of the current input batch. Expose
+    // these owners to GC, including bytes and str subclasses.
+    inputs: std::vec::IntoIter<Request<Sequence>>,
     rows: Rows,
 }
 
 impl Stream {
-    fn fill(&mut self, py: Python<'_>) -> PyResult<bool> {
+    fn read(&mut self, py: Python<'_>) -> PyResult<bool> {
         let mut bounds = self.bounds.as_ref().map(|b| b.bind(py).clone());
         let inputs = self.source.batch(py, |item, index| {
             let seq = Sequence::item(item, index, "")?;
@@ -70,11 +73,23 @@ impl Stream {
             }
             return Ok(false);
         }
-        let queries: Vec<_> = inputs
+        self.inputs = inputs.into_iter();
+        Ok(true)
+    }
+
+    fn fill(&mut self, py: Python<'_>) -> PyResult<bool> {
+        if self.inputs.len() == 0 && !self.read(py)? {
+            return Ok(false);
+        }
+        let dag = self.dag.get().0.dag();
+        let mut n = self.inputs.len();
+        if matches!(self.rows, Rows::Paths(_)) && n > 1 {
+            n = n.min(py.detach(|| batch::placement_window(dag)));
+        }
+        let queries: Vec<_> = self.inputs.as_slice()[..n]
             .iter()
             .map(|r| Request::new(r.query.bytes(py), r.bound))
             .collect();
-        let dag = self.dag.get().0.dag();
         let worker = &mut self.worker;
         match &mut self.rows {
             Rows::Scores(rows) => {
@@ -84,6 +99,13 @@ impl Stream {
                 *rows = py.detach(|| worker.align_batch(&queries, dag)).into_iter()
             }
         }
+        // All detached borrows ended at the join. Release the processed
+        // owners while reentrant next() still sees a busy stream.
+        if n == self.inputs.len() {
+            self.inputs = Default::default();
+        } else {
+            self.inputs.by_ref().take(n).for_each(drop);
+        }
         Ok(true)
     }
 
@@ -92,7 +114,7 @@ impl Stream {
             Rows::Scores(rows) => rows.len(),
             Rows::Paths(rows) => rows.len(),
         };
-        let index = self.source.index - remaining as u64;
+        let index = self.source.index - self.inputs.len() as u64 - remaining as u64;
         if remaining == 0 && !self.fill(py)? {
             return Ok(None);
         }
@@ -149,6 +171,7 @@ impl GraphIter {
                 shared: scoring.bound,
                 dag,
                 worker,
+                inputs: Default::default(),
                 rows: match output {
                     Output::Scores => Rows::Scores(Default::default()),
                     Output::Paths => Rows::Paths(Default::default()),
@@ -202,6 +225,12 @@ impl GraphIter {
             stream.source.traverse(visit)?;
             visit.call(&stream.dag)?;
             visit.call(&stream.bounds)?;
+            for item in stream.inputs.as_slice() {
+                match &item.query {
+                    Sequence::Bytes(b) => visit.call(b)?,
+                    Sequence::Text(s) => visit.call(s.as_py_str())?,
+                }
+            }
         }
         Ok(())
     }

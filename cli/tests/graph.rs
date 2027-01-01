@@ -470,3 +470,107 @@ fn pipe_flushes_before_next_read_and_honors_broken_stdout() {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
 }
+
+#[test]
+fn delivery_windows_preserve_file_order_gaf_omissions_and_late_diagnostics() {
+    let mut fastq = Vec::new();
+    for i in 0..2051 {
+        let q = ["ACT", "AGT", "ZZZ"][i % 3];
+        writeln!(fastq, "@q{i}\n{q}\n+\n!!!").unwrap();
+    }
+    let compressed = [gzip(&fastq[..113]), gzip(&fastq[113..])].concat();
+    for threads in ["-j1", "-j4"] {
+        let args = [
+            "graph",
+            "align",
+            GRAPH,
+            READS,
+            "-",
+            "--mode",
+            "infix",
+            "-k0",
+            "--batch-size",
+            "4096",
+            "--output-format",
+            "gaf",
+            threads,
+        ];
+        let actual = cli(&args, &compressed, 0);
+        let mut names = str::from_utf8(&actual)
+            .unwrap()
+            .lines()
+            .map(|line| line.split('\t').next().unwrap());
+        assert_eq!(names.next(), Some("same"));
+        assert_eq!(names.next(), Some("same"));
+        for i in (0..2051).filter(|i| i % 3 != 2) {
+            assert_eq!(names.next().unwrap(), format!("q{i}"));
+        }
+        assert_eq!(names.next(), None);
+
+        let input = [&fastq[..], b"@empty\n\n+\n\n@bad\nA\n+\n"].concat();
+        let out = invoke(
+            &[
+                "graph",
+                "align",
+                GRAPH,
+                READS,
+                "-",
+                "--free-ends",
+                "1,0,0,0",
+                "--batch-size",
+                "4096",
+                "--output-format",
+                "jsonl",
+                "--error-format",
+                "json",
+                threads,
+            ],
+            &gzip(&input),
+            2,
+        );
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["query_index"], 2054);
+        assert!(err["message"].as_str().unwrap().contains("free query end"));
+        let data = rows(&out.stdout);
+        assert_eq!(data.len(), 2054);
+        for (i, row) in data.iter().enumerate() {
+            assert_eq!(row["query_index"], i);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_output_failure_wins_over_a_later_parse_error() {
+    // A short row fails at flush, a large prefix while writing. In both
+    // cases stdout is an open, read-only file, so this is not BrokenPipe.
+    for n in [1, 1500] {
+        let input = [b"@q\nACT\n+\n!!!\n".repeat(n), b"@bad\nT\n+\n".to_vec()].concat();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bitfront"))
+            .args([
+                "graph",
+                "align",
+                GRAPH,
+                "-",
+                "--batch-size",
+                "2048",
+                "--output-format",
+                "gaf",
+                "--error-format",
+                "json",
+                "-j2",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(std::fs::File::open(READS).unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["kind"], "runtime");
+        assert!(!err["message"].as_str().unwrap().contains("FASTQ"));
+        assert!(err.get("query_index").is_none());
+    }
+}

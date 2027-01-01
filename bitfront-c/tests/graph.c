@@ -89,6 +89,30 @@ static void mapped(void) {
     bitfront_graph_results_free(batch);
 }
 
+/* A collection crosses the stream limit and owns every walk after free. */
+static void complete_collection(void) {
+    enum { count = 2051 };
+    bitfront_graph *g = load_fixture(GRAPH_FIXTURES "/branch.gfa");
+    bitfront_options o;
+    bitfront_graph_results *results;
+    bitfront_bytes queries[count];
+    bitfront_score_result scores[count];
+    CHECK(bitfront_options_init(&o, sizeof o) == BITFRONT_OK);
+    o.mode = BITFRONT_INFIX;
+    for (size_t i = 0; i < count; ++i)
+        queries[i] = text(i % 2 ? "AGT" : "ACT");
+    CHECK(bitfront_graph_score_many(g, queries, count, &o, NULL, scores) == BITFRONT_OK);
+    CHECK(bitfront_graph_align_many(g, queries, count, &o, NULL, &results) == BITFRONT_OK);
+    bitfront_graph_free(g);
+    memset(queries, 0, sizeof queries);
+    CHECK(bitfront_graph_results_count(results) == count);
+    for (size_t i = 0; i < count; ++i) {
+        CHECK(scores[i].status == BITFRONT_OK && scores[i].score == 0);
+        exact_branch(results, i, 1 + i % 2);
+    }
+    bitfront_graph_results_free(results);
+}
+
 /* The snapshot of AC, AGC, AC uses the inserted vertex between IDs 1 and 2. */
 static void frozen(void) {
     bitfront_graph *g = load_fixture(GRAPH_FIXTURES "/reads.bfg");
@@ -216,6 +240,7 @@ static void malformed(void) {
 
 int main(void) {
     mapped();
+    complete_collection();
     frozen();
     recoverable_slots();
     malformed();

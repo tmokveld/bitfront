@@ -291,3 +291,173 @@ fn uneven_mixed_batches_match_public_workers_in_different_pools() {
     assert_eq!(g.paths().len(), 3);
     assert_eq!(g.consensus().unwrap().sequence, b"AC");
 }
+
+#[cfg(not(target_family = "wasm"))]
+mod delivery {
+    use super::*;
+    use bitfront::graph::batch::{Query, placement_window};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        mpsc::{SyncSender, sync_channel},
+    };
+
+    // One view for the caller's byte accounting. The first subsequent
+    // view admits this query to the group, regardless of completion order.
+    struct Watched<'a> {
+        views: AtomicUsize,
+        admitted: &'a AtomicUsize,
+        stop: Option<&'a SyncSender<()>>,
+    }
+
+    impl Query for Watched<'_> {
+        fn request(&self, bound: Option<usize>) -> (&[u8], Option<usize>) {
+            if self.views.fetch_add(1, SeqCst) == 1 {
+                self.admitted.fetch_add(1, SeqCst);
+                if let Some(stop) = self.stop {
+                    stop.send(()).unwrap();
+                    stop.send(()).unwrap();
+                }
+            }
+            (b"", bound)
+        }
+    }
+
+    fn chain(n: usize) -> Dag {
+        let mut b = graph::DagBuilder::new();
+        b.sequence(&vec![b'A'; n]);
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn long_deletions_bound_live_capacity_independently_of_input_chunks() {
+        let dag = chain(8192);
+        for workers in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let w = placement_window(&dag);
+                assert_eq!(w, workers * (1 << 20) / size_of::<usize>() / 8192);
+                let mut worker = Aligner::new(Default::default()).unwrap();
+                let mut peaks = vec![];
+                for (limit, count) in [(w, w), (2 * w + 1, 3 * w + 2), (5 * w, 5 * w + 1)] {
+                    limits(&mut worker, limit, 1);
+                    let admitted = AtomicUsize::new(0);
+                    let pulled = Rc::new(Cell::new(0));
+                    let input = (0..count).map(|i| {
+                        pulled.set(i + 1);
+                        Watched {
+                            views: AtomicUsize::new(0),
+                            admitted: &admitted,
+                            stop: None,
+                        }
+                    });
+                    let mut stream = worker.alignments_against(input, &dag);
+                    let (mut end, mut peak, mut bytes) = (0, 0, 0);
+                    for i in 0..count {
+                        let p = stream.next().unwrap().unwrap().unwrap();
+                        if i == end {
+                            end = (i + w).min(pulled.get());
+                            bytes = 0;
+                        }
+                        assert_eq!(pulled.get(), ((i / limit + 1) * limit).min(count));
+                        assert_eq!(admitted.load(SeqCst), end);
+                        let h = p.alignment;
+                        assert_eq!(h.score, 8197);
+                        assert_eq!(
+                            h.runs,
+                            [bitfront::Run {
+                                op: bitfront::Op::Delete,
+                                len: 8192
+                            }]
+                        );
+                        bytes += h.runs.capacity() * size_of::<bitfront::Run>()
+                            + h.walk.capacity() * size_of::<usize>();
+                        assert!(h.walk.into_iter().eq(1..=8192));
+                        peak = peak.max(bytes);
+                    }
+                    assert!(stream.next().is_none());
+                    peaks.push(peak);
+                }
+                assert!(peaks[0] > w * 8192 * size_of::<usize>());
+                assert_eq!(peaks, [peaks[0]; 3]);
+            });
+        }
+    }
+
+    #[test]
+    fn blocked_first_query_and_early_drop_do_not_start_the_next_group() {
+        let dag = chain(4096);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let w = pool.install(|| placement_window(&dag));
+        let (stop, observe) = sync_channel(0);
+        let admitted = &AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                pool.install(|| {
+                    let mut a = Aligner::new(Default::default()).unwrap();
+                    let pulls = Cell::new(0);
+                    let input = (0..3 * w).map(|i| {
+                        pulls.set(i + 1);
+                        Watched {
+                            views: AtomicUsize::new(0),
+                            admitted,
+                            stop: (i == 0).then_some(&stop),
+                        }
+                    });
+                    let mut stream = a.alignments_against(input, &dag);
+                    let first = stream.next().unwrap().unwrap().unwrap();
+                    assert_eq!(pulls.get(), 3 * w);
+                    assert_eq!(admitted.load(SeqCst), w);
+                    for _ in 1..w - 1 {
+                        std::thread::yield_now();
+                        assert!(stream.next().unwrap().unwrap().is_some());
+                        assert_eq!(admitted.load(SeqCst), w);
+                    }
+                    drop(stream);
+                    assert_eq!(admitted.load(SeqCst), w);
+                    assert_eq!(a.score_batch(&[""], &dag), [Ok(Some(4101))]);
+                    assert_eq!(first.alignment.walk.len(), 4096);
+                })
+            });
+            observe.recv().unwrap();
+            let started = admitted.load(SeqCst);
+            observe.recv().unwrap();
+            assert!((1..=w).contains(&started));
+        });
+    }
+
+    #[test]
+    fn oversized_walk_makes_progress_and_a_slice_still_returns_every_slot() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let n = (1 << 20) / size_of::<usize>() + 1;
+            let dag = chain(n);
+            assert_eq!(placement_window(&dag), 1);
+            let mut a = Aligner::new(Default::default()).unwrap();
+            let mut hits = a.alignments_against(["", ""], &dag);
+            for _ in 0..2 {
+                assert_eq!(
+                    hits.next().unwrap().unwrap().unwrap().alignment.walk.len(),
+                    n
+                );
+            }
+            drop(hits);
+            let small = chain(1);
+            limits(&mut a, 1, 1);
+            let rows = a.align_batch(&["A"; 1025], &small);
+            assert_eq!(rows.len(), 1025);
+            assert!(
+                rows.into_iter()
+                    .all(|p| p.unwrap().unwrap().alignment.walk == [1])
+            );
+        });
+    }
+}

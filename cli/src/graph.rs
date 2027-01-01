@@ -9,7 +9,7 @@ use bitfront::{
     affine::Gap,
     graph::{
         FreeEnds,
-        batch::{Aligner, Mode, Scoring},
+        batch::{Aligner, Mode, Scoring, placement_window},
         io::{Error, Target},
     },
 };
@@ -318,7 +318,7 @@ impl Batch {
                         break Ok(true);
                     }
                 };
-                // Compute the complete prefix first. A compute or GAF error at
+                // Drain the valid prefix in order. A compute or GAF error at
                 // an earlier index takes precedence over a late parse failure.
                 slots.truncate(n);
                 if n != 0 {
@@ -332,9 +332,9 @@ impl Batch {
                             Ok::<_, io::Error>(())
                         };
                     let result = if paths {
-                        aligner
-                            .align_batch(&slots, target.dag())
-                            .into_iter()
+                        slots
+                            .chunks(placement_window(target.dag()))
+                            .flat_map(|group| aligner.align_batch(group, target.dag()))
                             .enumerate()
                             .try_for_each(|(i, hit)| emit(i, hit.map(Answer::Path)))
                     } else {
