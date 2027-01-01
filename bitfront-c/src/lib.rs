@@ -54,6 +54,7 @@ errors! {
     Index = -5 => c"result index out of range",
     Panic = -6 => c"internal panic",
     Graph = -7 => c"invalid graph data, topology or vertex ID",
+    Dna = -8 => c"invalid graph query byte for reverse complement (expected IUPAC DNA, no U)",
 }
 
 fn flag(value: u32) -> Result<bool> {

@@ -467,6 +467,61 @@ mod delivery {
     }
 
     #[test]
+    fn both_strands_share_one_window_and_only_the_winner_leaves_it() {
+        use graph::{Strand, StrandPolicy};
+
+        // Against all As, T needs a mismatch forward but matches in reverse.
+        struct Read<'a>(Watched<'a>);
+        impl Query for Read<'_> {
+            fn request(&self, bound: Option<usize>) -> (&[u8], Option<usize>) {
+                self.0.request(bound);
+                (b"T", bound)
+            }
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let dag = chain(8192);
+            let w = placement_window(&dag);
+            let count = 2 * w + 3;
+            let admitted = AtomicUsize::new(0);
+            let input = || {
+                (0..count).map(|_| {
+                    Read(Watched {
+                        views: AtomicUsize::new(0),
+                        admitted: &admitted,
+                        stop: None,
+                    })
+                })
+            };
+            let mut a = Aligner::new(Default::default()).unwrap();
+            let mut paths = a
+                .strands(StrandPolicy::Both)
+                .alignments_against(input(), &dag);
+            for i in 0..=w {
+                let p = paths.next().unwrap().unwrap().unwrap();
+                assert_eq!(p.strand, Strand::Reverse);
+                assert_eq!(p.score(), 8196);
+                assert_eq!(p.oriented.alignment.walk.len(), 8192);
+                assert_eq!(admitted.load(SeqCst), if i < w { w } else { 2 * w });
+            }
+            drop(paths);
+            assert_eq!(admitted.swap(0, SeqCst), 2 * w);
+            let first = a
+                .strands(StrandPolicy::Both)
+                .scores_against(input(), &dag)
+                .next()
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!((first.strand, first.score), (Strand::Reverse, 8196));
+            assert_eq!(admitted.load(SeqCst), count);
+        });
+    }
+
+    #[test]
     fn oversized_walk_makes_progress_and_a_slice_still_returns_every_slot() {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(1)
@@ -565,5 +620,155 @@ fn duplicate_spellings_at_group_and_input_boundaries() {
             a.scores_against(requests(), &dag)
                 .eq(reads().map(|(_, _, p)| Ok(p.as_ref().map(|h| h.alignment.score))))
         );
+    }
+}
+
+// Compare complete public scalar calls with the shared two-orientation
+// worker, including long exact stretches, retries and mixed bounds.
+#[test]
+fn strands_match_separate_scalar_calls_on_the_same_branching_graph() {
+    use graph::{Strand, StrandPolicy, StrandScore};
+    let mut state = 19221u64;
+    let n = if cfg!(debug_assertions) { 47 } else { 513 };
+    let text: Vec<_> = (0..n)
+        .map(|_| {
+            state = state * 16807 % 2147483647;
+            b"ACGT"[state as usize % 4]
+        })
+        .collect();
+    let mut nodes: Vec<_> = text
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, b)| (i + 1, b))
+        .collect();
+    let mut edges: Vec<_> = (0..n).map(|i| (i, i + 1)).collect();
+    let alt = graph::SINK - 1;
+    nodes.push((alt, b'T'));
+    edges.extend([(n, graph::SINK), (n / 3, alt), (alt, n / 3 + 2)]);
+    let d = Dag::new(&nodes, &edges).unwrap();
+    let rc = |q: &[u8]| {
+        q.iter()
+            .rev()
+            .map(|b| match b {
+                b'A' => b'T',
+                b'C' => b'G',
+                b'G' => b'C',
+                b'T' => b'A',
+                _ => unreachable!(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut near = rc(&text);
+    near[10..15].fill(b'A');
+    let mut long_gap = text.clone();
+    long_gap.drain(n / 4..n / 2);
+    let reads = [
+        rc(&text),
+        text.clone(),
+        near,
+        long_gap,
+        vec![b'C'; n],
+        vec![b'A'; n],
+        vec![b'T'; n * 2],
+        text[3..6].to_vec(),
+    ];
+    // Check the ordinary stream on the same reads, including single-threaded WASI.
+    compare(&d, &reads, Scoring::default());
+    let requests = reads
+        .iter()
+        .zip([
+            Some(0),
+            None,
+            Some(12),
+            None,
+            Some(1),
+            None,
+            Some(usize::MAX),
+            None,
+        ])
+        .map(|(q, k)| Request::new(q, k))
+        .collect::<Vec<_>>();
+    let overlap = |query_prefix, query_suffix| {
+        Mode::Overlap(FreeEnds {
+            query_prefix,
+            query_suffix,
+            graph_prefix: 3,
+            graph_suffix: 1,
+        })
+    };
+    for mode in [
+        Mode::Global,
+        Mode::Prefix,
+        Mode::Infix,
+        overlap(1, 2),
+        Mode::Local { reward: 2 },
+    ] {
+        for second_gap in [None, Some(Gap { open: 0, extend: 3 })] {
+            let s = Scoring {
+                mode,
+                second_gap,
+                bound: Some(0),
+                ..Default::default()
+            };
+            let flipped = if mode == overlap(1, 2) {
+                Scoring {
+                    mode: overlap(2, 1),
+                    ..s
+                }
+            } else {
+                s
+            };
+            let mut a = Aligner::new(s).unwrap();
+            let mut b = a.strands(StrandPolicy::Both);
+            let scores = b.score_batch(&requests, &d);
+            let hits = b.align_batch(&requests, &d);
+            assert_eq!(
+                hits,
+                b.alignments_against(&requests, &d).collect::<Vec<_>>()
+            );
+            for ((slot, num), request) in hits.into_iter().zip(scores).zip(&requests) {
+                let f = scalar(s, request.query, &d, request.bound);
+                let r = scalar(flipped, &rc(request.query), &d, request.bound);
+                let take_r = match (f.0.unwrap(), r.0.unwrap()) {
+                    (_, None) => false,
+                    (None, _) => true,
+                    (Some(x), Some(y)) => {
+                        if matches!(mode, Mode::Local { .. }) {
+                            x < y
+                        } else {
+                            x > y
+                        }
+                    }
+                };
+                let (strand, expected) = if take_r {
+                    (Strand::Reverse, r)
+                } else {
+                    (Strand::Forward, f)
+                };
+                assert_eq!(
+                    num.unwrap(),
+                    expected
+                        .0
+                        .unwrap()
+                        .map(|score| StrandScore { score, strand })
+                );
+                let hit = slot.unwrap();
+                if let Some(ref p) = hit {
+                    assert_eq!(p.strand, strand);
+                    let x = &p.oriented.alignment.query;
+                    let m = request.query.len();
+                    assert_eq!(
+                        p.query,
+                        if take_r {
+                            m - x.end..m - x.start
+                        } else {
+                            x.clone()
+                        }
+                    );
+                }
+                assert_eq!(hit.map(|p| p.oriented), expected.1.unwrap());
+            }
+        }
     }
 }

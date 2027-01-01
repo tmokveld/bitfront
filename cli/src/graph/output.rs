@@ -2,7 +2,7 @@ use super::codec_error;
 use crate::{input::Record, line};
 use bitfront::{
     CigarFormat,
-    graph::{Placement, batch::Mode, io::Target},
+    graph::{Placement, Strand, StrandPlacement, StrandScore, batch::Mode, io::Target},
 };
 use clap::ValueEnum;
 use std::io::{self, Write};
@@ -17,15 +17,25 @@ pub enum Output {
 pub(super) enum Answer {
     Score(Option<usize>),
     Path(Option<Placement>),
+    StrandScore(Option<StrandScore>),
+    StrandPath(Option<StrandPlacement>),
 }
 
 impl Output {
-    pub(super) fn header(self, out: &mut impl Write, paths: bool) -> io::Result<()> {
+    pub(super) fn header(
+        self,
+        out: &mut impl Write,
+        paths: bool,
+        stranded: bool,
+    ) -> io::Result<()> {
         if self == Self::Tsv {
             write!(
                 out,
                 "query_index\tquery_id\tquery_length\tobjective\tstatus\tscore"
             )?;
+            if stranded {
+                out.write_all(b"\tstrand")?;
+            }
             if paths {
                 write!(
                     out,
@@ -46,16 +56,38 @@ impl Output {
         query: &Record,
         answer: &Answer,
     ) -> io::Result<()> {
-        let (score, hit) = match answer {
-            Answer::Score(score) => (*score, None),
-            Answer::Path(p) => (p.as_ref().map(|p| p.alignment.score), p.as_ref()),
-        };
         if self == Self::Gaf {
-            target
-                .write_gaf(out, &query.id, &query.data, hit)
-                .map_err(codec_error)?;
-            return Ok(());
+            let wrote = match answer {
+                Answer::Path(p) => target.write_gaf(out, &query.id, &query.data, p.as_ref()),
+                Answer::StrandPath(p) => {
+                    target.write_stranded_gaf(out, &query.id, &query.data, p.as_ref())
+                }
+                _ => unreachable!("GAF requires graph align"),
+            };
+            return wrote.map(|_| ()).map_err(codec_error);
         }
+        // The ordinary placement always stays in its solver frame. Use the
+        // wrapper's original interval for both tabular formats.
+        let (score, hit, range) = match answer {
+            Answer::Score(score) => (*score, None, None),
+            Answer::StrandScore(s) => (s.map(|s| s.score), None, None),
+            Answer::Path(p) => {
+                let p = p.as_ref();
+                (
+                    p.map(|p| p.alignment.score),
+                    p,
+                    p.map(|p| &p.alignment.query),
+                )
+            }
+            Answer::StrandPath(p) => {
+                let p = p.as_ref();
+                (
+                    p.map(StrandPlacement::score),
+                    p.map(|p| &p.oriented),
+                    p.map(|p| &p.query),
+                )
+            }
+        };
         let objective = match mode {
             Mode::Global => "global",
             Mode::Prefix => "prefix",
@@ -79,14 +111,24 @@ impl Output {
             write!(out, "\t{length}\t{objective}\t{status}")?;
         }
         line::nullable(out, json, "score", score)?;
-        if matches!(answer, Answer::Path(_)) {
-            line::nullable(
-                out,
-                json,
-                "query_start",
-                hit.map(|p| p.alignment.query.start),
-            )?;
-            line::nullable(out, json, "query_end", hit.map(|p| p.alignment.query.end))?;
+        let sign = |strand| match (json, strand) {
+            (true, Strand::Forward) => r#""+""#,
+            (true, Strand::Reverse) => r#""-""#,
+            (false, Strand::Forward) => "+",
+            (false, Strand::Reverse) => "-",
+        };
+        match answer {
+            Answer::StrandScore(s) => {
+                line::nullable(out, json, "strand", s.map(|s| sign(s.strand)))?
+            }
+            Answer::StrandPath(p) => {
+                line::nullable(out, json, "strand", p.as_ref().map(|p| sign(p.strand)))?
+            }
+            _ => {}
+        }
+        if matches!(answer, Answer::Path(_) | Answer::StrandPath(_)) {
+            line::nullable(out, json, "query_start", range.map(|q| q.start))?;
+            line::nullable(out, json, "query_end", range.map(|q| q.end))?;
             line::nullable(out, json, "start_cut", hit.map(|p| p.start))?;
             line::nullable(out, json, "end_cut", hit.map(|p| p.end))?;
             if let Some(p) = hit {

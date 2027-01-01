@@ -17,6 +17,8 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! For one or many reads of unknown orientation, use [`Aligner::strands`].
+//!
 //! The calling thread pulls one input chunk. Paths are computed in smaller
 //! [windows](placement_window) when a long walk could dwarf the query.
 //! The current Rayon pool joins each window before yielding its first slot.
@@ -26,7 +28,10 @@
 //! results. There is no background producer. Use [`crate::poa::Graph::add`]
 //! separately for ordered, progressive changes to a graph.
 
-use super::{Dag, Ends, FreeEnds, Placement, Prices, adaptive::Worker};
+mod strands;
+pub use strands::Strands;
+
+use super::{Dag, Ends, FreeEnds, Placement, Prices, adaptive::Worker, strand::Reverse};
 use crate::affine::Gap;
 use rayon::prelude::*;
 use std::{num::NonZeroUsize, sync::Mutex};
@@ -126,11 +131,16 @@ impl<Q: AsRef<[u8]> + Sync> Query for &Request<Q> {
 }
 
 type Slot<T> = Result<Option<T>, Error>;
-type Operation<T> = fn(&mut Engine, &[u8], &Dag, Option<usize>) -> Slot<T>;
 
-enum Engine {
-    One(Mode, Worker<1, 3>),
-    Two(Mode, Worker<2, 5>),
+struct Engine {
+    mode: Mode,
+    solver: Solver,
+    reverse: Reverse,
+}
+
+enum Solver {
+    One(Worker<1, 3>),
+    Two(Worker<2, 5>),
 }
 
 impl Engine {
@@ -138,23 +148,38 @@ impl Engine {
         if matches!(s.mode, Mode::Local { reward: 0 }) {
             return Err(super::Error::InvalidPenalties);
         }
-        Ok(match s.second_gap {
-            None => Self::One(s.mode, Worker::new(Prices::new(s.mismatch, [s.gap])?)),
-            Some(b) => Self::Two(s.mode, Worker::new(Prices::new(s.mismatch, [s.gap, b])?)),
+        let solver = match s.second_gap {
+            None => Solver::One(Worker::new(Prices::new(s.mismatch, [s.gap])?)),
+            Some(b) => Solver::Two(Worker::new(Prices::new(s.mismatch, [s.gap, b])?)),
+        };
+        Ok(Self {
+            mode: s.mode,
+            solver,
+            reverse: Reverse::default(),
         })
     }
 
     fn score(&mut self, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<usize> {
-        match self {
-            Self::One(mode, w) => score(*mode, w, q, d, bound),
-            Self::Two(mode, w) => score(*mode, w, q, d, bound),
-        }
+        self.solver.score(self.mode, q, d, bound)
     }
 
     fn align(&mut self, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<Placement> {
+        self.solver.align(self.mode, q, d, bound)
+    }
+}
+
+impl Solver {
+    fn score(&mut self, mode: Mode, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<usize> {
         match self {
-            Self::One(mode, w) => align(*mode, w, q, d, bound),
-            Self::Two(mode, w) => align(*mode, w, q, d, bound),
+            Self::One(w) => score(mode, w, q, d, bound),
+            Self::Two(w) => score(mode, w, q, d, bound),
+        }
+    }
+
+    fn align(&mut self, mode: Mode, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<Placement> {
+        match self {
+            Self::One(w) => align(mode, w, q, d, bound),
+            Self::Two(w) => align(mode, w, q, d, bound),
         }
     }
 }
@@ -219,7 +244,8 @@ fn align<const N: usize, const F: usize>(
 
 const DEFAULT_RECORDS: usize = 1024;
 
-/// Maximum number of pending paths in a stream on the current Rayon pool.
+/// Maximum number of queries a path iterator computes together in the
+/// current Rayon pool.
 /// Adapters with their own input buffers can pass slices of this size to
 /// [`Aligner::align_batch`] and drain each result vector before the next call.
 ///
@@ -229,7 +255,9 @@ const DEFAULT_RECORDS: usize = 1024;
 /// If the largest live walk and edit vectors together occupy `B` bytes
 /// by capacity, at most `placement_window(dag) * B` bytes of such storage
 /// are pending, including work in flight. Input, slot headers, scratch
-/// and results already given to the caller are separate.
+/// and results already given to the caller are separate. When checking
+/// both strands, allow one extra path per active worker during selection.
+/// Only one placement per query remains when the group is ready.
 pub fn placement_window(dag: &Dag) -> usize {
     let ids = (2 << 20) / size_of::<usize>();
     let per_worker = (ids / dag.nodes().len().max(1)).max(1);
@@ -348,9 +376,9 @@ impl Aligner {
         &mut self,
         queries: impl IntoIterator<Item = Q>,
         dag: &Dag,
-        op: Operation<T>,
+        op: impl Fn(&mut Engine, &[u8], &Dag, Option<usize>) -> T + Copy + Sync,
         window: fn(&Dag) -> usize,
-    ) -> impl Iterator<Item = Slot<T>> {
+    ) -> impl Iterator<Item = T> {
         let mut source = queries.into_iter().fuse();
         let mut inputs = Vec::new();
         let mut at = 0;
@@ -394,8 +422,8 @@ impl Aligner {
         &mut self,
         queries: &[impl Query],
         dag: &Dag,
-        op: Operation<T>,
-    ) -> Vec<Slot<T>> {
+        op: impl Fn(&mut Engine, &[u8], &Dag, Option<usize>) -> T + Copy + Sync,
+    ) -> Vec<T> {
         let shared = self.scoring.bound;
         let threads = worker_count(queries, dag, shared);
         if threads == 1 {
@@ -445,7 +473,7 @@ mod tests {
             (&[1; 5][..], 512, adaptive::Engine::Wide),
         ] {
             assert_eq!(a.score_batch(&[q], g.dag()), [Ok(Some(expected))]);
-            let Engine::One(_, worker) = a.first.get_mut().unwrap() else {
+            let Solver::One(worker) = &mut a.first.get_mut().unwrap().solver else {
                 unreachable!()
             };
             assert_eq!(worker.control.last.engine, Some(engine));
@@ -520,7 +548,7 @@ mod tests {
             largest = largest.max(n);
             assert_eq!(a.others.len() + 1, largest);
             for mutex in std::iter::once(&mut a.first).chain(&mut a.others) {
-                let Engine::One(_, worker) = mutex.get_mut().unwrap() else {
+                let Solver::One(worker) = &mut mutex.get_mut().unwrap().solver else {
                     unreachable!()
                 };
                 let (wide, packed) = worker.capacities();

@@ -1,3 +1,5 @@
+mod strands;
+
 use super::{
     cli, invoke,
     pairs::{first_json_line, gzip},

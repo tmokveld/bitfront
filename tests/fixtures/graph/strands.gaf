@@ -1,0 +1,4 @@
+minus	4	0	4	-	>left>c	4	0	4	4	4	255	cg:Z:4=	NM:i:0
+plus	4	0	4	+	>left>c	4	0	4	4	4	255	cg:Z:4=	NM:i:0
+tie	3	0	3	+	>left>c>right	7	2	5	3	3	255	cg:Z:3=	NM:i:0
+tie	3	0	3	+	>left>g>right	7	2	5	3	3	255	cg:Z:3=	NM:i:0

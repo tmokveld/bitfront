@@ -125,6 +125,14 @@ pub fn report(format: ErrorFormat, error: &io::Error) {
             if let Some(record) = error.get_ref().and_then(|e| e.downcast_ref::<RecordError>()) {
                 diagnostic["file"] = record.file.to_string_lossy().as_ref().into();
                 diagnostic[format!("{}_index", record.kind)] = record.index.into();
+                if let Some(bitfront::graph::StrandError::InvalidDna { index, byte }) = record
+                    .source
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<bitfront::graph::StrandError>())
+                {
+                    diagnostic["query_offset"] = (*index).into();
+                    diagnostic["byte"] = (*byte).into();
+                }
             }
             if let Some(input) = error
                 .get_ref()

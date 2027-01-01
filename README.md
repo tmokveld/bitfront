@@ -61,6 +61,8 @@ printf '>a\nAC\n>b\nAGC\n>c\nTT\n' > "$work/queries.fa"
   --paths-out "$work/paths.jsonl" --graph-out "$work/reads.bfg" > "$work/consensus.fa"
 cat "$work/consensus.fa" "$work/alignment.fa"
 "$bf" graph align "$work/reads.bfg" "$work/queries.fa" -k 0 -j 4 --output-format jsonl
+printf '>minus\nGTCC\n' |
+  "$bf" graph align tests/fixtures/graph/branch.gfa - --mode infix --strand both -k 0 --output-format gaf
 ```
 
 The consensus is `AC` and the rows are `A-C`, `AGC` and `A-C`.
@@ -68,7 +70,8 @@ The first two new reads match exactly. `TT` misses the zero cost limit.
 [Consensus](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#building-a-consensus)
 adds each read once in order. A saved graph supports independent parallel
 queries. To use original segment coordinates, pass a forward GFA1 file to
-`graph align --mode infix --output-format gaf`. See
+`graph align --mode infix --output-format gaf`. The last command picks
+the reverse complement `GGAC` and reports `-` on `>left>c`. See
 [graph formats](https://github.com/tmokveld/bitfront/blob/main/docs/graph-formats.md).
 
 ### Python
@@ -93,7 +96,7 @@ assert hit.cigar == "3=1D3="
 
 Use `locate` for a score and ranges without a path. For a stream of reads, [`align_iter` and `distance_iter`](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#stream-independent-pairs) preserve input order and return `None` for each cutoff miss.
 
-For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `GraphAligner.score_iter`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
+For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `GraphScore`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
 
 ```python
 import bitfront
@@ -105,6 +108,8 @@ assert g.consensus_from_walk(max(g.paths(), key=len)).sequence == b"AGC"
 assert a.align("AGC", g).walk == [1, 3, 2]
 dag = bitfront.Dag.from_snapshot(g.snapshot().to_snapshot())
 assert list(a.score_iter(["AC", "AGC", "TT"], dag, max_score=0)) == [0, 0, None]
+hit = a.align("GCT", dag, strand="both")
+assert (hit.strand, hit.score, hit.oriented_slice("GCT")) == ("-", 0, b"AGC")
 ```
 
 Choose an [objective](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#choose-a-consensus), score each edge or supply your own supported walk. For noisy copies of a single string, try `--method robust`. It can be much slower and can lose to the default `incoming` rule. See the [Python](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.py) and [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.rs) examples.
@@ -145,6 +150,14 @@ Choose a path through a byte-labelled DAG with [`bitfront::graph`](https://githu
 For costs choose `graph::Aligner` or `graph::TwoPieceAligner`. Every mode supports one or two gap prices. The cheaper line applies to the entire gap. Overlap allowances bound the free query prefix and suffix, then the free graph prefix and suffix. At each end at least one input must reach its boundary. Local alignment can clip both inputs at both ends.
 
 Use the corresponding `score` methods to skip traceback. A placement gives the charged query range, the start and end cut IDs, consumed vertex IDs and edits. A deletion consumes a vertex. Run [the Rust examples](examples/graph_modes.rs) with `cargo run --example graph_modes --no-default-features` or try the [Python examples](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph).
+
+For [DNA reads of unknown orientation](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#select-a-dna-query-strand),
+use `batch::Aligner::strands(StrandPolicy::Both)`, Python `strand="both"`
+or `--strand both` on `graph score` and `graph align`. The graph stays
+forward. Forward wins ties and remains the default. The reverse complement
+preserves case and ambiguity letters compare literally. The winning strand
+gives no confidence estimate. See the [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/graph_strands.rs)
+and [Python](https://github.com/tmokveld/bitfront/blob/main/examples/graph_strands.py) examples.
 
 Whole-query cost workers can follow a wavefront along sparsely branching paths. All modes can use packed dynamic programming and retry with wide rows. [The algorithms](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md) preserve ties and the original inclusive cutoff.
 
@@ -188,7 +201,7 @@ int main(void) {
 }
 ```
 
-For just the distance, use `bitfront_score`. The [graph example](https://github.com/tmokveld/bitfront/blob/main/bitfront-c/examples/graph.c) uses an immutable target and `bitfront_graph_align_many`. Build the SDK from this checkout for the [new graph symbols](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#prepare-a-graph-and-align-independent-queries). See the [C guide](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md) for compilation, linking, ownership, cutoffs, parallel batches, reusable search panels and a Go example.
+For just the distance, use `bitfront_score`. The [graph example](https://github.com/tmokveld/bitfront/blob/main/bitfront-c/examples/graph.c) uses an immutable target and `bitfront_graph_align_many`. The [strand example](https://github.com/tmokveld/bitfront/blob/main/bitfront-c/examples/graph_strands.c) scores both orientations. Build the SDK from this checkout for the [new graph symbols](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#prepare-a-graph-and-align-independent-queries). See the [C guide](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md) for compilation, linking, ownership, cutoffs, parallel batches, reusable search panels and a Go example.
 
 ## Choosing an alignment mode
 

@@ -1,6 +1,6 @@
 # Aligning reads to a graph in Rust
 
-Use [`bitfront::graph`](../src/graph/mod.rs) when several reference sequences share stretches of bytes. Use [`bitfront::poa`](../src/poa/mod.rs) to grow the graph by adding reads. Both modules work without the default features. They compare all 256 byte values literally. Supply the intended orientation.
+Use [`bitfront::graph`](../src/graph/mod.rs) when several reference sequences share stretches of bytes. Use [`bitfront::poa`](../src/poa/mod.rs) to grow the graph by adding reads. Both modules work without the default features and compare all 256 byte values literally. Independent queries on a fixed graph can also [select a DNA strand](#select-a-dna-query-strand). Supply reads in the intended orientation when building a graph.
 
 See [graph formats](graph-formats.md) for GFA import and export, portable snapshots and GAF output.
 
@@ -182,6 +182,97 @@ Empty overlaps are legal. For example, freeing all of the query prefix and all o
 
 With both query allowances zero, set the two graph allowances to `(0, 0)` for global, `(0, usize::MAX)` for prefix or `(usize::MAX, usize::MAX)` for infix. Scores, walks, cuts and runs agree, taking a global start at `SOURCE` and the global end after the last consumed vertex or at `SOURCE` if empty. Run all four [examples](../examples/graph_modes.rs) with `cargo run --no-default-features --example graph_modes`.
 
+## Select a DNA query strand
+
+Give the original read to `graph::batch::Aligner::strands`. The graph
+always runs forward. On the graph below the input `GTCC` misses at zero
+cost, but its reverse complement `GGAC` matches the first four vertices.
+
+```rust
+use bitfront::graph::{
+    Strand, StrandPolicy,
+    batch::{Aligner, Mode, Scoring},
+    io::Target,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let target = Target::read_gfa(&b"S\tleft\tGGA\nS\tc\tC\nL\tleft\t+\tc\t+\t0M\n"[..])?;
+    let mut a = Aligner::new(Scoring {
+        mode: Mode::Infix, bound: Some(0), ..Scoring::default()
+    })?;
+    let mut both = a.strands(StrandPolicy::Both);
+    let q = b"GTCC";
+    let hit = both.align(q, target.dag())?.unwrap();
+    assert_eq!((hit.strand, hit.score(), hit.query.clone()), (Strand::Reverse, 0, 0..4));
+    assert_eq!(&*hit.oriented_slice(q)?, b"GGAC");
+    assert_eq!(target.replay_stranded(q, &hit)?.matches, 4);
+    let mut row = Vec::new();
+    target.write_stranded_gaf(&mut row, "minus", q, Some(&hit))?;
+    assert_eq!(row, b"minus\t4\t0\t4\t-\t>left>c\t4\t0\t4\t4\t4\t255\tcg:Z:4=\tNM:i:0\n");
+    Ok(())
+}
+```
+
+| `StrandPolicy` | Queries considered |
+| --- | --- |
+| `Forward` (default) | The supplied bytes, including NUL, with no alphabet restriction. |
+| `Reverse` | Only the DNA reverse complement. The strand is reverse even for a palindrome. |
+| `Both` | Both orientations. Take the lower cost or higher local similarity. Forward wins every tie, even between different walks. |
+
+Reverse and both require the entire query to be DNA IUPAC letters.
+The complement pairs are A–T, C–G, R–Y, K–M, B–V and D–H. S, W and N
+map to themselves. Lowercase stays lowercase. A literal `N` matches
+only `N` and `r` differs from `R`. Empty reads are valid. An invalid byte,
+including U, gives `StrandError::InvalidDna` with its original zero-based
+offset. The graph may still contain any bytes.
+
+- `score` returns a `StrandScore` with `score` and `strand`, without tracing
+  a path. `align` returns a `StrandPlacement`. Each call returns `Ok(None)`
+  on a threshold miss. A winner gives no calibrated confidence.
+- `hit.query` indexes the original input. `hit.oriented` is the ordinary
+  `Placement`, whose query interval indexes the sequence used by the solver.
+  For length `m`, reverse `a..b` maps to `m-b..m-a`. For example, local
+  `TTTGTCCA` on `GGAC` can report `3..7` in the read and `1..5` on its
+  reverse complement. `oriented_slice` takes the full original read and
+  returns the charged bytes in edit order. It borrows a forward slice.
+- Keep cuts, vertex IDs, runs and CIGAR in forward graph order. For a
+  reverse hit, replay against the reverse complement of the reported
+  slice. `I` consumes query, `D` consumes graph. Free flanks stay outside
+  the edits. `Target::replay_stranded` checks a placement against both
+  inputs. See [GAF placements](graph-formats.md#gaf-placements).
+- Express overlap allowances in original read coordinates. The worker
+  exchanges the query prefix and suffix limits for reverse. Graph limits
+  and all prefix and infix boundaries stay fixed. A palindromic `ACGT`
+  against `ACG` with allowances `(1,0,0,0)` reaches zero cost only in
+  reverse and reports `1..4`.
+
+Use `score_batch` and `align_batch` for slices, or `scores_against` and
+`alignments_against` for ordered streams. Each stream consumes the borrowed
+view. Call `a.strands(policy)` again to reuse the worker. Each `Request`
+overrides the shared threshold for **both** orientations, with `None`
+selecting an unbounded solve. The same scoring,
+bounds, thread pool and input limits apply as for [forward batches](#align-independent-reads-in-order).
+
+`Aligner::new` checks the shared scoring options. For `Reverse` and
+`Both` the worker reserves space for one reverse complement, validates
+the whole query, then solves in the requested orientations. A query
+allowance that exceeds this read fails at the solver. `Both` solves
+forward first and propagates the first error, even if the forward cost
+was zero. Only an [identical request](proofs/graph-alignment.md#which-query-strand-wins)
+shares one solve. A cost beyond `usize::MAX` is an error without a bound
+and a miss at an explicit maximum. Local overflow is always an error.
+
+A failed reverse buffer reservation or an unrecoverable checked solver
+allocation reports `InputTooLong`. The usual Rust allocation behavior
+still applies to caller containers, batch vectors and runtime internals.
+A worker retains up to 64 KiB of reverse-complement storage in addition
+to its ordinary scratch. Larger reads use a temporary buffer. Two
+distinct traceback requests can have two live paths during selection.
+Only the winner enters the result buffer.
+
+Run `cargo run --locked --no-default-features --example graph_strands`
+for [prepared, imported and frozen targets](../examples/graph_strands.rs).
+
 ## Align independent reads in order
 
 Use `graph::batch::Aligner` with any prepared target, including `graph.dag()`
@@ -211,7 +302,7 @@ and optionally `second_gap` with `affine::Gap`. The other choices are
 `Mode::Prefix`, `Mode::Infix`, `Mode::Overlap(free)` and
 `Mode::Local { reward }`. A bound is a minimum for local and a maximum
 otherwise. The same [overflow rules](#choose-what-to-align) apply.
-A hit always returns a `Placement` for a path request. A global hit starts
+An ordinary batch path hit is a `Placement`. A global hit starts
 at the source. Each slot can independently be `Ok(None)` or an error,
 including a query too short for the overlap allowances.
 
@@ -256,8 +347,11 @@ holds at most 32 paths on one worker or 128 on four. For the actual
 payload, count each walk's allocated capacity times `size_of::<usize>()`
 plus its edit capacity times `size_of::<bitfront::Run>()`. Multiply the
 largest such sum by the group size for an upper bound, including paths
-in progress. Budget separately for slot headers, graph and indexes,
-input buffers, worker scratch, output and any results you keep.
+in progress for one orientation. With `StrandPolicy::Both`, budget for
+up to one extra path per active worker during selection. At most one
+placement per query survives that comparison. Allow space for slot
+headers, graph and indexes, input buffers, worker scratch, output and
+any results you keep.
 
 `score_batch` and `align_batch` return every slot of a supplied slice
 at once, regardless of iterator limits. For long streams, consume and

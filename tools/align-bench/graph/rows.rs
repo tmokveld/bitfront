@@ -49,12 +49,22 @@ fn gaf(names: &BTreeMap<usize, &str>, record: &Record, hit: &Placement) -> Strin
 }
 
 pub fn check(target: &Target, records: &[Record], answers: &[Answer], format: Output) {
-    let names = target.segments().map(|(name, ids)| (ids.start, name)).collect();
+    let names = target
+        .segments()
+        .map(|(name, ids)| (ids.start, name))
+        .collect();
     let mut row = Vec::new();
     for (i, (record, answer)) in records.iter().zip(answers).enumerate() {
         row.clear();
         format
-            .row(&mut row, batch::Mode::Global, target, i as u64, record, answer)
+            .row(
+                &mut row,
+                batch::Mode::Global,
+                target,
+                i as u64,
+                record,
+                answer,
+            )
             .unwrap();
         let (score, hit) = match answer {
             #[cfg(graph_strand_output)]

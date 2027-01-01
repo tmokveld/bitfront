@@ -124,7 +124,7 @@ assert (hit.query, hit.cigar) == ((0, 2), "2=")
 - `sequence` takes nonempty bytes or ASCII text. Call `allow_empty()` to include a direct empty path. With no sequences, the empty path is the only one. `build()` consumes the builder and reports invalid connections or sequences as `ValueError`.
 - To specify IDs and edges directly, use `Dag(nodes, edges)`. Both inputs can be iterators. Nodes are pairs of ID and integer byte value. Edges are pairs of IDs, including the edges from `Dag.SOURCE` and to `Dag.SINK`. `dag.nodes()` and `dag.edges()` return copies in this format.
 - Use a prepared `Dag`, a `PoaGraph` or its `snapshot()`. Alignment leaves the target unchanged.
-- `GraphAlignment.query` is the charged half-open byte range. `walk` lists the graph IDs consumed, including deletions. `start_cut` names the vertex before the first consumed byte or `Dag.SOURCE`. `end_cut` names the last consumed vertex. An empty walk has equal cuts. IDs can decrease along a path. Use `len(hit.walk)` for the graph length.
+- `GraphAlignment.query` is the charged half-open byte range in the original query. `walk` lists the graph IDs consumed, including deletions. `start_cut` names the vertex before the first consumed byte or `Dag.SOURCE`. `end_cut` names the last consumed vertex. An empty walk has equal cuts. IDs can decrease along a path. Use `len(hit.walk)` for the graph length.
 - `runs` gives coalesced `(operation, length)` pairs. The extended `cigar` uses `=` and `X` for equal and unequal pairs, `I` for a query byte and `D` for a graph byte. It excludes skipped flanks. See [ties and cuts](graph.md#read-the-result).
 
 ### Choose an objective
@@ -191,6 +191,51 @@ assert (empty.score, empty.query, empty.walk, empty.runs) == (0, (0, 0), [], [])
 assert empty.start_cut == empty.end_cut == Dag.SOURCE
 ```
 
+### Select a DNA query strand
+
+Both graph workers accept `strand=` on `score`, `align` and all their
+`_iter` and `_many` variants. Omit it or pass `None` to keep forward
+comparison and integer scores. An explicit `"forward"`, `"reverse"` or
+`"both"` returns `GraphScore` for a score hit. A miss stays `None`. Path
+calls always return `GraphAlignment` on a hit.
+
+```python
+import bitfront as bf
+
+dag = bf.Dag.from_gfa("S\tref\tGGAC\n")
+a = bf.GraphAligner(2, 5, 1)
+reads = [b"GTCC", "GGAC", "AAAA"]
+scores = a.score_iter(reads, dag, strand="both", bounds=[0, None, 0])
+assert [(s.strand, s.score) if s else None for s in scores] == [("-", 0), ("+", 0), None]
+
+local = bf.GraphLocalAligner()
+q = "TTTGTCCA"
+hit = local.align(q, dag, strand="both", min_score=8)
+assert hit is not None and (hit.strand, hit.score) == ("-", 8)
+assert (hit.query, hit.oriented_query) == ((3, 7), (1, 5))
+assert (hit.oriented_slice(q), hit.cigar) == (b"GGAC", "4=")
+assert dag.gaf("read", q, hit) == "read\t8\t3\t7\t-\t>ref\t4\t0\t4\t4\t4\t255\tcg:Z:4=\tNM:i:0\n"
+```
+
+`"forward"` accepts arbitrary bytes. `"reverse"` uses the reverse
+complement. `"both"` takes the lower cost or higher local similarity,
+preferring `"+"` on ties. Reverse and both require DNA IUPAC letters in
+the whole input. They preserve ASCII case and compare literally, so `N`
+matches only `N`. A byte such as U raises `ValueError` with its original
+byte offset. A stream adds the zero-based item index after yielding the
+valid prefix. Invalid policies fail before the input is opened.
+An unrepresentable unbounded cost, local score overflow or failed
+checked buffer reservation on either orientation raises `OverflowError`.
+As in ordinary calls, a cost above an explicit maximum gives a miss.
+
+Supply `free_ends` in original read order. Only query allowances swap
+on the reverse solve. For `"-"`, `oriented_query` indexes the full reverse
+complement. `oriented_slice(q)` gives the charged bytes in edit order.
+The walk, cuts, runs and CIGAR follow the forward graph on either strand.
+Pass the full original read to [GAF export](#exchange-graphs-and-write-gaf).
+The [runnable example](../examples/graph_strands.py) checks the emitted
+bytes and illustrates the typed score results.
+
 ## Stream queries against one graph
 
 `GraphAligner` and `GraphLocalAligner` both provide `score_iter` and
@@ -232,11 +277,12 @@ operation can also run small batches serially.
 
 Choose `score_iter` to skip traceback. With `align_iter` a short read
 can have a long walk, including every deleted graph byte. The iterator
-keeps the input batch but computes paths in [bounded groups](graph.md#predict-pending-walk-storage).
+pulls an input batch, then computes paths in [bounded groups](graph.md#predict-pending-walk-storage).
 For 8,192 vertices on a 64-bit host this allows up to 32 pending paths
-on one worker or 128 on four. A larger single path can exceed the
-estimate. Dropping the iterator cancels uncomputed groups. Keep memory
-low by using each result immediately. Both `align_many` and
+on one worker or 128 on four. With `strand="both"`, a worker can hold
+a second path while selecting the winner. A single path can exceed the
+2 MiB estimate per worker. Dropping the iterator cancels uncomputed
+groups. Use each result immediately to keep memory low. Both `align_many` and
 `list(align_iter(...))` retain every returned walk and edit script.
 
 ```python
@@ -281,7 +327,7 @@ An unbounded cost or any local similarity above `Dag.SINK` raises `OverflowError
 
 The graph stores all read paths. Calling `paths()` copies those paths again. Streaming `msa()` materializes one row at a time. A pending iterator keeps its graph alive until the last row, an error or the iterator's release.
 
-Graph computations release the GIL. Scalar calls sharing a `GraphAligner` or `GraphLocalAligner` serialize access to its scratch space. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
+Graph computations release the GIL. Scalar calls on the same `GraphAligner` or `GraphLocalAligner` serialize access to each scratch space. Calls with an explicit `strand` reuse a separate worker for the current objective. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
 
 ## Customize consensus
 
@@ -419,8 +465,10 @@ assert dag.gaf("q", "ZZZ", None) is None
 `format="snapshot"` to override detection. Use `write_gfa(file)`,
 `write_snapshot(file)` and `write_gaf(file, name, query, hit)` with
 binary writers. The caller flushes and closes the file. Pass the full
-original query. `write_gaf` returns `False` for a miss or an alignment
-without paired residues. `gaf` returns one line with LF or `None`.
+original query even for a [reverse hit](#select-a-dna-query-strand).
+The writer checks the reverse complement and emits `-` in field five.
+`write_gaf` returns `False` for a miss or an alignment without paired
+residues. `gaf` returns one line with LF or `None`.
 Use the [format guide](graph-formats.md) for supported graph records,
 GAF omissions, name escaping and path coordinates.
 

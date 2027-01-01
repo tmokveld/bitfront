@@ -563,6 +563,35 @@ fn refusals_are_distinct_from_a_drained_miss() {
 }
 
 #[test]
+fn chain_matches_stop_at_the_first_difference_query_limit_or_end() {
+    let text: Vec<u8> = (0..=255).collect();
+    let input = Input::chain(&text);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let mut layout = Layout::new(&dag).unwrap();
+    for packed in [false, true] {
+        if packed { layout.pack_chain().unwrap(); }
+        let chain = layout.segments[1];
+        for j in 0..=text.len() {
+            let rest = &text[j..];
+            let mut q = rest.to_vec();
+            q.push(0);
+            for available in 0..=q.len() {
+                let matched = layout.matches(chain, j as u16, &q[..available]);
+                assert_eq!(matched, available.min(rest.len()));
+            }
+            for k in 0..rest.len() {
+                q[k] ^= 1;
+                for available in [0, k / 2, k, k + 1, q.len()] {
+                    let matched = layout.matches(chain, j as u16, &q[..available]);
+                    assert_eq!(matched, k.min(available), "packed={packed} j={j} k={k}");
+                }
+                q[k] ^= 1;
+            }
+        }
+    }
+}
+
+#[test]
 fn last_representable_vertex_and_query_length() {
     let m = usize::from(u16::MAX) - 1;
     let text = vec![219; m + 1];

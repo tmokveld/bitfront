@@ -94,6 +94,46 @@ Select the largest $H$ anywhere. On a positive tie choose the earliest query end
 
 **Representability.** With $i$ query bytes a path earns at most $i r$. The product of two machine-sized unsigned values fits in 128 bits on supported targets. Subtractions clamp at zero. Check the maximum against `usize::MAX` before applying a similarity threshold. For costs, nonnegative charges mean a value already above machine range can never contribute to a representable minimum. Saturating wide addition preserves the exact machine maximum. An exhausted narrow range proves nothing about either cutoff.
 
+## Which query strand wins?
+
+Let $Q$ have length $m$ and let $R$ reverse the order of bytes and
+complement each one. On the [accepted DNA alphabet](../graph.md#select-a-dna-query-strand)
+each case-preserving complement is its own inverse or belongs to a pair.
+Thus $R(R(Q))=Q$. Reversing maps the cut at $i$ to $m-i$. The interval map
+$[a,b)\mapsto[m-b,m-a)$ reverses the two cuts and is an involution, even
+when $a=b$. The slice $R(Q)[a:b]$ equals $R(Q[m-b:m-a])$. This explains
+why replay keeps the graph walk and edit script in their existing order.
+The equality test is literal in both calls.
+
+Skipping $a$ bytes at the start and $m-b$ at the end of $R(Q)$ skips
+$m-b$ original prefix bytes and $a$ original suffix bytes. Exchanging
+the two query allowances therefore gives exactly the allowed flanks.
+The anchor test still applies to the *oriented* query and forward graph
+together. Reversing the query changes neither the graph allowances nor
+the cuts that define a graph prefix or infix.
+
+For each requested orientation take the ordinary canonical optimum.
+The candidate space is the union of those two sets of alignments,
+labelled by orientation. Compare costs in increasing order or local
+similarities in decreasing order, and put forward first on equal values.
+No endpoint or edit priority crosses the strand boundary. The winning
+ordinary traceback is already canonical. The score-only comparison uses
+the same values and needs no walk. If a bounded call misses, every
+alignment on that strand fails the inclusive test. A hit on the other
+strand therefore wins. Two misses mean no winner. This argument also
+covers minimum similarity zero and a maximum cost of `usize::MAX`.
+
+An error supplies no such exclusion. For example, an exact forward cost
+can coexist with an unrepresentable reverse cost on an unbounded call.
+[Selection](../../src/graph/strand.rs) validates the full DNA query before
+either solve, then propagates the first failure in forward, reverse order.
+It keeps the caller's threshold unchanged and traces both distinct
+requests for placements. It reuses the forward result only if the bytes
+**and** mode including all allowances agree. Graph, prices, bound and
+operation are common by construction. Reusing that single evaluation
+preserves its error, miss or winning forward hit. Equal bytes alone fail
+for `ACGT` against `ACG` with query limits $(1,0)$.
+
 ## Can clipped queries use packed strips?
 
 Keep the full graph width. An expensive query row can precede a future restart. A cheap overlap can skip query bytes that a whole-query bound would require it to insert. Therefore neither mode uses a whole-query mask, launch filter, intermediate-row failure test or wavefront. Overlap uses the [cost kernel](../../src/graph/strip/kernel.rs) below, starting the source tile with zero through the free query prefix. It uses the same strict cost ceiling as a whole-query strip.
@@ -405,8 +445,10 @@ traceback it admits a contiguous prefix of at most
 Each admitted input has exactly one slot. During the join, unfinished and
 finished slots together cannot exceed that prefix length, even if the
 first input finishes last. The indexed collection places slot `i` at
-offset `i`. All workers finish before the first result leaves the group.
-Admission of the next group requires the consumer to drain this one.
+offset `i`. In a two-strand search, at most one extra path per active
+worker is live during comparison. Only the winner can occupy its slot.
+All workers finish before the first result leaves the group. Admission
+of the next group requires the consumer to drain this one.
 Thus a stalled reader cannot grow the queue. Even if one path alone
 exceeds the estimate, every nonempty prefix admits at least one input.
 
@@ -424,7 +466,9 @@ and checks both consumed lengths. The start cut must be the source or
 a known byte. A guessed topological rank is usable only if its stored
 ID equals the supplied ID. Each step must have the previous rank as
 a predecessor. Paired steps must agree with the indicated match or
-mismatch. This checks the path's structure, without claiming optimality
+mismatch in the selected orientation. For a reverse hit, replay
+uses the original query interval in reverse order, complementing each
+paired byte. This checks the path's structure, without claiming optimality
 or recomputing its score.
 
 An imported segment contains consecutive IDs and has no internal
@@ -451,9 +495,16 @@ have no GAF row.
 
 Run these from the Bitfront repository. [Small cases](../../src/graph/tests/intervals.rs) enumerate complete paths, legal intervals and every edit script. They price maximal gap runs directly and compare the keys of whole reversed scripts. The [larger reference](../../src/graph/tests/whole.rs) tries whole runs in a full matrix. Neither calls a production transition. The tests compare ranges, cuts, walks, runs, CIGAR and thresholds across routes. They also inspect losing fields, partial strips, memory refusals and the progressive state after each read.
 
+The [strand oracle](../../src/graph/tests/strands.rs) supplies its own
+complement table, interval transformation, allowance swap and comparator.
+It uses complete scripts on tiny graphs and a whole-gap table on larger
+ones. It also exchanges the input orientations and checks the tie rule.
+[Caller tests](../../tests/graph_strands.rs) include malformed placements
+and [allocation tests](../../tests/graph_memory.rs) refuse the second solve.
+
 ```sh
 cargo +1.91.1 test --locked --release --lib -- graph:: poa:: --include-ignored
-cargo +1.91.1 test --locked --no-default-features --test graph --test poa
+cargo +1.91.1 test --locked --no-default-features --test graph --test poa --test graph_strands --test graph_memory
 cargo +1.91.1 test --locked --no-default-features --test graph_batch --test graph_io
 RAYON_NUM_THREADS=1 cargo +1.91.1 run --locked --release --no-default-features --example graph_batch
 cargo +1.91.1 run --locked --no-default-features --example graph_modes

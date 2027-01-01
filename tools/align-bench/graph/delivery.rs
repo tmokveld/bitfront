@@ -23,13 +23,19 @@ impl batch::Query for Tracked<'_> {
 
 fn worker(records: usize) -> batch::Aligner {
     let mut a = batch::Aligner::new(Default::default()).unwrap();
-    a.set_batch_limits(NonZeroUsize::new(records).unwrap(), NonZeroUsize::new(1 << 20).unwrap());
+    a.set_batch_limits(
+        NonZeroUsize::new(records).unwrap(),
+        NonZeroUsize::new(1 << 20).unwrap(),
+    );
     a
 }
 
 fn capacity(p: &Placement) -> (usize, usize) {
     let h = &p.alignment;
-    (h.walk.capacity() * size_of::<usize>(), h.runs.capacity() * size_of::<bitfront::Run>())
+    (
+        h.walk.capacity() * size_of::<usize>(),
+        h.runs.capacity() * size_of::<bitfront::Run>(),
+    )
 }
 
 fn memory(dag: &Dag, q: &[u8], want: &Placement, count: usize, limit: usize, slice: bool) {
@@ -85,7 +91,11 @@ fn memory(dag: &Dag, q: &[u8], want: &Placement, count: usize, limit: usize, sli
     let kind = if slice { "slice" } else { "stream" };
     println!(
         "window\twalk\t{threads}\t{kind}\t{limit}\t{count}\t{}\t{}\t{}\t{}\t{}\t{residual}",
-        high.0, high.1, high.2, usage.peak, usage.live - residual
+        high.0,
+        high.1,
+        high.2,
+        usage.peak,
+        usage.live - residual
     );
 }
 
@@ -114,7 +124,12 @@ fn recovery() {
     drop(hit);
     let idle = heap::live() - floor;
     heap::reset();
-    let hit = a.alignments_against(["AAAAAAAA"], &small).next().unwrap().unwrap().unwrap();
+    let hit = a
+        .alignments_against(["AAAAAAAA"], &small)
+        .next()
+        .unwrap()
+        .unwrap()
+        .unwrap();
     assert_eq!(hit.alignment.score, 0);
     assert!(hit.alignment.walk.iter().copied().eq(1..=8));
     drop(hit);
@@ -150,8 +165,14 @@ pub fn walk(plan: &Plan) {
     for pool in [&plan.single, &plan.multi] {
         pool.install(|| {
             if cfg!(heap) {
-                for (count, limit) in [(1024, 1), (1024, 16), (1024, 128), (1024, 1024),
-                                       (2048, 2048), (4097, 2048)] {
+                for (count, limit) in [
+                    (1024, 1),
+                    (1024, 16),
+                    (1024, 128),
+                    (1024, 1024),
+                    (2048, 2048),
+                    (4097, 2048),
+                ] {
                     memory(&dag, q, &want, count, limit, false);
                 }
                 memory(&dag, q, &want, 1024, 1, true);
@@ -163,7 +184,10 @@ pub fn walk(plan: &Plan) {
                 }
                 assert!(paths.next().is_none());
                 drop(paths);
-                assert!(a.scores_against(&reads, &dag).eq(std::iter::repeat_n(Ok(Some(8165)), 1024)));
+                assert!(
+                    a.scores_against(&reads, &dag)
+                        .eq(std::iter::repeat_n(Ok(Some(8165)), 1024))
+                );
                 let n = rayon::current_num_threads();
                 for r in 0..plan.rounds {
                     let start = Instant::now();
@@ -200,7 +224,10 @@ pub fn index(plan: &Plan, name: &str, target: &Target, q: &Record, p: &Placement
         heap::reset();
         emit(&t, &mut out);
         let warm = heap::read(floor);
-        println!("index\t{name}\t{}\t{}\t{}\t{}", usage.peak, usage.live, usage.requests, warm.requests);
+        println!(
+            "index\t{name}\t{}\t{}\t{}\t{}",
+            usage.peak, usage.live, usage.requests, warm.requests
+        );
     } else {
         for r in 0..plan.rounds {
             let mut total = 0;

@@ -376,3 +376,98 @@ fn sparse_gaf_index_can_retry_after_refusal() {
     assert!(result.unwrap());
     assert_eq!(calls, 0);
 }
+
+#[test]
+fn warm_strand_scores_succeed_without_space_for_either_path() {
+    use bitfront::graph::{
+        Strand, StrandError,
+        StrandPolicy::Both,
+        StrandScore,
+        batch::{self, Mode},
+    };
+    let graph = Graph::from_read(b"GGAC").unwrap();
+    let d = graph.dag();
+    let shortage = StrandError::Alignment(OverlapError::Alignment(Error::InputTooLong));
+    // After warmup the solver rows and reverse buffer fit. Overlap
+    // also needs one temporary distance table per orientation.
+    for (mode, score, allowed) in [
+        (Mode::Global, 0, 0),
+        (Mode::Prefix, 0, 0),
+        (Mode::Infix, 0, 0),
+        (Mode::Overlap(FreeEnds::default()), 0, 2),
+        (Mode::Local { reward: 2 }, 8, 0),
+    ] {
+        for second_gap in [None, Some(Gap { open: 0, extend: 3 })] {
+            let mut a = batch::Aligner::new(batch::Scoring {
+                mode,
+                second_gap,
+                ..Default::default()
+            })
+            .unwrap();
+            let mut worker = a.strands(Both);
+            let want = Ok(Some(StrandScore {
+                score,
+                strand: Strand::Reverse,
+            }));
+            assert_eq!(worker.score("GTCC", d), want);
+            let rule = Rule::From(allowed);
+            assert_eq!(under(rule, || worker.score("GTCC", d)).0, want);
+            assert_eq!(under(rule, || worker.align("GTCC", d)).0, Err(shortage));
+            assert_eq!(worker.score("GTCC", d), want);
+        }
+    }
+}
+
+#[test]
+fn strand_refusals_never_publish_an_unverified_winner() {
+    use bitfront::graph::{StrandError, StrandPolicy, batch};
+    let dag = Graph::from_read(b"GGAC").unwrap().snapshot().unwrap();
+    let fresh = || batch::Aligner::new(batch::Scoring::default()).unwrap();
+    let shortage = StrandError::Alignment(OverlapError::Alignment(Error::InputTooLong));
+    for query in [b"GGAC", b"GTCC"] {
+        // Force each allocation in both orders of winning strand. A
+        // successful forward trace must not conceal a later refusal.
+        for trace in [false, true] {
+            let call = |a: &mut batch::Aligner| {
+                let mut both = a.strands(StrandPolicy::Both);
+                if trace {
+                    both.align(query, &dag)
+                        .map(|p| p.map(|h| (h.strand, h.score(), Some(h))))
+                } else {
+                    both.score(query, &dag)
+                        .map(|s| s.map(|h| (h.strand, h.score, None)))
+                }
+            };
+            let (expected, count) = under(Rule::Never, || call(&mut fresh()));
+            assert!(expected.as_ref().unwrap().is_some());
+            assert!(count >= 2);
+            for n in 0..count {
+                let mut a = fresh();
+                let (answer, _) = under(Rule::From(n), || call(&mut a));
+                assert!(answer == expected || answer == Err(shortage));
+                if n == 0 || n == count - 1 {
+                    assert_eq!(answer, Err(shortage));
+                }
+                assert_eq!(call(&mut a), expected);
+            }
+        }
+    }
+    // No allocation to reverse a forward input. Very large reverse
+    // queries use temporary space even if the previous call succeeded.
+    let empty = Graph::from_read(b"").unwrap();
+    let mut a = fresh();
+    let q = vec![b'A'; 65537];
+    a.strands(StrandPolicy::Reverse)
+        .score(&q, empty.dag())
+        .unwrap();
+    let result = under(Rule::Above(65536), || {
+        a.strands(StrandPolicy::Both).score(&q, empty.dag())
+    })
+    .0;
+    assert_eq!(result, Err(shortage));
+    let result = under(Rule::Above(65536), || {
+        a.strands(StrandPolicy::Forward).score(&q, empty.dag())
+    })
+    .0;
+    assert_eq!(result.unwrap().unwrap().score, q.len() + 5);
+}

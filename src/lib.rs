@@ -6,7 +6,8 @@
 //! original inputs. Use [`batch`] for ordered streams of independent pairs or
 //! many queries against one reference. Use [`graph`] for exact global, prefix, infix,
 //! overlap or local alignment to a byte-labelled DAG and [`poa`] to add reads
-//! progressively.
+//! progressively. For independent DNA reads, select a query strand with
+//! [`graph::batch::Aligner::strands`] on the same forward DAG.
 //!
 //! The unit-cost Levenshtein functions below consume the entire query.
 //! Global alignment consumes the entire target, prefix and
