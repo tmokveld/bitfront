@@ -251,20 +251,23 @@ fn worker_count(queries: &[impl Query], dag: &Dag, shared: Option<usize>) -> usi
     }
     const VISITS_PER_THREAD: usize = 256;
     let edges = dag.edge_count().max(1);
-    // Don't take extra views of a large batch. Two workers are the
-    // smallest pool that could benefit from splitting it.
-    if queries.len().saturating_mul(edges) > 2 * VISITS_PER_THREAD {
+    // Only inspect lengths for small groups on small graphs. This
+    // lower bound also caps the number of extra query views.
+    if queries.len().saturating_mul(edges) > VISITS_PER_THREAD {
         return rayon::current_num_threads();
     }
     let bytes = queries.iter().fold(0usize, |sum, q| {
         sum.saturating_add(q.request(shared).0.len().max(1))
     });
     let work = bytes.saturating_mul(edges);
-    if work <= 2 * VISITS_PER_THREAD {
+    if work <= VISITS_PER_THREAD {
         return 1; // Avoid initializing the global pool for tiny batches.
     }
     let threads = rayon::current_num_threads();
-    if work <= threads.saturating_mul(VISITS_PER_THREAD) {
+    // Once there are enough independent jobs to occupy much of the
+    // pool, splitting can pay even when each individual solve is cheap.
+    // Keep the larger serial allowance for pairs and underfilled pools.
+    if queries.len() <= (threads / 2).max(2) && work <= threads.saturating_mul(VISITS_PER_THREAD) {
         1
     } else {
         threads
@@ -479,10 +482,15 @@ mod tests {
                 );
                 assert_eq!(rows[1], Ok(None));
                 assert!(a.others.is_empty());
+                // Eight cheap calls can use all the workers in these pools.
+                let many = ["ACGTACGT"; 8];
+                assert_eq!(a.score_batch(&many, short.dag()), [Ok(Some(0)); 8]);
+                assert_eq!(a.others.len(), n - 1);
                 // Both shapes should make the whole pool available, even
                 // with only two queries. Actual steals depend on timing.
-                assert_eq!(a.score_batch(&["A"; 2], long.dag()), [Ok(Some(2052)); 2]);
-                assert_eq!(a.others.len(), n - 1);
+                let mut wide = Aligner::new(Default::default()).unwrap();
+                assert_eq!(wide.score_batch(&["A"; 2], long.dag()), [Ok(Some(2052)); 2]);
+                assert_eq!(wide.others.len(), n - 1);
                 let mut b = Aligner::new(Default::default()).unwrap();
                 let q = b"ACGT".repeat(512);
                 assert!(
