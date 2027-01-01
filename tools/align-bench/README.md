@@ -360,7 +360,9 @@ individual rows and repeat apparent regressions before drawing conclusions.
   above the floor with both targets prepared.
 - `output` times just the writers on precomputed paths for dense and
   sparse native IDs, GFA with byte or longer segments and reloaded
-  snapshots. `index.tsv` measures live and peak allocation for the first
+  snapshots. Before timing, [check each row](graph/rows.rs) by parsing
+  TSV and JSONL and reconstructing global GAF from the verified paths.
+  `index.tsv` measures live and peak allocation for the first
   validated GAF write and allocation counts on first and repeated use.
   The buffer is already live. `first.tsv` measures the first GAF row on
   fresh targets, excluding snapshot loading and final flush.

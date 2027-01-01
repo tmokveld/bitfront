@@ -9,6 +9,7 @@ mod input;
 #[path = "../../cli/src/line.rs"]
 mod line;
 mod oracle;
+mod rows;
 #[path = "../../cli/src/graph/output.rs"]
 mod output;
 
@@ -447,6 +448,7 @@ fn writers(plan: &Plan, name: &str, target: &Target, records: &[Record], expecte
         ("trace-jsonl", Output::Jsonl, &paths, true),
         ("trace-gaf", Output::Gaf, &paths, true),
     ] {
+        rows::check(target, records, results, format);
         let emit = || {
             let mut out = BufWriter::new(Sink::default());
             format.header(&mut out, trace).unwrap();
