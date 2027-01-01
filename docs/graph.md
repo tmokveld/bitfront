@@ -339,8 +339,14 @@ the [second search](proofs/graph-alignment.md#how-can-one-entire-walk-be-exclude
 takes O((m + 1)(V + E)) time per orientation and O(V(1 + √m)) temporary
 cells. This applies even to exponentially many equal spellings. A single
 global chain needs only a count check after the primary. Free ends on
-that same chain can still require the full second search. Use
-`evidence().score` when the question concerns only orientation.
+that same chain can still require the full second search.
+
+For global near matches, a [narrow trial](proofs/graph-alignment.md#narrow-global-trials)
+can save work and space. It keeps every possible tie through its price
+limit. If no alternative qualifies and the requested search extends
+past that limit, it releases the trial storage and repeats the search
+at full width. Use `evidence().score` when the question concerns only
+orientation.
 
 ## Align independent reads in order
 

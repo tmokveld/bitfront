@@ -230,9 +230,16 @@ fn forced(
     p: StrandPolicy,
     winner: &StrandPlacement,
     stride: usize,
+    compact: bool,
 ) -> Option<StrandPlacement> {
     use crate::graph::{Prices, alternative::Exclusion, strand::Reverse as Select};
     let excluded = Exclusion::new(dag, &winner.oriented.alignment.walk, s.mode).unwrap();
+    let band = compact.then(|| {
+        let k = s.bound.unwrap();
+        let b = s.second_gap.unwrap_or(s.gap);
+        let prices = Prices::new(s.mismatch, [s.gap, b]).unwrap();
+        excluded.band(prices, q.len(), k).unwrap()
+    });
     Select::default()
         .select(
             p,
@@ -245,6 +252,7 @@ fn forced(
                         mode,
                         bytes,
                         s.bound,
+                        band,
                         stride,
                     )?,
                     None => excluded.with_stride(
@@ -252,6 +260,7 @@ fn forced(
                         mode,
                         bytes,
                         s.bound,
+                        band,
                         stride,
                     )?,
                 })
@@ -322,7 +331,20 @@ fn check(g: &Input, q: &[u8], s: Scoring, p: StrandPolicy) -> Vec<Candidate> {
     if let Some(hit) = primary.as_ref() {
         // Force a seam at every query row, including on inputs eligible
         // for the unique global walk or zero local shortcut.
-        assert_eq!(forced(&dag, q, s, p, hit, 1).as_ref(), expected);
+        assert_eq!(forced(&dag, q, s, p, hit, 1, false).as_ref(), expected);
+        if s.mode == Mode::Global {
+            let k = expected.unwrap_or(hit).score();
+            for limit in hit.score().max(k.saturating_sub(1))..=k {
+                let bounded = Scoring {
+                    bound: Some(limit),
+                    ..s
+                };
+                assert_eq!(
+                    forced(&dag, q, bounded, p, hit, 1, true).as_ref(),
+                    expected.filter(|other| other.score() <= limit)
+                );
+            }
+        }
     }
     ranked
 }
@@ -526,6 +548,88 @@ fn extended_walk_groups() {
     assert_eq!(exhaustive_groups(3), 15315);
 }
 
+#[test]
+fn compact_global_rows_match_full_history_at_both_edges_and_across_seams() {
+    let mut seed = 974309_u64;
+    let mut next = || {
+        seed = seed * 16807 % 2147483647;
+        seed as usize
+    };
+    let ncases = if cfg!(debug_assertions) { 7 } else { 42 };
+    for j in 0..ncases {
+        let n = [31, 32, 63, 64, 65, 255, 256][j % 7];
+        let letters: &[u8] = if j % 3 == 0 { b"AA" } else { b"AGTCCtN" };
+        let mut q = (0..n)
+            .map(|_| letters[next() % letters.len()])
+            .collect::<Vec<_>>();
+        let mut g = Input::chain(&q);
+        for at in [2, n / 2, n - 1] {
+            let id = g.nodes.len() + 1;
+            g.nodes.push((id, letters[next() % letters.len()]));
+            g.edges.extend([(at - 1, id), (id, at + 1)]);
+        }
+        // Predecessors on either side of the window, including
+        // a legal empty spelling and reconvergence near the sink.
+        g.edges.extend([(S, T), (S, n / 2), (1, n), (n / 2, T)]);
+        let sparse = |v| if v == S || v == T { v } else { T - 103 * v };
+        for (id, _) in &mut g.nodes {
+            *id = sparse(*id);
+        }
+        for (a, b) in &mut g.edges {
+            (*a, *b) = (sparse(*a), sparse(*b));
+        }
+        g.nodes.reverse();
+        let mut dag = Dag::new(&g.nodes, &g.edges).unwrap();
+        dag.reverse_incoming();
+        let gap = 1 + next() % 12;
+        match j % 6 {
+            0 => (),
+            1 => q.resize(n + gap, b'G'),
+            2 => q
+                .splice(0..0, std::iter::repeat_n(b'C', gap))
+                .for_each(drop),
+            3 => q.truncate(n - gap),
+            4 => drop(q.drain(0..gap)),
+            _ => drop(q.drain(n / 2..n / 2 + gap)),
+        }
+        let policy = [Both, Forward, Reverse, Both][j % 4];
+        if policy == Reverse || (policy == Both && j % 5 == 0) {
+            q = rc(&q);
+        }
+        let low = Gap { open: 0, extend: 3 };
+        let high = Gap { open: 5, extend: 1 };
+        let (gap, second_gap) = match (j / 2) % 4 {
+            0 => (high, None),
+            1 => (low, Some(high)),
+            2 => (high, Some(low)),
+            _ => (low, Some(low)),
+        };
+        let s = Scoring {
+            gap,
+            second_gap,
+            ..DEFAULT
+        };
+        let mut a = Aligner::new(s).unwrap();
+        let winner = a.strands(policy).align(&q, &dag).unwrap().unwrap();
+        let full = forced(&dag, &q, s, policy, &winner, q.len(), false).unwrap();
+        let got = a.strands(policy).alternatives().align(&q, &dag).unwrap();
+        assert_eq!(got.winner(), Some(&winner));
+        assert_eq!(got.alternative(), Some(&full));
+        for k in [winner.score(), full.score(), full.score() + 8] {
+            let bounded = Scoring {
+                bound: Some(k),
+                ..s
+            };
+            let stride = [1, 3, 16, q.len()][next() % 4];
+            assert_eq!(
+                forced(&dag, &q, bounded, policy, &winner, stride, true).as_ref(),
+                (full.score() <= k).then_some(&full),
+                "case {j} limit {k} stride {stride}"
+            );
+        }
+    }
+}
+
 // Larger, skewed inputs. Enumerate complete spellings, solve each one
 // with the whole-run reference and rank their complete backward keys.
 // A fixed spelling has a single predecessor at each charged byte.
@@ -620,7 +724,10 @@ fn whole_runs_on_long_sparse_branches_and_across_checkpoints() {
         assert_eq!(answer.winner(), Some(best));
         assert_eq!(answer.alternative(), Some(second));
         for stride in [1, 3, 19, m] {
-            assert_eq!(forced(&d, &q, s, Both, best, stride).as_ref(), Some(second));
+            assert_eq!(
+                forced(&d, &q, s, Both, best, stride, false).as_ref(),
+                Some(second)
+            );
         }
         for mode in [
             Mode::Infix,
@@ -638,7 +745,7 @@ fn whole_runs_on_long_sparse_branches_and_across_checkpoints() {
             let hit = worker.strands(Both).alternatives().align(&q, &d).unwrap();
             for stride in [1, 7, m] {
                 assert_eq!(
-                    forced(&d, &q, s, Both, hit.winner().unwrap(), stride).as_ref(),
+                    forced(&d, &q, s, Both, hit.winner().unwrap(), stride, false).as_ref(),
                     hit.alternative()
                 );
             }

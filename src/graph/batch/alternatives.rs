@@ -53,19 +53,39 @@ impl Engine {
         }
         let excluded = Exclusion::new(dag, &hit.oriented.alignment.walk, self.mode)
             .map_err(OverlapError::from)?;
-        let answer = self.reverse.select(
-            policy,
-            self.mode,
-            q,
-            |mode, bytes| {
-                Ok(match &self.solver {
-                    Solver::One(w) => excluded.solve(w.prices, mode, bytes, bound)?,
-                    Solver::Two(w) => excluded.solve(w.prices, mode, bytes, bound)?,
+        let mut search = |limit, band| {
+            self.reverse
+                .select(
+                    policy,
+                    self.mode,
+                    q,
+                    |mode, bytes| {
+                        Ok(match &self.solver {
+                            Solver::One(w) => excluded.solve(w.prices, mode, bytes, limit, band)?,
+                            Solver::Two(w) => excluded.solve(w.prices, mode, bytes, limit, band)?,
+                        })
+                    },
+                    |p| p.alignment.score,
+                )
+                .map(|answer| {
+                    answer.map(|(strand, hit)| StrandPlacement::new(strand, q.len(), hit))
                 })
-            },
-            |p| p.alignment.score,
-        )?;
-        Ok(answer.map(|(strand, hit)| StrandPlacement::new(strand, q.len(), hit)))
+        };
+        if self.mode == Mode::Global {
+            let trial = match &self.solver {
+                Solver::One(w) => excluded.trial(w.prices, q.len(), hit.score(), bound),
+                Solver::Two(w) => excluded.trial(w.prices, q.len(), hit.score(), bound),
+            };
+            if let Some((k, band)) = trial {
+                // Both orientations must compete under the same limit.
+                // Only the caller's own threshold can certify a miss.
+                let answer = search(Some(k), Some(band))?;
+                if answer.is_some() || bound == Some(k) {
+                    return Ok(answer);
+                }
+            }
+        }
+        search(bound, None)
     }
 }
 

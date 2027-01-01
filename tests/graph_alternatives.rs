@@ -216,6 +216,69 @@ fn unavailable_unrepresentable_and_maximum_word() {
 }
 
 #[test]
+fn a_trial_must_not_mask_an_unbounded_error_on_the_other_strand() {
+    // Pad the AT / AC example to a size where a narrow trial could
+    // return the forward hit while reporting a cutoff miss in reverse.
+    let mut q = b"AT".repeat(32);
+    let mut vertices: Vec<_> = q.iter().enumerate().map(|(i, &b)| (i + 1, b)).collect();
+    vertices.push((65, b'C'));
+    let mut edges: Vec<_> = (0..64).map(|v| (v, v + 1)).collect();
+    edges.extend([(63, 65), (64, SINK), (65, SINK)]);
+    let d = Dag::new(&vertices, &edges).unwrap();
+    q[63] = b'A';
+    let mut a = Aligner::new(Scoring {
+        mismatch: usize::MAX,
+        gap: Gap {
+            open: usize::MAX,
+            extend: 1,
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let mut view = a.strands(Both).alternatives();
+    assert_eq!(
+        view.align(&q, &d),
+        Err(StrandError::Alignment(OverlapError::Alignment(
+            Error::ScoreOverflow
+        )))
+    );
+    let row = view.align(Request::new(&q, Some(usize::MAX)), &d).unwrap();
+    assert_eq!(row.walks().margin(), Some(0));
+    assert_eq!(row.alternative().unwrap().strand, Strand::Forward);
+}
+
+#[test]
+fn global_trial_miss_retries_until_the_original_bound_is_decided() {
+    let g = b"A".repeat(96);
+    let vertices: Vec<_> = g.iter().enumerate().map(|(i, &b)| (i + 1, b)).collect();
+    let mut edges: Vec<_> = (0..96).map(|v| (v, v + 1)).collect();
+    edges.extend([(4, 73), (96, SINK)]);
+    let d = Dag::new(&vertices, &edges).unwrap();
+    let mut a = worker(Mode::Global);
+    let mut view = a.strands(Both).alternatives();
+    for k in [
+        None,
+        Some(0),
+        Some(8),
+        Some(9),
+        Some(72),
+        Some(73),
+        Some(usize::MAX),
+    ] {
+        let row = view.align(Request::new(&g, k), &d).unwrap();
+        assert_eq!(row.winner().unwrap().score(), 0);
+        if k.is_some_and(|k| k < 73) {
+            assert_eq!(row.walks().outcome(), Miss);
+        } else {
+            assert_eq!(row.walks().margin(), Some(73));
+            let other = row.alternative().unwrap();
+            assert_eq!(other.strand, Strand::Forward);
+            assert_eq!(other.oriented.alignment.walk.len(), 28);
+        }
+    }
+}
+
+#[test]
 fn batches_streams_errors_consumption_and_worker_reuse() {
     let branch = Target::read_gfa(&include_bytes!("fixtures/graph/branch.gfa")[..]).unwrap();
     let d = branch.dag();

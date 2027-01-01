@@ -203,10 +203,52 @@ search takes linear time in the prepared graph. Complete checkpoints
 and a single active slab use [the same spacing](../../src/graph/trace.rs)
 as ordinary wide traceback with twice the width. Keep both copies,
 rank, tying lines and current restriction at seams. Each layer is
-filled at most twice. With $V$ cuts, $E$ edges and $m$ query bytes this
+filled at most twice per attempt. With $V$ cuts, $E$ edges and $m$ query bytes this
 costs $O((m+1)(V+E))$ time and $O(V(1+√m))$ temporary cells. The
 [small independent reference](../../src/graph/tests/walks.rs) instead
 enumerates complete scripts and groups them by the full list.
+
+### Narrow global trials
+
+Number the source and $n$ real bytes by topological rank $0,\ldots,n$.
+Every byte step increases the rank. At a cut of rank $v$, at most $v$
+graph bytes have been consumed and at most $n-v$ remain. For a price
+limit $k$ let $r$ be the largest gap length it can buy on either line.
+The cost of a gap of length $a+b$ is at most the sum of the costs of
+two gaps of lengths $a,b$. For instance, following the lower of the
+two extension rates chosen by those gaps pays just one opening.
+All charges are nonnegative. A global alignment through $k$ therefore
+inserts at most $r$ query bytes in total. At **every** cut, including
+inside an open gap,
+
+$$i \le v+r,\qquad m-i \le n-v+r.$$
+
+Store ranks starting at $\max(0,i-r)$ in a row of $b=n+1+2r-m$
+positions clipped at $n$. Where $i<r$ this can admit extra ranks.
+Each qualifying history remains in the stored interval, with all its
+predecessors, paid fields and restriction choices. Thus the same
+optimal values and tie order through $k$ survive. Read every incoming
+arc. A rank outside the row is unreachable. Each active rank is written
+before use, and the unused tail corresponds only to ranks above $n$.
+Recovery recomputes each origin from its absolute query row, including
+at a checkpoint.
+
+The [caller](../../src/graph/batch/alternatives.rs) tries a cap up to
+eight cost units above the winner, clipped to the caller's limit. The
+read length and width tests only decide whether to try it. A hit wins
+against every omitted history on **either** requested strand. A miss
+is conclusive only at the caller's actual bound. Otherwise discard the
+temporary rows and retry at full width with the original request.
+On unbounded calls, skip the trial unless even inserting the entire
+query and deleting any complete spelling has a representable price on
+one line. This prevents a cheap competitor on one strand from hiding
+an overflow on the other. Failed allocations still propagate.
+
+The trial takes $O(V+E+(m+1)b+A)$ time for $A$ incoming arcs counted
+over retained ranks and rows, and $O(V+b(1+√m))$ temporary cells.
+The worst case including a retry retains the full search bounds.
+The [tests](../../src/graph/tests/walks.rs) force narrow recovery against
+complete scripts and the full search with different checkpoint spacings.
 
 ## Can clipped queries use packed strips?
 

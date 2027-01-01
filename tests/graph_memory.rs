@@ -520,6 +520,36 @@ fn competing_walk_refusal_is_never_reported_as_absence() {
 }
 
 #[test]
+fn compact_alternative_and_full_retry_handle_refusals() {
+    use bitfront::graph::{StrandPolicy::Forward, StrandError, batch};
+    let fresh = || batch::Aligner::new(Default::default()).unwrap();
+    let (near, q) = fork(96, false);
+    let nodes = q.iter().enumerate().map(|(i, &b)| (i + 1, b)).collect::<Vec<_>>();
+    let mut edges = (0..q.len()).map(|i| (i, i + 1)).collect::<Vec<_>>();
+    edges.extend([(1, q.len()), (q.len(), SINK)]);
+    let far = Dag::new(&nodes, &edges).unwrap();
+    for (dag, retry) in [(&near, false), (&far, true)] {
+        let call = |a: &mut batch::Aligner| {
+            a.strands(Forward).alternatives().align(&q, dag).map_err(|e| match e {
+                StrandError::Alignment(OverlapError::Alignment(e)) => e,
+                other => panic!("{other:?}"),
+            })
+        };
+        let (_, failures) = each(fresh, call);
+        assert!(failures > 0);
+        // With a warm primary the compact table fits, the full history
+        // does not. An inconclusive trial still needs the larger table.
+        let mut a = fresh();
+        let want = call(&mut a).unwrap();
+        assert_eq!(want.walks().margin().unwrap() > 8, retry);
+        let (got, _) = under(Rule::Above(128 << 10), || call(&mut a));
+        if retry { assert_eq!(got, Err(Error::InputTooLong)); }
+        else { assert_eq!(got.as_ref(), Ok(&want)); }
+        assert_eq!(call(&mut a), Ok(want));
+    }
+}
+
+#[test]
 fn checking_two_witnesses_is_allocation_free_and_failed_search_is_atomic() {
     use bitfront::graph::{StrandPolicy::Both, batch, support::{Filter, Support}};
     let t = bitfront::graph::io::Target::read_gfa(&include_bytes!("fixtures/graph/parallel.gfa")[..]).unwrap();
