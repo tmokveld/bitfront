@@ -129,6 +129,27 @@ fn local_and_overlap_have_original_and_oriented_ranges() {
             row(&t, q, Some(&hit)),
             "read\t8\t3\t7\t-\t>ref\t4\t0\t4\t4\t4\t255\tcg:Z:4=\tNM:i:0\n"
         );
+        // Replay only consumes 3..7, but both uncharged flanks must be DNA.
+        t.replay_stranded(b"CCCGTCCG", &hit).unwrap();
+        for bad in [b"UTTGTCCA", b"TTTGTCC\0"] {
+            assert_eq!(&bad[hit.query.clone()], &q[hit.query.clone()]);
+            assert!(matches!(
+                worker.score(bad, t.dag()),
+                Err(StrandError::InvalidDna { .. })
+            ));
+            assert!(matches!(
+                worker.align(bad, t.dag()),
+                Err(StrandError::InvalidDna { .. })
+            ));
+            assert!(hit.oriented_slice(bad).is_err());
+            assert!(t.replay_stranded(bad, &hit).is_err());
+            let mut out = Vec::new();
+            assert!(
+                t.write_stranded_gaf(&mut out, "read", bad, Some(&hit))
+                    .is_err()
+            );
+            assert!(out.is_empty());
+        }
         let miss = Request::new(q, Some(9));
         assert_eq!(worker.score(miss, t.dag()), Ok(None));
         assert_eq!(worker.align(miss, t.dag()), Ok(None));
@@ -398,13 +419,6 @@ fn forged_hits_fail_before_any_output_including_omitted_hits() {
         mutate(&mut p);
         reject(p, q);
     }
-    // An invalid byte outside the reported slice also invalidates reverse replay.
-    let hit = local()
-        .strands(Reverse)
-        .align("TTTGTCCA", t.dag())
-        .unwrap()
-        .unwrap();
-    reject(hit, b"UTTGTCCA");
     let mut empty = local()
         .strands(Reverse)
         .align("", t.dag())
