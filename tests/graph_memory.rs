@@ -355,6 +355,47 @@ fn robust_storage_refusals_do_not_select_a_fallback() {
 }
 
 #[test]
+fn warm_strand_scores_succeed_without_space_for_either_path() {
+    use bitfront::graph::{
+        Strand, StrandError,
+        StrandPolicy::Both,
+        StrandScore,
+        batch::{self, Mode},
+    };
+    let graph = Graph::from_read(b"GGAC").unwrap();
+    let d = graph.dag();
+    let shortage = StrandError::Alignment(OverlapError::Alignment(Error::InputTooLong));
+    // After warmup the solver rows and reverse buffer fit. Overlap
+    // also needs one temporary distance table per orientation.
+    for (mode, score, allowed) in [
+        (Mode::Global, 0, 0),
+        (Mode::Prefix, 0, 0),
+        (Mode::Infix, 0, 0),
+        (Mode::Overlap(FreeEnds::default()), 0, 2),
+        (Mode::Local { reward: 2 }, 8, 0),
+    ] {
+        for second_gap in [None, Some(Gap { open: 0, extend: 3 })] {
+            let mut a = batch::Aligner::new(batch::Scoring {
+                mode,
+                second_gap,
+                ..Default::default()
+            })
+            .unwrap();
+            let mut worker = a.strands(Both);
+            let want = Ok(Some(StrandScore {
+                score,
+                strand: Strand::Reverse,
+            }));
+            assert_eq!(worker.score("GTCC", d), want);
+            let rule = Rule::From(allowed);
+            assert_eq!(under(rule, || worker.score("GTCC", d)).0, want);
+            assert_eq!(under(rule, || worker.align("GTCC", d)).0, Err(shortage));
+            assert_eq!(worker.score("GTCC", d), want);
+        }
+    }
+}
+
+#[test]
 fn strand_refusals_never_publish_an_unverified_winner() {
     use bitfront::graph::{StrandError, StrandPolicy, batch};
     let dag = Graph::from_read(b"GGAC").unwrap().snapshot().unwrap();
