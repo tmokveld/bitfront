@@ -124,6 +124,22 @@ never_a_false_miss!(two_piece_calls_survive_refusals, two(), score_at_most, alig
 never_a_false_miss!(two_piece_prefix_survives_refusals, two(), score_prefix_at_most, align_prefix_at_most);
 never_a_false_miss!(two_piece_infix_survives_refusals, two(), score_infix_at_most, align_infix_at_most);
 
+#[test]
+fn declining_a_retry_is_optional_even_under_memory_pressure() {
+    let (dag, _) = fork(384, false);
+    // No node spells 255. Inserting everything costs 389. Ordinarily
+    // the worker skips the byte trial, but refusing its word buffer
+    // restores the trial and can change which allocations come next.
+    let q = [255; 384];
+    assert_eq!(one().score_prefix(&q, &dag), Ok(389));
+    for k in [388, 389] {
+        let (exact, short) = each(one, |a| a.score_prefix_at_most(&q, &dag, k));
+        assert!(exact > 0 && short > 0);
+        let (exact, short) = each(one, |a| a.align_prefix_at_most(&q, &dag, k));
+        assert!(exact > 0 && short > 0);
+    }
+}
+
 fn local() -> LocalAligner {
     LocalAligner::two_piece(3, 4, Gap { open: 6, extend: 2 }, Gap { open: 24, extend: 1 }).unwrap()
 }

@@ -496,6 +496,54 @@ fn an_unpromising_infix_restarts_with_the_original_cutoff() {
 }
 
 #[test]
+fn an_inconclusive_byte_trial_cannot_reject_an_affordable_tail() {
+    // At unit prices the byte ceiling is 239. Every C costs at least
+    // one. Inserting them all ties with substitutions and stops first.
+    let input = Input::chain(&[b'A'; 511]);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let mut a = Aligner::new(1, 0, 1).unwrap();
+    for price in [240, 239, 238] {
+        let mut q = [b'A'; 511];
+        let end = q.len() - price;
+        q[end..].fill(b'C');
+        let want = crate::graph::Placement {
+            start: S, end,
+            alignment: crate::graph::Alignment {
+                score: price, query: 0..q.len(), walk: (1..=end).collect(),
+                runs: vec![crate::Run { op: M, len: end }, crate::Run { op: I, len: price }],
+            },
+        };
+        for k in [price - 1, price, price + 1] {
+            assert_eq!(a.score_infix_at_most(&q, &dag, k), Ok((price <= k).then_some(price)));
+            assert!(matches!(a.core.control.last.wave, Some(Err(_))));
+            let got = a.align_infix_at_most(&q, &dag, k).unwrap();
+            assert_eq!(got.as_ref(), (price <= k).then_some(&want));
+            assert!(matches!(a.core.control.last.wave, Some(Err(_))));
+        }
+    }
+}
+
+#[test]
+fn a_costly_head_with_an_exact_suffix_keeps_the_smaller_trial() {
+    let input = Input::chain(&[b'A'; 512]);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let mut q = [b'A'; 512];
+    q[..55].fill(b'C');
+    let mut full = Aligner::new(2, 5, 1).unwrap();
+    full.core.control.force = Force::Strips;
+    let want = full.align_prefix(&q, &dag).unwrap();
+    assert_eq!((want.alignment.score, want.end), (60, 457));
+
+    // Both routes finish in strips. On a fresh worker a full second
+    // attempt would retain as many cells as the forced full solve.
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    assert_eq!(a.align_prefix_at_most(&q, &dag, 60), Ok(Some(want)));
+    assert!(matches!(a.core.control.last, Route { wave: Some(Err(_)), engine: Some(Engine::Strips), .. }));
+    let packed = a.core.capacities().1;
+    assert!(packed > 0 && packed < full.core.capacities().1);
+}
+
+#[test]
 fn mutually_exclusive_arms_do_not_count_as_room_for_an_infix() {
     let n = 1152;
     let mut query = vec![b'A'; n];
