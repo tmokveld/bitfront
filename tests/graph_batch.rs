@@ -433,6 +433,8 @@ mod delivery {
             scope.spawn(move || {
                 pool.install(|| {
                     let mut a = Aligner::new(Default::default()).unwrap();
+                    // On a 32-bit target this is more than 1,024 records.
+                    limits(&mut a, 3 * w, 1);
                     let pulls = Cell::new(0);
                     let input = (0..3 * w).map(|i| {
                         pulls.set(i + 1);
@@ -492,5 +494,76 @@ mod delivery {
                     .all(|p| p.unwrap().unwrap().alignment.walk == [1])
             );
         });
+    }
+}
+
+#[test]
+fn duplicate_spellings_at_group_and_input_boundaries() {
+    use bitfront::{
+        Op::*,
+        Run,
+        graph::{Alignment, SINK, SOURCE},
+    };
+    // Both paths spell ACG. Pairing G (or deleting the entire path)
+    // chooses predecessor 5 over 77. Neither array is in ID order.
+    let dag = Dag::new(
+        &[(10, b'A'), (77, b'C'), (5, b'C'), (90, b'G')],
+        &[
+            (10, 77),
+            (77, 90),
+            (90, SINK),
+            (SOURCE, 10),
+            (10, 5),
+            (5, 90),
+        ],
+    )
+    .unwrap();
+    let hit = |score, n, edits: &[(bitfront::Op, usize)]| {
+        Some(Placement {
+            alignment: Alignment {
+                score,
+                query: 0..n,
+                walk: vec![10, 5, 90],
+                runs: edits.iter().map(|&(op, len)| Run { op, len }).collect(),
+            },
+            start: SOURCE,
+            end: 90,
+        })
+    };
+    for second in [false, true] {
+        let deletion = if second { 3 } else { 6 };
+        let pairs = [(Match, 1), (Mismatch, 1), (Match, 1)];
+        let cases: &[(&[u8], _, _)] = &[
+            (b"ACG", Some(0), hit(0, 3, &[(Match, 3)])),
+            (b"ATG", Some(1), None),
+            (
+                b"AG",
+                Some(deletion),
+                hit(deletion, 2, &[(Match, 1), (Delete, 1), (Match, 1)]),
+            ),
+            (b"", Some(8), hit(8, 0, &[(Delete, 3)])),
+            (b"A\xffG", Some(2), hit(2, 3, &pairs)),
+            (b"AG", Some(deletion - 1), None),
+            (b"A\0G", None, hit(2, 3, &pairs)),
+        ];
+        let mut a = Aligner::new(Scoring {
+            second_gap: second.then_some(Gap { open: 0, extend: 3 }),
+            bound: Some(0),
+            ..Default::default()
+        })
+        .unwrap();
+        limits(&mut a, 2050, 1 << 20);
+        let reads = || cases.iter().cycle().take(2053);
+        let requests = || reads().map(|&(q, bound, _)| Request::new(q, bound));
+        let mut paths = a.alignments_against(requests(), &dag);
+        for (_, _, want) in reads() {
+            assert_eq!(paths.next().unwrap().unwrap().as_ref(), want.as_ref());
+        }
+        assert!(paths.next().is_none());
+        drop(paths);
+        assert!(
+            a.scores_against(requests(), &dag)
+                .eq(reads().map(|(_, _, p)| Ok(p.as_ref().map(|h| h.alignment.score))))
+        );
     }
 }

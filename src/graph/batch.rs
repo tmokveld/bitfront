@@ -223,9 +223,9 @@ const DEFAULT_RECORDS: usize = 1024;
 /// Adapters with their own input buffers can pass slices of this size to
 /// [`Aligner::align_batch`] and drain each result vector before the next call.
 ///
-/// Budget 2 MiB of full-length walk IDs per worker, at least one path per
-/// worker, and at most 1,024 paths in total. This is a count selected from
-/// the graph size. Capacities and edit runs can exceed the estimate.
+/// Estimate how many full-length walks fit in 2 MiB of IDs per worker.
+/// Allow at least one path per worker before capping the total at 1,024.
+/// This sets a count. Capacities and edit runs can exceed the estimate.
 /// If the largest live walk and edit vectors together occupy `B` bytes
 /// by capacity, at most `placement_window(dag) * B` bytes of such storage
 /// are pending, including work in flight. Input, slot headers, scratch
