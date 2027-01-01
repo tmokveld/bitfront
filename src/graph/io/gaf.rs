@@ -69,6 +69,9 @@ impl Target {
         Ok(stats)
     }
 
+    // Keep both walk loops in the graph library. Inlining them into a
+    // downstream writer can leave out-of-line DAG access on every base.
+    #[inline(never)]
     fn check_walk<const REVERSE: bool>(&self, q: &[u8], p: &Placement) -> Result<(), Error> {
         let h = &p.alignment;
         let ranks = self.index()?;

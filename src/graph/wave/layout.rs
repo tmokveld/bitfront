@@ -196,9 +196,10 @@ impl<'a> Layout<'a> {
     pub fn matches(&self, part: Segment, j: u16, q: &[u8]) -> usize {
         let n = usize::from(part.len - j).min(q.len());
         if self.labels.is_empty() {
-            let mut k = 0;
-            while k < n && q[k] == self.dag.byte(j as usize + k + 1) { k += 1; }
-            k
+            // The borrowed chain is in rank order, with no source node.
+            // Bound both inputs once instead of indexing the DAG per byte.
+            let chain = self.dag.nodes().skip(usize::from(j));
+            chain.zip(&q[..n]).take_while(|((_, label), b)| label == *b).count()
         } else {
             let start = usize::from(part.base + j);
             crate::wavefront::common_end::<false>(&q[..n], &self.labels[start..start + n])
