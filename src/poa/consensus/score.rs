@@ -14,6 +14,15 @@ pub enum ConsensusMethod {
     HeaviestPath,
     /// Maximize a signed sum over edges meeting a support threshold.
     Weighted(ConsensusWeights),
+    /// Estimate one common byte string from the complete read histories,
+    /// then choose a supported walk. This slower, bounded heuristic can
+    /// help with short insertions, deletions and repeated symbols. It can
+    /// also amplify systematic errors, duplicates and shifts. Input order
+    /// matters. The heuristic may evolve between releases.
+    ///
+    /// Accepts up to 512 reads, 131,072 total bytes and 18,432 bytes per
+    /// read. Further dimensional limits apply. See [`Graph::consensus_with`].
+    Robust,
 }
 
 /// Settings for [`ConsensusMethod::Weighted`]. An eligible edge contributes
@@ -52,12 +61,19 @@ impl Graph {
     /// Apply a named rule. The additive methods prefer the smaller stable
     /// predecessor ID on an equal total, recursively from sink to source.
     /// All methods keep the original traversal counts in the result and use
-    /// O(V + E) time and temporary space for V byte nodes and E edges.
+    /// O(V + E) time and temporary space for V byte nodes and E edges,
+    /// except [`ConsensusMethod::Robust`]. Robust additionally reads the
+    /// original paths, estimates and compares whole words, and aligns
+    /// proposals back to this graph. For a longest read or incoming walk
+    /// of length L and N observations, it requires N × columns ≤ 32 million
+    /// and V × (L + 1) ≤ 300 million. Drafts are limited separately.
+    /// Selection never changes the graph or its traversal counts.
     ///
     /// # Errors
     /// Returns [`ConsensusError::NoPath`] if no complete path qualifies,
-    /// [`ConsensusError::ScoreOverflow`] on a checked i128 score overflow
-    /// or [`ConsensusError::InputTooLong`] for count or storage limits.
+    /// [`ConsensusError::ScoreOverflow`] on a checked i128 score overflow,
+    /// [`ConsensusError::RobustLimit`] for a refused robust request, or
+    /// [`ConsensusError::InputTooLong`] for count or storage limits.
     ///
     /// ```
     /// use bitfront::{graph::Aligner, poa::{ConsensusMethod, Graph}};
@@ -65,6 +81,9 @@ impl Graph {
     /// let g = Graph::from_reads(["A", "A", "A", "BCD", "BCD"], &mut a)?;
     /// assert_eq!(g.consensus()?.sequence, b"A");
     /// assert_eq!(g.consensus_with(ConsensusMethod::HeaviestPath)?.sequence, b"BCD");
+    /// let copies = Graph::from_reads(["AAA", "AA", "AAAA"], &mut a)?;
+    /// assert_eq!(copies.consensus()?.sequence, b"AAAA");
+    /// assert_eq!(copies.consensus_with(ConsensusMethod::Robust)?.sequence, b"AAA");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn consensus_with(&self, method: ConsensusMethod) -> Result<Consensus, ConsensusError> {
@@ -72,6 +91,7 @@ impl Graph {
             ConsensusMethod::Incoming => self.consensus().map_err(|_| InputTooLong),
             ConsensusMethod::HeaviestPath => self.consensus_by(|e| Some(e.support as i128)),
             ConsensusMethod::Weighted(weights) => self.maximize(|e| weights.score(self, e)),
+            ConsensusMethod::Robust => super::robust::select(self),
         }
     }
 

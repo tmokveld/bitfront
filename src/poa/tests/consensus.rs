@@ -141,6 +141,7 @@ fn every_short_stream_has_the_best_signed_walk() {
                 }
                 let g = Graph::from_reads(&reads, &mut worker).unwrap();
                 let state = observe(&g, &reads);
+                super::choices::robust(&g, &state);
                 for key in [0, 27, 28, 76, 91, 140, 201, 255] {
                     super::choices::additive(&g, &state, key);
                 }

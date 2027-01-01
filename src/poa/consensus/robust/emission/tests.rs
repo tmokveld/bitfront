@@ -1,0 +1,89 @@
+use super::*;
+
+// Enumerate every emission length in 0..=2 independently at each
+// position. No shared prefixes, row normalizations or backward table.
+fn probability(w: &[u8], r: &[u8], p: Rates) -> f64 {
+    let mut result = 0.;
+    for mut code in 0..3usize.pow(w.len() as u32) {
+        let mut remaining = r;
+        let mut mass = 1.;
+        for &byte in w {
+            let len = code % 3;
+            code /= 3;
+            if len > remaining.len() {
+                mass = 0.;
+                break;
+            }
+            mass *= match &remaining[..len] {
+                [] => p.drop,
+                [x] if *x == byte => 1. - p.drop - p.add - p.sub,
+                [_] => p.sub,
+                [x, y] => {
+                    let mut pair = 0.01 / 4.;
+                    if *x == byte {
+                        pair += 0.99 * (1. - p.copy) * p.first / 2.;
+                    }
+                    if *y == byte {
+                        pair += 0.99 * (1. - p.copy) * (1. - p.first) / 2.;
+                    }
+                    if *x == byte && *y == byte {
+                        pair += 0.99 * p.copy;
+                    }
+                    p.add * pair
+                }
+                _ => unreachable!(),
+            };
+            remaining = &remaining[len..];
+        }
+        if remaining.is_empty() {
+            result += mass;
+        }
+    }
+    result
+}
+
+fn words(n: usize) -> Vec<Vec<u8>> {
+    (1..1usize << (n + 1))
+        .map(|mut bits| {
+            let mut word = vec![];
+            while bits > 1 {
+                word.push((bits & 1) as u8);
+                bits >>= 1;
+            }
+            word
+        })
+        .collect()
+}
+
+#[test]
+fn whole_word_probabilities_and_rescored_edits() {
+    let mut tmp = Workspace::default();
+    let p = Rates { drop: 0.12, add: 0.17, sub: 0.09, copy: 0.4, first: 0.83 };
+    for w in words(3) {
+        let m = w.len();
+        for r in words(4) {
+            let z = probability(&w, &r, p);
+            let mut events = vec![];
+            if m >= 2 {
+                for active in [0, 2] {
+                    events.push(CopyChange { pos: 0, span: 2, active, gain: 0 });
+                }
+            }
+            let mut scores = Scores::new(&w, &[0, 1], events).unwrap();
+            let ok = scores.observe(&w, &r, 10, p.kernel(2), &vec![1.; m], &mut tmp).unwrap();
+            assert_eq!(ok, z > 0.);
+            if !ok {
+                continue;
+            }
+            assert!((scores.log - z.ln()).abs() < 1e-11);
+            assert!((scores.amounts.total - m as f64).abs() < 1e-11);
+            for (Reverse(score), i, len, insert) in scores.offers(&w, i64::MIN).unwrap() {
+                let mut next = w.clone();
+                next.splice(i..i + len, insert.iter().copied());
+                let target = probability(&next, &r, p);
+                let expected = ((target / z).max(1e-50).ln() * 4096.).round() as i64;
+                assert_eq!(score, expected, "{w:?} -> {next:?} on {r:?}");
+            }
+        }
+    }
+}

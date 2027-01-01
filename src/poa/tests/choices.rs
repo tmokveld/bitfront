@@ -132,3 +132,20 @@ pub fn additive(g: &crate::poa::Graph, s: &State, key: u8) {
         }
     }
 }
+
+// A whole-read heuristic need not maximize a sum of local scores.
+// Replay it against independent gapped rows and their edge counts.
+pub fn robust(g: &crate::poa::Graph, s: &State) {
+    let method = crate::poa::ConsensusMethod::Robust;
+    let old = g.consensus().unwrap();
+    let c = g.consensus_with(method).unwrap();
+    let spelling: Vec<_> = c.walk.iter().map(|v| s.nodes[v].0).collect();
+    let counts: Vec<_> = [S].iter().chain(&c.walk).zip(c.walk.iter().chain([&T]))
+        .map(|(&p, &v)| s.edges[&(p, v)]).collect();
+    assert_eq!(c.sequence, spelling);
+    assert_eq!(c.edge_support, counts);
+    assert_eq!(c.total_support, counts.iter().map(|&x| x as u128).sum::<u128>());
+    assert_eq!(c, g.consensus_from_walk(&c.walk).unwrap());
+    assert_eq!(c, g.consensus_with(method).unwrap());
+    assert_eq!(g.consensus().unwrap(), old);
+}

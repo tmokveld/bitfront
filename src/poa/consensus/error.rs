@@ -22,6 +22,8 @@ pub enum ConsensusError<E = Infallible> {
     ScoreOverflow,
     /// Dimensions, counts or required storage could not be accommodated.
     InputTooLong,
+    /// A dimension of a robust consensus request exceeds the method's budget.
+    RobustLimit { resource: &'static str, limit: usize },
     /// The caller's scoring function returned an error on this edge.
     Scorer { edge: Edge, error: E },
 }
@@ -40,6 +42,8 @@ impl<E: fmt::Display> fmt::Display for ConsensusError<E> {
             Self::NoPath => f.write_str("no complete path remains after filtering edges"),
             Self::ScoreOverflow => f.write_str("consensus score exceeds the signed 128-bit range"),
             Self::InputTooLong => super::Error::InputTooLong.fmt(f),
+            Self::RobustLimit { resource, limit } =>
+                write!(f, "robust consensus exceeds the limit of {limit} {resource}"),
             Self::Scorer { edge, error } =>
                 write!(f, "scoring edge {} -> {} failed ({error})", edge.from, edge.to),
         }

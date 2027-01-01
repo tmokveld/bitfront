@@ -320,3 +320,36 @@ fn consensus_refusals_never_substitute_a_different_walk() {
         }
     }
 }
+
+#[test]
+fn robust_storage_refusals_do_not_select_a_fallback() {
+    use bitfront::poa::{ConsensusError, ConsensusMethod::Robust};
+    for reads in [
+        ["AA", "AAB", "BAA", ""],
+        ["AAA", "AA", "AAAA", "AAA"],
+        ["ABBABABA", "ABABABA", "ABABBAAB", "AAABABAA"],
+    ] {
+        let mut g = Graph::from_reads(reads, &mut one()).unwrap();
+        let old = g.consensus().unwrap();
+        let (answer, allocations) = under(Rule::Never, || g.consensus_with(Robust));
+        let answer = answer.unwrap();
+        let mut errors = 0;
+        for k in 0..allocations {
+            for rule in [Rule::Only(k), Rule::From(k)] {
+                match under(rule, || g.consensus_with(Robust)).0 {
+                    Ok(c) => assert_eq!(c, answer),
+                    Err(ConsensusError::InputTooLong) => errors += 1,
+                    other => panic!("allocation {k} of {allocations}: {other:?}"),
+                }
+            }
+        }
+        assert!(errors >= allocations && errors > 0);
+        assert_eq!(g.consensus().unwrap(), old);
+        assert_eq!(g.consensus_with(Robust).unwrap(), answer);
+        let mut control = Graph::from_reads(reads, &mut one()).unwrap();
+        assert_eq!(g.add(&mut one(), b"X"), control.add(&mut one(), b"X"));
+        assert_eq!(g.edges(), control.edges());
+        assert!(g.paths().eq(control.paths()));
+        assert_eq!(g.consensus(), control.consensus());
+    }
+}

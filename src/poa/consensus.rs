@@ -5,6 +5,7 @@ use crate::graph::{SINK, SOURCE};
 use std::cmp::Reverse;
 
 mod error;
+mod robust;
 mod score;
 mod walk;
 

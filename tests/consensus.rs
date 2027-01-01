@@ -231,7 +231,7 @@ fn selections_between_additions_do_not_change_later_results() {
         let earlier = g.snapshot().unwrap();
         let saved: Vec<_> = g.msa().map(|r| r.collect::<Vec<_>>()).collect();
         let c = g.consensus().unwrap();
-        for m in [Incoming, HeaviestPath, Weighted(ConsensusWeights {
+        for m in [Incoming, HeaviestPath, ConsensusMethod::Robust, Weighted(ConsensusWeights {
             node_weight: -100, ..Default::default()
         })] {
             replay(&g, &g.consensus_with(m).unwrap());
@@ -301,6 +301,11 @@ fn equal_lengths_can_hide_shifted_deletions() {
     assert_eq!(bitfront::distance(truth, &chosen.sequence).unwrap(), 5);
     let recovered = g.consensus().unwrap();
     assert_eq!(recovered.sequence, truth);
+    // All observations have the same length. Robust accepts the shorter
+    // plurality in this case and loses five bytes to incoming.
+    let guess = g.consensus_with(ConsensusMethod::Robust).unwrap();
+    assert_eq!(guess.sequence, draft);
+    replay(&g, &guess);
     assert!(g.paths().all(|p| p != recovered.walk));
     replay(&g, &chosen);
     replay(&g, &recovered);
@@ -336,4 +341,95 @@ fn an_extra_copy_can_outweigh_a_majority() {
     assert_eq!(bitfront::distance(&a.sequence, &b.sequence).unwrap(), 2);
     for c in [&a, &b] { replay(&g, c); }
     assert_eq!(g.consensus().unwrap(), a);
+}
+
+#[test]
+fn robust_can_change_repeat_length_with_original_edge_counts() {
+    let mut g = graph(&[b"AAA", b"AA", b"AAAA"]);
+    let old = g.consensus().unwrap();
+    assert_eq!(old.sequence, b"AAAA");
+    let result = g.consensus_with(ConsensusMethod::Robust).unwrap();
+    assert_eq!(result.sequence, b"AAA");
+    assert_eq!(result.walk, [1, 2, 3]);
+    assert_eq!(result.edge_support, [1, 2, 3, 3]);
+    assert_eq!(result.total_support, 9);
+    replay(&g, &result);
+    assert_eq!(g.consensus().unwrap(), old);
+    assert_eq!(g.consensus_with(ConsensusMethod::Robust).unwrap(), result);
+
+    // A subsequent update yields exactly the same graph as uninterrupted construction.
+    g.add(&mut Aligner::new(2, 5, 1).unwrap(), b"A-").unwrap();
+    let other = graph(&[b"AAA", b"AA", b"AAAA", b"A-"]);
+    assert!(g.paths().eq(other.paths()));
+    assert_eq!(g.edges(), other.edges());
+    assert_eq!(g.consensus().unwrap(), other.consensus().unwrap());
+    assert_eq!(g.consensus_with(ConsensusMethod::Robust), other.consensus_with(ConsensusMethod::Robust));
+    assert_eq!(result.sequence, b"AAA");
+}
+
+#[test]
+fn robust_handles_empty_and_literal_bytes_and_refuses_excess_work() {
+    let bytes: Vec<u8> = (0..=255).collect();
+    for word in [b"".as_slice(), &bytes] {
+        let g = graph(&[word, word, word]);
+        let result = g.consensus_with(ConsensusMethod::Robust).unwrap();
+        replay(&g, &result);
+        assert_eq!(result.sequence, word);
+        assert_eq!(result, g.consensus().unwrap());
+    }
+    let g = graph(&[b"".as_slice(); 513]);
+    assert!(matches!(g.consensus_with(ConsensusMethod::Robust),
+        Err(ConsensusError::RobustLimit { limit: 512, .. })));
+    assert_eq!(g.consensus().unwrap().edge_support, [513]);
+}
+
+#[test]
+fn robust_can_recombine_or_reject_a_long_insertion() {
+    let g = graph(&[b"AA", b"AAB", b"BAA"]);
+    let c = g.consensus_with(ConsensusMethod::Robust).unwrap();
+    assert_eq!(c.sequence, b"AAA");
+    assert_eq!(c.walk, [1, 2, 5]);
+    assert!(g.paths().all(|p| p != c.walk));
+    replay(&g, &c);
+    // AA is nearer to the reads in total. Robust need not minimize this sum.
+    let sum = |s: &[u8]| [b"AA".as_slice(), b"AAB", b"BAA"].into_iter()
+        .map(|r| bitfront::distance(s, r).unwrap()).sum::<usize>();
+    assert!(sum(b"AA") < sum(&c.sequence));
+
+    let long = [b"A".as_slice(), &[b'G'; 259], b"C"].concat();
+    for reads in [[b"AC".as_slice(), b"AC", &long], [&long, b"AC", b"AC"]] {
+        let g = graph(&reads);
+        let answer = g.consensus_with(ConsensusMethod::Robust).unwrap();
+        assert_eq!(answer.sequence, b"AC");
+        replay(&g, &answer);
+    }
+}
+
+#[test]
+fn robust_dimension_limits_are_inclusive_and_local_to_that_method() {
+    use ConsensusError::RobustLimit;
+    use ConsensusMethod::Robust;
+
+    // 512 observations and 131,072 bytes. One more byte crosses the
+    // volume budget while keeping the same depth.
+    let word = [b'-'; 256];
+    let mut g = graph(&[word.as_slice(); 511]);
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    g.add(&mut a, &word).unwrap();
+    let c = g.consensus_with(Robust).unwrap();
+    assert_eq!(c.sequence, word);
+    assert_eq!(c.edge_support, [512; 257]);
+
+    let mut g = graph(&[word.as_slice(); 511]);
+    g.add(&mut a, &[b'-'; 257]).unwrap();
+    assert!(matches!(g.consensus_with(Robust), Err(RobustLimit { limit: 131_072, .. })));
+    assert_eq!(g.consensus().unwrap().sequence, word);
+
+    // Refuse a dense product before constructing a draft. The cheaper
+    // incoming vote still works and needs no alignment workspace.
+    for (len, limit) in [(18_432, 300_000_000), (18_433, 18_432)] {
+        let g = Graph::from_read(&vec![0xff; len]).unwrap();
+        assert!(matches!(g.consensus_with(Robust), Err(RobustLimit { limit: n, .. }) if n == limit));
+        assert_eq!(g.consensus().unwrap().walk.len(), len);
+    }
 }
