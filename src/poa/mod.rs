@@ -15,6 +15,8 @@
 //! observations, without any confidence calibration. For an estimate
 //! that can leave the graph, use [`estimate_template`] on reads or
 //! [`Graph::estimate_template`] on an existing graph.
+//! [`TemplateEstimator`] can use multiple workers for either estimation
+//! or Robust selection. The default is serial.
 //!
 //! ```
 //! use bitfront::{graph::Aligner, poa::Graph};
@@ -45,7 +47,7 @@ mod update;
 mod tests;
 
 pub use consensus::{
-    Consensus, ConsensusError, ConsensusMethod, ConsensusWeights, TemplateReads, estimate_template,
+    Consensus, ConsensusError, ConsensusMethod, ConsensusWeights, TemplateEstimator, TemplateReads, estimate_template,
 };
 
 /// A labelled vertex and its evidence.

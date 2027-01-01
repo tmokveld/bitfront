@@ -187,6 +187,14 @@ fuzz_target!(|data: &[u8]| {
         let estimate = observed.estimate(&mut a).unwrap();
         assert_eq!(g.estimate_template().unwrap(), estimate);
         if model == (2, 5, 1) { assert_eq!(bitfront::estimate_template(&reads).unwrap(), estimate); }
+        if adaptive {
+            static POOL: std::sync::OnceLock<poa::TemplateEstimator> = std::sync::OnceLock::new();
+            let pool = POOL.get_or_init(|| {
+                poa::TemplateEstimator::with_threads(3.try_into().unwrap()).unwrap()
+            });
+            assert_eq!(pool.estimate_graph(&g).unwrap(), estimate);
+            assert_eq!(pool.robust(&g), g.consensus_with(poa::ConsensusMethod::Robust));
+        }
         if reads.iter().all(|&read| read == reads[0]) { assert_eq!(estimate, reads[0]); }
         assert_eq!(check::observe(&batch.unwrap(), &reads), table.state());
     }

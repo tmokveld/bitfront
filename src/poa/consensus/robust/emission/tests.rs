@@ -127,3 +127,24 @@ fn incomplete_windows_match_scalar_cells() {
         }
     }
 }
+
+#[test]
+fn likelihood_reuses_two_rows_through_changes_of_band_and_length() {
+    let mut work = Workspace::default();
+    let ch = Rates::balanced(0.17).kernel(4);
+    let w: Vec<_> = (0..41).map(|i| (i * 5 % 4) as u8).collect();
+    let r: Vec<_> = (0..83).map(|i| (i * 3 % 4) as u8).collect();
+    for radius in [0, 4, 1, 17, 6] {
+        for m in [0, 1, 7, 30, 41, 20, 2] {
+            for n in [2 * m + 1, 2 * m, m + 1, m, m / 2, 1, 0] {
+                let want = work.forward::<true>(&w[..m], &r[..n], radius, ch).unwrap();
+                let got = work.likelihood(&w[..m], &r[..n], radius, ch).unwrap();
+                assert_eq!(got.map(f64::to_bits), want.map(f64::to_bits));
+                if n <= 2 * m {
+                    assert_eq!(work.rows.len(), 2 * (work.width + 4));
+                }
+            }
+        }
+    }
+    assert_eq!(work.defer(usize::MAX), Err(super::super::InputTooLong));
+}

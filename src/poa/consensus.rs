@@ -10,7 +10,7 @@ mod score;
 mod walk;
 
 pub use error::ConsensusError;
-pub use robust::{TemplateReads, estimate_template};
+pub use robust::{TemplateEstimator, TemplateReads, estimate_template};
 pub use score::{ConsensusMethod, ConsensusWeights};
 
 /// A supported path and its evidence at the time of extraction.

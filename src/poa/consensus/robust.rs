@@ -43,7 +43,7 @@ mod splice;
 mod template;
 mod terminal;
 
-pub use template::{TemplateReads, estimate_template};
+pub use template::{TemplateEstimator, TemplateReads, estimate_template};
 
 type Result<T> = std::result::Result<T, ConsensusError>;
 type Reads = [Vec<u8>];
@@ -62,28 +62,40 @@ fn product(vertices: usize, rows: usize) -> Result<()> {
     limit(vertices.saturating_mul(rows), MAX_PRODUCT, "vertex × row pairs")
 }
 
-// The seed can hold a supported answer different from its draft word.
-// Only a request for a walk needs final projection and selection.
-enum Draft {
-    Held(Consensus),
-    Proposed { incoming: Consensus, base: Consensus, seed: Estimate },
+// Every branch has a supported baseline. A proposal can hold a supported
+// answer different from its draft word, even if revision has stopped.
+struct Draft {
+    base: Consensus,
+    proposal: Option<Proposal>,
+}
+
+struct Proposal {
+    incoming: Consensus,
+    seed: Estimate,
 }
 
 impl Draft {
+    fn held(base: Consensus) -> Self {
+        Self { base, proposal: None }
+    }
+
     fn into_word(self) -> Vec<u8> {
-        match self {
-            Self::Held(c) => c.sequence,
-            Self::Proposed { seed, .. } => seed.word,
+        match self.proposal {
+            None => self.base.sequence,
+            Some(p) => p.seed.word,
+        }
+    }
+
+    fn into_consensus(self, graph: &Graph, reads: &Reads) -> Result<Consensus> {
+        match self.proposal {
+            None => Ok(self.base),
+            Some(p) => choose::finish(graph, reads, p.incoming, self.base, p.seed),
         }
     }
 }
 
 pub(super) fn select(g: &Graph) -> Result<Consensus> {
-    let (draft, reads) = from_graph(g)?;
-    match draft {
-        Draft::Held(c) => Ok(c),
-        Draft::Proposed { incoming, base, seed } => choose::finish(g, &reads, incoming, base, seed),
-    }
+    TemplateEstimator::default().robust(g)
 }
 
 fn checked(g: &Graph) -> Result<(Consensus, usize)> {
@@ -109,7 +121,7 @@ fn checked(g: &Graph) -> Result<(Consensus, usize)> {
     Ok((incoming, longest))
 }
 
-fn from_graph(g: &Graph) -> Result<(Draft, Vec<Vec<u8>>)> {
+fn from_graph(g: &Graph, estimator: &TemplateEstimator) -> Result<(Draft, Vec<Vec<u8>>)> {
     let (incoming, longest) = checked(g)?;
     let mut reads = buffer(g.paths().len())?;
     for path in g.paths() {
@@ -119,16 +131,44 @@ fn from_graph(g: &Graph) -> Result<(Draft, Vec<Vec<u8>>)> {
         }
         reads.push(word);
     }
-    Ok((draft(g, incoming, longest, &reads)?, reads))
+    Ok((estimator.draft(g, incoming, longest, &reads)?, reads))
 }
 
-fn draft(g: &Graph, incoming: Consensus, longest: usize, reads: &Reads) -> Result<Draft> {
+#[derive(Clone, Copy)]
+struct Workers(usize);
+
+impl Workers {
+    // Scheduling choices only. The serial route runs the same fit.
+    fn worthwhile(len: usize, depth: usize) -> bool {
+        depth > 1 && len * depth >= 1500
+    }
+
+    fn count(self, len: usize, depth: usize, pitch: usize, radius: usize) -> usize {
+        if self.0 <= 1 || !Self::worthwhile(len, depth) {
+            return 1;
+        }
+        // Aim for 32 MiB across the large per-worker tables. Count
+        // 64-bit values for the score and probability rows, padding,
+        // normalization and deferred counts. Other buffers (including
+        // read-sized suffix rows) and worker stacks are additional.
+        let cells = (len + 1) * (pitch + 2 * radius + 16);
+        self.0.min(depth).min(4 * 1024 * 1024 / cells).max(1)
+    }
+}
+
+fn draft(
+    g: &Graph,
+    incoming: Consensus,
+    longest: usize,
+    reads: &Reads,
+    workers: Workers,
+) -> Result<Draft> {
     let vertices = g.dag().nodes().len();
     if reads.iter().all(|x| *x == incoming.sequence) {
         product(vertices, longest + 5)?;
-        return Ok(Draft::Held(incoming));
+        return Ok(Draft::held(incoming));
     }
-    let base = baseline::build(g, &incoming, reads)?;
+    let base = baseline::build(g, &incoming, reads, workers)?;
     limit(base.nearest.sequence.len(), MAX_LENGTH, "bytes in the baseline")?;
 
     // A separate domain for the more expensive, small-alphabet models.
@@ -143,13 +183,13 @@ fn draft(g: &Graph, incoming: Consensus, longest: usize, reads: &Reads) -> Resul
         || present.into_iter().filter(|&x| x).count() > 8
     {
         product(vertices, base.nearest.sequence.len() + 5)?;
-        return Ok(Draft::Held(base.nearest));
+        return Ok(Draft::held(base.nearest));
     }
 
-    let seed = estimate::estimate(g, &incoming, reads, &base)?;
+    let seed = estimate::estimate(g, &incoming, reads, &base, workers)?;
     limit(seed.word.len(), MAX_LENGTH, "bytes in the estimated word")?;
     product(vertices, seed.word.len() + 5)?;
-    Ok(Draft::Proposed { incoming, base: base.nearest, seed })
+    Ok(Draft { base: base.nearest, proposal: Some(Proposal { incoming, seed }) })
 }
 
 // Only distinctions that affect later choices. A stopped estimate can

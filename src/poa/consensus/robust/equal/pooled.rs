@@ -42,7 +42,8 @@ fn propose(set: &mut Vec<(Vec<u8>, i64)>, word: Vec<u8>, reads: &Reads, f: &Fit)
     p.add = (h + t) * 0.5;
     p.drop = (h - t) * 0.5;
     let rates = fit::individual(p, 1.);
-    let Some(log) = period::likelihood(&word, reads, (2 * f.radius + 4).min(44), rates)? else {
+    let Some(log) = period::likelihood(&word, reads, (2 * f.radius + 4).min(44), rates, f.workers)?
+    else {
         return Ok(false);
     };
     set.push((word, fit::threshold(log)));

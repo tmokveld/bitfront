@@ -175,7 +175,9 @@ Whole-query cost workers can follow a wavefront along sparsely branching paths. 
 
 Call `bitfront::estimate_template(["AA", "AB", "BC", "CC"])?` for owned
 bytes, or `g.estimate_template()?` to reuse a progressive graph. A shared
-error or a long repeat can mislead the estimate.
+error or a long repeat can mislead the estimate. For larger inputs,
+[`poa::TemplateEstimator`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#fit-with-several-workers)
+can fit observations with several workers. The default is serial.
 
 Each `bitfront::poa` addition uses one affine penalty and aligns globally to a complete path. The resulting multiple alignment depends on read order. Consensus uses traversal counts and can combine parts of different reads. This heuristic has no confidence calibration. See [the complete example](examples/poa.rs) for snapshots, paths and support.
 

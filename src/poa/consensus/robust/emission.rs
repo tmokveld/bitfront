@@ -139,6 +139,8 @@ pub(super) struct Workspace {
     scales: Vec<f64>,
     later: Vec<f64>,
     here: Vec<f64>,
+    // A worker saves one update per position in the same reverse order.
+    pending: Option<Vec<(Counts, f64)>>,
 }
 
 fn usable(mass: f64) -> bool {
@@ -146,7 +148,21 @@ fn usable(mass: f64) -> bool {
 }
 
 impl Workspace {
-    fn forward(
+    pub fn defer(&mut self, len: usize) -> Result<()> {
+        let events = self.pending.get_or_insert_with(Vec::new);
+        events.clear();
+        events.try_reserve_exact(len).map_err(|_| super::InputTooLong)
+    }
+
+    pub fn replay(&mut self, amounts: &mut Counts) {
+        let events = self.pending.as_mut().unwrap();
+        for &(count, weight) in events.iter() {
+            amounts.plus(count, weight);
+        }
+        events.clear();
+    }
+
+    fn forward<const KEEP: bool>(
         &mut self,
         w: &[u8],
         read: &[u8],
@@ -159,12 +175,16 @@ impl Workspace {
         }
         let width = (n + 1).min(2 * radius + 1);
         self.width = width;
-        // The band slides by 0..=2 places. f64x2 zeros on either
+        // The band slides by 0..=2 places. Two zeros on either
         // side make every predecessor slice contiguous.
         let stride = width + 4;
         reset(&mut self.starts, m + 1, 0)?;
         reset(&mut self.scales, m + 1, 1.)?;
-        reset(&mut self.rows, (m + 1) * stride, 0.)?;
+        // Edit scoring needs every prefix. Likelihood alone can use
+        // two rows. Each step overwrites all interior cells, leaving
+        // the two zero padding cells on each side intact.
+        let rows = if KEEP { m + 1 } else { 2 };
+        reset(&mut self.rows, rows * stride, 0.)?;
         for (i, start) in self.starts.iter_mut().enumerate() {
             let mid = i * n / m.max(1);
             *start = mid.saturating_sub(radius).min(n + 1 - width);
@@ -173,7 +193,9 @@ impl Workspace {
         for (i, &byte) in w.iter().enumerate() {
             let lo = self.starts[i + 1];
             let shift = lo - self.starts[i];
-            let (previous, rest) = self.rows[i * stride..].split_at_mut(stride);
+            let start = if KEEP { i * stride } else { 0 };
+            let (a, b) = self.rows[start..].split_at_mut(stride);
+            let (previous, rest) = if KEEP || i % 2 == 0 { (a, b) } else { (b, a) };
             let prev = &previous[shift..];
             let row = &mut rest[2..][..width];
             ch.advance(byte, read, lo, prev, row);
@@ -187,7 +209,8 @@ impl Workspace {
             }
             self.scales[i + 1] = z;
         }
-        let end = self.rows[m * stride + width + 1];
+        let last = if KEEP { m } else { m % 2 };
+        let end = self.rows[last * stride + width + 1];
         if !usable(end) {
             return Ok(None);
         }
@@ -201,7 +224,7 @@ impl Workspace {
         radius: usize,
         ch: Channel,
     ) -> Result<Option<f64>> {
-        self.forward(w, r, radius, ch)
+        self.forward::<false>(w, r, radius, ch)
     }
 
     fn row(&self, i: usize) -> &[f64] {
@@ -277,7 +300,7 @@ impl Scores {
         weights: &[f64],
         work: &mut Workspace,
     ) -> Result<bool> {
-        let Some(log) = work.forward(w, read, radius, ch)? else { return Ok(false) };
+        let Some(log) = work.forward::<true>(w, read, radius, ch)? else { return Ok(false) };
         self.log += log;
         let (m, n) = (w.len(), read.len());
         let mut after = std::mem::take(&mut work.later);
@@ -343,7 +366,13 @@ impl Scores {
                     drop: shorter * ch.drop,
                     sub: (base[1].to_array()[1] - x.single.to_array()[1]).max(0.) * ch.sub,
                 };
-                self.amounts.plus(count, weights[i] / z);
+                let weight = weights[i] / z;
+                if let Some(events) = &mut work.pending {
+                    // defer reserved space for all m positions.
+                    events.push((count, weight));
+                } else {
+                    self.amounts.plus(count, weight);
+                }
             }
             // Letters include every read byte. Clearing just those
             // entries avoids initializing 256 counters at every cut.

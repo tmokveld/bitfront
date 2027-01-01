@@ -9,6 +9,8 @@ use super::super::{
 };
 use std::cmp::Reverse;
 
+mod groups;
+
 #[derive(Clone, Copy)]
 struct Weights {
     same: f64,
@@ -120,7 +122,7 @@ struct Pass {
 
 // A repeat has one offer for adding a copy at its start, one for
 // removing the copy ending at its next boundary.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Repeat {
     period: usize,
     longer: i64,
@@ -259,25 +261,25 @@ impl Pass {
     }
 }
 
-pub(super) fn refine(old: &[u8], reads: &Reads, radius: usize) -> Result<Vec<u8>> {
+pub(super) fn refine(
+    old: &[u8],
+    reads: &Reads,
+    radius: usize,
+    workers: super::super::Workers,
+) -> Result<Vec<u8>> {
     let letters = alphabet(reads)?;
     let mut word = pileup::step(old, reads)?;
     limit(word.len(), MAX_LENGTH, "bytes in the aligned draft")?;
     let weights = Weights::fit(&word, reads, letters.len())?;
-    let mut pass = Pass::default();
+    let mut passes = groups::Passes::default();
     for _ in 0..10 {
         if word.is_empty() {
             break;
         }
-        let mut scores = filled((2 * letters.len() + 1) * (word.len() + 1), 0)?;
-        let mut usable = true;
-        for r in reads {
-            if !pass.observe(&word, r, radius, weights, Votes::Letters(&letters, &mut scores))? {
-                usable = false;
-                break;
-            }
-        }
-        if !usable {
+        let pitch = 2 * letters.len() + 1;
+        let mut scores = filled(pitch * (word.len() + 1), 0)?;
+        let votes = Votes::Letters(&letters, &mut scores);
+        if !passes.observe(&word, reads, radius, weights, workers, votes)? {
             break;
         }
         let edits = changes::single(&word, &letters, &scores, 0)?;
@@ -299,10 +301,8 @@ pub(super) fn refine(old: &[u8], reads: &Reads, radius: usize) -> Result<Vec<u8>
             break;
         }
         let t = Weights::fit(&word, reads, letters.len())?;
-        for r in reads {
-            if !pass.observe(&word, r, radius, t, Votes::Copies(&mut sites))? {
-                return Ok(word);
-            }
+        if !passes.observe(&word, reads, radius, t, workers, Votes::Copies(&mut sites))? {
+            return Ok(word);
         }
         let mut best = None;
         for (i, row) in sites.iter().enumerate() {

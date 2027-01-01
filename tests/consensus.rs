@@ -713,3 +713,64 @@ fn diverse_batch_errors_do_not_consume_the_input() {
     assert_eq!(g.paths().len(), 512);
     assert!(g.edges().iter().any(|e| e.from == SOURCE && e.to == SINK && e.support == 511));
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn template_workers_reuse_a_pool_without_changing_the_answer() {
+    use bitfront::poa::{TemplateEstimator, TemplateReads, ConsensusMethod::Robust};
+
+    // Uneven groups, a duplicate and different insertion sites. Enough
+    // aligned cells to use several workers during fitting.
+    let base: Vec<_> = (0usize..160).map(|i| [0, 45, 128, 255][(i * i / 7 + i) % 4]).collect();
+    let mut reads = Vec::new();
+    for j in 0..13 {
+        let mut r = base.clone();
+        r.remove(9 * j);
+        r[3 * j] ^= 128;
+        if j % 3 != 0 {
+            r.insert(5 * j, 45);
+        }
+        reads.push(r);
+    }
+    reads[12] = reads[1].clone();
+    let mut batch = TemplateReads::default();
+    for read in &reads {
+        batch.push(read).unwrap();
+    }
+    let mut worker = Aligner::new(2, 2, 1).unwrap();
+    let original = bitfront::estimate_template(&reads).unwrap();
+    let input = batch.estimate(&mut worker).unwrap();
+    let mut ordered = batch.build_diverse(&mut worker).unwrap();
+    let incoming = ordered.consensus().unwrap();
+    let wanted = ordered.consensus_with(Robust).unwrap();
+    let draft = ordered.estimate_template().unwrap();
+    replay(&ordered, &wanted);
+    for n in [1usize, 3, 8, usize::MAX] {
+        let pool = TemplateEstimator::with_threads(n.try_into().unwrap()).unwrap();
+        assert_eq!(pool.estimate_template(&reads).unwrap(), original);
+        assert_eq!(pool.estimate_batch(&batch, &mut worker).unwrap(), input);
+        assert_eq!(pool.estimate_graph(&ordered).unwrap(), draft);
+        assert_eq!(pool.robust(&ordered).unwrap(), wanted);
+        assert_eq!(pool.estimate_template([""; 513]), bitfront::estimate_template([""; 513]));
+        assert_eq!(
+            pool.estimate_batch(&TemplateReads::default(), &mut worker),
+            Err(ConsensusError::NoReads)
+        );
+        assert_eq!(pool.estimate_template(["AA", "AB", "BC", "CC"]).unwrap(), b"AC");
+        assert_eq!(ordered.consensus().unwrap(), incoming);
+    }
+    let pool = TemplateEstimator::with_threads(3.try_into().unwrap()).unwrap();
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| pool.robust(&ordered));
+        let b = scope.spawn(|| pool.estimate_graph(&ordered));
+        assert_eq!(a.join().unwrap().unwrap(), wanted);
+        assert_eq!(b.join().unwrap().unwrap(), draft);
+    });
+    ordered.add(&mut worker, &base).unwrap();
+    assert_eq!(pool.robust(&ordered), ordered.consensus_with(Robust));
+    assert_eq!(pool.estimate_graph(&ordered), ordered.estimate_template());
+
+    let many = Graph::from_reads([""; 513], &mut worker).unwrap();
+    assert_eq!(pool.robust(&many), many.consensus_with(Robust));
+    assert_eq!(pool.estimate_graph(&many), many.estimate_template());
+}

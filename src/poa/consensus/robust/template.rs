@@ -1,8 +1,12 @@
 //! Collect before building. Ignore untrusted length hints, count empty
 //! reads, and check the budget before copying even the first observation.
 
-use super::{ConsensusError, Graph, InputTooLong, MAX_LENGTH, MAX_READS, MAX_VOLUME, Result, limit};
+use super::{
+    Consensus, ConsensusError, Draft, Graph, InputTooLong, MAX_LENGTH, MAX_READS, MAX_VOLUME,
+    Reads, Result, Workers, limit,
+};
 use crate::graph::{Aligner, Error};
+use std::{io, num::NonZeroUsize};
 
 /// Estimate one unknown byte string from a nonempty iterable of noisy copies.
 ///
@@ -16,7 +20,8 @@ use crate::graph::{Aligner, Error};
 /// with mismatch 2 and gap cost 5 + length, then uses the draft described
 /// by [`Graph::estimate_template`]. To set the construction penalties use
 /// [`TemplateReads::estimate`]. For a supported walk with traversal counts,
-/// use [`Graph::consensus_with`] instead.
+/// use [`Graph::consensus_with`] instead. To give the fitting passes
+/// more workers, see [`TemplateEstimator`].
 ///
 /// # Errors
 /// Returns [`ConsensusError::NoReads`] for an empty iterator. Stops at the
@@ -34,11 +39,7 @@ where
     I: IntoIterator,
     I::Item: AsRef<[u8]>,
 {
-    let mut batch = TemplateReads::default();
-    for read in reads {
-        batch.push(read.as_ref())?;
-    }
-    batch.estimate(&mut Aligner::new(2, 5, 1).map_err(ConsensusError::Construction)?)
+    TemplateEstimator::default().estimate_template(reads)
 }
 
 /// A bounded collection for [`estimate_template`]. Use this for fallible
@@ -96,12 +97,7 @@ impl TemplateReads {
     /// [`ConsensusError::Construction`] for other graph errors. Propagates
     /// [`Graph::estimate_template`] errors.
     pub fn estimate(&self, aligner: &mut Aligner) -> Result<Vec<u8>> {
-        if self.reads.is_empty() {
-            return Err(ConsensusError::NoReads);
-        }
-        let g = Graph::from_reads(&self.reads, aligner).map_err(construction_error)?;
-        let (incoming, longest) = super::checked(&g)?;
-        Ok(super::draft(&g, incoming, longest, &self.reads)?.into_word())
+        TemplateEstimator::default().estimate_batch(self, aligner)
     }
 
     /// Build a graph in a deterministic order derived from the observations.
@@ -197,6 +193,114 @@ impl Graph {
     /// Check L + 1 rows and the draft length + 5, as well as intermediate
     /// projections. Storage failures return [`ConsensusError::InputTooLong`].
     pub fn estimate_template(&self) -> Result<Vec<u8>> {
-        Ok(super::from_graph(self)?.0.into_word())
+        TemplateEstimator::default().estimate_graph(self)
+    }
+}
+
+/// Execution settings for estimating one template or choosing a Robust walk.
+///
+/// The default is serial, just like [`estimate_template`] and the methods on
+/// [`Graph`]. [`Self::with_threads`] creates a private pool for reuse across
+/// calls. It shares work across observations during fitting. Construction
+/// and graph traversal stay ordered. Workers can use considerably more
+/// memory for temporary scores. Small inputs can be faster in serial.
+///
+/// ```no_run
+/// use bitfront::poa::TemplateEstimator;
+/// let estimator = TemplateEstimator::with_threads(4.try_into()?)?;
+/// let bytes = estimator.estimate_template(["AA", "AB", "BC", "CC"])?;
+/// assert_eq!(bytes, b"AC");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Default)]
+pub struct TemplateEstimator {
+    pool: Option<rayon::ThreadPool>,
+}
+
+impl TemplateEstimator {
+    /// Use up to the requested number of threads, capped at eight.
+    /// One uses the calling thread. Individual passes may use fewer
+    /// workers to limit scratch space or avoid scheduling small jobs.
+    ///
+    /// # Errors
+    /// Returns an I/O error if a requested pool cannot be created, for
+    /// example on a platform without thread support.
+    pub fn with_threads(threads: NonZeroUsize) -> io::Result<Self> {
+        if threads.get() == 1 {
+            return Ok(Self::default());
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.get().min(8))
+            .build()
+            .map_err(io::Error::other)?;
+        Ok(Self { pool: Some(pool) })
+    }
+
+    /// Estimate from a nonempty iterable using the default construction prices.
+    ///
+    /// # Errors
+    /// The same input limits and errors as [`crate::estimate_template`] apply.
+    pub fn estimate_template<I>(&self, reads: I) -> Result<Vec<u8>>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<[u8]>,
+    {
+        let mut batch = TemplateReads::default();
+        for read in reads {
+            batch.push(read.as_ref())?;
+        }
+        self.estimate_batch(
+            &batch,
+            &mut Aligner::new(2, 5, 1).map_err(ConsensusError::Construction)?,
+        )
+    }
+
+    /// Estimate with an input-order temporary graph and caller-supplied aligner.
+    ///
+    /// # Errors
+    /// Propagates the errors described by [`TemplateReads::estimate`].
+    pub fn estimate_batch(&self, batch: &TemplateReads, aligner: &mut Aligner) -> Result<Vec<u8>> {
+        if batch.reads.is_empty() {
+            return Err(ConsensusError::NoReads);
+        }
+        let g = Graph::from_reads(&batch.reads, aligner).map_err(construction_error)?;
+        let (incoming, longest) = super::checked(&g)?;
+        Ok(self.draft(&g, incoming, longest, &batch.reads)?.into_word())
+    }
+
+    /// Estimate bytes from an existing graph without requiring a supported path.
+    ///
+    /// # Errors
+    /// Propagates the errors described by [`Graph::estimate_template`].
+    pub fn estimate_graph(&self, graph: &Graph) -> Result<Vec<u8>> {
+        Ok(super::from_graph(graph, self)?.0.into_word())
+    }
+
+    /// Select a supported [`Robust`](crate::poa::ConsensusMethod::Robust)
+    /// walk and return its original traversal counts.
+    ///
+    /// # Errors
+    /// The same resource limits and errors as [`Graph::consensus_with`]
+    /// with the Robust method apply.
+    pub fn robust(&self, graph: &Graph) -> Result<Consensus> {
+        let (draft, reads) = super::from_graph(graph, self)?;
+        draft.into_consensus(graph, &reads)
+    }
+
+    pub(super) fn draft(
+        &self,
+        g: &Graph,
+        incoming: Consensus,
+        longest: usize,
+        reads: &Reads,
+    ) -> Result<Draft> {
+        let run = |n| super::draft(g, incoming, longest, reads, Workers(n));
+        if let Some(pool) = &self.pool
+            && Workers::worthwhile(longest, reads.len())
+        {
+            pool.install(|| run(pool.current_num_threads()))
+        } else {
+            run(1)
+        }
     }
 }

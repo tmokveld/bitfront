@@ -503,6 +503,39 @@ Collecting the reads takes O(N + B) extra space and building the
 temporary graph charges every addition. Reusing an existing graph
 avoids rebuilding it.
 
+### Fit with several workers
+
+The default calls use one thread. For longer inputs with many reads,
+`poa::TemplateEstimator` can share the fitting work across observations.
+Create the pool once for a series of calls. Construction, projection and
+final selection stay ordered. The estimator retains no graph or previous
+answer. It preserves the order of floating-point sums and the supported
+walk's ties.
+
+```rust
+use bitfront::{graph::Aligner, poa::{Graph, TemplateEstimator}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let estimator = TemplateEstimator::with_threads(4.try_into()?)?;
+    let reads = ["AA", "AB", "BC", "CC"];
+    let bytes = estimator.estimate_template(reads)?;
+    let graph = Graph::from_reads(reads, &mut Aligner::new(2, 5, 1)?)?;
+    assert_eq!(bytes, estimator.estimate_graph(&graph)?);
+    let supported = estimator.robust(&graph)?;
+    assert_eq!(graph.consensus_from_walk(&supported.walk)?, supported);
+    Ok(())
+}
+```
+
+Use `estimator.estimate_batch(&batch, &mut aligner)` with a
+`TemplateReads` collection and custom prices. For a diverse build,
+call `estimate_graph` or `robust` on the graph you built. Each pass uses
+at most eight workers and can use fewer for small inputs or large tables.
+Each worker may need its own temporary rows, edit scores and counts.
+Starting a pool can cost more than the work for a small batch. Use the
+serial calls on platforms without thread support. A failure to create
+a requested pool returns an I/O error.
+
 ## Choose a consensus
 
 A progressive graph retains more than the frozen alignment target.
@@ -616,7 +649,9 @@ observations costs O(N + B). A draft of length D can take
 O((D + 1)(B + N)) time for a pass of pairwise comparisons and
 O((D + 1)(V + E)) for a projection. There can be many passes.
 The basic fit uses up to ten iterations. A band of width W stores
-O((D + 1)W) forward values for one read. The secondary projection
+O((D + 1)W) forward values per active read when scoring edits.
+Likelihood alone needs two rows plus O(D) scales and offsets.
+The secondary projection
 stores a band of at most (D + 1)V four-byte traceback entries plus
 O(D + V + E) workspace.
 Repeat fits, local edits and disagreements between alternatives

@@ -173,6 +173,7 @@ pub(super) fn resolve(
     base: &Base,
     reads: &Reads,
     initial: &Estimate,
+    workers: super::Workers,
 ) -> Result<Option<Estimate>> {
     let (n, m) = (reads.len(), reads[0].len());
     if !(4..=64).contains(&n)
@@ -213,7 +214,8 @@ pub(super) fn resolve(
         let eligible =
             7 * e >= m * n && 7 * short >= e && 2 * s.long < e && 10 * both >= short && 2 * drift < e;
         if (likely || eligible && k >= 2)
-            && let Some(mut f) = fit::estimate(&old.sequence, reads, false, fit::Shrink::Standard)?
+            && let Some(mut f) =
+                fit::estimate(&old.sequence, reads, false, fit::Shrink::Standard, workers)?
         {
             period::improve(&mut f, reads, 0.)?;
             if k >= 2

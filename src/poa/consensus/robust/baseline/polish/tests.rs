@@ -42,7 +42,7 @@ fn full_width_letter_scores_agree_with_all_scripts() {
                 pass.observe(word, read, 10, t, Votes::Letters(&letters, &mut scores)).unwrap()
             );
             let z = mass(word, read, t);
-            for (i, row) in scores.chunks_exact(5).enumerate() {
+            for (i, row) in scores.as_chunks::<5>().0.iter().enumerate() {
                 let score = |n, offer: &[u8]| {
                     let next = [&word[..i], offer, &word[i + n..]].concat();
                     ((mass(&next, read, t) / z).ln() * 1024.).round() as i64
@@ -59,5 +59,36 @@ fn full_width_letter_scores_agree_with_all_scripts() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn partitioned_observations_preserve_repeat_and_letter_scores() {
+    use super::super::super::Workers;
+
+    let w = b"ab".repeat(101);
+    let mut reads = Vec::new();
+    for k in 0..11 {
+        let mut r = w.clone();
+        if k % 2 == 0 {
+            r.drain(k..k + 2);
+        }
+        r[11 * k] = b'x';
+        reads.push(r);
+    }
+    let t = Weights::fit(&w, &reads, 3).unwrap();
+    let mut passes = groups::Passes::default();
+    let mut expected = None;
+    for n in [1, 2, 7, 8, 3] {
+        let mut scores = vec![0; (w.len() + 1) * 7];
+        let votes = Votes::Letters(b"abx", &mut scores);
+        assert!(passes.observe(&w, &reads, 8, t, Workers(n), votes).unwrap());
+        let mut sites = repeats(&w).unwrap();
+        let votes = Votes::Copies(&mut sites);
+        assert!(passes.observe(&w, &reads, 8, t, Workers(n), votes).unwrap());
+        let pairs: Vec<_> = sites.iter().flatten().map(|r| (r.longer, r.shorter)).collect();
+        assert!(!pairs.is_empty());
+        let observed = (scores, pairs);
+        assert_eq!(expected.get_or_insert_with(|| observed.clone()), &observed);
     }
 }
