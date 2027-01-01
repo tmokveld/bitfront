@@ -88,6 +88,7 @@ pub mod batch;
 mod builder;
 mod clipped;
 mod dag;
+mod evidence;
 pub mod io;
 mod local;
 mod overlap;
@@ -105,6 +106,7 @@ pub(crate) mod tests;
 
 pub use builder::{BuildError, DagBuilder, Segment};
 pub use dag::Dag;
+pub use evidence::{Selection, StrandEvidence, StrandOutcome};
 pub(crate) use dag::reserved;
 pub use local::LocalAligner;
 pub use overlap::{FreeEnds, OverlapError};

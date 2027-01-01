@@ -85,8 +85,8 @@ impl Aligner {
 /// `Ok(None)`. Each error affects only that query. Streams consume this
 /// view and follow the same limits, ordering and cancellation as [`Aligner`].
 pub struct Strands<'a> {
-    worker: &'a mut Aligner,
-    policy: StrandPolicy,
+    pub(super) worker: &'a mut Aligner,
+    pub(super) policy: StrandPolicy,
 }
 
 impl Strands<'_> {

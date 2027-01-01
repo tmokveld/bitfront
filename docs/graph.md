@@ -273,6 +273,30 @@ Only the winner enters the result buffer.
 Run `cargo run --locked --no-default-features --example graph_strands`
 for [prepared, imported and frozen targets](../examples/graph_strands.rs).
 
+### Did the winning strand tie?
+
+Use `worker.strands(policy).evidence()` with the same six scalar, slice
+and stream methods. The [example](../examples/graph_evidence.rs) compares
+both orientations of `GTCC`. Calling `score` is sufficient to distinguish
+a strict win from a tie. It builds no placement. Calling `align` returns
+only the usual winning placement, with the same cuts, runs and coordinates.
+
+A successful call returns a `Selection` even when neither strand qualifies.
+Read `winner()` and `evidence()`, or take both with `into_parts()`. Each
+of `forward()` and `reverse()` reports a `StrandOutcome`.
+
+| Outcomes | `tied()` | `margin()` |
+| --- | --- | --- |
+| Two exact `Score` values | Whether equal | Losing cost minus winning cost, or winning similarity minus losing similarity |
+| One `Score`, one `Miss` | `Some(false)` | `None` |
+| Two `Miss` values, or one `NotRequested` | `None` | `None` |
+
+The worker records the original comparison, without relaxing a threshold
+or running another solve. A reused palindrome hit supplies two equal
+scores. A strict win at a cutoff gives no exact margin when the other
+orientation misses. These scores describe the requested objective and
+do not estimate a probability.
+
 ## Align independent reads in order
 
 Use `graph::batch::Aligner` with any prepared target, including `graph.dag()`

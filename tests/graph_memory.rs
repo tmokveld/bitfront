@@ -414,6 +414,12 @@ fn warm_strand_scores_succeed_without_space_for_either_path() {
             assert_eq!(under(rule, || worker.score("GTCC", d)).0, want);
             assert_eq!(under(rule, || worker.align("GTCC", d)).0, Err(shortage));
             assert_eq!(worker.score("GTCC", d), want);
+            let mut evidence = worker.evidence();
+            let (result, allocations) = under(rule, || evidence.score("GTCC", d));
+            assert_eq!(result.map(|v| v.winner().copied()), want);
+            assert_eq!(allocations, allowed);
+            assert_eq!(under(rule, || evidence.align("GTCC", d)).0, Err(shortage));
+            assert_eq!(evidence.score("GTCC", d), result);
         }
     }
 }

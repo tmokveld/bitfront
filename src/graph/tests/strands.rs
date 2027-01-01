@@ -11,6 +11,7 @@ use crate::{
     affine::Gap,
     graph::{
         Dag, FreeEnds, Placement, Strand,
+        StrandOutcome::{Miss, NotRequested, Score},
         StrandPolicy::{Both, Forward, Reverse},
         StrandScore,
         batch::{Aligner, Mode, Request, Scoring},
@@ -97,7 +98,6 @@ fn scenario(
             } else {
                 range.clone()
             };
-            let mut view = a.strands(policy);
             for bound in [
                 None,
                 Some(0),
@@ -113,11 +113,40 @@ fn scenario(
                     score: value,
                 });
                 assert_eq!(
-                    view.score(input, target.dag()),
+                    a.strands(policy).score(input, target.dag()),
                     Ok(want),
                     "{q:?} {scoring:?} {policy:?} {bound:?}"
                 );
-                let got = view.align(input, target.dag()).unwrap();
+                let got = a.strands(policy).align(input, target.dag()).unwrap();
+                let mut view = a.strands(policy).evidence();
+                let (winner, evidence) = view.score(input, target.dag()).unwrap().into_parts();
+                assert_eq!(winner, want);
+                let detailed = view.align(input, target.dag()).unwrap();
+                assert_eq!(detailed.evidence(), evidence);
+                assert_eq!(detailed.winner(), got.as_ref());
+                assert_eq!(evidence.policy(), policy);
+                let outcome = |p: &Placement, omitted| {
+                    let score = p.alignment.score;
+                    if omitted {
+                        NotRequested
+                    } else if bound.is_none_or(|k| if local { score >= k } else { score <= k }) {
+                        Score(score)
+                    } else {
+                        Miss
+                    }
+                };
+                let plus = outcome(&f, policy == Reverse);
+                let neg = outcome(&r, policy == Forward);
+                assert_eq!((evidence.forward(), evidence.reverse()), (plus, neg));
+                let tied = (ok && policy == Both).then_some(key(&f) == key(&r));
+                assert_eq!(evidence.tied(), tied);
+                assert_eq!(
+                    evidence.margin(),
+                    match (plus, neg) {
+                        (Score(_), Score(_)) => Some(key(&f).abs_diff(key(&r))),
+                        _ => None,
+                    }
+                );
                 assert_eq!(got.is_some(), ok);
                 if let Some(got) = got {
                     assert_eq!(got.strand, strand);

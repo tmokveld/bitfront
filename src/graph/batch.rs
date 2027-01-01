@@ -28,7 +28,9 @@
 //! results. There is no background producer. Use [`crate::poa::Graph::add`]
 //! separately for ordered, progressive changes to a graph.
 
+mod evidence;
 mod strands;
+pub use evidence::Evidence;
 pub use strands::Strands;
 
 use super::{Dag, Ends, FreeEnds, Placement, Prices, adaptive::Worker, strand::Reverse};
