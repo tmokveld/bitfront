@@ -329,3 +329,6 @@ pub(super) fn refine(old: &[u8], reads: &Reads, radius: usize) -> Result<Vec<u8>
     }
     Ok(word)
 }
+
+#[cfg(test)]
+mod tests;

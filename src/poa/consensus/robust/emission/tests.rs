@@ -87,3 +87,43 @@ fn whole_word_probabilities_and_rescored_edits() {
         }
     }
 }
+
+// Check every possible boundary cut of a small row against individual
+// emissions. Use distinct neighbors so a one-cell shift cannot cancel.
+#[test]
+fn incomplete_windows_match_scalar_cells() {
+    let bytes = [0, 255, 255, 45, 0, 45];
+    let values: Vec<f64> = (1..=bytes.len() + 4).map(|i| i as f64 / 11.).collect();
+    let p = Rates { drop: 0.11, add: 0.23, sub: 0.07, copy: 0.61, first: 0.37 }.kernel(4);
+    for n in 0..=bytes.len() {
+        let read = &bytes[..n];
+        for byte in [0, 255, 45, 77] {
+            for lo in 0..=n {
+                for hi in lo + 1..=n + 1 {
+                    let mut forward = vec![f64::NAN; hi - lo];
+                    let mut backward = forward.clone();
+                    p.advance(byte, read, lo, &values[lo..], &mut forward);
+                    p.retreat(byte, read, lo, &values, &mut backward);
+                    for j in lo..hi {
+                        let mut a = values[j + 2] * p.drop;
+                        if j > 0 {
+                            a += values[j + 1] * p.single(byte, read[j - 1]);
+                        }
+                        if j > 1 {
+                            a += values[j] * p.pair(byte, read[j - 2], read[j - 1]);
+                        }
+                        let mut b = p.drop * values[j];
+                        if j < n {
+                            b += p.single(byte, read[j]) * values[j + 1];
+                        }
+                        if j + 1 < n {
+                            b += p.pair(byte, read[j], read[j + 1]) * values[j + 2];
+                        }
+                        assert_eq!(forward[j - lo].to_bits(), a.to_bits());
+                        assert_eq!(backward[j - lo].to_bits(), b.to_bits());
+                    }
+                }
+            }
+        }
+    }
+}
