@@ -19,6 +19,7 @@ Bitfront provides exact pairwise and sequence-to-graph alignment in Rust and Pyt
 - **Fast pairwise alignment:** Compare sequences end to end (global), find the most similar regions (local) or align overlapping ends. Compute just the score or recover the full alignment as a CIGAR string.
 - **Approximate sequence search:** Screen both strands for primers, adapters or sequence motifs. Search for many patterns at once, allowing substitutions, insertions and deletions.
 - **Align reads to a graph** to compare alternative paths, or add reads in order to build a multiple alignment and extract a consensus.
+- **Estimate a template** from noisy copies when the result can fall outside the graph.
 - **High-throughput read processing:** Align batches of reads to a shared reference or filter FASTQ records by sequence while preserving quality scores.
 - **Fuzzy text search:** Find words or phrases within a given edit distance, even when the spelling varies.
 
@@ -107,7 +108,7 @@ assert hit.cigar == "3=1D3="
 
 Use `locate` for a score and ranges without a path. For a stream of reads, [`align_iter` and `distance_iter`](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#stream-independent-pairs) preserve input order and return `None` for each cutoff miss.
 
-For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `GraphScore`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
+For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `estimate_template` or `GraphScore`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
 
 ```python
 import bitfront

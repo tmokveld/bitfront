@@ -49,7 +49,7 @@ enum Method {
     HeaviestPath,
     /// Sum edge weight times count plus node weight times destination support.
     Weighted,
-    /// Estimate one word from noisy copies using the recorded read paths.
+    /// Estimate a draft from the recorded reads and choose a supported walk.
     /// At most 512 reads, 131072 total bytes and 18432 bytes per read.
     /// Graph size limits also apply.
     Robust,
@@ -61,8 +61,7 @@ enum Order {
     Input,
     /// Seed by lower median length, then add the other reads in decreasing
     /// order of unit edit distance from the seed.
-    /// Ties use bytes then input index. Uses at most 512 reads, 18432 bytes
-    /// per read and 131072 total. The decoded input limit is 4 MiB.
+    /// Ties use bytes then input index.
     Diverse,
 }
 
@@ -103,13 +102,16 @@ pub struct Estimate {
     /// Use text for literal lines starting with > or @.
     #[arg(long, value_enum, default_value_t = Format::Auto)]
     input_format: Format,
-    /// Order for constructing the temporary graph. Penalties are independent.
+    /// Order for constructing the temporary graph. Diverse introduces distant
+    /// reads early. Penalties are independent.
     #[arg(long, value_enum, default_value_t = Order::Input)]
     order: Order,
     /// Temporary graph penalties. A gap of length n costs OPEN + n times EXTEND.
     #[arg(long, value_name = "MISMATCH,OPEN,EXTEND", value_parser = numbers::<3>, default_value = "2,5,1")]
     affine: [usize; 3],
     /// FASTA or lossless JSON with the read count and estimated bytes.
+    /// Choose JSON for a leading > or a CR or LF. For invalid UTF-8,
+    /// JSON uses a null sequence and stores the bytes in sequence_hex.
     #[arg(long, value_enum, default_value_t = ResultFormat::Fasta)]
     output_format: ResultFormat,
 }
@@ -162,7 +164,8 @@ pub struct Consensus {
     /// Input record format. Use text for literal lines starting with > or @.
     #[arg(long, value_enum, default_value_t = Format::Auto)]
     input_format: Format,
-    /// Graph construction order. Read IDs, paths and MSA rows stay in input order.
+    /// Graph construction order. Diverse introduces distant reads early.
+    /// Read IDs, paths and MSA rows stay in input order.
     #[arg(long, value_enum, default_value_t = Order::Input)]
     order: Order,
     /// Global mismatch and gap penalties for each addition. Default 2,5,1.
