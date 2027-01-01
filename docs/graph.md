@@ -421,7 +421,7 @@ an unknown original.
 | `consensus()` or `consensus_with(ConsensusMethod::Incoming)` | Start at zero. At each destination, including the sink, prefer the largest incoming count, then the greater accumulated count at the predecessor, then the smaller stable predecessor ID. Accumulate only along the winner. |
 | `ConsensusMethod::HeaviestPath` | Maximize summed counts over the entire walk, including both endpoint edges. |
 | `ConsensusMethod::Weighted(settings)` | Keep edges with at least `min_edge_support` traversals, even at the endpoints. Maximize the sum of `edge_weight * edge.support + node_weight * destination.support`. The sink contributes no node term. |
-| `ConsensusMethod::Robust` | [Estimate a single word](#robust-consensus) from the read paths and choose a supported walk. Slower and subject to size limits. |
+| `ConsensusMethod::Robust` | [Estimate a single word](#robust-consensus) from the read paths and choose a supported walk. [Size limits](#work-and-limits) apply. |
 
 `ConsensusWeights::default()` sets the edge weight to 1, node weight
 to 0 and minimum to 0, matching `HeaviestPath`. Weights are signed
@@ -451,10 +451,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Robust consensus
 
 Try `Robust` when the reads are noisy copies of one unknown byte string.
-The goal is to recover that string with few unit edits. The method is
-a heuristic. It can improve a repeat length, but it can also lose bases
-that incoming recovered correctly. Check it on representative data
-before choosing it for a workload.
+It uses the recorded paths to estimate the original and returns a
+supported walk. In this example the reads contain two, three and four
+copies of `A`. The heuristic selects `AAA`, but the reads alone cannot
+establish the original run length.
 
 ```rust
 use bitfront::{graph::Aligner, poa::{ConsensusMethod, Graph}};
@@ -465,8 +465,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let c = g.consensus_with(ConsensusMethod::Robust)?;
     assert_eq!(c.sequence, b"AAA");
     assert_eq!(c.edge_support, [1, 2, 3, 3]);
+    assert_eq!(c.total_support, 9);
     assert_eq!(c, g.consensus_from_walk(&c.walk)?);
-    assert_eq!(g.consensus()?.sequence, b"AAAA");
     Ok(())
 }
 ```
@@ -476,10 +476,11 @@ back from the graph, including duplicates and empty reads. It keeps
 their order and gives each one a vote. No training file, quality
 scores, reference word or expected length is needed.
 
-1. Start from incoming. Use the balance between length differences
-   and edits to choose a second supported answer. The possibilities
-   include a signed edge vote, equal-position plurality, matching
-   contexts in both directions and iterative edits to a draft.
+1. Start with the walk chosen by the incoming-edge rule. Use the balance
+   between length differences and edits to choose a second supported
+   answer. The possibilities include a signed edge vote, equal-position
+   plurality, matching contexts in both directions and iterative edits
+   to a draft.
 2. For smaller inputs, use repeated differences between reads to decide
    whether to refine that draft. Compare explanations such as an extra
    interval, dispersed changes and a different number of repeat copies.
@@ -495,13 +496,12 @@ scores, reference word or expected length is needed.
 
 There is no single additive objective or minimum total distance
 guarantee. For `AA, AAB, BAA` in that order at the default prices,
-robust combines edges into `AAA` even though `AA` costs fewer edits
-to the three reads. In the example above, `AAAA` could itself be the
-unknown original. Correlated errors, ambiguous shifts, low coverage
+`Robust` combines edges into `AAA` even though `AA` costs fewer edits
+to the three reads. Correlated errors, ambiguous shifts, low coverage
 and mixtures can all mislead the estimator. Reordering reads can
-change the graph and the result. Record the version, input order and
-construction prices for comparisons. The heuristic can evolve, and
-close likelihood comparisons can be sensitive to floating-point math.
+change the graph and the result. To reproduce a selection, record
+the version, input order and construction prices. The heuristic can
+evolve, and close likelihoods can be sensitive to floating-point math.
 
 #### Work and limits
 
@@ -572,9 +572,6 @@ Run `cargo run --no-default-features --example consensus` for a
 [longest read, linked choices and custom scores](../examples/consensus.rs).
 See [why a single edge score cannot express every linked choice](proofs/consensus.md)
 and the [Python examples](python.md#customize-consensus).
-The [synthetic accuracy benchmark](../tools/align-bench/README.md#consensus-accuracy)
-measures exact recovery and counts the edits that a better walk on the
-same graph could still avoid.
 
 ## Reuse a worker
 

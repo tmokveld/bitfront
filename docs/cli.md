@@ -207,9 +207,9 @@ for custom functions.
 
 For noisy observations of a single word, `--method robust` uses the
 original read paths to estimate the word and select a supported walk.
-This slower heuristic can make larger errors than incoming. It takes
-no scoring options. It refuses more than 512 reads or 131,072 input
-bytes, with [other limits on lengths and graph size](graph.md#robust-consensus).
+The estimate can be wrong when several reads share the same error.
+The method takes no scoring options. It accepts up to 512 reads and
+131,072 input bytes, with [other limits on lengths and graph size](graph.md#work-and-limits).
 A refused selection fails before any side files are published.
 
 ```sh

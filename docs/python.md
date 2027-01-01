@@ -343,11 +343,11 @@ destination byte. Both endpoint edges count and must meet the minimum.
 The sink has no byte. See the [rules and ties](graph.md#choose-a-consensus).
 
 Use `method="robust"` to estimate a single word from noisy copies.
-This heuristic reads the stored paths and may be much slower. It can
-correct a repeat length or make a larger error than incoming. It takes
-no weights or threshold. [Size limits and assumptions](graph.md#robust-consensus)
-apply. An oversized request or failed allocation raises `OverflowError`.
-The graph remains usable.
+Each call reads the stored paths and recomputes the estimate. Keep
+the result if you need it again. The method takes no weights or
+threshold. Exceeding a [size limit](graph.md#work-and-limits) or
+failing to allocate storage raises `OverflowError`. The graph remains
+usable.
 
 ```python
 import bitfront as bf
@@ -356,7 +356,8 @@ g = bf.PoaGraph.from_reads(["AAA", "AA", "AAAA"], bf.GraphAligner(2, 5, 1))
 estimate = g.consensus(method="robust")
 assert estimate.sequence == b"AAA"
 assert estimate.edge_support == [1, 2, 3, 3]
-assert g.consensus().sequence == b"AAAA"
+assert estimate.total_support == 9
+assert g.consensus_from_walk(estimate.walk).sequence == estimate.sequence
 ```
 
 Use the following calls to select a specific read or provide edge scores.

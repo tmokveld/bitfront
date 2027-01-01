@@ -48,8 +48,9 @@ enum Method {
     HeaviestPath,
     /// Sum edge weight times count plus node weight times destination support.
     Weighted,
-    /// Estimate one common word from the read paths. Slower, with size limits
-    /// (512 reads, 131072 total bytes, 18432 per read and graph limits).
+    /// Estimate one word from noisy copies using the recorded read paths.
+    /// At most 512 reads, 131072 total bytes and 18432 bytes per read.
+    /// Graph size limits also apply.
     Robust,
 }
 

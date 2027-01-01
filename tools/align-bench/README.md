@@ -233,10 +233,11 @@ as zero, a literal dash, 128 and 255 after mutation.
 
 For each template, score the original order and a seeded shuffle
 separately. Each order builds one graph with mismatch 2 and gap cost
-5 + k. Compare incoming, robust, heaviest path, weighted (twice the edge count
-minus destination byte support), squared edge counts, and a read medoid
-(the first read minimizing total unit edit distance to all reads).
-See the [selection rules](../../docs/graph.md#choose-a-consensus).
+5 + k. The harness runs the [built-in selection rules](../../docs/graph.md#choose-a-consensus)
+and two custom rules on each graph. The weighted rule uses twice the edge
+count minus destination byte support. The custom rules use squared edge
+counts and the read medoid (the first read minimizing total unit edit
+distance to all reads).
 Every output must replay using counts reconstructed from recorded paths.
 
 * `cases.tsv` reports global unit edits to the template, the smallest

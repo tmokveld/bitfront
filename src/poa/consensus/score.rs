@@ -15,10 +15,9 @@ pub enum ConsensusMethod {
     /// Maximize a signed sum over edges meeting a support threshold.
     Weighted(ConsensusWeights),
     /// Estimate one common byte string from the complete read histories,
-    /// then choose a supported walk. This slower, bounded heuristic can
-    /// help with short insertions, deletions and repeated symbols. It can
-    /// also amplify systematic errors, duplicates and shifts. Input order
-    /// matters. The heuristic may evolve between releases.
+    /// then choose a supported walk. The estimate can be wrong when
+    /// many reads share an error. Duplicates count separately, and
+    /// input order matters. The heuristic may evolve between releases.
     ///
     /// Accepts up to 512 reads, 131,072 total bytes and 18,432 bytes per
     /// read. Further dimensional limits apply. See [`Graph::consensus_with`].
@@ -82,8 +81,9 @@ impl Graph {
     /// assert_eq!(g.consensus()?.sequence, b"A");
     /// assert_eq!(g.consensus_with(ConsensusMethod::HeaviestPath)?.sequence, b"BCD");
     /// let copies = Graph::from_reads(["AAA", "AA", "AAAA"], &mut a)?;
-    /// assert_eq!(copies.consensus()?.sequence, b"AAAA");
-    /// assert_eq!(copies.consensus_with(ConsensusMethod::Robust)?.sequence, b"AAA");
+    /// let estimate = copies.consensus_with(ConsensusMethod::Robust)?;
+    /// assert_eq!(estimate.sequence, b"AAA");
+    /// assert_eq!(estimate, copies.consensus_from_walk(&estimate.walk)?);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn consensus_with(&self, method: ConsensusMethod) -> Result<Consensus, ConsensusError> {

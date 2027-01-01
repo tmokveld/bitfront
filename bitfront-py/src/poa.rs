@@ -263,8 +263,8 @@ impl PoaGraph {
     }
 
     /// Select by incoming edge priority (default), heaviest_path, weighted or robust.
-    /// Robust estimates a single word from read histories. It can be much slower
-    /// and raises OverflowError on inputs beyond its size or storage limits.
+    /// Robust estimates a single word from read histories on each call.
+    /// It raises OverflowError if a size limit is exceeded or allocation fails.
     /// Only weighted accepts edge_weight (1), node_weight (0) and min_edge_support (0).
     #[pyo3(signature = (*, method="incoming", edge_weight=None, node_weight=None, min_edge_support=None))]
     fn consensus(

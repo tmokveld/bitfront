@@ -51,12 +51,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(chosen, heavy);
     assert_eq!(chosen.total_support, 8);
     println!("squared counts select {:?}, with bonus {:?}", squared.walk, chosen.walk);
-    // Estimate one common word. Both answers are supported walks.
+    // Estimate one common word and replay its supporting walk.
     let g = Graph::from_reads(["AAA", "AA", "AAAA"], &mut a)?;
     let estimate = g.consensus_with(ConsensusMethod::Robust)?;
     assert_eq!(estimate.sequence, b"AAA");
     assert_eq!(estimate.edge_support, [1, 2, 3, 3]);
+    assert_eq!(estimate.total_support, 9);
     assert_eq!(g.consensus_from_walk(&estimate.walk)?, estimate);
-    assert_eq!(g.consensus()?.sequence, b"AAAA");
     Ok(())
 }
