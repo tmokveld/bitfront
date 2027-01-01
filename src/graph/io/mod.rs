@@ -30,6 +30,7 @@
 
 mod gaf;
 mod gfa;
+pub(super) mod replay;
 mod snapshot;
 
 use super::{BuildError, Dag, SINK, SOURCE};

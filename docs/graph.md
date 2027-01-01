@@ -382,6 +382,67 @@ at once, regardless of iterator limits. For long streams, consume and
 release one placement at a time as in the [GAF example](../examples/graph_batch.rs).
 See [why the order and bound hold](proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph).
 
+## Count support on a fixed graph
+
+Use `graph::support::Support` with the same immutable DAG for every input.
+Borrow a prepared DAG, an imported `target.dag()`, or a fixed POA snapshot.
+These counters are independent of progressive support. No submitted read
+adds a vertex or changes a future alignment.
+
+```rust
+use bitfront::graph::{
+    StrandPolicy::Both, batch::{Aligner, Mode, Scoring}, io::Target,
+    support::{Filter, Support},
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let t = Target::read_gfa(&b"S\tref\tGGAC\n"[..])?;
+    let mut a = Aligner::new(Scoring {
+        mode: Mode::Infix, bound: Some(0), ..Default::default()
+    })?;
+    let mut counts = Support::new(t.dag(), Both, Filter::Canonical)?;
+    counts.align_stream(&mut a, ["GGAC", "GTCC", "AAAA"])?;
+    assert_eq!(counts.totals().accepted, 2);
+    assert!(counts.vertices().all(|v| v.matches == 2));
+    assert!(counts.edges().all(|e| e.traversals == 2));
+    Ok(())
+}
+```
+
+`Canonical` counts the deterministic winner, so equal placements may bias
+the distribution toward forward or a smaller ID. `ExcludeStrandTies`
+requires `Both` and excludes equal scores, even on one walk. It uses only
+the [strand comparison](#did-the-winning-strand-tie). A hit beating a
+threshold miss passes. Use `align` for a single query and `align_batch`
+for a slice. They use the same accounting as `align_stream`. Read counts
+are disjoint. First classify misses, then hits with no paired column
+(`unpaired`), then paired exclusions, then accepted hits. Tie diagnostics
+include unpaired hits when the filter tests for a tie. An unavailable
+diagnostic is `None`.
+
+Read `vertices()` and `edges()` in increasing ID and ordered-pair order.
+They include zero counts and omit the source and sink. An accepted walk
+visits every charged ID once. Matches and mismatches observe bases.
+Deletions visit without observing a base. The directed edges are consecutive
+IDs on that walk, including through a deletion and across an insertion.
+The preceding cut, free flanks and inserted query bytes add no visits.
+
+Already have placements? Use `observe_forward` for legacy forward results.
+For strand-aware results, pass the full original query, the optional
+winner and any required evidence to `observe`. Supply each result once.
+Use the same query, graph, scoring and threshold for a result and its
+evidence. [Checked replay](graph-formats.md#gaf-placements) validates
+structure and labels, including excluded hits. It cannot establish
+optimality or prove that the caller paired the right inputs. Integrated
+operations consume direct results without replay or a second alignment.
+
+Counters and their sorted index take O(V + E) space. Input batches and
+[placement groups](#predict-pending-walk-storage) use the ordinary limits.
+Counters are checked 64-bit values. A rejected observation changes nothing.
+An input error leaves the valid prefix counted and reports a zero-based
+index in this call. Use `clear` to reset the table or `merge` to combine
+disjoint observations with matching policies on the same DAG instance.
+
 ## Grow the graph
 
 For an ordered batch, `Graph::from_reads` takes any iterator of reads. Provide at least one read. A read may be empty. The first read seeds the graph. Each subsequent read is added globally with the same single-affine worker. Querying a borrowed `graph.dag()` or an owned `graph.snapshot()?` with any objective leaves the reads, topology and counts unchanged.

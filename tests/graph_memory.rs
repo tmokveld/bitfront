@@ -477,3 +477,28 @@ fn strand_refusals_never_publish_an_unverified_winner() {
     .0;
     assert_eq!(result.unwrap().unwrap().score, q.len() + 5);
 }
+
+#[test]
+fn support_build_is_fallible_and_checked_updates_need_no_storage() {
+    use bitfront::graph::{StrandPolicy::Both, batch, support::{Error as Failure, Filter, Support}};
+    let (dag, _) = fork(1024, true);
+    let build = || Support::new(&dag, Both, Filter::Canonical);
+    let (_, n) = under(Rule::Never, build);
+    assert!(n > 0);
+    for i in 0..n {
+        assert!(matches!(under(Rule::Only(i), build).0, Err(Failure::Overflow)));
+    }
+    let mut table = build().unwrap();
+    let mut a = batch::Aligner::new(Default::default()).unwrap();
+    let q = b"ACGTAC";
+    let h = a.strands(Both).align(q, &dag).unwrap();
+    let (result, count) = under(Rule::From(0), || table.observe(q, h.as_ref(), None));
+    result.unwrap();
+    assert_eq!(count, 0);
+    let before = table.totals();
+    let mut b = batch::Aligner::new(Default::default()).unwrap();
+    assert!(under(Rule::From(0), || table.align(&mut b, q)).0.is_err());
+    assert_eq!(table.totals(), before);
+    table.align(&mut b, q).unwrap();
+    assert_eq!(table.totals().reads, 2);
+}

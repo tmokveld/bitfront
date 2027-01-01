@@ -3,8 +3,8 @@
 
 use super::{Error, Mapping, SOURCE, Segment, Target, space};
 use crate::{
-    AlignmentStats, CigarFormat, Op,
-    graph::{Placement, Strand, StrandPlacement, strand::complement},
+    AlignmentStats, CigarFormat,
+    graph::{Placement, Strand, StrandPlacement},
 };
 use std::io::{self, Write};
 
@@ -131,23 +131,7 @@ impl Target {
         q: &[u8],
         p: &Placement,
     ) -> Result<AlignmentStats, Error> {
-        let h = &p.alignment;
-        if p.end != h.walk.last().copied().unwrap_or(p.start) {
-            return Err(Error::Alignment("end cut disagrees with walk"));
-        }
-        let mut total = 0usize;
-        for run in &h.runs {
-            if run.len == 0 {
-                return Err(Error::Alignment("empty edit run"));
-            }
-            total = total.checked_add(run.len).ok_or(Error::TooLarge)?;
-        }
-        let stats = AlignmentStats::from_runs(&h.runs, query_len, h.walk.len());
-        if total - stats.deletions != q.len() || total - stats.insertions != h.walk.len() {
-            return Err(Error::Alignment(
-                "edit lengths disagree with query range or walk",
-            ));
-        }
+        let stats = super::replay::lengths(query_len, q, p)?;
         self.check_walk::<REVERSE>(q, p)?;
         Ok(stats)
     }
@@ -156,39 +140,7 @@ impl Target {
     // downstream writer can leave out-of-line DAG access on every base.
     #[inline(never)]
     fn check_walk<const REVERSE: bool>(&self, q: &[u8], p: &Placement) -> Result<(), Error> {
-        let h = &p.alignment;
-        let mut prev = if p.start == SOURCE {
-            0
-        } else {
-            self.rank_after(0, p.start)?
-        };
-        let mut pos = 0;
-        let mut walk = h.walk.iter();
-        for run in &h.runs {
-            if run.op == Op::Insert {
-                pos += run.len;
-                continue;
-            }
-            for &id in walk.by_ref().take(run.len) {
-                let v = self.rank_after(prev, id)?;
-                if !self.dag.incoming(v).contains(&prev) {
-                    return Err(Error::Alignment("walk or start cut crosses a missing edge"));
-                }
-                if run.op != Op::Delete {
-                    let byte = if REVERSE {
-                        complement(q[q.len() - 1 - pos])
-                    } else {
-                        q[pos]
-                    };
-                    if (byte == self.dag.byte(v)) != (run.op == Op::Match) {
-                        return Err(Error::Alignment("edit disagrees with query or graph label"));
-                    }
-                    pos += 1;
-                }
-                prev = v;
-            }
-        }
-        Ok(())
+        super::replay::walk::<REVERSE>(&self.dag, q, p, |prev, id| self.rank_after(prev, id))
     }
 
     /// Write one [GAF](https://github.com/lh3/gfatools/blob/master/doc/rGFA.md#the-graph-alignment-format-gaf)

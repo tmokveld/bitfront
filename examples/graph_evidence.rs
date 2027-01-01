@@ -4,6 +4,7 @@ use bitfront::graph::{
     StrandPolicy::Both,
     batch::{Aligner, Mode, Request, Scoring},
     io::Target,
+    support::{Filter, Support},
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,5 +33,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{q} {:?} {} {:?}", hit.strand, hit.score(), evidence);
         }
     }
+    // Count only strict strand wins. The stream keeps no query history.
+    let mut counts = Support::new(t.dag(), Both, Filter::ExcludeStrandTies)?;
+    counts.align_stream(&mut a, queries.map(|q| Request::new(q, Some(0))))?;
+    let totals = counts.totals();
+    assert_eq!((totals.accepted, totals.excluded, totals.misses), (2, 1, 1));
+    assert_eq!((totals.visits, totals.traversals), (8, 6));
     Ok(())
 }

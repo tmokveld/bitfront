@@ -19,6 +19,7 @@ pub enum StrandOutcome {
 pub struct StrandEvidence {
     forward: StrandOutcome,
     reverse: StrandOutcome,
+    selected: Option<Strand>,
 }
 
 impl StrandEvidence {
@@ -39,6 +40,19 @@ impl StrandEvidence {
     /// Outcome on the reverse complement.
     pub fn reverse(self) -> StrandOutcome {
         self.reverse
+    }
+
+    /// The strand and score these outcomes selected, including the forward tie rule.
+    pub fn winner(self) -> Option<super::StrandScore> {
+        let strand = self.selected?;
+        let outcome = match strand {
+            Strand::Forward => self.forward,
+            Strand::Reverse => self.reverse,
+        };
+        let StrandOutcome::Score(score) = outcome else {
+            unreachable!("selected exact score")
+        };
+        Some(super::StrandScore { strand, score })
     }
 
     /// Whether both strands attained the winning score. A hit beats a
@@ -124,9 +138,14 @@ impl Reverse {
         if policy == StrandPolicy::Both && reverse == NotRequested {
             reverse = forward;
         }
+        let selected = winner.as_ref().map(|(s, _)| *s);
         Ok(Selection {
             winner: winner.map(|(s, v)| finish(s, v)),
-            evidence: StrandEvidence { forward, reverse },
+            evidence: StrandEvidence {
+                forward,
+                reverse,
+                selected,
+            },
         })
     }
 }

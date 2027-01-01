@@ -491,6 +491,25 @@ the walk does not suppress a valid row. No temporary path string is
 needed. Missing placements and valid scripts without a paired column
 have no GAF row.
 
+### Count one placement per read
+
+The [support table](../../src/graph/support/table.rs) consumes either a
+solver result for its own immutable DAG or a caller result that has passed
+the same structural replay. Thus each consumed ID is real and distinct.
+Repeating one would make a directed cycle. Each charged edge also occurs
+at most once. Expanding just the non-insertion runs assigns exactly one
+of match, mismatch or deletion to each ID. Carrying the previous ID across
+insertions enumerates the consecutive edges, starting only at the second
+ID. A reverse hit uses the same order.
+
+Each accepted read with walk length $n$ contributes $n$ visits and $n-1$
+edges. Each individual counter and each diagnostic is bounded by the
+number of processed reads, including after merging tables for disjoint
+inputs. Checking the sums of reads, visits and edge traversals before
+updating therefore suffices to prevent any overflow. The table needs
+no fallible allocation during an update. It checks the graph identity and
+policies before merging, so the two sorted tables correspond row for row.
+
 ## Check the examples and boundaries
 
 Run these from the Bitfront repository. [Small cases](../../src/graph/tests/intervals.rs) enumerate complete paths, legal intervals and every edit script. They price maximal gap runs directly and compare the keys of whole reversed scripts. The [larger reference](../../src/graph/tests/whole.rs) tries whole runs in a full matrix. Neither calls a production transition. The tests compare ranges, cuts, walks, runs, CIGAR and thresholds across routes. They also inspect losing fields, partial strips, memory refusals and the progressive state after each read.

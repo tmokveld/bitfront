@@ -98,6 +98,7 @@ mod restrict;
 mod scalar;
 mod strand;
 mod strip;
+pub mod support;
 mod trace;
 mod wave;
 
