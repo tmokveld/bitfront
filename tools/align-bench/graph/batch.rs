@@ -9,9 +9,9 @@ mod input;
 #[path = "../../cli/src/line.rs"]
 mod line;
 mod oracle;
-mod rows;
 #[path = "../../cli/src/graph/output.rs"]
 mod output;
+mod rows;
 
 use bitfront::{
     Op,
@@ -170,7 +170,8 @@ struct Probe<'a>(Read<'a>, AtomicUsize);
 
 impl batch::Query for Probe<'_> {
     fn request(&self, _: Option<usize>) -> (&[u8], Option<usize>) {
-        self.1.store(rayon::current_thread_index().unwrap(), Relaxed);
+        self.1
+            .store(rayon::current_thread_index().unwrap(), Relaxed);
         (self.0.query, self.0.bound)
     }
 }
@@ -178,7 +179,10 @@ impl batch::Query for Probe<'_> {
 fn verify(name: &str, dag: &Dag, reads: &[Read], expected: &Answers) {
     let mut a = batch::Aligner::new(batch::Scoring::default()).unwrap();
     let threads = rayon::current_num_threads();
-    let probes: Vec<_> = reads.iter().map(|&r| Probe(r, AtomicUsize::new(usize::MAX))).collect();
+    let probes: Vec<_> = reads
+        .iter()
+        .map(|&r| Probe(r, AtomicUsize::new(usize::MAX)))
+        .collect();
     let caller = std::thread::current().id();
     for op in ["score", "trace"] {
         let pulled = Cell::new(0);
@@ -509,21 +513,37 @@ fn main() {
     }
     let cases: &[(&str, usize, usize)] = match panel {
         "main" => &[
-            ("tiny", 8, 2), ("few", 32, 4), ("skew", 768, 32), ("short", 32, 4096),
-            ("noisy", 1024, 64), ("uneven", 768, 256), ("cutoff", 1536, 1024),
+            ("tiny", 8, 2),
+            ("few", 32, 4),
+            ("skew", 768, 32),
+            ("short", 32, 4096),
+            ("noisy", 1024, 64),
+            ("uneven", 768, 256),
+            ("cutoff", 1536, 1024),
         ],
         "extra" => &[
-            ("pair", 1024, 2), ("wide", 1024, 2), ("tall", 8, 2),
-            ("miss", 32, 4096), ("dominant", 1536, 32),
+            ("pair", 1024, 2),
+            ("wide", 1024, 2),
+            ("tall", 8, 2),
+            ("miss", 32, 4096),
+            ("dominant", 1536, 32),
         ],
         "confirm" => &[
-            ("chain11", 11, 2), ("chain43", 43, 2049), ("haplo", 520, 2),
-            ("nested", 1100, 129), ("tandem", 520, 513),
+            ("chain11", 11, 2),
+            ("chain43", 43, 2049),
+            ("haplo", 520, 2),
+            ("nested", 1100, 129),
+            ("tandem", 520, 513),
         ],
         "output" => &[
-            ("short", 32, 4096), ("sparse", 32, 4096), ("sparse-bfg", 32, 4096),
-            ("letters", 32, 4096), ("import", 32, 4096), ("import-bfg", 1024, 128),
-            ("noisy", 1024, 64), ("cutoff", 1536, 1024),
+            ("short", 32, 4096),
+            ("sparse", 32, 4096),
+            ("sparse-bfg", 32, 4096),
+            ("letters", 32, 4096),
+            ("import", 32, 4096),
+            ("import-bfg", 1024, 128),
+            ("noisy", 1024, 64),
+            ("cutoff", 1536, 1024),
         ],
         _ => unreachable!(),
     };
@@ -558,7 +578,11 @@ fn main() {
             plan.measure(name, dag, &reads);
         }
         if io {
-            if let Some((q, Some(p))) = records.iter().zip(&expected.paths).find(|(_, p)| p.is_some()) {
+            if let Some((q, Some(p))) = records
+                .iter()
+                .zip(&expected.paths)
+                .find(|(_, p)| p.is_some())
+            {
                 delivery::index(&plan, name, &target, q, p);
             }
             if !cfg!(heap) {

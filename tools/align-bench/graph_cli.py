@@ -163,42 +163,65 @@ def sample(cmd, root, sink, header, size):
     return end - start, first - start if first is not None else None, rss
 
 
+def verified(panel, root, arms, pools):
+    for key, cmd, spec in cases(panel, root):
+        for threads in pools:
+            commands = [[path, *cmd, "-j", str(threads)] for path in arms]
+            sizes = [verify(command, spec) for command in commands]
+            yield key, threads, commands, sizes, spec[6] == "tsv"
+
+
+def report(label, timings):
+    for i, rows in enumerate(timings):
+        elapsed, first, rss = zip(*rows)
+        text = f"{label} arm {i}  {median(elapsed) / 1e6:.3f} ms  {median(rss) / 2**20:.2f} MiB"
+        if first[0] is not None:
+            text += f"  first row {median(first) / 1e6:.3f} ms"
+        if i:
+            ratios = [ns / base[0] for ns, base in zip(elapsed, timings[0], strict=True)]
+            mid = median(ratios)
+            mad = median(abs(r - mid) for r in ratios)
+            text += f"  elapsed vs arm 0 {mid:.3f}x (MAD {mad:.3f})"
+        print(text, flush=True)
+
+
 def run(args, root):
+    arms = [path.resolve() for path in args.cli]
+    jobs = verified(args.panel, root, arms, args.threads)
+    if args.check:
+        for key, threads, _, sizes, _ in jobs:
+            print(f"Verified {key} -j{threads}  {sizes[0]:,} bytes per CLI")
+        return
     if sys.platform == "linux":
         source = Path(__file__).with_name("stream_rss.c")
         subprocess.run(["cc", "-O2", source, "-o", root / "stream_rss"], check=True)
     rng = random.Random(args.seed)
-    arms = [path.resolve() for path in args.cli]
     hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in arms]
     with args.out.open("x", newline="") as out:
         writer = csv.writer(out, delimiter="\t", lineterminator="\n")
         writer.writerow(["case", "threads", "sink", "bytes", "seed", "round", "order",
                          "arm", "sha256", "elapsed_ns", "first_ns", "rss_bytes"])
-        for key, cmd, spec in cases(args.panel, root):
-            for threads in args.threads:
-                commands = [[path, *cmd, "-j", str(threads)] for path in arms]
-                sizes = [verify(command, spec) for command in commands]
-                order = list(range(len(arms)))
-                for sink in args.sink:
-                    timings = [[] for _ in arms]
-                    for r in range(args.rounds):
-                        rng.shuffle(order)
-                        for pos, arm in enumerate(order):
-                            data = sample(commands[arm], root, sink, spec[6] == "tsv", sizes[arm])
-                            writer.writerow([key, threads, sink, sizes[arm], args.seed, r, pos,
-                                             arm, hashes[arm], *data])
-                            timings[arm].append(data)
-                    out.flush()
-                    for i, rows in enumerate(timings):
-                        elapsed, _, rss = zip(*rows)
-                        print(f"{key} -j{threads} {sink} arm {i}  {median(elapsed) / 1e6:.3f} ms"
-                              f"  {median(rss) / 2**20:.2f} MiB", flush=True)
+        for key, threads, commands, sizes, header in jobs:
+            order = list(range(len(arms)))
+            for sink in args.sink:
+                timings = [[] for _ in arms]
+                for r in range(args.rounds):
+                    rng.shuffle(order)
+                    for pos, arm in enumerate(order):
+                        data = sample(commands[arm], root, sink, header, sizes[arm])
+                        writer.writerow([key, threads, sink, sizes[arm], args.seed, r, pos,
+                                         arm, hashes[arm], *data])
+                        timings[arm].append(data)
+                out.flush()
+                report(f"{key} -j{threads} {sink}", timings)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cli", type=Path, nargs="+", required=True, help="binaries in revision order")
-    p.add_argument("--out", type=Path, required=True, help="new TSV file")
+    action = p.add_mutually_exclusive_group(required=True)
+    action.add_argument("--out", type=Path, help="time the verified cases and write a new TSV file")
+    action.add_argument("--check", action="store_true", help="verify every row without timing or RSS sampling")
     p.add_argument("--panel", choices=["memory", "pipeline", "confirm"], default="memory")
     p.add_argument("--rounds", type=int, default=7)
     p.add_argument("--seed", type=int, default=7219)
@@ -207,9 +230,10 @@ def main():
     args = p.parse_args()
     if min(args.rounds, *args.threads) < 1 or sys.platform not in ("linux", "darwin"):
         p.error("use macOS or Linux and positive worker and sample counts")
-    args.out.parent.mkdir(parents=True, exist_ok=True)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
     print(platform.platform(), platform.machine(), args)
-    with tempfile.TemporaryDirectory(dir=args.out.parent) as folder:
+    with tempfile.TemporaryDirectory(dir=args.out.parent if args.out else None) as folder:
         run(args, Path(folder))
 
 
