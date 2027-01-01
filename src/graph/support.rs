@@ -366,14 +366,14 @@ impl<D: Deref<Target = Dag>> Support<D> {
         slice: &[u8],
         p: &Placement,
     ) -> Result<(), Error> {
-        replay::lengths(len, slice, p).map_err(Error::Replay)?;
-        if p.alignment.runs.windows(2).any(|w| w[0].op == w[1].op) {
-            return Err(Error::Replay(io::Error::Alignment(
-                "adjacent edits must be coalesced",
-            )));
-        }
-        replay::walk::<REVERSE>(&self.dag, slice, p, |_, id| self.table.rank(id))
-            .map_err(Error::Replay)
+        replay::checked(len, slice, p, || {
+            if p.alignment.runs.windows(2).any(|w| w[0].op == w[1].op) {
+                return Err(io::Error::Alignment("adjacent edits must be coalesced"));
+            }
+            replay::walk::<REVERSE>(&self.dag, slice, p, |_, id| self.table.rank(id))
+        })
+        .map_err(Error::Replay)?;
+        Ok(())
     }
 
     /// Align and count one query, reusing the caller's worker. Solver

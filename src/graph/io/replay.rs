@@ -6,11 +6,14 @@ use crate::{
     graph::{Dag, Placement, SOURCE, strand::complement},
 };
 
-#[inline]
-pub(in crate::graph) fn lengths(
+// Return the statistics only after checking the walk. A second large
+// Result boundary here can increase register pressure in GAF writers.
+#[inline(always)]
+pub(in crate::graph) fn checked(
     query_len: usize,
     q: &[u8],
     p: &Placement,
+    check_walk: impl FnOnce() -> Result<(), Error>,
 ) -> Result<AlignmentStats, Error> {
     let h = &p.alignment;
     if p.end != h.walk.last().copied().unwrap_or(p.start) {
@@ -29,6 +32,7 @@ pub(in crate::graph) fn lengths(
             "edit lengths disagree with query range or walk",
         ));
     }
+    check_walk()?;
     Ok(stats)
 }
 

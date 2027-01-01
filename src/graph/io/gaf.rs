@@ -131,9 +131,7 @@ impl Target {
         q: &[u8],
         p: &Placement,
     ) -> Result<AlignmentStats, Error> {
-        let stats = super::replay::lengths(query_len, q, p)?;
-        self.check_walk::<REVERSE>(q, p)?;
-        Ok(stats)
+        super::replay::checked(query_len, q, p, || self.check_walk::<REVERSE>(q, p))
     }
 
     // Keep both walk loops in the graph library. Inlining them into a
