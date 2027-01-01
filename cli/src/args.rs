@@ -85,7 +85,7 @@ Common tasks:
   Score tab-separated pairs, reporting misses above two edits:
     bitfront distance --pairs-tsv pairs.tsv -k 2 --output-format jsonl")]
     Distance(Pair),
-    /// Score or align independent reads against a fixed DAG, or convert graph files.
+    /// Score or align reads, count fixed-graph support or convert graph files.
     #[command(subcommand)]
     Graph(crate::graph::Command),
     /// Build a progressive graph in read order and report its consensus.

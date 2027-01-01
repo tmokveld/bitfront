@@ -28,6 +28,19 @@ impl Output {
         paths: bool,
         stranded: bool,
     ) -> io::Result<()> {
+        self.columns(out, paths, stranded)?;
+        if self == Self::Tsv {
+            writeln!(out)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn columns(
+        self,
+        out: &mut impl Write,
+        paths: bool,
+        stranded: bool,
+    ) -> io::Result<()> {
         if self == Self::Tsv {
             write!(
                 out,
@@ -42,7 +55,6 @@ impl Output {
                     "\tquery_start\tquery_end\tstart_cut\tend_cut\twalk\tcigar"
                 )?;
             }
-            writeln!(out)?;
         }
         Ok(())
     }
@@ -66,6 +78,18 @@ impl Output {
             };
             return wrote.map(|_| ()).map_err(codec_error);
         }
+        self.fields(out, mode, index, query, answer)?;
+        self.finish(out)
+    }
+
+    pub(super) fn fields(
+        self,
+        out: &mut impl Write,
+        mode: Mode,
+        index: u64,
+        query: &Record,
+        answer: &Answer,
+    ) -> io::Result<()> {
         // The ordinary placement always stays in its solver frame. Use the
         // wrapper's original interval for both tabular formats.
         let (score, hit, range) = match answer {
@@ -145,7 +169,11 @@ impl Output {
                 line::nullable(out, json, "cigar", None::<usize>)?;
             }
         }
-        if json {
+        Ok(())
+    }
+
+    pub(super) fn finish(self, out: &mut impl Write) -> io::Result<()> {
+        if self == Self::Jsonl {
             out.write_all(b"}")?;
         }
         writeln!(out)

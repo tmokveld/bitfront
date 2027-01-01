@@ -100,7 +100,7 @@ fn nested_graph_commands_expose_modes_formats_and_limits() {
     let doc = schema(&["schema", "graph"]);
     assert_eq!(doc["commands"].as_object().unwrap().len(), 1);
     let sub = &doc["commands"]["graph"]["commands"];
-    assert_eq!(sub.as_object().unwrap().len(), 3);
+    assert_eq!(sub.as_object().unwrap().len(), 4);
     let align = &sub["align"]["options"];
     assert_eq!(
         align["--mode"]["choices"],
@@ -132,6 +132,37 @@ fn nested_graph_commands_expose_modes_formats_and_limits() {
         assert_eq!(option["explicit_output_field"], "strand");
         assert_eq!(option["required"], false);
     }
+    for command in ["score", "align"] {
+        let e = &sub[command]["options"]["--strand-evidence"];
+        assert_eq!(e["default"], false);
+        assert_eq!(e["kind"], "flag");
+        assert_eq!(e["output_formats"], json!(["tsv", "jsonl"]));
+        assert_eq!(e["output_fields"][4], "strand_tied");
+    }
+    assert!(sub["score"]["options"].get("--alternative").is_none());
+    assert_eq!(
+        align["--alternative"]["output_fields"][9],
+        "alternative_walk"
+    );
+    let support = &sub["support"];
+    assert_eq!(
+        support["options"]["--filter"]["choices"],
+        json!([
+            "canonical",
+            "exclude-strand-ties",
+            "exclude-walk-ties",
+            "exclude-ties"
+        ])
+    );
+    assert_eq!(
+        support["options"]["--filter"]["requires_by_choice"]["exclude-ties"]["--strand"],
+        "both"
+    );
+    assert_eq!(
+        support["options"]["--output-format"]["choices"],
+        json!(["tsv", "jsonl"])
+    );
+    assert_eq!(support["output_fields"][11], "walk_ties");
     assert!(sub["convert"]["options"].get("--strand").is_none());
     let single = schema(&["schema", "graph", "align"]);
     assert_eq!(

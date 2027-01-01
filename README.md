@@ -159,6 +159,13 @@ preserves case and ambiguity letters compare literally. The winning strand
 gives no confidence estimate. See the [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/graph_strands.rs)
 and [Python](https://github.com/tmokveld/bitfront/blob/main/examples/graph_strands.py) examples.
 
+Use `graph score --strand both --strand-evidence` to tell whether the
+orientations tied. `graph align --alternative` finds the best different
+walk, even on the same strand. `graph support` counts charged vertices
+and edges across reads and can exclude either kind of tie.
+See the [CLI examples](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#compare-strands-or-walks)
+and [Rust example](https://github.com/tmokveld/bitfront/blob/main/examples/graph_evidence.rs).
+
 Whole-query cost workers can follow a wavefront along sparsely branching paths. All modes can use packed dynamic programming and retry with wide rows. [The algorithms](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md) preserve ties and the original inclusive cutoff.
 
 Each `bitfront::poa` addition uses one affine penalty and aligns globally to a complete path. The resulting multiple alignment depends on read order. Consensus uses traversal counts and can combine parts of different reads. This heuristic has no confidence calibration. See [the complete example](examples/poa.rs) for snapshots, paths and support.

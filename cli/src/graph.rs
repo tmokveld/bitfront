@@ -22,16 +22,23 @@ use std::{
 };
 
 mod output;
+pub(crate) mod report;
+pub(crate) mod support;
+use report::Report;
+use support::FilterOption;
 
 #[derive(Subcommand)]
 pub enum Command {
     /// Print one score or miss per query without computing a path.
     #[command(
-        after_help = "Example: bitfront graph score ref.bfg reads.fa --mode local --min-score 12 --strand both --output-format jsonl"
+        after_help = "Example: bitfront graph score ref.bfg reads.fa --mode local --min-score 12 --strand both --strand-evidence --output-format jsonl"
     )]
     Score {
         #[command(flatten)]
         batch: Batch,
+        /// Include each requested strand's status and score, tie and margin. No traceback.
+        #[arg(long)]
+        strand_evidence: bool,
         /// One row per query in input order, including misses.
         #[arg(long, value_enum, default_value_t = HitFormat::Tsv)]
         output_format: HitFormat,
@@ -41,13 +48,36 @@ pub enum Command {
 Examples:
   bitfront graph align ref.gfa reads.fq --mode infix --strand both --output-format gaf -j 4
   bitfront graph align reads.bfg queries.fa --mode local --min-score 12 --output-format jsonl
-  bitfront graph align ref.gfa reads.fa --strand reverse --free-ends 0,2,0,0")]
+  bitfront graph align ref.gfa reads.fa --strand reverse --free-ends 0,2,0,0
+  bitfront graph align ref.gfa reads.fa --strand both --strand-evidence --alternative")]
     Align {
         #[command(flatten)]
         batch: Batch,
+        /// Add per-strand status and score, tie and margin. TSV and JSONL only.
+        #[arg(long)]
+        strand_evidence: bool,
+        /// Also find the best different charged walk, including on the winning strand.
+        /// This runs an additional exact search. TSV and JSONL only.
+        #[arg(long)]
+        alternative: bool,
         /// TSV and JSONL keep all queries. GAF omits misses and hits without paired residues.
         #[arg(long, value_enum, default_value_t = Output::Tsv)]
         output_format: Output,
+    },
+    /// Count one placement per read on the fixed graph. Report totals, vertices and edges.
+    #[command(
+        after_help = "Example: bitfront graph support ref.gfa reads.fa --mode infix --strand both --filter exclude-ties --output-format jsonl"
+    )]
+    Support {
+        #[command(flatten)]
+        batch: Batch,
+        /// Count paired winners or exclude ties. Strand filters require --strand both.
+        /// Walk filters request a separate exact search for a different walk.
+        #[arg(long, value_enum, default_value_t = FilterOption::Canonical)]
+        filter: FilterOption,
+        /// Print one summary, then all byte vertices and edges in stable ID order.
+        #[arg(long, value_enum, default_value_t = HitFormat::Tsv)]
+        output_format: HitFormat,
     },
     /// Convert a forward GFA1 graph or frozen binary target to stdout.
     #[command(
@@ -123,8 +153,8 @@ pub struct Batch {
     /// Minimize cost (default global), or maximize similarity in local mode.
     #[arg(long, value_enum)]
     mode: Option<Objective>,
-    /// Query strand. Omit for forward with the original columns. Any explicit value adds
-    /// strand to TSV and JSONL. Reverse and both require IUPAC DNA (no U), preserve
+    /// Query strand. Omit for forward. Explicit values or reports add strand to
+    /// per-query TSV and JSONL. Reverse and both require IUPAC DNA (no U), preserve
     /// case and compare literally. Forward wins ties. The graph always runs forward.
     #[arg(long, value_enum)]
     strand: Option<QueryStrand>,
@@ -171,18 +201,38 @@ impl Command {
         match self {
             Self::Score {
                 batch,
+                strand_evidence,
                 output_format,
             } => {
                 let output = match output_format {
                     HitFormat::Tsv => Output::Tsv,
                     HitFormat::Jsonl => Output::Jsonl,
                 };
-                batch.run(&mut out, threads, output, false)?;
+                if strand_evidence {
+                    batch.report(&mut out, threads, output, Report::Scores)?;
+                } else {
+                    batch.run(&mut out, threads, output, false)?;
+                }
             }
             Self::Align {
                 batch,
                 output_format,
-            } => batch.run(&mut out, threads, output_format, true)?,
+                strand_evidence,
+                alternative,
+            } => match (strand_evidence, alternative) {
+                (false, false) => batch.run(&mut out, threads, output_format, true)?,
+                (true, false) => batch.report(&mut out, threads, output_format, Report::Paths)?,
+                (false, true) => {
+                    batch.report(&mut out, threads, output_format, Report::Alternative)?
+                }
+                (true, true) => batch.report(&mut out, threads, output_format, Report::Both)?,
+            },
+            Self::Support {
+                batch,
+                filter,
+                output_format,
+            } => batch.support(&mut out, threads, filter, output_format)?,
+
             Self::Convert {
                 input,
                 output_format,
@@ -291,13 +341,7 @@ impl Batch {
         })
     }
 
-    fn run(
-        &self,
-        out: &mut impl Write,
-        threads: Option<NonZeroUsize>,
-        output: Output,
-        paths: bool,
-    ) -> io::Result<()> {
+    fn prepare(&self, threads: Option<NonZeroUsize>) -> io::Result<(Scoring, Aligner, Target)> {
         let stdin = Path::new("-");
         if self
             .reads
@@ -310,7 +354,7 @@ impl Batch {
             return Err(invalid("stdin can be read only once"));
         }
         let scoring = self.scoring()?;
-        let mut aligner =
+        let aligner =
             Aligner::new(scoring).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         if self.input.graph == stdin {
             // Diagnose a missing first query file even if the graph pipe is idle.
@@ -319,8 +363,57 @@ impl Batch {
         }
         let target = self.input.read()?;
         crate::configure_threads(threads)?;
+        Ok((scoring, aligner, target))
+    }
+
+    fn run(
+        &self,
+        out: &mut impl Write,
+        threads: Option<NonZeroUsize>,
+        output: Output,
+        paths: bool,
+    ) -> io::Result<()> {
+        let (scoring, mut aligner, target) = self.prepare(threads)?;
         let policy = self.strand.map(StrandPolicy::from);
         output.header(out, paths, policy.is_some())?;
+        self.records(out, |out, slots, index| {
+            let emit = |i: usize, answer: Answer| {
+                output.row(out, scoring.mode, &target, *index, &slots[i], &answer)?;
+                *index = index
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("too many queries"))?;
+                Ok::<_, io::Error>(())
+            };
+            let dag = target.dag();
+            let groups = || slots.chunks(placement_window(dag));
+            match (paths, policy) {
+                (true, None) => deliver(
+                    groups().flat_map(|q| aligner.align_batch(q, dag)),
+                    Answer::Path,
+                    emit,
+                ),
+                (false, None) => deliver(aligner.score_batch(slots, dag), Answer::Score, emit),
+                (true, Some(p)) => deliver(
+                    groups().flat_map(|q| aligner.strands(p).align_batch(q, dag)),
+                    Answer::StrandPath,
+                    emit,
+                ),
+                (false, Some(p)) => deliver(
+                    aligner.strands(p).score_batch(slots, dag),
+                    Answer::StrandScore,
+                    emit,
+                ),
+            }
+        })
+    }
+
+    // Every consumer drains a valid prefix and flushes before a later
+    // input failure can be reported. Keep one input buffer across files.
+    fn records<W: Write>(
+        &self,
+        out: &mut W,
+        mut consume: impl FnMut(&mut W, &[Record], &mut u64) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut index = 0u64;
         let mut slots = Vec::new();
         for path in &self.reads {
@@ -347,35 +440,7 @@ impl Batch {
                 // an earlier index takes precedence over a late parse failure.
                 slots.truncate(n);
                 if n != 0 {
-                    let emit = |i: usize, answer: Answer| {
-                        output.row(out, scoring.mode, &target, index, &slots[i], &answer)?;
-                        index = index
-                            .checked_add(1)
-                            .ok_or_else(|| invalid("too many queries"))?;
-                        Ok::<_, io::Error>(())
-                    };
-                    let dag = target.dag();
-                    let groups = || slots.chunks(placement_window(dag));
-                    let result = match (paths, policy) {
-                        (true, None) => deliver(
-                            groups().flat_map(|q| aligner.align_batch(q, dag)),
-                            Answer::Path,
-                            emit,
-                        ),
-                        (false, None) => {
-                            deliver(aligner.score_batch(&slots, dag), Answer::Score, emit)
-                        }
-                        (true, Some(p)) => deliver(
-                            groups().flat_map(|q| aligner.strands(p).align_batch(q, dag)),
-                            Answer::StrandPath,
-                            emit,
-                        ),
-                        (false, Some(p)) => deliver(
-                            aligner.strands(p).score_batch(&slots, dag),
-                            Answer::StrandScore,
-                            emit,
-                        ),
-                    };
+                    let result = consume(out, &slots, &mut index);
                     out.flush()?;
                     result.map_err(|e| record(path, "query", index, e))?;
                     if slots[n - 1].storage() >= self.batch_bytes.get() {
@@ -391,16 +456,20 @@ impl Batch {
     }
 }
 
+fn alignment_error(error: StrandError) -> io::Error {
+    match error {
+        e @ StrandError::InvalidDna { .. } => io::Error::new(io::ErrorKind::InvalidData, e),
+        StrandError::Alignment(e) => io::Error::other(e),
+    }
+}
+
 fn deliver<T, E: Into<StrandError>>(
     results: impl IntoIterator<Item = Result<Option<T>, E>>,
     answer: fn(Option<T>) -> Answer,
     mut emit: impl FnMut(usize, Answer) -> io::Result<()>,
 ) -> io::Result<()> {
     for (i, result) in results.into_iter().enumerate() {
-        let hit = result.map_err(|error| match error.into() {
-            e @ StrandError::InvalidDna { .. } => io::Error::new(io::ErrorKind::InvalidData, e),
-            StrandError::Alignment(e) => io::Error::other(e),
-        })?;
+        let hit = result.map_err(|e| alignment_error(e.into()))?;
         emit(i, answer(hit))?;
     }
     Ok(())

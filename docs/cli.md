@@ -266,7 +266,8 @@ stdout is separate and may truncate a file before Bitfront starts.
 
 ## Aligning against a fixed graph
 
-Use `graph score` to skip traceback, `graph align` for placements and
+Use `graph score` to skip traceback, `graph align` for placements,
+`graph support` for counts across all reads and
 `graph convert` to save a graph in a different format. If your binary lacks
 these commands, build this checkout as described under [installation](#installation).
 Run this example at the repository root in a shell with `bitfront` on `PATH`.
@@ -322,8 +323,8 @@ quality values.
 
 ### Choose a query strand
 
-Omitting `--strand` keeps forward byte comparison and the original output
-columns. An explicit `--strand forward` accepts the same bytes and adds
+Omitting `--strand` keeps forward byte comparison and, unless you request
+extra fields, the original output columns. An explicit `--strand forward` accepts the same bytes and adds
 a `strand` field immediately after `score` in TSV and JSONL. The same
 field appears for `--strand reverse` and `--strand both`, for scores
 as well as paths. A hit has `+` or `-` for the actual winner. A miss
@@ -395,6 +396,83 @@ zero-based `query_offset` and numeric `byte`. A failed flush can report
 an output error without a query index.
 Malformed graph diagnostics include `file` and, when available, `line`
 and `field` or `section` and `record`. A complete all-miss batch succeeds.
+
+### Compare strands or walks
+
+These options add fields in TSV and JSONL, including the winning
+`strand` even when you omit `--strand` (forward). GAF cannot carry
+these fields. Combining either option with GAF is an error.
+
+```sh
+ref=tests/fixtures/graph/branch.gfa
+reads=tests/fixtures/graph/evidence.fa
+bitfront graph score "$ref" "$reads" --mode infix --strand both --strand-evidence
+bitfront graph align "$ref" "$reads" --mode infix --strand both -k 0 \
+  --alternative --strand-evidence --output-format jsonl
+```
+
+* Use **`--strand-evidence`** on `score` or `align` for the two orientation
+  outcomes. This records the existing comparison. A score needs no
+  traceback. Each of `forward_status` and `reverse_status` is `hit`,
+  `miss` (outside the bound), or `not_requested`. Only a hit has a
+  `forward_score` or `reverse_score`. With both strands and a winner,
+  `strand_tied` is true for equal scores and false otherwise, including
+  one miss. With two hits, `strand_margin` is the extra cost or lost local
+  similarity. For example, `GTCC` wins in reverse by 4. At `-k 0` it still
+  wins outright, but the margin is unknown.
+* Use **`--alternative`** on `align` for an additional exact search over
+  [different walks](graph.md#is-there-an-equally-good-way-through-the-graph)
+  on every requested strand. `alternative_status` is `no_hit` without
+  a primary, `miss` without another qualifying walk under the bound,
+  `absent` without another legal walk on an unbounded search, or `hit`.
+  A hit adds the same score, strand, query range, cuts, walk and CIGAR
+  fields prefixed with `alternative_`. Read `walk_tied` whenever there
+  is a primary and `walk_margin` only with two hits. A walk tie can
+  occur on the same strand. Equal ID lists count as one walk even if
+  edits, cuts or orientation differ.
+
+Unavailable comparisons, scores and witnesses use `.` in TSV and `null`
+in JSONL. No margin estimates a mapping probability. The two-witness
+window budgets half as many IDs per path, with space for at least one
+read. A very long pair of paths can still make progress.
+
+### Count reads on the fixed graph
+
+```sh
+bitfront graph support tests/fixtures/graph/branch.gfa tests/fixtures/graph/evidence.fa \
+  --mode infix --strand both -k 0 --filter exclude-strand-ties --output-format jsonl
+```
+
+`graph support` uses the same inputs, scoring, strand and batch settings.
+It writes a complete report after reading all queries. An input or
+alignment error produces no partial counts. Choose a `--filter`.
+
+| Filter | Counted paired hits | Additional work |
+| --- | --- | --- |
+| `canonical` (default) | All winners, including ties | Count one placement per read |
+| `exclude-strand-ties` | One winning orientation | Record both scores or misses, requires `--strand both` |
+| `exclude-walk-ties` | One winning walk across requested orientations | Find a different walk |
+| `exclude-ties` | Both requirements above | Both comparisons, requires `--strand both` |
+
+Canonical tie-breaking can favor forward and specific IDs. In the
+example, canonical counts include three reads with 11 visits and eight
+traversals. Removing the tied `ACT` leaves two reads, eight visits and
+six traversals. Both runs have one miss.
+
+The first row has `type=summary`, `strand_policy`, `filter` and totals.
+`reads` is the sum of `misses`, `unpaired` (hits without a paired column),
+`excluded` and `accepted`. A paired read tied both ways contributes one
+exclusion. Diagnostics `strand_ties` and `walk_ties` include unpaired hits
+and are available only for ties tested by the filter. `visits` counts
+charged vertices, `traversals` the edges between consecutive visits.
+
+Rows with `type=vertex` give each stable byte `id` and its `matches`,
+`mismatches` and `deletions`. Rows with `type=edge` give `from`, `to` and
+`traversals`. Both groups include zeros in ascending ID or ID-pair order.
+An insertion skips no edge. A deletion visits a vertex without observing
+a base. See the [counting rules](graph.md#count-support-on-a-fixed-graph).
+TSV fills unrelated columns with `.`. JSONL omits unrelated fields and
+uses `null` for unavailable diagnostics.
 
 ## Choosing a search command
 

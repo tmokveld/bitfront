@@ -139,10 +139,27 @@ fn describe(cmd: &Command, root: bool) -> Value {
         }
     }
     if let Some(strand) = options.get_mut("--strand") {
-        // Omitting the option uses the same objective as explicit forward,
-        // but keeps the original tabular column set.
         strand["default"] = "forward".into();
-        strand["explicit_output_field"] = "strand".into();
+        if cmd.get_name() == "support" {
+            spec["output_fields"] = json!(crate::graph::support::COLUMNS);
+            options["--filter"]["requires_by_choice"] = json!({
+                "exclude-strand-ties":{"--strand":"both"},
+                "exclude-ties":{"--strand":"both"}
+            });
+        } else {
+            strand["explicit_output_field"] = "strand".into();
+            use crate::graph::report::{STRAND_FIELDS, WALK_FIELDS};
+            for (flag, fields) in [
+                ("--strand-evidence", &STRAND_FIELDS[..]),
+                ("--alternative", &WALK_FIELDS[..]),
+            ] {
+                if let Some(spec) = options.get_mut(flag) {
+                    spec["output_formats"] = json!(["tsv", "jsonl"]);
+                    spec["output_fields"] = json!(fields);
+                    spec["includes_strand"] = true.into();
+                }
+            }
+        }
     }
     spec["options"] = options.into();
     spec["positionals"] = positionals.into();

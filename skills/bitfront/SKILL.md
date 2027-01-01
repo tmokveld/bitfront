@@ -36,6 +36,9 @@ Choose search options before running:
 | Compare every line to a literal target | `bitfront distance --input-format text --reference-string WORD FILE --output-format jsonl` |
 | Align reads independently to a fixed graph, retaining misses | `bitfront graph align ref.gfa reads.fq --mode infix --output-format jsonl -j 4` |
 | Choose the best DNA query strand on a fixed graph | `bitfront graph align ref.gfa reads.fq --mode infix --strand both --output-format jsonl` |
+| Compare strand scores without a path | `bitfront graph score ref.gfa reads.fq --strand both --strand-evidence --output-format jsonl` |
+| Find the best different list of charged vertex IDs | `bitfront graph align ref.gfa reads.fq --strand both --alternative --output-format jsonl` |
+| Exclude strand and walk ties before counting | `bitfront graph support ref.gfa reads.fq --strand both --filter exclude-ties --output-format jsonl` |
 | Report hits in original segment coordinates | `bitfront graph align ref.gfa reads.fq --mode infix --output-format gaf` |
 | Score queries on a frozen graph | `bitfront graph score reads.bfg queries.fa --output-format jsonl` |
 
@@ -44,6 +47,8 @@ Choose search options before running:
 Build one consensus from ordered reads with `bitfront consensus reads.fq --msa-out alignment.fa --graph-out reads.bfg`. Use new side files. Read order matters. Quality values do not affect scoring. The snapshot accepts new queries. Keep `--paths-out` and the multiple alignment separately for read history.
 
 `graph score` and `graph align` default to the supplied query bytes. Explicit `--strand forward`, `reverse` or `both` adds `strand` to TSV and JSONL. Reverse and both require DNA IUPAC letters without U. Preserve case and compare letters literally. Forward wins ties. For `-`, reverse-complement the original query interval for replay. Keep graph direction, walk and CIGAR unchanged.
+
+Use `--strand-evidence` to retain the orientation comparison and `--alternative` for an extra exact search across the requested strands. Use TSV or JSONL for these fields. A cutoff miss leaves the exact margin unknown. Canonical support counts one paired winner per read, including ties. Only walk filters need the extra search. None of these measures is a probability.
 
 Use forward GFA1 with explicit `0M` links or a BFG snapshot. `bitfront graph convert ref.gfa --output-format snapshot` writes binary stdout. Query indices start at zero. `start_cut` and `end_cut` are IDs. Read the charged graph length from `walk`. GAF omits misses and unpaired alignments. Graph costs default to `--affine 2,5,1`. Use `--max-cost` for costs and `--min-score` for local similarity.
 
