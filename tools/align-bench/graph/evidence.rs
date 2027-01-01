@@ -83,7 +83,11 @@ fn workload(name: &str, n: usize, count: usize) -> (Target, Scoring, Vec<Request
             Request::new(q, None)
         })
         .collect();
-    (Target::from(Dag::new(&nodes, &edges).unwrap()), Scoring::default(), reads)
+    (
+        Target::from(Dag::new(&nodes, &edges).unwrap()),
+        Scoring::default(),
+        reads,
+    )
 }
 
 const FILTERS: [(&str, Filter); 4] = [
@@ -116,7 +120,12 @@ impl<'a> Panel<'a> {
             };
             let (f, r) = (score(Forward), score(Reverse));
             let primary = a.strands(Both).align(q, d).unwrap();
-            let pair = a.strands(Both).evidence().alternatives().align(q, d).unwrap();
+            let pair = a
+                .strands(Both)
+                .evidence()
+                .alternatives()
+                .align(q, d)
+                .unwrap();
             let evidence = pair.strands().unwrap();
             assert_eq!((evidence.forward(), evidence.reverse()), (f, r));
             assert_eq!(pair.winner(), primary.as_ref());
@@ -127,12 +136,21 @@ impl<'a> Panel<'a> {
                 let hit = pair.winner().unwrap();
                 target.replay_stranded(q.query, alt).unwrap();
                 assert_ne!(hit.oriented.alignment.walk, alt.oriented.alignment.walk);
-                assert_eq!(pair.walks().margin(), Some(hit.score().abs_diff(alt.score())));
+                assert_eq!(
+                    pair.walks().margin(),
+                    Some(hit.score().abs_diff(alt.score()))
+                );
             }
             counted.observe(q.query, primary.as_ref(), None).unwrap();
             results.push(pair);
         }
-        Self { target, reads, scoring, results, counted }
+        Self {
+            target,
+            reads,
+            scoring,
+            results,
+            counted,
+        }
     }
 
     fn verify(&self) {
@@ -140,7 +158,11 @@ impl<'a> Panel<'a> {
         let d = self.target.dag();
         // Compare each timed stream before opening the clock.
         let scores = a.strands(Both).scores_against(self.reads, d);
-        assert!(scores.map(Result::unwrap).eq(self.results.iter().map(|r| r.walks().winner())));
+        assert!(
+            scores
+                .map(Result::unwrap)
+                .eq(self.results.iter().map(|r| r.walks().winner()))
+        );
         let hits = a.strands(Both).alignments_against(self.reads, d);
         let mut hits = hits.map(Result::unwrap);
         for pair in &self.results {
@@ -164,7 +186,10 @@ impl<'a> Panel<'a> {
         }
         assert!(hits.next().is_none());
         drop(hits);
-        let mut paths = a.strands(Both).alternatives().alignments_against(self.reads, d);
+        let mut paths = a
+            .strands(Both)
+            .alternatives()
+            .alignments_against(self.reads, d);
         for pair in &self.results {
             let got = paths.next().unwrap().unwrap();
             assert_eq!(got.winner(), pair.winner());
@@ -174,8 +199,11 @@ impl<'a> Panel<'a> {
         }
         assert!(paths.next().is_none());
         drop(paths);
-        let mut combined =
-            a.strands(Both).evidence().alternatives().alignments_against(self.reads, d);
+        let mut combined = a
+            .strands(Both)
+            .evidence()
+            .alternatives()
+            .alignments_against(self.reads, d);
         for pair in &self.results {
             assert_eq!(&combined.next().unwrap().unwrap(), pair);
         }
@@ -205,7 +233,11 @@ impl<'a> Panel<'a> {
             if filter.needs_walks() {
                 table.observe_walks(q.query, pair).unwrap();
             } else {
-                let evidence = if filter.needs_strands() { pair.strands() } else { None };
+                let evidence = if filter.needs_strands() {
+                    pair.strands()
+                } else {
+                    None
+                };
                 table.observe(q.query, pair.winner(), evidence).unwrap();
             }
         }
@@ -228,20 +260,40 @@ fn trials(threads: usize) -> Vec<Trial> {
                 continue;
             }
             for first in [false, true] {
-                list.push(Trial { op, arm, first, filter: None });
+                list.push(Trial {
+                    op,
+                    arm,
+                    first,
+                    filter: None,
+                });
             }
         }
     }
     for (arm, filter) in FILTERS {
-        list.push(Trial { op: "support", arm, first: false, filter: Some(filter) });
+        list.push(Trial {
+            op: "support",
+            arm,
+            first: false,
+            filter: Some(filter),
+        });
         if threads == 1 {
-            list.push(Trial { op: "observe", arm, first: false, filter: Some(filter) });
+            list.push(Trial {
+                op: "observe",
+                arm,
+                first: false,
+                filter: Some(filter),
+            });
         }
     }
     if threads == 1 {
         for arm in ["build", "merge", "export"] {
             let filter = (arm == "merge").then_some(Canonical);
-            list.push(Trial { op: "table", arm, first: false, filter });
+            list.push(Trial {
+                op: "table",
+                arm,
+                first: false,
+                filter,
+            });
         }
     }
     list
@@ -256,7 +308,9 @@ impl<'a> Worker<'a> {
     fn new(p: &Panel<'a>, t: Trial) -> Self {
         Self {
             a: Aligner::new(p.scoring).unwrap(),
-            table: t.filter.map(|f| Support::new(p.target.dag(), Both, f).unwrap()),
+            table: t
+                .filter
+                .map(|f| Support::new(p.target.dag(), Both, f).unwrap()),
         }
     }
 
@@ -293,16 +347,24 @@ impl<'a> Worker<'a> {
                 consume!(a.strands(Both).alternatives().alignments_against(reads, d))
             }
             ("trace", "combined") => {
-                consume!(a.strands(Both).evidence().alternatives().alignments_against(reads, d))
+                consume!(
+                    a.strands(Both)
+                        .evidence()
+                        .alternatives()
+                        .alignments_against(reads, d)
+                )
             }
             ("observe", _) => p.observe(self.table.as_mut().unwrap()),
             ("support", _) => self.table.as_mut().unwrap().align_stream(a, reads).unwrap(),
             ("table", "build") => {
                 black_box(Support::new(d, Both, Canonical).unwrap());
             }
-            ("table", "merge") => {
-                self.table.as_mut().unwrap().merge(black_box(&p.counted)).unwrap()
-            }
+            ("table", "merge") => self
+                .table
+                .as_mut()
+                .unwrap()
+                .merge(black_box(&p.counted))
+                .unwrap(),
             ("table", "export") => {
                 black_box(p.counted.totals());
                 for v in p.counted.vertices() {
@@ -388,14 +450,28 @@ fn main() {
     });
     for &(name, n, count) in CASES {
         let (target, scoring, data) = workload(name, n, count);
-        let reads: Vec<_> = data.iter().map(|r| Request::new(&r.query[..], r.bound)).collect();
+        let reads: Vec<_> = data
+            .iter()
+            .map(|r| Request::new(&r.query[..], r.bound))
+            .collect();
         let p = Panel::new(&target, &reads, scoring);
         if !cfg!(heap) {
             let bytes: usize = reads.iter().map(|r| r.query.len()).sum();
-            let strands =
-                p.results.iter().filter(|x| x.strands().unwrap().tied() == Some(true)).count();
-            let alternatives = p.results.iter().filter(|x| x.alternative().is_some()).count();
-            let ties = p.results.iter().filter(|x| x.walks().tied() == Some(true)).count();
+            let strands = p
+                .results
+                .iter()
+                .filter(|x| x.strands().unwrap().tied() == Some(true))
+                .count();
+            let alternatives = p
+                .results
+                .iter()
+                .filter(|x| x.alternative().is_some())
+                .count();
+            let ties = p
+                .results
+                .iter()
+                .filter(|x| x.walks().tied() == Some(true))
+                .count();
             if name == "ties" {
                 assert_eq!(ties, count);
             }

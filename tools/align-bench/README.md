@@ -343,8 +343,8 @@ repeats, repeated merges and a tie case with 64 independent equal branches.
   counters in order, without formatting.
 * `cases.tsv` includes byte vertices, internal edges, primary misses,
   orientation ties, qualifying alternatives and walk ties. `summary.tsv`
-  reports medians and median absolute deviations in ns per read or per
-  table, with throughput for full passes. See `samples.tsv` for raw totals
+  reports medians and median absolute deviations in ns per read, per
+  table or to first delivery, with throughput for full passes. See `samples.tsv` for raw totals
   and `environment.json` for build and shuffle details. The separate
   `heap.tsv` uses the same units and baseline as the strand panel. The
   baseline includes the prepared results for checked replay. A worker

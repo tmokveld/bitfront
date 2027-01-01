@@ -900,8 +900,8 @@ def strand_panel(args):
                                 "strand_ties", "alternatives", "walk_ties"), data["case"])
         rows = []
         for (name, op, arm, threads, phase), samples in sorted(times.items()):
-            n = 1 if phase == "first" or op == "table" else sizes[name]
-            unit = "table" if op == "table" else "read"
+            unit = "delivery" if phase == "first" else "table" if op == "table" else "read"
+            n = sizes[name] if unit == "read" else 1
             values = [v / n for v in samples.values()]
             dt = median(values)
             rows.append((name, op, arm, threads, phase, unit, round(dt, 2),
