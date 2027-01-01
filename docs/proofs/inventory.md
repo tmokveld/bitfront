@@ -4,14 +4,14 @@
 
 349 active obligations and 0 retired IDs. Evidence columns overlap. Each counts distinct active IDs. Each record links the decision to assumptions, boundary cases and review triggers. Use the command line for named functions and runnable checks.
 
-The scan covers 214 source and build files, 545 named operations, 130 check inputs and 14 proof articles.
+The scan covers 214 source and build files, 545 named operations, 131 check inputs and 14 proof articles.
 
 | Family | Active | Written | Differential | Regression | Partial | Gap | Limit | Unavailable |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | [affine](#affine) | 16 | 12 | 16 | 16 | 16 | 0 | 0 | 0 |
 | [batch](#batch) | 3 | 3 | 2 | 3 | 3 | 0 | 0 | 0 |
 | [cli](#cli) | 25 | 0 | 2 | 25 | 23 | 0 | 2 | 0 |
-| [consensus](#consensus) | 7 | 6 | 6 | 7 | 7 | 0 | 0 | 0 |
+| [consensus](#consensus) | 7 | 7 | 6 | 7 | 7 | 0 | 0 | 0 |
 | [cut](#cut) | 6 | 6 | 6 | 6 | 6 | 0 | 0 | 0 |
 | [ends](#ends) | 13 | 13 | 12 | 1 | 13 | 0 | 0 | 0 |
 | [flank](#flank) | 3 | 1 | 3 | 3 | 3 | 0 | 0 | 0 |
@@ -26,10 +26,10 @@ The scan covers 214 source and build files, 545 named operations, 130 check inpu
 | [partition](#partition) | 7 | 7 | 5 | 7 | 7 | 0 | 0 | 0 |
 | [path](#path) | 4 | 0 | 3 | 3 | 4 | 0 | 0 | 0 |
 | [period](#period) | 3 | 3 | 3 | 3 | 3 | 0 | 0 | 0 |
-| [poa](#poa) | 11 | 3 | 11 | 11 | 11 | 0 | 0 | 0 |
+| [poa](#poa) | 11 | 8 | 11 | 11 | 11 | 0 | 0 | 0 |
 | [python](#python) | 22 | 0 | 4 | 22 | 22 | 0 | 0 | 0 |
 | [region](#region) | 8 | 8 | 7 | 8 | 8 | 0 | 0 | 0 |
-| [robust](#robust) | 23 | 12 | 16 | 16 | 21 | 1 | 1 | 0 |
+| [robust](#robust) | 23 | 15 | 18 | 16 | 22 | 0 | 1 | 0 |
 | [sdk](#sdk) | 13 | 0 | 2 | 13 | 12 | 0 | 1 | 0 |
 | [search](#search) | 23 | 19 | 22 | 23 | 22 | 0 | 1 | 0 |
 | [shortcut](#shortcut) | 11 | 11 | 11 | 11 | 11 | 0 | 0 | 0 |
@@ -38,7 +38,7 @@ The scan covers 214 source and build files, 545 named operations, 130 check inpu
 | [unit](#unit) | 16 | 14 | 16 | 15 | 16 | 0 | 0 | 0 |
 | [wave](#wave) | 11 | 11 | 8 | 11 | 11 | 0 | 0 | 0 |
 | [wire](#wire) | 4 | 2 | 2 | 4 | 3 | 0 | 1 | 0 |
-| Total | 349 | 225 | 265 | 307 | 342 | 1 | 6 | 0 |
+| Total | 349 | 234 | 267 | 307 | 343 | 0 | 6 | 0 |
 
 ## affine
 
@@ -692,7 +692,7 @@ The additive solver returns a maximum-total complete allowed walk. It reports No
 
 **Comparison** Enumerate complete paths against short streams and a small fork with every assignment of signed or forbidden edges.
 
-[Record](claims/consensus.toml#L80) · [Contract](../../docs/graph.md#supply-a-score-or-a-walk) · [Argument 1](../../docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice) · [Argument 2](../../docs/proofs/consensus.md#where-does-read-linkage-matter)
+[Record](claims/consensus.toml#L89) · [Contract](../../docs/graph.md#supply-a-score-or-a-walk) · [Argument 1](../../docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice) · [Argument 2](../../docs/proofs/consensus.md#where-does-read-linkage-matter)
 
 * Source — [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
 * Compare — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs), [tests/consensus.rs](../../tests/consensus.rs)
@@ -706,7 +706,7 @@ Each supplied scoring function sees each edge exactly once in the specified orde
 
 **Partial** The library cannot enforce the caller's determinism or checked arithmetic.
 
-[Record](claims/consensus.toml#L57) · [Contract](../../docs/graph.md#supply-a-score-or-a-walk)
+[Record](claims/consensus.toml#L65) · [Contract](../../docs/graph.md#supply-a-score-or-a-walk) · [Argument 1](../../docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice)
 
 * Source — [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs), [src/poa/consensus.rs](../../src/poa/consensus.rs), [src/poa/update.rs](../../src/poa/update.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
@@ -719,13 +719,13 @@ Incoming selects a deterministic supported walk by local votes at every vertex, 
 
 **Partial** A majority spelling can split across IDs. This rule optimizes no claim about the true sequence.
 
-**Comparison** Reconstruct traversal counts and compare incoming choices with explicit choices on every short stream prefix.
+**Comparison** Reconstruct traversal counts and compare incoming choices with explicit choices on every short stream prefix. Predict each winner directly from the frequency of first bytes, pairs and last bytes.
 
-[Record](claims/consensus.toml#L1) · [Contract](../../docs/graph.md#choose-a-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-can-the-last-edge-decide)
+[Record](claims/consensus.toml#L1) · [Contract](../../docs/graph.md#choose-a-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-can-the-last-edge-decide) · [Argument 2](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
 
 * Source — [src/poa/consensus.rs](../../src/poa/consensus.rs), [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
-* Compare — [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs)
-* Regression — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs), [src/poa/tests/mod.rs](../../src/poa/tests/mod.rs)
+* Compare — [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
+* Regression — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs), [src/poa/tests/mod.rs](../../src/poa/tests/mod.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Requires [poa-votes](#poa-votes)
 * Used by [cli-selection](#cli-selection), [consensus-recovery](#consensus-recovery), [robust-accuracy](#robust-accuracy), [robust-observations](#robust-observations)
 
@@ -735,12 +735,12 @@ Every recovered walk of K bytes owns its forward IDs, matching bytes and K+1 ori
 
 **Partial** An edge count is a vote on one transition. It carries no phasing or confidence guarantee.
 
-**Comparison** Spell winning paths and count transitions from the observed graph, including the terminal vote.
+**Comparison** Spell winning paths and count transitions from the observed graph, including the terminal vote. Derive complete evidence from two-byte observations alone.
 
-[Record](claims/consensus.toml#L130) · [Contract](../../docs/graph.md#choose-a-consensus) · [Argument 1](../../docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path)
+[Record](claims/consensus.toml#L139) · [Contract](../../docs/graph.md#choose-a-consensus) · [Argument 1](../../docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path) · [Argument 2](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
 
 * Source — [src/poa/consensus.rs](../../src/poa/consensus.rs), [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
-* Compare — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs)
+* Compare — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Regression — [src/poa/consensus.rs](../../src/poa/consensus.rs), [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs), [tests/consensus.rs](../../tests/consensus.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs), [tests/poa.rs](../../tests/poa.rs)
 * Requires [consensus-incoming](#consensus-incoming), [consensus-tie](#consensus-tie)
 * Used by [cli-selection](#cli-selection)
@@ -751,12 +751,12 @@ Walk validation checks the exact submitted stable IDs against the current graph 
 
 **Partial** A valid walk proves support only. Matching IDs from an earlier version or another owner cannot establish provenance.
 
-**Comparison** Resubmit independently selected valid paths and compare the bytes and counts. Invalid submissions need separate negative tests.
+**Comparison** Resubmit independently selected valid paths and compare the bytes and counts. Invalid submissions need separate negative tests. Submit every two-column walk obtained from observation pairs and check all counts without reading them from the graph.
 
-[Record](claims/consensus.toml#L162) · [Contract](../../docs/graph.md#supply-a-score-or-a-walk) · [Argument 1](../../docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path)
+[Record](claims/consensus.toml#L177) · [Contract](../../docs/graph.md#supply-a-score-or-a-walk) · [Argument 1](../../docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path) · [Argument 2](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
 
 * Source — [src/poa/consensus/walk.rs](../../src/poa/consensus/walk.rs), [src/poa/consensus.rs](../../src/poa/consensus.rs), [src/poa/update.rs](../../src/poa/update.rs)
-* Compare — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs)
+* Compare — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
 * Requires [poa-votes](#poa-votes)
 * Used by [python-selection](#python-selection), [robust-projection](#robust-projection), [robust-splice](#robust-splice)
@@ -769,7 +769,7 @@ Equal additive totals choose the lexicographically smallest predecessor list rea
 
 **Comparison** Sort tied complete paths by reversed IDs independently of the incoming edge order.
 
-[Record](claims/consensus.toml#L109) · [Contract](../../docs/graph.md#supply-a-score-or-a-walk) · [Argument 1](../../docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice)
+[Record](claims/consensus.toml#L118) · [Contract](../../docs/graph.md#supply-a-score-or-a-walk) · [Argument 1](../../docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice)
 
 * Source — [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs), [src/poa/consensus.rs](../../src/poa/consensus.rs)
 * Compare — [tests/consensus.rs](../../tests/consensus.rs), [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs)
@@ -785,7 +785,7 @@ Heaviest and weighted selection apply their per-edge objective to exactly the el
 
 **Comparison** Recompute edge contributions over complete paths, retaining signed totals, eligibility and the final sink transition.
 
-[Record](claims/consensus.toml#L30) · [Contract](../../docs/graph.md#choose-a-consensus) · [Argument 1](../../docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice)
+[Record](claims/consensus.toml#L38) · [Contract](../../docs/graph.md#choose-a-consensus) · [Argument 1](../../docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice)
 
 * Source — [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
 * Compare — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs)
@@ -3064,7 +3064,7 @@ Diverse construction chooses one deterministic seed and one deterministic order 
 
 **Comparison** Rank observations with a stable sort and a separate scalar edit grid. Construct one read at a time and compare topology, IDs, columns and counts. Both builds use the progressive aligner.
 
-[Record](claims/poa.toml#L271) · [Contract](../../docs/graph.md#choose-a-batch-order) · [Argument 1](../../docs/proofs/consensus.md#which-read-owns-a-path-after-reordering)
+[Record](claims/poa.toml#L291) · [Contract](../../docs/graph.md#choose-a-batch-order) · [Argument 1](../../docs/proofs/consensus.md#which-read-owns-a-path-after-reordering)
 
 * Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/mod.rs](../../src/poa/mod.rs)
 * Compare — [tests/consensus.rs](../../tests/consensus.rs)
@@ -3078,12 +3078,12 @@ The stored path spells the new read literally, reuses one node per column and by
 
 **Partial** Verify very long groups of insertions at a shared old rank and exceptional ID limits separately.
 
-**Comparison** Reconstruct spellings and supported edges from traversed IDs, including a column with all possible byte alternatives.
+**Comparison** Reconstruct spellings and supported edges from traversed IDs, including a column with all possible byte alternatives. With two paired columns derive IDs and complete paths from first occurrences in the input.
 
-[Record](claims/poa.toml#L121) · [Contract](../../docs/graph.md#grow-the-graph)
+[Record](claims/poa.toml#L123) · [Contract](../../docs/graph.md#grow-the-graph) · [Argument 1](../../docs/proofs/consensus.md#what-survives-a-failed-addition) · [Argument 2](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
 
 * Source — [src/poa/update.rs](../../src/poa/update.rs), [src/poa/mod.rs](../../src/poa/mod.rs)
-* Compare — [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs), [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
+* Compare — [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs), [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Regression — [src/poa/tests/mod.rs](../../src/poa/tests/mod.rs), [src/poa/update/tests.rs](../../src/poa/update/tests.rs)
 * Requires [poa-previous](#poa-previous)
 * Used by [cli-reads](#cli-reads), [poa-rows](#poa-rows), [poa-votes](#poa-votes)
@@ -3110,12 +3110,12 @@ One addition records only the selected complete global alignment to the precedin
 
 **Partial** A per-read result does not identify the globally best graph for the whole stream.
 
-**Comparison** Track every prefix of a stream against an independent state and compare automatic, wide and strip histories.
+**Comparison** Track every prefix of a stream against an independent state and compare automatic, wide and strip histories. Check retries against a global solve on a saved target with the same aligner implementation.
 
-[Record](claims/poa.toml#L85) · [Contract](../../docs/graph.md#grow-the-graph)
+[Record](claims/poa.toml#L85) · [Contract](../../docs/graph.md#grow-the-graph) · [Argument 1](../../docs/proofs/consensus.md#what-survives-a-failed-addition)
 
 * Source — [src/poa/mod.rs](../../src/poa/mod.rs), [src/graph/restrict.rs](../../src/graph/restrict.rs)
-* Compare — [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs), [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs)
+* Compare — [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs), [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Regression — [tests/poa.rs](../../tests/poa.rs), [src/graph/tests/adaptive.rs](../../src/graph/tests/adaptive.rs), [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
 * Requires [poa-seed](#poa-seed), [poa-escape](#poa-escape)
 * Used by [poa-embedding](#poa-embedding)
@@ -3128,7 +3128,7 @@ Diverse construction restores paths and MSA rows to caller order while retaining
 
 **Comparison** Compare each path and MSA row to its original position using a separate order calculation and shared incremental addition. Then add another observation to both graphs.
 
-[Record](claims/poa.toml#L296) · [Contract](../../docs/graph.md#choose-a-batch-order) · [Argument 1](../../docs/proofs/consensus.md#which-read-owns-a-path-after-reordering)
+[Record](claims/poa.toml#L316) · [Contract](../../docs/graph.md#choose-a-batch-order) · [Argument 1](../../docs/proofs/consensus.md#which-read-owns-a-path-after-reordering)
 
 * Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/mod.rs](../../src/poa/mod.rs)
 * Compare — [tests/consensus.rs](../../tests/consensus.rs)
@@ -3160,11 +3160,11 @@ Each MSA row has one optional literal byte per current column. Removing absent e
 
 **Comparison** Compare observed layouts and rows with a separate progressive table and check the literal input bytes.
 
-[Record](claims/poa.toml#L220) · [Contract](../../docs/graph.md#grow-the-graph)
+[Record](claims/poa.toml#L236) · [Contract](../../docs/graph.md#grow-the-graph) · [Argument 1](../../docs/proofs/consensus.md#what-survives-a-failed-addition)
 
 * Source — [src/poa/mod.rs](../../src/poa/mod.rs), [src/poa/update.rs](../../src/poa/update.rs)
 * Compare — [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
-* Regression — [tests/poa.rs](../../tests/poa.rs)
+* Regression — [tests/poa.rs](../../tests/poa.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Requires [poa-embedding](#poa-embedding)
 * Used by [cli-reads](#cli-reads), [poa-restore](#poa-restore), [python-addition](#python-addition)
 
@@ -3190,12 +3190,12 @@ Read-only calls cast no votes. A copied target retains its labels and edges afte
 
 **Partial** A frozen graph cannot recreate votes, read order or progressive column IDs.
 
-**Comparison** Build a separate DAG and compare it with saved and evolving targets through later additions. The alignment engine is shared.
+**Comparison** Build a separate DAG and compare it with saved and evolving targets through later additions. The alignment engine is shared. Check labels, edges and a full alignment on a prior target after retries and owner destruction.
 
-[Record](claims/poa.toml#L247) · [Contract](../../docs/graph.md#grow-the-graph)
+[Record](claims/poa.toml#L265) · [Contract](../../docs/graph.md#grow-the-graph) · [Argument 1](../../docs/proofs/consensus.md#what-survives-a-failed-addition)
 
 * Source — [src/poa/mod.rs](../../src/poa/mod.rs), [src/graph/dag.rs](../../src/graph/dag.rs)
-* Compare — [tests/poa.rs](../../tests/poa.rs), [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs)
+* Compare — [tests/poa.rs](../../tests/poa.rs), [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Regression — [tests/poa.rs](../../tests/poa.rs)
 * Requires [poa-transaction](#poa-transaction), [graph-dag](#graph-dag)
 * Used by [cli-reads](#cli-reads), [python-capture](#python-capture), [python-codec](#python-codec), [robust-draft](#robust-draft)
@@ -3206,12 +3206,12 @@ A failed addition preserves the complete previous logical state and consumes no 
 
 **Partial** The tests inject checked failures. Process aborts and panics outside these return paths are out of scope.
 
-**Comparison** Run a second construction with no failed additions and compare observed states and returned IDs after retries.
+**Comparison** Run a second construction with no failed additions and compare observed states and returned IDs after retries. Deny each allocation alone and with its successors on updates with and without new objects. Compare votes, paths, rows, choices and the next new IDs.
 
-[Record](claims/poa.toml#L190) · [Contract](../../docs/graph.md#grow-the-graph)
+[Record](claims/poa.toml#L202) · [Contract](../../docs/graph.md#grow-the-graph) · [Argument 1](../../docs/proofs/consensus.md#what-survives-a-failed-addition)
 
 * Source — [src/poa/mod.rs](../../src/poa/mod.rs), [src/poa/update.rs](../../src/poa/update.rs), [src/graph/dag.rs](../../src/graph/dag.rs)
-* Compare — [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
+* Compare — [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Regression — [src/poa/update/tests.rs](../../src/poa/update/tests.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Requires [poa-votes](#poa-votes), [graph-allocation](#graph-allocation)
 * Used by [poa-restore](#poa-restore), [poa-snapshot](#poa-snapshot), [python-addition](#python-addition), [robust-limits](#robust-limits)
@@ -3222,12 +3222,12 @@ Support equals the multiplicity of traversals by stored paths for every vertex a
 
 **Partial** Direct comparisons cover finite streams. New in-place updates need a separate count and union argument.
 
-**Comparison** Compare a support-only commit with an explicit replacement and count visits from the stored paths on generated streams.
+**Comparison** Compare a support-only commit with an explicit replacement and count visits from the stored paths on generated streams. For two columns derive every endpoint and internal count from byte and pair frequencies.
 
-[Record](claims/poa.toml#L155) · [Contract](../../docs/graph.md#choose-a-consensus) · [Argument 1](../../docs/proofs/consensus.md#which-consensus-walks-can-edge-scores-select)
+[Record](claims/poa.toml#L162) · [Contract](../../docs/graph.md#choose-a-consensus) · [Argument 1](../../docs/proofs/consensus.md#which-consensus-walks-can-edge-scores-select) · [Argument 2](../../docs/proofs/consensus.md#what-survives-a-failed-addition) · [Argument 3](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
 
 * Source — [src/poa/update.rs](../../src/poa/update.rs), [src/poa/mod.rs](../../src/poa/mod.rs)
-* Compare — [src/poa/update/tests.rs](../../src/poa/update/tests.rs), [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
+* Compare — [src/poa/update/tests.rs](../../src/poa/update/tests.rs), [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Regression — [src/poa/update/tests.rs](../../src/poa/update/tests.rs), [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
 * Requires [poa-embedding](#poa-embedding)
 * Used by [consensus-callback](#consensus-callback), [consensus-incoming](#consensus-incoming), [consensus-submission](#consensus-submission), [consensus-weights](#consensus-weights), [poa-transaction](#poa-transaction), [robust-prefix](#robust-prefix), [robust-secondary](#robust-secondary)
@@ -3668,10 +3668,10 @@ Neither a standalone draft nor support and exact projection give a general guara
 
 **Limit** These counterexamples bound the public claim. A change on an evaluation panel needs a separate study before generalizing.
 
-[Record](claims/robust.toml#L410) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#where-does-read-linkage-matter) · [Argument 2](../../docs/proofs/consensus.md#what-does-a-projection-guarantee) · [Argument 3](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
+[Record](claims/robust.toml#L439) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#where-does-read-linkage-matter) · [Argument 2](../../docs/proofs/consensus.md#what-does-a-projection-guarantee) · [Argument 3](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original) · [Argument 4](../../docs/proofs/consensus.md#when-is-the-generating-word-forced)
 
 * Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/robust/choose.rs](../../src/poa/consensus/robust/choose.rs), [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
-* Regression — [tests/consensus.rs](../../tests/consensus.rs)
+* Regression — [tests/consensus.rs](../../tests/consensus.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Requires [robust-draft](#robust-draft), [robust-choice](#robust-choice), [consensus-incoming](#consensus-incoming)
 * Used by [cli-selection](#cli-selection), [python-selection](#python-selection)
 
@@ -3681,9 +3681,12 @@ The baseline chooses one supported answer using its length and edit tests before
 
 **Partial** No optimality result joins the length thresholds, context choices and banded polishing into one objective.
 
-[Record](claims/robust.toml#L125) · [Contract](../../docs/graph.md#robust-consensus)
+**Comparison** Predict the plurality and nearest walk from two-byte observations. Check the public draft and supported result downstream. The private baseline is not returned.
+
+[Record](claims/robust.toml#L133) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
 
 * Source — [src/poa/consensus/robust/baseline.rs](../../src/poa/consensus/robust/baseline.rs), [src/poa/consensus/robust/baseline/polish.rs](../../src/poa/consensus/robust/baseline/polish.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs)
+* Compare — [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
 * Requires [robust-vote](#robust-vote), [robust-projection](#robust-projection), [robust-copies](#robust-copies), [unit-distance](#unit-distance)
 * Used by [robust-estimation](#robust-estimation)
@@ -3692,15 +3695,15 @@ The baseline chooses one supported answer using its length and edit tests before
 
 Final choice reports a complete supported walk with unchanged graph counts, even after replacing the nearest proposal.
 
-**Partial** The small-stream oracle checks membership, counts and repeated calls. It does not independently choose the winning proposal for every route.
+**Partial** The two-column comparison predicts a complete choice for short observations. More general proposals and alternate pools rely on their generation and validation rules.
 
-**Comparison** Read back IDs on short streams and recompute spelling, edge counts and total. This tests support, without predicting the estimator.
+**Comparison** Read back IDs and recompute counts on short streams. Independently predict projection ties, final vetoes and evidence from two-byte observations.
 
-[Record](claims/robust.toml#L380) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
+[Record](claims/robust.toml#L399) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original) · [Argument 2](../../docs/proofs/consensus.md#when-is-a-proposal-eligible) · [Argument 3](../../docs/proofs/consensus.md#when-is-the-generating-word-forced) · [Argument 4](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
 
 * Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust/choose.rs](../../src/poa/consensus/robust/choose.rs), [src/poa/consensus/robust/choose/flanks.rs](../../src/poa/consensus/robust/choose/flanks.rs), [src/poa/consensus/walk.rs](../../src/poa/consensus/walk.rs)
-* Compare — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs)
-* Regression — [tests/consensus.rs](../../tests/consensus.rs)
+* Compare — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
+* Regression — [tests/consensus.rs](../../tests/consensus.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Requires [robust-secondary](#robust-secondary), [robust-displacement](#robust-displacement), [robust-signals](#robust-signals), [robust-regional](#robust-regional), [robust-splice](#robust-splice), [robust-workers](#robust-workers)
 * Used by [cli-selection](#cli-selection), [robust-accuracy](#robust-accuracy)
 
@@ -3710,7 +3713,7 @@ A template batch owns one complete observation per successful push and keeps the
 
 **Partial** The limits cover bytes copied into the batch. Producing an item or building the graph can require separate storage.
 
-[Record](claims/robust.toml#L439) · [Contract](../../docs/graph.md#estimate-a-template) · [Argument 1](../../docs/proofs/consensus.md#which-word-does-estimation-return)
+[Record](claims/robust.toml#L472) · [Contract](../../docs/graph.md#estimate-a-template) · [Argument 1](../../docs/proofs/consensus.md#which-word-does-estimation-return)
 
 * Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/error.rs](../../src/poa/consensus/error.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
@@ -3725,7 +3728,7 @@ Polishing can count identical complete observations and merge disjoint groups wi
 
 **Comparison** Enumerate all short full-width scripts and rescore each letter edit. Compare grouped letter and repeat scores to a serial pass expanded to one item per read using the same pass kernel.
 
-[Record](claims/robust.toml#L525) · [Contract](../../docs/graph.md#fit-with-several-workers) · [Argument 1](../../docs/proofs/consensus.md#which-scores-may-be-grouped)
+[Record](claims/robust.toml#L562) · [Contract](../../docs/graph.md#fit-with-several-workers) · [Argument 1](../../docs/proofs/consensus.md#which-scores-may-be-grouped)
 
 * Source — [src/poa/consensus/robust/baseline/polish.rs](../../src/poa/consensus/robust/baseline/polish.rs), [src/poa/consensus/robust/baseline/polish/groups.rs](../../src/poa/consensus/robust/baseline/polish/groups.rs)
 * Compare — [src/poa/consensus/robust/baseline/polish/tests.rs](../../src/poa/consensus/robust/baseline/polish/tests.rs)
@@ -3741,7 +3744,7 @@ Equal read lengths allow indels and repeated disruptions. Containment and pooled
 
 **Comparison** Sum probability over every small deletion mask. This only checks the displacement calculation.
 
-[Record](claims/robust.toml#L215) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L234) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/equal.rs](../../src/poa/consensus/robust/equal.rs), [src/poa/consensus/robust/equal/burst.rs](../../src/poa/consensus/robust/equal/burst.rs), [src/poa/consensus/robust/equal/pooled.rs](../../src/poa/consensus/robust/equal/pooled.rs)
 * Compare — [src/poa/consensus/robust/equal/burst.rs](../../src/poa/consensus/robust/equal/burst.rs)
@@ -3755,12 +3758,12 @@ Standalone estimation returns the owned draft word at the branch shared with Rob
 
 **Partial** A spelling outside the graph has no supporting path. Neither reachability nor a stopped estimate establishes the generating word.
 
-**Comparison** Enumerate spellings and replay the selected walk on a stopped revision. Compare direct calls with graph calls on short incremental streams. Both routes share the estimator.
+**Comparison** Enumerate spellings and replay the selected walk on a stopped revision. Compare direct calls with graph calls on short incremental streams. Both routes share the estimator. The two-column comparison predicts the draft directly from ordered pairs.
 
-[Record](claims/robust.toml#L467) · [Contract](../../docs/graph.md#estimate-a-template) · [Argument 1](../../docs/proofs/consensus.md#which-word-does-estimation-return)
+[Record](claims/robust.toml#L500) · [Contract](../../docs/graph.md#estimate-a-template) · [Argument 1](../../docs/proofs/consensus.md#which-word-does-estimation-return) · [Argument 2](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
 
 * Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs)
-* Compare — [tests/consensus.rs](../../tests/consensus.rs)
+* Compare — [tests/consensus.rs](../../tests/consensus.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Requires [robust-collection](#robust-collection), [robust-estimation](#robust-estimation), [robust-workers](#robust-workers), [poa-snapshot](#poa-snapshot)
 * Used by [cli-estimate](#cli-estimate), [python-template](#python-template), [robust-accuracy](#robust-accuracy)
@@ -3773,7 +3776,7 @@ The banded emission calculation combines all retained ways for a draft byte to e
 
 **Comparison** Compute small whole-word probabilities directly and recompute the effects of offered edits.
 
-[Record](claims/robust.toml#L183) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L202) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/emission.rs](../../src/poa/consensus/robust/emission.rs), [src/poa/consensus/robust/fit.rs](../../src/poa/consensus/robust/fit.rs), [src/poa/consensus/robust/changes.rs](../../src/poa/consensus/robust/changes.rs)
 * Compare — [src/poa/consensus/robust/emission/tests.rs](../../src/poa/consensus/robust/emission/tests.rs)
@@ -3784,11 +3787,14 @@ The banded emission calculation combines all retained ways for a draft byte to e
 
 Optional fits can retain an earlier supported answer. A raw draft alone must never become a reported walk.
 
-**Gap** Branch-specific selection and decline decisions lack a complete independent oracle. The word and the supported answer expose outcomes, without certifying the internal choices.
+**Partial** The small oracle resolves the two-column cases. The inner fits, their decline decisions and all origin changes still need independent checks for longer or unequal reads.
 
-[Record](claims/robust.toml#L150) · [Contract](../../docs/graph.md#robust-consensus)
+**Comparison** Derive the held and displaced drafts and final walks from two-byte streams. Compare observable estimates even when no path spells the word.
 
-* Source — [src/poa/consensus/robust/estimate.rs](../../src/poa/consensus/robust/estimate.rs), [src/poa/consensus/robust/evidence.rs](../../src/poa/consensus/robust/evidence.rs), [src/poa/consensus/robust/pieces.rs](../../src/poa/consensus/robust/pieces.rs), [src/poa/consensus/robust/terminal.rs](../../src/poa/consensus/robust/terminal.rs), [src/poa/consensus/robust/pileup.rs](../../src/poa/consensus/robust/pileup.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs)
+[Record](claims/robust.toml#L161) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#when-is-a-proposal-eligible) · [Argument 2](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
+
+* Source — [src/poa/consensus/robust/estimate.rs](../../src/poa/consensus/robust/estimate.rs), [src/poa/consensus/robust/evidence.rs](../../src/poa/consensus/robust/evidence.rs), [src/poa/consensus/robust/pieces.rs](../../src/poa/consensus/robust/pieces.rs), [src/poa/consensus/robust/terminal.rs](../../src/poa/consensus/robust/terminal.rs), [src/poa/consensus/robust/pileup.rs](../../src/poa/consensus/robust/pileup.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/robust/equal.rs](../../src/poa/consensus/robust/equal.rs), [src/poa/consensus/robust/local/marks.rs](../../src/poa/consensus/robust/local/marks.rs)
+* Compare — [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
 * Requires [robust-baseline](#robust-baseline), [robust-ordered](#robust-ordered), [unit-trace](#unit-trace)
 * Used by [robust-displacement](#robust-displacement), [robust-draft](#robust-draft), [robust-mask](#robust-mask)
@@ -3812,7 +3818,7 @@ Long-gap masking follows the chosen global two-piece run boundaries consistently
 
 **Partial** A change to pairwise ties can alter downstream evidence with no change in cost. Cross-platform reproduction needs a run on each target.
 
-[Record](claims/robust.toml#L238) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#why-does-the-position-of-a-gap-matter)
+[Record](claims/robust.toml#L257) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#why-does-the-position-of-a-gap-matter)
 
 * Source — [src/poa/consensus/robust/segments.rs](../../src/poa/consensus/robust/segments.rs), [src/poa/consensus/robust/signal.rs](../../src/poa/consensus/robust/signal.rs)
 * Regression — [src/poa/consensus/robust/segments.rs](../../src/poa/consensus/robust/segments.rs)
@@ -3825,10 +3831,10 @@ Reconstruct one literal word per stored path with multiplicity and order intact.
 
 **Partial** The small-stream comparison checks supported output, repeatability and vote preservation. It cannot identify every internal model choice.
 
-[Record](claims/robust.toml#L33) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L33) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#which-word-does-estimation-return)
 
 * Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/mod.rs](../../src/poa/mod.rs)
-* Regression — [tests/consensus.rs](../../tests/consensus.rs), [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs)
+* Regression — [tests/consensus.rs](../../tests/consensus.rs), [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Requires [robust-limits](#robust-limits), [consensus-incoming](#consensus-incoming)
 * Used by [robust-copies](#robust-copies), [robust-vote](#robust-vote), [robust-window](#robust-window)
 
@@ -3840,7 +3846,7 @@ The detailed fit preserves observation-specific parameters and replays floating 
 
 **Comparison** Compare raw count and log bits plus every integer score with one direct call of the shared scoring kernel per observation. Include an impossible final observation.
 
-[Record](claims/robust.toml#L578) · [Contract](../../docs/graph.md#fit-with-several-workers) · [Argument 1](../../docs/proofs/consensus.md#which-scores-may-be-grouped)
+[Record](claims/robust.toml#L615) · [Contract](../../docs/graph.md#fit-with-several-workers) · [Argument 1](../../docs/proofs/consensus.md#which-scores-may-be-grouped)
 
 * Source — [src/poa/consensus/robust/fit/observations.rs](../../src/poa/consensus/robust/fit/observations.rs), [src/poa/consensus/robust/emission.rs](../../src/poa/consensus/robust/emission.rs), [src/poa/consensus/robust/period.rs](../../src/poa/consensus/robust/period.rs), [src/poa/consensus/robust/runs.rs](../../src/poa/consensus/robust/runs.rs)
 * Compare — [src/poa/consensus/robust/fit/observations.rs](../../src/poa/consensus/robust/fit/observations.rs)
@@ -3856,7 +3862,7 @@ Repeat candidates keep their motif phase and compare both flanks before adjustin
 
 **Comparison** Compute independent flank distances for each cut and sum explicit silent turns in both directions.
 
-[Record](claims/robust.toml#L290) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L309) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/repeat.rs](../../src/poa/consensus/robust/repeat.rs), [src/poa/consensus/robust/repeat/phase.rs](../../src/poa/consensus/robust/repeat/phase.rs), [src/poa/consensus/robust/period.rs](../../src/poa/consensus/robust/period.rs), [src/poa/consensus/robust/runs.rs](../../src/poa/consensus/robust/runs.rs), [src/poa/consensus/robust/runs/law.rs](../../src/poa/consensus/robust/runs/law.rs)
 * Compare — [src/poa/consensus/robust/repeat.rs](../../src/poa/consensus/robust/repeat.rs)
@@ -3872,7 +3878,7 @@ The secondary projection keeps every prefix of every minimum-price route, includ
 
 **Comparison** Check each eligible prefix on every enumerated walk against the stored ranges. Compare both support rules with enumeration and with the same recurrence forced to retain all ranks.
 
-[Record](claims/robust.toml#L500) · [Contract](../../docs/graph.md#work-and-limits) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
+[Record](claims/robust.toml#L537) · [Contract](../../docs/graph.md#work-and-limits) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
 
 * Source — [src/poa/consensus/robust/project.rs](../../src/poa/consensus/robust/project.rs)
 * Compare — [src/poa/consensus/robust/project/tests.rs](../../src/poa/consensus/robust/project/tests.rs)
@@ -3887,7 +3893,7 @@ A unit projection attains minimum global edit distance to the specified draft on
 
 **Comparison** Compute edit distance on each enumerated spelling before choosing an eligible nearest walk.
 
-[Record](claims/robust.toml#L81) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
+[Record](claims/robust.toml#L83) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
 
 * Source — [src/poa/consensus/robust/project.rs](../../src/poa/consensus/robust/project.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/walk.rs](../../src/poa/consensus/walk.rs)
 * Compare — [src/poa/consensus/robust/project/tests.rs](../../src/poa/consensus/robust/project/tests.rs)
@@ -3903,7 +3909,7 @@ Regional correction compares projected answers using a consistent interval and l
 
 **Comparison** Enumerate silent steps and compare event counts with the forward length moment. These checks concern subcalculations.
 
-[Record](claims/robust.toml#L322) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L341) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/local.rs](../../src/poa/consensus/robust/local.rs), [src/poa/consensus/robust/local/data.rs](../../src/poa/consensus/robust/local/data.rs), [src/poa/consensus/robust/local/length.rs](../../src/poa/consensus/robust/local/length.rs), [src/poa/consensus/robust/local/marks.rs](../../src/poa/consensus/robust/local/marks.rs), [src/poa/consensus/robust/local/monomer.rs](../../src/poa/consensus/robust/local/monomer.rs), [src/poa/consensus/robust/local/range.rs](../../src/poa/consensus/robust/local/range.rs), [src/poa/consensus/robust/local/refine.rs](../../src/poa/consensus/robust/local/refine.rs), [src/poa/consensus/robust/local/refine/cycle.rs](../../src/poa/consensus/robust/local/refine/cycle.rs), [src/poa/consensus/robust/local/refine/severity.rs](../../src/poa/consensus/robust/local/refine/severity.rs)
 * Compare — [src/poa/consensus/robust/local/length.rs](../../src/poa/consensus/robust/local/length.rs), [src/poa/consensus/robust/local/refine/cycle.rs](../../src/poa/consensus/robust/local/refine/cycle.rs)
@@ -3917,12 +3923,12 @@ On a positive projection price within budget the secondary table maximizes the s
 
 **Partial** At zero price or over budget the secondary tie order need not apply. The debug cost assertion is absent in release.
 
-**Comparison** Compare both tie objectives against scores accumulated on enumerated walks at minimum distance.
+**Comparison** Compare both tie objectives against scores accumulated on enumerated walks at minimum distance. In two columns with a positive price the constant edge penalty cancels. Check the supported winner and reverse ID ties through final selection.
 
-[Record](claims/robust.toml#L104) · [Contract](../../docs/graph.md#work-and-limits) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
+[Record](claims/robust.toml#L106) · [Contract](../../docs/graph.md#work-and-limits) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee) · [Argument 2](../../docs/proofs/consensus.md#what-can-two-columns-tell-us)
 
 * Source — [src/poa/consensus/robust/project.rs](../../src/poa/consensus/robust/project.rs), [src/poa/consensus/robust/choose.rs](../../src/poa/consensus/robust/choose.rs), [src/poa/consensus.rs](../../src/poa/consensus.rs)
-* Compare — [src/poa/consensus/robust/project/tests.rs](../../src/poa/consensus/robust/project/tests.rs)
+* Compare — [src/poa/consensus/robust/project/tests.rs](../../src/poa/consensus/robust/project/tests.rs), [tests/consensus_paths.rs](../../tests/consensus_paths.rs)
 * Requires [robust-prefix](#robust-prefix), [poa-votes](#poa-votes)
 * Used by [robust-choice](#robust-choice)
 
@@ -3934,7 +3940,7 @@ Long interruptions, recurring length changes and packets of errors use distinct 
 
 **Comparison** Expand individual durations, enumerate packet partitions and compare joined rows with full-length scoring.
 
-[Record](claims/robust.toml#L259) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L278) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/signal.rs](../../src/poa/consensus/robust/signal.rs), [src/poa/consensus/robust/signal/duration.rs](../../src/poa/consensus/robust/signal/duration.rs), [src/poa/consensus/robust/signal/duration/cyclic.rs](../../src/poa/consensus/robust/signal/duration/cyclic.rs), [src/poa/consensus/robust/signal/interval.rs](../../src/poa/consensus/robust/signal/interval.rs), [src/poa/consensus/robust/signal/interval/model.rs](../../src/poa/consensus/robust/signal/interval/model.rs), [src/poa/consensus/robust/signal/packet.rs](../../src/poa/consensus/robust/signal/packet.rs), [src/poa/consensus/robust/signal/scale.rs](../../src/poa/consensus/robust/signal/scale.rs), [src/poa/consensus/robust/signal/varying.rs](../../src/poa/consensus/robust/signal/varying.rs)
 * Compare — [src/poa/consensus/robust/signal/duration.rs](../../src/poa/consensus/robust/signal/duration.rs), [src/poa/consensus/robust/signal/packet.rs](../../src/poa/consensus/robust/signal/packet.rs), [src/poa/consensus/robust/signal/interval/model.rs](../../src/poa/consensus/robust/signal/interval/model.rs)
@@ -3949,7 +3955,7 @@ The bounded splice chooses a maximum sum of individual positive gains within the
 
 **Comparison** Enumerate all subsets of short offer lists under the same constraints and compare gain and tie order.
 
-[Record](claims/robust.toml#L357) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
+[Record](claims/robust.toml#L376) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
 
 * Source — [src/poa/consensus/robust/splice.rs](../../src/poa/consensus/robust/splice.rs)
 * Compare — [src/poa/consensus/robust/splice.rs](../../src/poa/consensus/robust/splice.rs)
@@ -3964,7 +3970,7 @@ The signed baseline edge vote maximizes summed 2c−N and then raw support befor
 
 **Comparison** Enumerate supported walks and sum signed and raw support before comparing the selected baseline.
 
-[Record](claims/robust.toml#L61) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
+[Record](claims/robust.toml#L63) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
 
 * Source — [src/poa/consensus/robust/baseline.rs](../../src/poa/consensus/robust/baseline.rs), [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
 * Compare — [src/poa/consensus/robust/project/tests.rs](../../src/poa/consensus/robust/project/tests.rs)
@@ -3979,7 +3985,7 @@ Emission windows preserve the scalar boundary terms and likelihood-only evaluati
 
 **Comparison** Evaluate scalar terms for each boundary cut and compare likelihood bits across reuse with the retained-prefix recurrence. The latter shares row arithmetic.
 
-[Record](claims/robust.toml#L554) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L591) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/emission.rs](../../src/poa/consensus/robust/emission.rs)
 * Compare — [src/poa/consensus/robust/emission/tests.rs](../../src/poa/consensus/robust/emission/tests.rs)
@@ -3994,7 +4000,7 @@ An explicit fit pool changes scheduling while retaining the same successful word
 
 **Comparison** Compare serial batch, direct, graph and Robust calls with reused worker pools. The computations share an estimator and check execution policy.
 
-[Record](claims/robust.toml#L605) · [Contract](../../docs/graph.md#fit-with-several-workers)
+[Record](claims/robust.toml#L642) · [Contract](../../docs/graph.md#fit-with-several-workers)
 
 * Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs)
 * Compare — [tests/consensus.rs](../../tests/consensus.rs)

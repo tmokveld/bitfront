@@ -181,6 +181,21 @@ dense records. Inspect [chunk ownership](inventory.md#search-chunks)
 before [selection](inventory.md#search-minima). Filtering a tied span
 after selecting a winner can give a different stream.
 
+### A supported draft that loses
+
+Add `ACCCCC, ACCCT, ACCCCT, ACCCT, ACCCT` using mismatch two and
+gap cost 5 + length. The estimate `ACCCCT` has an exact walk. Its
+total distance to the reads is four. Robust instead returns the
+shorter `ACCCT` with total distance three. Check the
+[final decision](consensus.md#when-is-the-generating-word-forced)
+separately from the [projection](inventory.md#robust-projection).
+A second [example](consensus.md#what-can-two-columns-tell-us)
+derives the choice and counts from two-byte reads alone.
+
+```sh
+python3 tools/proofs.py run poa-transaction robust-estimation robust-choice robust-accuracy
+```
+
 ## Record format
 
 Each TOML file under `claims/` contains plain `[family-name]`
