@@ -1,13 +1,13 @@
 //! Freeze the target before invoking either input's iterator protocol.
 //! Native workers borrow bytes only until the current join completes.
 
-use super::{Dag, GraphAlignment, PoaGraph, failure, overlap_error};
+use super::{Dag, GraphAlignment, GraphScore, PoaGraph, failure, overlap_error, strands};
 use crate::{
     iterable,
     stream::{Output, Sequence, Source, indexed},
 };
 use bitfront::graph::{
-    Placement,
+    Placement, StrandError, StrandPlacement, StrandPolicy, StrandScore,
     batch::{self, Aligner, Request, Scoring},
 };
 use pyo3::{
@@ -18,11 +18,13 @@ use pyo3::{
     types::{PyInt, PyIterator, PyList},
 };
 
-type Slots<T> = std::vec::IntoIter<Result<Option<T>, batch::Error>>;
+type Slots<T, E = batch::Error> = std::vec::IntoIter<Result<Option<T>, E>>;
 
 enum Rows {
     Scores(Slots<usize>),
     Paths(Slots<Placement>),
+    StrandScores(StrandPolicy, Slots<StrandScore, StrandError>),
+    StrandPaths(StrandPolicy, Slots<StrandPlacement, StrandError>),
 }
 
 struct Stream {
@@ -83,6 +85,16 @@ impl Stream {
             Rows::Paths(rows) => {
                 *rows = py.detach(|| worker.align_batch(&queries, dag)).into_iter()
             }
+            Rows::StrandScores(policy, rows) => {
+                *rows = py
+                    .detach(|| worker.strands(*policy).score_batch(&queries, dag))
+                    .into_iter()
+            }
+            Rows::StrandPaths(policy, rows) => {
+                *rows = py
+                    .detach(|| worker.strands(*policy).align_batch(&queries, dag))
+                    .into_iter()
+            }
         }
         Ok(true)
     }
@@ -91,18 +103,33 @@ impl Stream {
         let remaining = match &self.rows {
             Rows::Scores(rows) => rows.len(),
             Rows::Paths(rows) => rows.len(),
+            Rows::StrandScores(_, rows) => rows.len(),
+            Rows::StrandPaths(_, rows) => rows.len(),
         };
         let index = self.source.index - remaining as u64;
         if remaining == 0 && !self.fill(py)? {
             return Ok(None);
         }
         let error = |e| indexed(py, overlap_error(e), index, "");
+        let strand_error = |e| indexed(py, strands::error(e), index, "");
         match &mut self.rows {
             Rows::Scores(rows) => rows.next().unwrap().map_err(error)?.into_bound_py_any(py),
             Rows::Paths(rows) => rows
                 .next()
                 .unwrap()
                 .map_err(error)?
+                .map(GraphAlignment::from)
+                .into_bound_py_any(py),
+            Rows::StrandScores(_, rows) => rows
+                .next()
+                .unwrap()
+                .map_err(strand_error)?
+                .map(GraphScore)
+                .into_bound_py_any(py),
+            Rows::StrandPaths(_, rows) => rows
+                .next()
+                .unwrap()
+                .map_err(strand_error)?
                 .map(GraphAlignment)
                 .into_bound_py_any(py),
         }
@@ -124,6 +151,7 @@ impl GraphIter {
         bounds: Option<&Bound<'_, PyAny>>,
         output: Output,
         limits: (isize, isize),
+        policy: Option<StrandPolicy>,
     ) -> PyResult<Self> {
         if scoring.bound.is_some() && bounds.is_some() {
             return Err(PyValueError::new_err("pass a shared threshold or bounds"));
@@ -149,9 +177,11 @@ impl GraphIter {
                 shared: scoring.bound,
                 dag,
                 worker,
-                rows: match output {
-                    Output::Scores => Rows::Scores(Default::default()),
-                    Output::Paths => Rows::Paths(Default::default()),
+                rows: match (output, policy) {
+                    (Output::Scores, None) => Rows::Scores(Default::default()),
+                    (Output::Paths, None) => Rows::Paths(Default::default()),
+                    (Output::Scores, Some(p)) => Rows::StrandScores(p, Default::default()),
+                    (Output::Paths, Some(p)) => Rows::StrandPaths(p, Default::default()),
                 },
             }),
             busy: false,

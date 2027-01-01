@@ -157,7 +157,7 @@ impl Buffer {
     }
 }
 
-fn bytes<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+pub(super) fn bytes<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
     PyBytes::new_with(py, data.len(), |dest| {
         dest.copy_from_slice(data);
         Ok(())

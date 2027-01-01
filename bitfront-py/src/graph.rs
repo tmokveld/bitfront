@@ -2,7 +2,10 @@
 //! before the worker when sharing both, always with Python detached.
 
 pub(crate) mod io;
+mod strands;
 mod stream;
+pub(crate) use self::strands::GraphScore;
+use self::strands::{Scalar, Score, policy};
 use self::stream::GraphIter;
 use crate::{Span, aligner::workspace, poa::PoaGraph, sequence, stream::Output};
 use bitfront::{
@@ -185,7 +188,8 @@ impl Dag {
         self.0.id_at(name, offset)
     }
 
-    /// Return one GAF line including LF, or None for a miss or no paired residues.
+    /// Replay against the original query. Return one GAF line including LF,
+    /// or None for a miss or no paired residues.
     fn gaf<'py>(
         &self,
         py: Python<'py>,
@@ -196,12 +200,16 @@ impl Dag {
         let mut out = io::Buffer::default();
         let q = sequence(query)?;
         let emitted = py
-            .detach(|| self.0.write_gaf(&mut out, name, q, hit.map(|h| &h.0)))
+            .detach(|| {
+                self.0
+                    .write_stranded_gaf(&mut out, name, q, hit.map(|h| &h.0))
+            })
             .map_err(|e| io::error(py, e))?;
         emitted.then(|| out.text(py)).transpose()
     }
 
-    /// Write a GAF line to a binary file object. Return whether a line was written.
+    /// Replay against the original query and write GAF to a binary file object.
+    /// Return whether a line was written.
     fn write_gaf(
         &self,
         file: &Bound<'_, PyAny>,
@@ -211,7 +219,7 @@ impl Dag {
     ) -> PyResult<bool> {
         let q = sequence(query)?;
         io::write(file, |out| {
-            self.0.write_gaf(out, name, q, hit.map(|h| &h.0))
+            self.0.write_stranded_gaf(out, name, q, hit.map(|h| &h.0))
         })
     }
 
@@ -288,11 +296,17 @@ impl DagBuilder {
 
 /// A charged query range aligned to a walk. Cuts identify preceding vertices or Dag.SOURCE.
 #[pyclass(module = "bitfront")]
-pub(super) struct GraphAlignment(graph::Placement);
+pub(super) struct GraphAlignment(graph::StrandPlacement);
+
+impl From<graph::Placement> for GraphAlignment {
+    fn from(p: graph::Placement) -> Self {
+        Self(p.into())
+    }
+}
 
 impl GraphAlignment {
     pub(super) fn global(alignment: graph::Alignment) -> Self {
-        Self(graph::Placement {
+        Self::from(graph::Placement {
             start: graph::SOURCE,
             end: alignment.walk.last().copied().unwrap_or(graph::SOURCE),
             alignment,
@@ -304,37 +318,63 @@ impl GraphAlignment {
 impl GraphAlignment {
     #[getter]
     fn score(&self) -> usize {
-        self.0.alignment.score
+        self.0.score()
     }
 
+    /// '+' for the input query, '-' for its reverse complement.
+    #[getter]
+    fn strand(&self) -> &'static str {
+        strands::sign(self.0.strand)
+    }
+
+    /// Half-open byte range in the original query, including on '-'.
     #[getter]
     fn query(&self) -> Span {
-        let r = &self.0.alignment.query;
+        (self.0.query.start, self.0.query.end)
+    }
+
+    /// Half-open range on the sequence in graph traversal order.
+    #[getter]
+    fn oriented_query(&self) -> Span {
+        let r = &self.0.oriented.alignment.query;
         (r.start, r.end)
+    }
+
+    /// Get the bytes consumed by the edits from the full original query.
+    fn oriented_slice<'py>(
+        &self,
+        py: Python<'py>,
+        query: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let q = sequence(query)?;
+        let slice = py
+            .detach(|| self.0.oriented_slice(q))
+            .map_err(|e| io::error(py, e))?;
+        io::bytes(py, &slice)
     }
 
     /// Cut immediately before the charged walk, Dag.SOURCE for an anchored graph start.
     #[getter]
     fn start_cut(&self) -> usize {
-        self.0.start
+        self.0.oriented.start
     }
 
     /// Last consumed vertex ID. Equals start_cut for an empty walk.
     #[getter]
     fn end_cut(&self) -> usize {
-        self.0.end
+        self.0.oriented.end
     }
 
     /// Consumed vertex IDs in path order, including deletions.
     #[getter]
     fn walk(&self) -> &[usize] {
-        &self.0.alignment.walk
+        &self.0.oriented.alignment.walk
     }
 
     /// Coalesced (operation, length) pairs, using the extended CIGAR alphabet.
     #[getter]
     fn runs(&self) -> PyResult<Vec<(&'static str, usize)>> {
-        copy_items(self.0.alignment.runs.iter().map(|run| {
+        copy_items(self.0.oriented.alignment.runs.iter().map(|run| {
             let op = match run.op {
                 Op::Match => "=",
                 Op::Mismatch => "X",
@@ -441,10 +481,13 @@ fn cost_result<T>(hit: Option<T>, max_score: Option<usize>) -> PyResult<Option<T
 /// A gap of n bytes costs gap_open + n * gap_extend. With second_gap,
 /// use the cheaper penalty for each whole gap. Pass mode for global,
 /// prefix or infix, or free_ends for a bounded overlap.
+/// Choose strand='reverse' or 'both' for literal DNA IUPAC queries (no U).
+/// The graph stays forward. Ties favor the original query.
 #[pyclass(module = "bitfront", frozen)]
 pub(super) struct GraphAligner {
     worker: Mutex<Engine>,
     scoring: batch::Scoring,
+    strands: Scalar,
 }
 
 impl GraphAligner {
@@ -508,6 +551,7 @@ impl GraphAligner {
         };
         Ok(Self {
             worker: Mutex::new(worker),
+            strands: Scalar::default(),
             scoring: batch::Scoring {
                 mode: batch::Mode::Global,
                 mismatch,
@@ -523,7 +567,8 @@ impl GraphAligner {
 
     /// Minimum cost without traceback, or None above the inclusive max_score.
     /// For overlap pass free_ends=(query_prefix, query_suffix, graph_prefix, graph_suffix).
-    #[pyo3(signature = (query, target, *, mode=None, max_score=None, free_ends=None))]
+    /// An explicit strand ('forward', 'reverse' or 'both') returns GraphScore instead of int.
+    #[pyo3(signature = (query, target, *, mode=None, max_score=None, free_ends=None, strand=None))]
     fn score(
         &self,
         query: &Bound<'_, PyAny>,
@@ -531,7 +576,16 @@ impl GraphAligner {
         mode: Option<&str>,
         max_score: Option<usize>,
         free_ends: Option<FreeEnds>,
-    ) -> PyResult<Option<usize>> {
+        strand: Option<&str>,
+    ) -> PyResult<Option<Score>> {
+        if let Some(policy) = policy(strand)? {
+            return self.strands.score(
+                query,
+                target,
+                self.scoring(mode, free_ends, max_score)?,
+                policy,
+            );
+        }
         let mode = objective(mode, free_ends)?;
         let k = max_score.unwrap_or(usize::MAX);
         on_graph(&self.worker, query, target, |worker, q, d| {
@@ -541,13 +595,13 @@ impl GraphAligner {
                 Mode::Infix => a.score_infix_at_most(q, d, k).map_err(failure),
                 Mode::Overlap(f) => a.score_overlap_at_most(q, d, f, k).map_err(overlap_error),
             })?;
-            cost_result(hit, max_score)
+            cost_result(hit.map(Score::Value), max_score)
         })
     }
 
-    /// Canonical charged query range, cut IDs, walk and edits, or None above max_score.
+    /// Canonical original query range, cut IDs, walk and edits, or None above max_score.
     /// For overlap pass free_ends=(query_prefix, query_suffix, graph_prefix, graph_suffix).
-    #[pyo3(signature = (query, target, *, mode=None, max_score=None, free_ends=None))]
+    #[pyo3(signature = (query, target, *, mode=None, max_score=None, free_ends=None, strand=None))]
     fn align(
         &self,
         query: &Bound<'_, PyAny>,
@@ -555,7 +609,16 @@ impl GraphAligner {
         mode: Option<&str>,
         max_score: Option<usize>,
         free_ends: Option<FreeEnds>,
+        strand: Option<&str>,
     ) -> PyResult<Option<GraphAlignment>> {
+        if let Some(policy) = policy(strand)? {
+            return self.strands.align(
+                query,
+                target,
+                self.scoring(mode, free_ends, max_score)?,
+                policy,
+            );
+        }
         let mode = objective(mode, free_ends)?;
         let k = max_score.unwrap_or(usize::MAX);
         on_graph(&self.worker, query, target, |worker, q, d| {
@@ -567,24 +630,25 @@ impl GraphAligner {
                 Mode::Prefix => a
                     .align_prefix_at_most(q, d, k)
                     .map_err(failure)?
-                    .map(GraphAlignment),
+                    .map(GraphAlignment::from),
                 Mode::Infix => a
                     .align_infix_at_most(q, d, k)
                     .map_err(failure)?
-                    .map(GraphAlignment),
+                    .map(GraphAlignment::from),
                 Mode::Overlap(f) => a
                     .align_overlap_at_most(q, d, f, k)
                     .map_err(overlap_error)?
-                    .map(GraphAlignment),
+                    .map(GraphAlignment::from),
             });
             cost_result(hit, max_score)
         })
     }
 
     /// Stream scores in input order, with None on a miss.
+    /// An explicit strand returns GraphScore objects instead of integers.
     /// Use bounds for one inclusive maximum cost or None per query.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (queries, target, *, mode=None, max_score=None, free_ends=None, bounds=None, batch_size=1024, batch_bytes=1048576))]
+    #[pyo3(signature = (queries, target, *, mode=None, max_score=None, free_ends=None, bounds=None, batch_size=1024, batch_bytes=1048576, strand=None))]
     fn score_iter(
         &self,
         queries: &Bound<'_, PyAny>,
@@ -595,6 +659,7 @@ impl GraphAligner {
         bounds: Option<&Bound<'_, PyAny>>,
         batch_size: isize,
         batch_bytes: isize,
+        strand: Option<&str>,
     ) -> PyResult<GraphIter> {
         GraphIter::new(
             queries,
@@ -603,12 +668,13 @@ impl GraphAligner {
             bounds,
             Output::Scores,
             (batch_size, batch_bytes),
+            policy(strand)?,
         )
     }
 
     /// Collect score_iter into a list, retaining every result.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (queries, target, *, mode=None, max_score=None, free_ends=None, bounds=None, batch_size=1024, batch_bytes=1048576))]
+    #[pyo3(signature = (queries, target, *, mode=None, max_score=None, free_ends=None, bounds=None, batch_size=1024, batch_bytes=1048576, strand=None))]
     fn score_many(
         &self,
         queries: &Bound<'_, PyAny>,
@@ -619,6 +685,7 @@ impl GraphAligner {
         bounds: Option<&Bound<'_, PyAny>>,
         batch_size: isize,
         batch_bytes: isize,
+        strand: Option<&str>,
     ) -> PyResult<Py<PyList>> {
         self.score_iter(
             queries,
@@ -629,14 +696,16 @@ impl GraphAligner {
             bounds,
             batch_size,
             batch_bytes,
+            strand,
         )?
         .collect(queries.py())
     }
 
     /// Stream owned graph alignments in input order, with None on a miss.
+    /// The query range refers to the original read on either strand.
     /// Use bounds for one inclusive maximum cost or None per query.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (queries, target, *, mode=None, max_score=None, free_ends=None, bounds=None, batch_size=1024, batch_bytes=1048576))]
+    #[pyo3(signature = (queries, target, *, mode=None, max_score=None, free_ends=None, bounds=None, batch_size=1024, batch_bytes=1048576, strand=None))]
     fn align_iter(
         &self,
         queries: &Bound<'_, PyAny>,
@@ -647,6 +716,7 @@ impl GraphAligner {
         bounds: Option<&Bound<'_, PyAny>>,
         batch_size: isize,
         batch_bytes: isize,
+        strand: Option<&str>,
     ) -> PyResult<GraphIter> {
         GraphIter::new(
             queries,
@@ -655,12 +725,13 @@ impl GraphAligner {
             bounds,
             Output::Paths,
             (batch_size, batch_bytes),
+            policy(strand)?,
         )
     }
 
     /// Collect align_iter into a list, retaining every result.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (queries, target, *, mode=None, max_score=None, free_ends=None, bounds=None, batch_size=1024, batch_bytes=1048576))]
+    #[pyo3(signature = (queries, target, *, mode=None, max_score=None, free_ends=None, bounds=None, batch_size=1024, batch_bytes=1048576, strand=None))]
     fn align_many(
         &self,
         queries: &Bound<'_, PyAny>,
@@ -671,6 +742,7 @@ impl GraphAligner {
         bounds: Option<&Bound<'_, PyAny>>,
         batch_size: isize,
         batch_bytes: isize,
+        strand: Option<&str>,
     ) -> PyResult<Py<PyList>> {
         self.align_iter(
             queries,
@@ -681,6 +753,7 @@ impl GraphAligner {
             bounds,
             batch_size,
             batch_bytes,
+            strand,
         )?
         .collect(queries.py())
     }
@@ -689,10 +762,13 @@ impl GraphAligner {
 /// Maximize similarity inside both the query and one graph spelling.
 /// A match earns reward. Mismatches and whole gaps subtract penalties.
 /// With second_gap use the cheaper line per run.
+/// Choose strand='reverse' or 'both' for literal DNA IUPAC queries (no U).
+/// The graph stays forward. Ties favor the original query.
 #[pyclass(module = "bitfront", frozen)]
 pub(super) struct GraphLocalAligner {
     worker: Mutex<graph::LocalAligner>,
     scoring: batch::Scoring,
+    strands: Scalar,
 }
 
 #[pymethods]
@@ -721,6 +797,7 @@ impl GraphLocalAligner {
         .map_err(failure)?;
         Ok(Self {
             worker: Mutex::new(worker),
+            strands: Scalar::default(),
             scoring: batch::Scoring {
                 mode: batch::Mode::Local { reward },
                 mismatch,
@@ -735,37 +812,65 @@ impl GraphLocalAligner {
     }
 
     /// Maximum similarity without traceback, or None below the inclusive min_score.
-    #[pyo3(signature = (query, target, *, min_score=0))]
+    /// An explicit strand ('forward', 'reverse' or 'both') returns GraphScore instead of int.
+    #[pyo3(signature = (query, target, *, min_score=0, strand=None))]
     fn score(
         &self,
         query: &Bound<'_, PyAny>,
         target: &Bound<'_, PyAny>,
         min_score: usize,
-    ) -> PyResult<Option<usize>> {
+        strand: Option<&str>,
+    ) -> PyResult<Option<Score>> {
+        if let Some(policy) = policy(strand)? {
+            return self.strands.score(
+                query,
+                target,
+                batch::Scoring {
+                    bound: Some(min_score),
+                    ..self.scoring
+                },
+                policy,
+            );
+        }
         on_graph(&self.worker, query, target, |a, q, d| {
-            a.score_at_least(q, d, min_score).map_err(failure)
+            Ok(a.score_at_least(q, d, min_score)
+                .map_err(failure)?
+                .map(Score::Value))
         })
     }
 
     /// Canonical local match, or None below min_score.
-    /// At score zero both cuts are Dag.SOURCE and the query range is (0, 0).
-    #[pyo3(signature = (query, target, *, min_score=0))]
+    /// At score zero both cuts are Dag.SOURCE and the oriented range is (0, 0).
+    #[pyo3(signature = (query, target, *, min_score=0, strand=None))]
     fn align(
         &self,
         query: &Bound<'_, PyAny>,
         target: &Bound<'_, PyAny>,
         min_score: usize,
+        strand: Option<&str>,
     ) -> PyResult<Option<GraphAlignment>> {
+        if let Some(policy) = policy(strand)? {
+            return self.strands.align(
+                query,
+                target,
+                batch::Scoring {
+                    bound: Some(min_score),
+                    ..self.scoring
+                },
+                policy,
+            );
+        }
         on_graph(&self.worker, query, target, |a, q, d| {
             let hit = a.align_at_least(q, d, min_score).map_err(failure)?;
-            Ok(hit.map(GraphAlignment))
+            Ok(hit.map(GraphAlignment::from))
         })
     }
 
     /// Stream scores in input order, with None on a miss.
+    /// An explicit strand returns GraphScore objects instead of integers.
     /// Use bounds for one inclusive minimum similarity or None per query.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (queries, target, *, min_score=None, bounds=None, batch_size=1024, batch_bytes=1048576))]
+    #[pyo3(signature = (queries, target, *, min_score=None, bounds=None, batch_size=1024, batch_bytes=1048576, strand=None))]
     fn score_iter(
         &self,
         queries: &Bound<'_, PyAny>,
@@ -774,6 +879,7 @@ impl GraphLocalAligner {
         bounds: Option<&Bound<'_, PyAny>>,
         batch_size: isize,
         batch_bytes: isize,
+        strand: Option<&str>,
     ) -> PyResult<GraphIter> {
         GraphIter::new(
             queries,
@@ -785,12 +891,13 @@ impl GraphLocalAligner {
             bounds,
             Output::Scores,
             (batch_size, batch_bytes),
+            policy(strand)?,
         )
     }
 
     /// Collect score_iter into a list, retaining every result.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (queries, target, *, min_score=None, bounds=None, batch_size=1024, batch_bytes=1048576))]
+    #[pyo3(signature = (queries, target, *, min_score=None, bounds=None, batch_size=1024, batch_bytes=1048576, strand=None))]
     fn score_many(
         &self,
         queries: &Bound<'_, PyAny>,
@@ -799,15 +906,25 @@ impl GraphLocalAligner {
         bounds: Option<&Bound<'_, PyAny>>,
         batch_size: isize,
         batch_bytes: isize,
+        strand: Option<&str>,
     ) -> PyResult<Py<PyList>> {
-        self.score_iter(queries, target, min_score, bounds, batch_size, batch_bytes)?
-            .collect(queries.py())
+        self.score_iter(
+            queries,
+            target,
+            min_score,
+            bounds,
+            batch_size,
+            batch_bytes,
+            strand,
+        )?
+        .collect(queries.py())
     }
 
     /// Stream owned graph alignments in input order, with None on a miss.
+    /// The query range refers to the original read on either strand.
     /// Use bounds for one inclusive minimum similarity or None per query.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (queries, target, *, min_score=None, bounds=None, batch_size=1024, batch_bytes=1048576))]
+    #[pyo3(signature = (queries, target, *, min_score=None, bounds=None, batch_size=1024, batch_bytes=1048576, strand=None))]
     fn align_iter(
         &self,
         queries: &Bound<'_, PyAny>,
@@ -816,6 +933,7 @@ impl GraphLocalAligner {
         bounds: Option<&Bound<'_, PyAny>>,
         batch_size: isize,
         batch_bytes: isize,
+        strand: Option<&str>,
     ) -> PyResult<GraphIter> {
         GraphIter::new(
             queries,
@@ -827,12 +945,13 @@ impl GraphLocalAligner {
             bounds,
             Output::Paths,
             (batch_size, batch_bytes),
+            policy(strand)?,
         )
     }
 
     /// Collect align_iter into a list, retaining every result.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (queries, target, *, min_score=None, bounds=None, batch_size=1024, batch_bytes=1048576))]
+    #[pyo3(signature = (queries, target, *, min_score=None, bounds=None, batch_size=1024, batch_bytes=1048576, strand=None))]
     fn align_many(
         &self,
         queries: &Bound<'_, PyAny>,
@@ -841,8 +960,17 @@ impl GraphLocalAligner {
         bounds: Option<&Bound<'_, PyAny>>,
         batch_size: isize,
         batch_bytes: isize,
+        strand: Option<&str>,
     ) -> PyResult<Py<PyList>> {
-        self.align_iter(queries, target, min_score, bounds, batch_size, batch_bytes)?
-            .collect(queries.py())
+        self.align_iter(
+            queries,
+            target,
+            min_score,
+            bounds,
+            batch_size,
+            batch_bytes,
+            strand,
+        )?
+        .collect(queries.py())
     }
 }
