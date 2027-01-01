@@ -54,6 +54,9 @@
 //! exceeds its trial budget, the worker drops it and starts dynamic
 //! programming with the original cutoff. It may first try once with a
 //! lower price limit, which allows narrower lanes or fewer vertices.
+//! For prefixes, infixes and two-piece global costs, a scan for short
+//! words can suggest going straight to the full table. The estimate
+//! only chooses a table. It cannot reject an alignment.
 //!
 //! Overlap and local calls use full-width dynamic programming. They
 //! can start or stop on earlier rows, so they skip the whole-query
