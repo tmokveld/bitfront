@@ -52,7 +52,11 @@ static PAIRS: LazyLock<Vec<EqualityPair>> = LazyLock::new(|| {
 /// Complement an uppercase IUPAC byte, returning `None` for other bytes.
 pub const fn complement(byte: u8) -> Option<u8> {
     let mask = MASK[byte as usize];
-    if mask == 0 { None } else { Some(CODES[(mask.reverse_bits() >> 4) as usize]) }
+    if mask == 0 {
+        None
+    } else {
+        Some(CODES[(mask.reverse_bits() >> 4) as usize])
+    }
 }
 
 impl Alphabet {

@@ -367,9 +367,11 @@ fn strand_refusals_never_publish_an_unverified_winner() {
             let call = |a: &mut batch::Aligner| {
                 let mut both = a.strands(StrandPolicy::Both);
                 if trace {
-                    both.align(query, &dag).map(|p| p.map(|h| (h.strand, h.score(), Some(h))))
+                    both.align(query, &dag)
+                        .map(|p| p.map(|h| (h.strand, h.score(), Some(h))))
                 } else {
-                    both.score(query, &dag).map(|s| s.map(|h| (h.strand, h.score, None)))
+                    both.score(query, &dag)
+                        .map(|s| s.map(|h| (h.strand, h.score, None)))
                 }
             };
             let (expected, count) = under(Rule::Never, || call(&mut fresh()));
@@ -391,9 +393,17 @@ fn strand_refusals_never_publish_an_unverified_winner() {
     let empty = Graph::from_read(b"").unwrap();
     let mut a = fresh();
     let q = vec![b'A'; 65537];
-    a.strands(StrandPolicy::Reverse).score(&q, empty.dag()).unwrap();
-    let result = under(Rule::Above(65536), || a.strands(StrandPolicy::Both).score(&q, empty.dag())).0;
+    a.strands(StrandPolicy::Reverse)
+        .score(&q, empty.dag())
+        .unwrap();
+    let result = under(Rule::Above(65536), || {
+        a.strands(StrandPolicy::Both).score(&q, empty.dag())
+    })
+    .0;
     assert_eq!(result, Err(shortage));
-    let result = under(Rule::Above(65536), || a.strands(StrandPolicy::Forward).score(&q, empty.dag())).0;
+    let result = under(Rule::Above(65536), || {
+        a.strands(StrandPolicy::Forward).score(&q, empty.dag())
+    })
+    .0;
     assert_eq!(result.unwrap().unwrap().score, q.len() + 5);
 }
