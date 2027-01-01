@@ -202,14 +202,16 @@ impl Reverse {
         rc.clear();
         rc.try_reserve_exact(query.len())
             .map_err(|_| OverlapError::Alignment(Error::InputTooLong))?;
-        for (index, &byte) in query.iter().enumerate() {
-            let c = complement(byte);
-            if c == 0 {
-                return Err(StrandError::InvalidDna { index, byte });
-            }
-            rc.push(c);
+        // Fill in solver order without a branch per byte. Zero marks an
+        // invalid byte. Only the error path needs its first input offset.
+        rc.extend(query.iter().rev().map(|&b| complement(b)));
+        if rc.contains(&0) {
+            let index = rc.iter().rev().position(|&b| b == 0).unwrap();
+            return Err(StrandError::InvalidDna {
+                index,
+                byte: query[index],
+            });
         }
-        rc.reverse();
         let reverse = reverse_mode(mode);
         if policy == StrandPolicy::Reverse {
             return Ok(solve(reverse, rc)?.map(|v| (Strand::Reverse, v)));
