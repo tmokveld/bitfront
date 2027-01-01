@@ -1,0 +1,137 @@
+[strand-dna]
+claim = "Reverse and both validate the full original read as case-preserving IUPAC DNA. Forward alone accepts arbitrary literal bytes."
+for_each = "Every byte at every input offset, including bytes outside a returned interval and the empty read."
+boundary = "Report the first invalid offset in original order. Exclude U and u. Preserve ASCII case. N matches only N. The graph alphabet stays unrestricted."
+assumes = "Zero represents an invalid complement and is never a valid DNA output. A reserved buffer covers the complete reverse input."
+case = "With U and NUL at different offsets, reversing first must still report the earlier original byte. Forward can match either literally."
+code = [
+  "src/graph/strand.rs#complement",
+  "src/graph/strand.rs#select",
+  "src/graph/strand.rs#checked_slice",
+  "src/search/dna.rs#complement",
+]
+contract = "docs/graph.md#select-a-dna-query-strand"
+argument = ["docs/proofs/graph-alignment.md#which-query-strand-wins"]
+compare = [
+  "tests/graph_strands.rs#all_byte_values_preserve_case_or_report_the_first_invalid_original_offset",
+  "src/graph/tests/strands.rs#seeded_sparse_branches_and_unrestricted_target_labels",
+]
+control = "Compare with an independent complement table, then check both orientations on sparse graphs. The byte sweep includes invalid values."
+support = ["src/graph/tests/intervals.rs", "tests/fixtures/graph/branch.gfa"]
+status = "partial"
+open = "Cross-check non-ASCII bytes and first-error offsets in every binding after changes to the shared complement table."
+review = "Recheck all 256 inputs, the invalid sentinel and buffer refusal before either solve."
+
+[strand-allowances]
+claim = "Reverse overlap exchanges the two original query allowances. Equal bytes justify one solve only when the oriented requests also agree."
+for_each = "Every reverse or both request on a fixed graph, including self-reverse-complementary reads."
+boundary = "Swap only query prefix and suffix. Graph flanks, prices, bound and operation stay fixed. Reuse is allowed only after the mode comparison."
+assumes = "The forward input is immutable. Complete oriented solve semantics include all four allowances. A negative result excludes only its own orientation."
+case = "ACGT against ACG with one free original prefix, no other free bytes and maximum zero. Forward misses. Reverse hits 0..3 oriented and 1..4 original."
+code = [
+  "src/graph/strand.rs#reverse_mode",
+  "src/graph/strand.rs#select",
+  "src/graph/batch/strands.rs#strand_align",
+  "src/graph/batch/strands.rs#strand_score",
+]
+contract = "docs/graph.md#select-a-dna-query-strand"
+argument = ["docs/proofs/graph-alignment.md#which-query-strand-wins"]
+compare = ["src/graph/tests/strands.rs#every_short_query_and_graph_through_two_vertices"]
+control = "Form reverse query limits independently and solve each oriented request on tiny raw paths before comparing the wrapper."
+tests = ["tests/graph_strands.rs#local_and_overlap_have_original_and_oriented_ranges"]
+support = [
+  "src/graph/tests/intervals.rs",
+  "src/graph/tests/scripts.rs",
+  "tests/fixtures/graph/acg.gfa",
+  "tests/fixtures/graph/ggac.gfa",
+]
+requires = ["strand-dna", "region-axes"]
+status = "partial"
+open = "Shared evaluation must be reconsidered for any new orientation-dependent input or objective."
+review = "Test the asymmetric palindrome before changing request equality, clipping, shortcuts or scoring overrides."
+
+[strand-choice]
+claim = "Score and path choose the same optimal orientation, with forward first on every tie."
+for_each = "Each requested policy and objective, with the identical inclusive threshold on each ordinary solve."
+boundary = "Take a strict cost improvement or strict local similarity increase. A sole hit wins. Two misses have no strand. Reverse-only stays reverse even at a palindrome."
+assumes = "Canonicality within each orientation is settled before comparing scores. No graph key breaks a cross-strand tie."
+case = "An all-zero local maximum can tie on different intervals. Both returns the empty forward hit at minimum zero."
+code = [
+  "src/graph/strand.rs#select",
+  "src/graph/batch/strands.rs#strand_score",
+  "src/graph/batch/strands.rs#strand_align",
+  "src/graph/batch/strands.rs#score",
+  "src/graph/batch/strands.rs#align",
+  "src/graph/strand.rs#score",
+]
+contract = "docs/graph.md#select-a-dna-query-strand"
+argument = ["docs/proofs/graph-alignment.md#which-query-strand-wins"]
+compare = [
+  "src/graph/tests/strands.rs#extended_strands",
+  "src/graph/tests/strands.rs#whole_gap_reference_across_strips_repeats_and_skewed_lengths",
+]
+control = "Solve both orientations independently using exhaustive scripts or a whole-gap matrix, then reduce using the requested objective."
+tests = ["tests/graph_strands.rs#empty_ranges_zero_ties_and_fully_clipped_overlaps"]
+support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs", "src/graph/tests/whole.rs"]
+requires = ["strand-allowances", "graph-canonical", "region-replay", "region-fallback"]
+status = "partial"
+open = "No confidence estimate follows from this comparison. Exhaustive scripts cover only tiny inputs."
+review = "Compare each policy with two ordinary solves, testing ties on distinct walks and swapped modes."
+
+[strand-errors]
+claim = "An error from either required solve cannot be hidden by a hit on the other strand."
+for_each = "Every unbounded or explicitly bounded call, including refusal during reverse storage or the second traceback."
+boundary = "After reserving and validating, solve forward first for both and propagate the first error. An explicit maximum still bounds cost. Local overflow remains an error."
+assumes = "Each orientation gets the same caller threshold. A zero first hit supplies no evidence about the other solve's ability to report a score."
+case = "An exact forward match can coexist with an unrepresentably expensive reverse optimum. Unbounded must fail. An explicit maximum can leave just the forward hit."
+code = [
+  "src/graph/strand.rs#select",
+  "src/graph/strand.rs#StrandError",
+  "src/graph/batch.rs#cost",
+  "src/graph/batch/strands.rs#strand_align",
+]
+contract = "docs/graph.md#select-a-dna-query-strand"
+argument = ["docs/proofs/graph-alignment.md#which-query-strand-wins"]
+tests = [
+  "tests/graph_strands.rs#exact_hits_do_not_hide_errors_and_a_maximum_bound_is_still_a_bound",
+  "tests/graph_memory.rs#strand_refusals_never_publish_an_unverified_winner",
+  "tests/graph_memory.rs#warm_strand_scores_succeed_without_space_for_either_path",
+]
+requires = ["strand-allowances", "graph-overflow"]
+status = "partial"
+open = "Sampled refusals leave allocator and runtime failures outside checked reservations unresolved."
+review = "Test full validation, early hits, unbounded overflow and a failing second solve before permitting early return."
+
+[strand-range]
+claim = "A stranded placement preserves the oriented script and maps the charged query range exactly once into the original input."
+for_each = "Every accepted orientation and every half-open range, including a clipped empty hit."
+boundary = "Reverse a..b maps to m−b..m−a. Graph cuts, order, deletions and CIGAR stay forward. Check both ranges before slicing."
+assumes = "Reverse complementation is an involution on accepted bytes. The caller provides the full original query."
+case = "TTTGTCCA versus GGAC can charge 1..5 on the reverse complement, which is 3..7 on the original read."
+code = [
+  "src/graph/strand.rs#new",
+  "src/graph/strand.rs#oriented_slice",
+  "src/graph/strand.rs#checked_slice",
+  "src/graph/strand.rs#cigar",
+  "src/search.rs#original",
+  "src/graph/batch/strands.rs#strand_align",
+]
+contract = "docs/graph.md#select-a-dna-query-strand"
+argument = ["docs/proofs/graph-alignment.md#which-query-strand-wins"]
+compare = ["src/graph/tests/strands.rs#every_short_query_and_graph_through_two_vertices"]
+control = "Recover on oriented bytes and compute the original half-open interval using the input length in the test."
+tests = [
+  "tests/graph_strands.rs#reverse_runs_follow_the_walk_including_deletions_and_gap_crossovers",
+  "tests/graph_strands.rs#forged_hits_fail_before_any_output_including_omitted_hits",
+]
+support = [
+  "src/graph/tests/scripts.rs",
+  "fuzz/fuzz_targets/graph_io.rs",
+  "tests/fixtures/graph/ggatc.gfa",
+  "tests/fixtures/graph/strands.fa",
+  "tests/fixtures/graph/strands.gaf",
+]
+requires = ["strand-choice", "strand-errors"]
+status = "partial"
+open = "A pair of consistent intervals alone does not validate the charged script or its price."
+review = "Check both empty endpoints and replay asymmetric clips after any range or direction conversion."

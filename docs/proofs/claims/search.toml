@@ -1,0 +1,690 @@
+[search-compile]
+claim = "Compilation either retains each input pattern in order with its own index or reports invalid settings before searching."
+for_each = "Every panel and search option, with mixed lengths, optional borrowing and explicitly requested reverse complements."
+boundary = "At least one pattern and k below every length. Fractions and costs lie in [0,1] including endpoints, excluding NaN. Zero allowed clip length disables clipping."
+assumes = "Normalize case before validation and complement. Literal bytes are unrestricted on a forward-only request. An owned searcher must outlive the borrowed inputs."
+case = "In a panel of lengths four and two at k=2, reject pattern index one even if the first pattern matches."
+code = [
+  "src/search.rs#Searcher",
+  "src/search.rs#new",
+  "src/search.rs#normalize",
+  "src/search.rs#into_owned",
+  "src/search.rs#pattern",
+  "src/search/dna.rs#valid",
+  "src/search/error.rs#Error",
+  "src/search.rs#literal",
+]
+contract = "docs/search.md#searching-records-in-rust"
+tests = [
+  "src/search/tests.rs#rejects_bad_panel_settings_without_searching",
+  "src/search/tests.rs#panel_preserves_indices_orientation_and_order_across_records",
+  "src/search/tests.rs#ambiguous_anchors_keep_the_original_lanes_and_plateaus",
+]
+status = "partial"
+open = "Allocation by ordinary owned collections is outside the typed setting errors."
+review = "Recheck invalid settings together, non-ASCII literal bytes and owned copies of duplicate patterns."
+
+[search-equality]
+claim = "Every scoring, filtering and replay path uses the configured pairwise symbol relation."
+for_each = "Literal bytes with optional ASCII folding, canonical DNA patterns after folding and IUPAC on both sides."
+boundary = "For IUPAC intersect the two sets without transitive closure. U denotes T. An unknown target byte contributes no mask. DNA compares bytes literally after folding."
+assumes = "Nonliteral queries are validated. Exact Shift-And uses one bit per query position through length 64. The external profile must implement exactly the explicit symmetric pairs."
+case = "A matches R and R matches G, while A and G differ. A clean target cannot make an R in the query literal."
+code = [
+  "src/search/dna.rs#Alphabet",
+  "src/search/dna.rs#CODES",
+  "src/search/dna.rs#MASK",
+  "src/search/dna.rs#PAIRS",
+  "src/search/dna.rs#equal",
+  "src/search/dna.rs#base",
+  "src/search/dna.rs#exact_iupac",
+  "src/search/dna.rs#scan_iupac",
+  "src/search.rs#normalize",
+]
+contract = "docs/search.md#searching-records-in-rust"
+compare = [
+  "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
+  "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+]
+control = "Use literal base sets for the sampled ambiguity codes in the scalar recurrence and in a separate run replay."
+tests = [
+  "src/search/hits.rs#clean_target_does_not_make_ambiguous_patterns_literal",
+  "src/search/tests.rs#rejected_ends_split_plateaus_before_strand_and_best_selection",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-compile"]
+status = "partial"
+open = "The scalar test uses a subset of ambiguity codes. It does not exhaust the external equality table or word widths."
+review = "Check every code and reverse complement, 64/65 bases and an unknown target byte."
+
+[search-orientation]
+claim = "Each pattern contributes its forward lane and exactly the requested distinct reverse-complement lane. Reported pattern coordinates refer to the original."
+for_each = "Normalized patterns with a defined complement when requested. Input duplicates remain distinct."
+boundary = "Lane 2i+1 reverses orientation. Drop it only if normalized bytes agree exactly. Map [a,b) to [m−b,m−a) on reverse hits. Follow the forward target in both runs."
+assumes = "The complement maps A↔T and C↔G sets with U normalized through its mask. Both search orientations have the same clipping policy."
+case = "ACGT is represented once in a both-strand panel. A reverse match of AAC to GTT must retain the AAC index."
+code = [
+  "src/search.rs#new",
+  "src/search.rs#from_lane",
+  "src/search.rs#oriented",
+  "src/search.rs#original",
+  "src/search.rs#trace",
+  "src/search/dna.rs#complement",
+  "src/search/batch.rs#split",
+]
+contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+compare = ["tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks"]
+control = "Build reverse complements using a test table and derive expected lane multiplicity from normalized byte equality."
+tests = [
+  "src/search/tests.rs#panel_preserves_indices_orientation_and_order_across_records",
+  "src/search/tests.rs#exact_panel_paths_use_the_verified_end_on_both_strands",
+  "src/search/tests.rs#seeded_panels_keep_strand_and_clip_ties_across_ambiguous_runs",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-equality"]
+status = "partial"
+open = "The graph strand contract differs for asymmetric end permissions. U and T have equal masks but distinct bytes."
+review = "Check palindromes, U normalization, invalid literal complements and asymmetric observed clips."
+
+[search-prepare]
+claim = "Raw preparation and valid prepared records give the same normalized bytes, record boundaries and canonical runs."
+for_each = "Raw records of any lengths or PreparedText meeting the uppercase and certificate contract."
+boundary = "Case fold only ASCII when required. Clean spans are sorted disjoint decoded byte ranges containing only A,C,G,T. Rescan uncovered gaps. Empty records remain separate."
+assumes = "Supplied certificates must be true. Copies across processing blocks and threads preserve order and offsets. Missing certificates are allowed."
+case = "Certifying a run containing N as canonical could discard an exact ambiguity match. Omitting the entire certificate must preserve it."
+code = [
+  "src/search.rs#PreparedText",
+  "src/search.rs#bytes",
+  "src/search.rs#canonical_spans",
+  "src/search.rs#uses_canonical_spans",
+  "src/search.rs#search",
+  "src/search.rs#search_many",
+  "src/search.rs#search_prepared",
+  "src/search/prepare.rs#inspect",
+  "src/search/prepare.rs#copy",
+  "src/search/prepare.rs#prepare",
+  "src/search/prepare.rs#certificates",
+  "src/search/prepare.rs#one",
+  "src/search/prepare.rs#many",
+  "src/search/dna.rs#canonical",
+  "src/search/batch.rs#target",
+]
+contract = "docs/search.md#streaming-and-prepared-records"
+compare = ["tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates"]
+control = "Compare raw and independently folded, certified records with one scalar calculation per record, including uncertified N."
+tests = [
+  "src/search/prepare.rs#mixed_records_preserve_order_and_only_certify_normalized_bases",
+  "src/search/prepare.rs#literal_and_dna_folding_preserve_non_ascii_bytes",
+  "src/search/tests.rs#canonical_certificates_follow_the_compiled_iupac_index",
+  "src/search/tests.rs#prepared_and_folded_search_agree_with_streamed_alternatives",
+]
+requires = ["search-compile"]
+status = "limit"
+open = "False certificates and wrong case can change results. These are caller preconditions."
+review = "Check a lowercase symbol straddling a block edge, every gap between certificates and reordered parallel records."
+
+[search-routes]
+claim = "Scheduling by width and orientation neither drops nor duplicates a lane when group formation or optional indexing fails."
+for_each = "Every mix of long, literal, canonical and degenerate queries across clipped and ordinary panels."
+boundary = "Keep both orientations of a pattern together. Rejecting an anchor layout falls back to equality profiles or individual scanning. Remap local group IDs to original lane numbers."
+assumes = "Index geometry is fixed before removing expensive lanes. Only a certified canonical region can use concrete probes under IUPAC. Storage thresholds decide work only."
+case = "A pattern whose forward spelling fits a capped piece expansion but reverse does not must still be searchable on both strands."
+code = [
+  "src/search/batch.rs#Panels",
+  "src/search/batch.rs#Width",
+  "src/search/batch.rs#split",
+  "src/search/batch.rs#new",
+  "src/search/batch.rs#individual",
+  "src/search/batch.rs#scan",
+  "src/search/dna.rs#SeedPolicy",
+  "src/search/dna.rs#Panel",
+  "src/search/dna.rs#new",
+  "src/search/dna.rs#has_seeds",
+  "src/search/dna.rs#interior",
+]
+contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+compare = ["tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks"]
+control = "Build expected rows one pattern at a time, then compare all original pattern indices after panel and single-query searches."
+tests = [
+  "src/search/tests.rs#ambiguous_anchors_keep_the_original_lanes_and_plateaus",
+  "src/search/tests.rs#selected_iupac_seeds_survive_indels_and_unexpandable_siblings",
+  "src/search/tests.rs#degenerate_neighborhoods_match_streaming_across_the_density_limit",
+  "src/search/tests.rs#clipped_panels_match_streaming_across_modes_and_reused_worker_slots",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-orientation", "search-prepare", "panel-order"]
+status = "partial"
+open = "The scalar panel sample checks observable lane results, without forcing every construction failure."
+review = "Check unexpandable siblings, the final partial group and a panel reused after an indexing refusal."
+
+[search-runs]
+claim = "Only ends with entirely clean read history can bypass ambiguity-aware scoring. Skipping the interior of a long N run preserves every admissible span."
+for_each = "Every canonical or mixed target region with a verified query policy, including starts of subwindows."
+boundary = "A noncanonical byte can affect the next m+k ends. Retain m+k−1 previous bytes. Only when all-N spans fail the active filter may the all-N interior be skipped."
+assumes = "Any qualifying span has at most m+k target bytes and an accepted span at limit below one contains a non-N. Anchor expansion can still be needed for ambiguous queries."
+case = "An N immediately before a clean chunk can be the first byte of a zero-price match ending inside the chunk."
+code = [
+  "src/search/dna.rs#iupac",
+  "src/search/dna.rs#scan",
+  "src/search/dna.rs#scan_part",
+  "src/search/dna.rs#canonical",
+  "src/search/dna.rs#seed_windows",
+  "src/search/dna.rs#regions",
+  "src/search/dna.rs#interior",
+  "src/endpoints.rs#literal_run",
+]
+contract = "docs/search.md#choosing-which-hits-to-report"
+compare = [
+  "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
+  "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+]
+control = "Compare with complete scalar rows across clean, ambiguous and long N runs. Only the exact case restricts the N fraction."
+tests = [
+  "src/search/hits.rs#clean_chunk_body_cannot_hide_an_n_in_the_left_overlap",
+  "src/search/hits.rs#clean_target_does_not_make_ambiguous_patterns_literal",
+  "src/search/tests.rs#seeded_panels_keep_strand_and_clip_ties_across_ambiguous_runs",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-prepare", "search-routes", "ends-pair"]
+status = "partial"
+open = "The literal filter argument does not establish ambiguity handling. Tied suffixes can have different N contents."
+review = "Test a single dirty history byte and long N runs at, below and above the skipped length."
+
+[search-span]
+claim = "Ordinary IUPAC modes test the chosen optimal span against the N fraction before selecting hits."
+for_each = "All candidate ends and thresholds in [0,1]. Count target N alone. Ignore the fraction outside IUPAC."
+boundary = "At cost d an unclipped span has length in [m−d,min(end,m+d)]. Accept when the largest N count over the shortest length fits. Reject on a strict excess even for the smallest count over the longest. Otherwise recover the actual span."
+assumes = "The ambiguous fallback uses the same equality, fixed end and suffix tie policy as recovery. Clipping propagates its chosen start. Ratios are f32 as in the caller."
+case = "At 20 percent, one N in five qualifies. A tied four-byte interval containing the same N fails."
+code = [
+  "src/search/dna.rs#passes",
+  "src/search/dna.rs#permits",
+  "src/search/dna.rs#n_count",
+  "src/search/dna.rs#traceback",
+  "src/search/dna.rs#scan_iupac",
+  "src/search/overhang.rs#scan",
+  "src/search.rs#plan",
+]
+contract = "docs/search.md#choosing-which-hits-to-report"
+compare = ["tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection"]
+control = "For zero edits the start is fixed. Scan those exact bytes for N and remove rejected ends before selecting the winner."
+tests = [
+  "src/search/tests.rs#rejected_ends_split_plateaus_before_strand_and_best_selection",
+  "src/search/overhang.rs#iupac_filter_uses_the_traced_span_at_both_edges",
+  "src/search/tests.rs#alternative_spans_are_filtered_individually_in_both_entry_points",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-runs"]
+status = "partial"
+open = "The scalar check fixes the span at zero edits. Different optimal positive-cost starts need separate policy tests. The general fuzz comparison uses a permissive fraction."
+review = "Recheck equal fractions, tied suffix lengths, clipped spans and all-N text before changing any selection order."
+
+[search-chunks]
+claim = "Chunked individual and panel scans own each eligible exclusive end exactly once and never join records."
+for_each = "All ordered or parallel chunks and scans of each record, at every allowed k<m."
+boundary = "Chunk a..b owns (a,b], reads m+k−1 bytes before a and suppresses all older ends. Panel waves drain in order and restore the original lane and absolute end."
+assumes = "No allowed unclipped span exceeds m+k. A truncated tied optimum in left context cannot prove presence when a span filter is active."
+case = "A ten-byte query with one insertion can require ten bytes before the cut for the very first new end."
+code = [
+  "src/search/hits.rs#Chunks",
+  "src/search/hits.rs#window",
+  "src/search/hits.rs#scan",
+  "src/search/hits.rs#contains",
+  "src/search/hits.rs#new",
+  "src/search/batch.rs#scan",
+  "src/search/dna.rs#scan",
+  "src/search/dna.rs#interior",
+]
+contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+argument = ["docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends"]
+compare = ["tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates"]
+control = "Score whole records in scalar rows around the 128 KiB boundary and compare the ordered event stream from both small and larger panels."
+tests = [
+  "src/search/hits.rs#first_owned_end_can_use_the_entire_overlap",
+  "src/search/hits.rs#shared_ends_are_emitted_only_once_in_reference_order",
+  "src/search/batch.rs#ordered_endpoints_span_long_waves_and_short_runs",
+  "src/search/tests.rs#real_and_virtual_ends_belong_to_exactly_one_chunk",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-span", "ends-all"]
+status = "partial"
+open = "The literal bound alone does not settle delayed clipping, suppression of filtered ties or cancellation."
+review = "Compare the first and last owned ends with an unsplit run in one and multiple worker pools."
+
+[search-clip-price]
+claim = "Clipping charges each record side separately and preserves individual byte counts for very long prefixes."
+for_each = "Finite f32 cost in [0,1]. A per-side maximum leaves at least one pattern byte in play. Excess bytes cost one as edits."
+boundary = "Through 2²⁴ bytes floor the f32 product as in the short scorer. For larger lengths use the significand times the integer count and a right shift. Large shifts yield zero."
+assumes = "The product fits u128 on supported usize widths. Cost validation precedes use. Clipping applies only at a real record edge."
+case = "Cost 0.7 on ten bytes rounds to seven in the short calculation. At cost one, 2²⁴+1 bytes must cost 2²⁴+1."
+code = [
+  "src/search.rs#Overhang",
+  "src/search.rs#limit",
+  "src/search.rs#penalty",
+  "src/search.rs#new",
+  "src/search/overhang.rs#boundary",
+]
+contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+compare = ["src/search/overhang.rs#clipped_ends_and_paths_match_exhaustive_spans"]
+control = "Price every admissible clipped span on tiny strings and compare with the optimized row and recovered paths."
+tests = ["src/search/tests.rs#large_clip_penalties_count_individual_bytes"]
+requires = ["search-compile"]
+status = "partial"
+open = "A floor of an exact rational decimal need not match the documented floating-point input and implemented product convention."
+review = "Test just across the f32 integer precision boundary, subnormals, zero, one and a pair of independently rounded clips."
+
+[search-clip-ends]
+claim = "Discounted left and right edge calculations and the ordinary interior form one ordered end stream per orientation."
+for_each = "All nonempty records, including those shorter than m, and each enabled overhang. Empty records cannot yield a match."
+boundary = "Allow left discounts only at column zero through the first m+k real ends. Right clip r>0 samples row m−r at the last real column and adds its price to end n+r. Interior owns only later real ends."
+assumes = "A positive right clip removes a query byte and costs at least the one-byte penalty. Read at least the remaining possible span. Grouped edge scoring must match scalar boundaries."
+case = "AAA on six As with two free clips has a single zero plateau through virtual end eight. The real endpoint remains six."
+code = [
+  "src/search/overhang.rs#boundary",
+  "src/search/overhang.rs#prefix",
+  "src/search/overhang.rs#suffix",
+  "src/search/overhang.rs#column",
+  "src/search/overhang.rs#advance",
+  "src/search/overhang.rs#sweep",
+  "src/search/overhang.rs#scan",
+  "src/search/hits.rs#clipped",
+  "src/search/dna.rs#scan",
+  "src/search.rs#endpoint",
+]
+contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+compare = ["src/search/overhang.rs#clipped_ends_and_paths_match_exhaustive_spans"]
+control = "Enumerate small clipped spans and compare each eligible real or virtual end with its brute-force price."
+tests = [
+  "src/search/tests.rs#clipped_modes_merge_plateaus_and_preserve_real_coordinates",
+  "src/search/tests.rs#real_and_virtual_ends_belong_to_exactly_one_chunk",
+  "src/search/tests.rs#clipped_panels_match_streaming_across_modes_and_reused_worker_slots",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-clip-price", "search-chunks"]
+status = "partial"
+open = "Brute force covers short binary strings. Grouped edge execution relies on a dependency with matching rounding and endpoint semantics."
+review = "Test overlapping edge windows, a single target byte and a plateau crossing the last real end."
+
+[search-clip-trace]
+claim = "Clipped traceback reproduces the scored span, cost and original oriented ranges without emitting clipped bytes as runs."
+for_each = "Each selected left-edge or virtual hit under the active scoring relation."
+boundary = "On equal scores prefer fewer left clips then earlier target start in the edge recurrence. The diagonal wins residual ties before target-only then query-only edits. Restore real end n for a right clip."
+assumes = "Directions are rebuilt from the same window, including at most used query bytes plus residual edit cost. Both consumed ranges must be nonempty. Storage errors propagate."
+case = "TTACGGT against ACG with two clips per side at 0.49 can yield a 3= path and score zero."
+code = [
+  "src/search/overhang.rs#traceback",
+  "src/search/overhang.rs#step",
+  "src/search/overhang.rs#advance",
+  "src/search.rs#trace",
+  "src/search.rs#original",
+  "src/search.rs#endpoint",
+]
+contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+compare = ["src/search/overhang.rs#clipped_ends_and_paths_match_exhaustive_spans"]
+control = "Replay returned clipped scripts on their actual slices and compare the price with an enumerated minimum."
+tests = [
+  "src/search/overhang.rs#iupac_filter_uses_the_traced_span_at_both_edges",
+  "src/search/tests.rs#clipped_modes_merge_plateaus_and_preserve_real_coordinates",
+  "src/search/tests.rs#seeded_panels_keep_strand_and_clip_ties_across_ambiguous_runs",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-clip-ends", "search-orientation", "path-ops"]
+status = "partial"
+open = "Exhaustive short tests bound prices and replay. Tie-specific start selection still depends on scalar versus packed agreement."
+review = "Check right clip plus a left discount, reversed original offsets, a filtered tie and a failed reserve."
+
+[search-all]
+claim = "All reports one minimum-price result for every qualifying end after span filtering, including overlaps and duplicate inputs."
+for_each = "Each record and pattern, forward lane before its optional reverse, increasing real then virtual end within a lane."
+boundary = "Expand every member of a contiguous equal-price plateau. A gap cannot be bridged. No accepted end can cross into a second record."
+assumes = "Indexed, dense and clipped paths preserve end minima. Sorting or delayed delivery restores lane order before the visitor sees any hit."
+case = "AAA in AAAA contributes distinct exact ends three and four at zero edits, once per pattern copy."
+code = [
+  "src/search/hits.rs#visit",
+  "src/search/hits.rs#clipped",
+  "src/search/hits.rs#Plateau",
+  "src/search/hits.rs#append",
+  "src/search/batch.rs#select",
+  "src/search/batch.rs#collect",
+  "src/search.rs#search_prepared",
+]
+contract = "docs/search.md#choosing-which-hits-to-report"
+argument = ["docs/proofs/lossless-search.md#what-must-survive-a-filter"]
+compare = [
+  "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
+  "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+]
+control = "Enumerate affordable columns of every scalar row separately, preserving duplicate query IDs and both orientations."
+tests = [
+  "src/search/tests.rs#rejected_ends_split_plateaus_before_strand_and_best_selection",
+  "src/search/tests.rs#real_and_virtual_ends_belong_to_exactly_one_chunk",
+  "src/search/tests.rs#panel_preserves_indices_orientation_and_order_across_records",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-clip-ends", "search-delay"]
+status = "partial"
+open = "All refers to optimal endpoints. Alternative alignments have a different multiplicity and filtering rule."
+review = "Compare the complete ordered list, including duplicate patterns, absent records and virtual ends."
+
+[search-minima]
+claim = "Minima reports the rightmost end of every descending minimum plateau, separately per strand."
+for_each = "Sequences of accepted ends, including clipped seams, delayed reverse lanes and a final unclosed run."
+boundary = "A gap starts a new descent. Equality preserves direction. A rise or gap reports the previous descending endpoint, as does final flush. A filtered end creates a gap."
+assumes = "Ends enter selection strictly increasing per lane. Reset state between records but preserve it at a chunk edge."
+case = "Costs 2,1,1,2 report the third end. Rejecting the middle of three tied minima can split one plateau into two."
+code = [
+  "src/search/hits.rs#Minima",
+  "src/search/hits.rs#push",
+  "src/search/hits.rs#finish",
+  "src/search/hits.rs#advance",
+  "src/search/hits.rs#visit",
+  "src/search/hits.rs#clipped",
+  "src/search/batch.rs#select",
+  "src/search/batch.rs#collect",
+]
+contract = "docs/search.md#choosing-which-hits-to-report"
+compare = [
+  "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
+  "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+]
+control = "Inspect both neighboring prices of each entire plateau in the scalar row after applying the exact-span filter."
+tests = [
+  "src/search/hits.rs#plateau_direction_survives_multiple_batches",
+  "src/search/tests.rs#rejected_ends_split_plateaus_before_strand_and_best_selection",
+  "src/search/tests.rs#windowed_hits_retain_plateau_direction_and_full_paths_at_every_cut",
+  "src/search/batch.rs#dense_wave_restart_preserves_strand_ties_and_plateaus",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-all"]
+status = "partial"
+open = "Single-lane state relies on strictly positive owned ends. Testing a window in isolation cannot check delayed emission."
+review = "Test ties approached from above and below, a missing end, an EOF plateau and a state moved across a cut."
+
+[search-best]
+claim = "Best chooses the least (score, strand, end) per pattern in each record."
+for_each = "All accepted real and virtual endpoints with forward ranked before reverse, then earlier exclusive end."
+boundary = "A perfect reverse hit still leaves forward ties eligible. Only strict improvements can replace a forward winner from earlier chunks. With one literal lane, break equal distances by earlier chunk before earliest-end recovery."
+assumes = "A hit entirely in overlap has an owner with equal or lower cost. This shortcut requires span-independent scoring. Parallel reduction must preserve the full comparison key."
+case = "An earlier exact reverse hit loses to a later exact forward hit. Within one strand the earlier exact end wins."
+code = [
+  "src/search/hits.rs#minimum",
+  "src/search/hits.rs#best",
+  "src/search/hits.rs#visit",
+  "src/search/hits.rs#clipped",
+  "src/search/batch.rs#select",
+  "src/infix.rs#best_endpoint",
+]
+contract = "docs/search.md#choosing-which-hits-to-report"
+compare = [
+  "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
+  "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+]
+control = "Take a stable minimum by price over scalar candidates already ordered by strand and increasing end."
+tests = [
+  "src/search/hits.rs#paired_chunks_preserve_strand_order_and_forward_ties",
+  "src/search/hits.rs#paired_best_keeps_searching_after_a_forward_near_match",
+  "src/search/tests.rs#best_keeps_earliest_ends_in_sparse_and_repetitive_text",
+  "src/search/tests.rs#best_prefers_the_earliest_end_over_tied_substitutions",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-clip-ends", "ends-best", "infix-end"]
+status = "partial"
+open = "Ordinary pairwise location may choose another tied end. A tie across filtered spans requires the owning context."
+review = "Compare equal scores across chunk indices, strands, early breaks and independently probed lanes."
+
+[search-delay]
+claim = "A shared two-strand scan delivers all forward hits first and a complete reverse stream exactly once."
+for_each = "Ordered literal scans, including parallel chunk batches and records dense enough to fill the delay buffer."
+boundary = "Merge equal adjacent reverse plateaus only. On reaching the delay limit, withhold the entire buffered reverse stream and rescan reverse after forward completion."
+assumes = "No reverse prefix has escaped before deciding to rescan. Forward events already committed must survive a reverse fallback."
+case = "A repeat producing 4096 delayed plateaus can cross the limit on the last chunk. Replaying an emitted prefix would duplicate valid hits."
+code = [
+  "src/search/hits.rs#DELAY_LIMIT",
+  "src/search/hits.rs#append",
+  "src/search/hits.rs#scan_ordered",
+  "src/search/hits.rs#visit",
+]
+contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+compare = [
+  "src/search/hits.rs#dense_reverse_fallback_never_replays_a_prefix_twice",
+  "src/search/hits.rs#dense_reverse_runs_preserve_every_score_and_minimum",
+]
+control = "Compare a paired scan with separately collected orientations and compute expected scores directly on regularly separated repeats."
+tests = ["src/search/hits.rs#failed_output_stops_even_with_more_ends_in_the_same_scan"]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-chunks", "ends-pair"]
+status = "partial"
+open = "Grouped panels use a separate record-level fallback. No guarantee on work performed after the visitor stops."
+review = "Force a nearly full buffer at a chunk seam and stop within a compressed plateau."
+
+[search-restart]
+claim = "Parallel collection and full-record restart preserve order, multiplicity and selection across records and buffer reuse."
+for_each = "All group sizes, worker counts and transitions between short and long records or different searchers."
+boundary = "A raw wave or selected result overflow marks the report incomplete before delivery. Recompute that whole record individually. Clear touched minima before shrinking scratch, and discard previous winners."
+assumes = "A boolean presence can stop collection without a full list. A non-presence overflow must never expose a partial report. Successful reports sort by original lane and end."
+case = "A large dense panel can leave a high-index minimum pending. A smaller panel on the same buffers must not reuse it or index beyond its lanes."
+code = [
+  "src/search/batch.rs#Report",
+  "src/search/batch.rs#store",
+  "src/search/batch.rs#Scratch",
+  "src/search/batch.rs#Buffers",
+  "src/search/batch.rs#search",
+  "src/search/batch.rs#scan",
+  "src/search/batch.rs#collect",
+  "src/search/batch.rs#deliver",
+  "src/search/batch.rs#individual",
+]
+contract = "docs/search.md#streaming-and-prepared-records"
+compare = ["tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates"]
+control = "Replay and compare the full ordered output with scalar rows, including dense results beyond the collection threshold and buffer reuse with fewer lanes."
+tests = [
+  "src/search/batch.rs#dense_wave_restart_preserves_strand_ties_and_plateaus",
+  "src/search/batch.rs#ordered_endpoints_span_long_waves_and_short_runs",
+  "src/search/tests.rs#owned_batch_preserves_order_when_a_dense_record_restarts_as_a_stream",
+  "src/search/tests.rs#reusable_streaming_buffers_never_replay_old_winners_or_swallow_errors",
+  "src/search/tests.rs#clipped_panels_match_streaming_across_modes_and_reused_worker_slots",
+]
+requires = ["search-minima", "search-best"]
+status = "partial"
+open = "Threshold tests exercise selected partitions. They cannot establish all schedules or allocator outcomes."
+review = "Force raw and selected overflow separately before and after a lane change and an early visitor failure."
+
+[search-recover]
+claim = "Ordinary path delivery realizes the selected end, score and pattern interval in forward target order."
+for_each = "All modes selecting one optimum per accepted end, including exact IUPAC matches and a repeated query."
+boundary = "At zero edits the entire query fixes the target span. A positive score d allows at most m+d target bytes of history. Restricting the suffix must retain the selected minimum."
+assumes = "The verifier and suffix recovery use identical equality and clipping conventions. Recover from the original record even when a reduced subwindow selected the winner."
+case = "R against G can yield a match run at zero score under IUPAC. A byte-equality replay alone would reject it."
+code = [
+  "src/search.rs#trace",
+  "src/search.rs#oriented",
+  "src/search/dna.rs#traceback",
+  "src/search/dna.rs#iupac",
+  "src/path.rs#exact",
+  "src/path.rs#from_edlib",
+]
+contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+compare = [
+  "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
+  "tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates",
+]
+control = "Rescore every edit on oriented literal base sets, checking consumption, coalescing and the independently selected endpoint price."
+tests = [
+  "src/search/tests.rs#exact_panel_paths_use_the_verified_end_on_both_strands",
+  "src/search/tests.rs#clipped_modes_merge_plateaus_and_preserve_real_coordinates",
+  "src/search/tests.rs#windowed_hits_retain_plateau_direction_and_full_paths_at_every_cut",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-restart", "search-clip-trace", "infix-start"]
+status = "partial"
+open = "The ordinary examples replay every returned path using a subset of the ambiguity codes. The public tie rule allows multiple starts."
+review = "Recompute the actual span and oriented byte consumption for every recovered winner."
+
+[search-presence]
+claim = "Presence succeeds exactly when the requested selection admits a result in this record."
+for_each = "contains and Detail::Presence for every mode and independent record."
+boundary = "Use an unfiltered literal shortcut only when the same occurrence is admissible in context. In alternative mode an admissible complete leaf is required. A successful record still ends with one End event."
+assumes = "Overhang and ambiguity masks must remain active. A candidate endpoint alone is insufficient when every full alternative fails the N filter."
+case = "A rejected exact N-rich span can have a shorter, more costly valid path. A search asking only for existence must find it in alternative mode."
+code = [
+  "src/search.rs#contains",
+  "src/search.rs#visit_batch",
+  "src/search.rs#deliver_batch",
+  "src/search.rs#visit_alternatives",
+  "src/search/hits.rs#contains",
+  "src/search/batch.rs#deliver",
+  "src/search/batch.rs#individual",
+]
+contract = "docs/search.md#streaming-and-prepared-records"
+compare = [
+  "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
+  "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+]
+control = "Compare the boolean with nonemptiness of independently selected scalar results, including an all-rejected record."
+tests = [
+  "src/search/tests.rs#alternative_spans_are_filtered_individually_in_both_entry_points",
+  "src/search/tests.rs#clipped_modes_merge_plateaus_and_preserve_real_coordinates",
+  "src/search/tests.rs#reusable_streaming_buffers_never_replay_old_winners_or_swallow_errors",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-restart", "search-leaves"]
+status = "partial"
+open = "Early exit commits only existence. The order of work and errors among unvisited records is not a result guarantee."
+review = "Compare presence with actual nonempty delivery for each mode, including ambiguity in discarded context."
+
+[search-bounds]
+claim = "Alternative traceback discards a branch on price only if its spent cost plus a legal prefix lower bound exceeds k."
+for_each = "Each candidate end of a lane, including right clips, a reused score matrix and partial visitor mode."
+boundary = "The first column allows a left discount only when the window starts at record zero. Charge the right clip first. Keep equality at k. A new lane invalidates every cached column."
+assumes = "The window includes every affordable span. Editing off a diagonal costs at least one, so 2k+1 slots suffice. Checked matrix size and reservations must report failures."
+case = "A matrix starting at text offset four must not grant the original left discount. Otherwise a cost-two prefix could appear free."
+code = [
+  "src/search/overhang.rs#Matrix",
+  "src/search/overhang.rs#fill",
+  "src/search/overhang.rs#get",
+  "src/search/overhang.rs#boundary",
+  "src/search/alternatives.rs#choices",
+  "src/search/alternatives.rs#visit",
+  "src/search/alternatives.rs#step",
+  "src/search.rs#walk",
+]
+contract = "docs/search.md#exploring-alternative-paths"
+compare = ["src/search/overhang.rs#alternative_bounds_discount_only_the_original_left_edge"]
+control = "Brute-force prefix costs on small examples establish a ceiling for each proposed lower bound."
+tests = ["src/search/alternatives.rs#clips_both_ends_once_and_charges_excess_as_insertions"]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-clip-ends"]
+status = "partial"
+open = "Quadratic score storage can still refuse a valid request. Score bounds do not establish that branch suppression is complete."
+review = "Compare every predecessor with an exhaustive prefix price before and after reusing the matrix."
+
+[search-distinct]
+claim = "Alternative enumeration suppresses only the excluded terminal gaps, opposing gaps and detours breaking an admissible exact run."
+for_each = "All affordable distinct tracebacks, including tied placements of a gap or a more expensive eligible substitution."
+boundary = "A match resets gap direction, a mismatch does not. A shortcut at a different end can suppress a branch only when that span passes the filter. Revisit deferred ends at a known start."
+assumes = "Backtracking restores the previous departure for each diagonal and any pending endpoint check. Exact runs use configured symbol compatibility."
+case = "GATTC against GATC can delete either copy of T at the same price. Both placements must survive."
+code = [
+  "src/search/alternatives.rs#Position",
+  "src/search/alternatives.rs#step",
+  "src/search/alternatives.rs#exact",
+  "src/search/alternatives.rs#needs_start",
+  "src/search/alternatives.rs#choices",
+  "src/search/alternatives.rs#visit",
+  "src/search/alternatives.rs#Frame",
+]
+contract = "docs/search.md#exploring-alternative-paths"
+tests = [
+  "src/search/alternatives.rs#keeps_tied_gap_placements_and_more_expensive_substitutions",
+  "src/search/alternatives.rs#spare_budget_does_not_break_up_an_exact_run",
+  "src/search/tests.rs#only_admissible_exact_runs_suppress_alternatives_at_other_ends",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-bounds"]
+status = "gap"
+open = "No complete independent enumerator here for the combined detour, clipping and span-admission rules. Keep a gap for that comparison."
+review = "Enumerate short scripts allowing tied gaps, an intervening mismatch and a filtered exact run at another end."
+
+[search-leaves]
+claim = "Alignment enumeration tests N acceptance on each complete path even when the optimal span at that end fails."
+for_each = "Alignments, explicit all-alignment collection and partial visitors regardless of configured mode."
+boundary = "Plan as All with a permissive N fraction. Restore the requested limit at each leaf. Partial suffixes cannot assert presence. Skip all-N regions only when no completion can qualify."
+assumes = "A candidate survives when some optimal price is within k, regardless of which start that optimizer chose. The final span must consume actual target bytes."
+case = "An exact wildcard match rejected by N content cannot eliminate a shorter admissible alternative."
+code = [
+  "src/search.rs#plan",
+  "src/search.rs#search_all_alignments",
+  "src/search.rs#visit_alignments",
+  "src/search.rs#visit_alternatives",
+  "src/search.rs#walk",
+  "src/search/alternatives.rs#visit",
+  "src/search/dna.rs#permits",
+]
+contract = "docs/search.md#exploring-alternative-paths"
+tests = [
+  "src/search/alternatives.rs#rejected_wildcard_match_does_not_hide_a_shorter_path",
+  "src/search/tests.rs#alternative_spans_are_filtered_individually_in_both_entry_points",
+  "src/search/tests.rs#only_admissible_exact_runs_suppress_alternatives_at_other_ends",
+  "src/search/tests.rs#prepared_and_folded_search_agree_with_streamed_alternatives",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["search-distinct", "search-all"]
+status = "partial"
+open = "Path count can be exponential. Small fixtures establish selected cases only."
+review = "Check complete-only shortcuts, partial output and tied paths with distinct starts separately."
+
+[search-prune]
+claim = "Prune suppresses descendants of just the visited suffix. Break terminates the entire alternative traversal."
+for_each = "Every visitor action on a partial suffix or complete borrowed alignment, including transitions to another lane."
+boundary = "Restore path runs, end checks and departure slots before moving to a sibling. Report the borrowed path in forward traversal order only for the callback."
+assumes = "The visitor cannot keep borrowed storage beyond the call. Partial score counts only work already fixed. Errors must leave no later events."
+case = "Pruning one tied gap placement leaves its sibling eligible. Breaking there suppresses the next strand too."
+code = [
+  "src/search.rs#Continuation",
+  "src/search.rs#visit_alignments",
+  "src/search.rs#walk",
+  "src/search/alternatives.rs#visit",
+  "src/search/alternatives.rs#Frame",
+  "src/search/alternatives.rs#Choice",
+]
+contract = "docs/search.md#exploring-alternative-paths"
+tests = [
+  "src/search/alternatives.rs#pruning_one_suffix_preserves_its_siblings_and_break_stops_the_walk",
+  "src/search/tests.rs#scoped_pruning_and_global_stop_survive_record_and_strand_dispatch",
+]
+requires = ["search-leaves"]
+status = "partial"
+open = "Pruning deliberately changes the enumeration. There is no guarantee that unvisited siblings are cheaper or more expensive."
+review = "Stop before and after a fork and check that run restoration survives coalescing."
+
+[search-visitors]
+claim = "Public visitors observe record order on the calling thread with one End per successful record and no events after the first visitor error."
+for_each = "All requested details, including presence only, streamed fallbacks and collected alternatives."
+boundary = "Distinguish a miss from search failure and preserve visitor errors on conversion. Invalid settings become InvalidInput. A computation failure retains its alignment cause."
+assumes = "Delivery runs after any parallel collection. A stopped visitor takes priority over a later scan failure in the same delivery."
+case = "A BrokenPipe while writing a hit must not turn into an empty successful record or a later search error."
+code = [
+  "src/search.rs#Detail",
+  "src/search.rs#Event",
+  "src/search.rs#visit_batch",
+  "src/search.rs#deliver_batch",
+  "src/search.rs#visit_alternatives",
+  "src/search/error.rs#VisitError",
+  "src/search/error.rs#Error",
+  "src/search/error.rs#from",
+  "src/search/error.rs#source",
+  "src/search/hits.rs#scan_ordered",
+]
+contract = "docs/search.md#handling-errors"
+compare = ["tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates"]
+control = "Compare success events with scalar endpoint lists and nonempty flags per record in order. Visitor errors have separate regression cases."
+tests = [
+  "src/search/tests.rs#visitor_failure_keeps_its_origin_across_streamed_and_buffered_records",
+  "src/search/tests.rs#search_errors_keep_the_alignment_cause_when_converted_to_io",
+  "src/search/tests.rs#reusable_streaming_buffers_never_replay_old_winners_or_swallow_errors",
+  "src/search/hits.rs#failed_output_stops_even_with_more_ends_in_the_same_scan",
+]
+requires = ["search-presence", "search-recover", "search-prune"]
+status = "partial"
+open = "Parallel preparation can fail before any delivery. No promise to roll back previously emitted successful events."
+review = "Inject a failure at an endpoint, match and End in both buffered and streamed records."

@@ -1,0 +1,113 @@
+[pairs-engine]
+claim = "Each scoring choice reaches the matching single-pair objective and validates shared options before pulling input."
+for_each = "Every mode accepted by Scoring, including one or two affine lines."
+boundary = "Reject Levenshtein with custom free ends. Check end allowances against each actual pair. Local uses a floor, cost a ceiling. Structural costs are positive where the selected engine requires it."
+assumes = "The plan stores the scoring choice unchanged for new workers. Byte views are stable."
+case = "An empty stream still rejects invalid mismatch prices. A single overlong allowance can invalidate only the shorter query."
+code = ["src/batch.rs#Scoring", "src/batch.rs#new", "src/batch/engine.rs#new", "src/batch/engine.rs#Engine"]
+contract = "docs/alignment.md#processing-pairs-in-rust"
+compare = ["src/tests/batch.rs#partitions_and_workers_preserve_hits_misses_and_pair_errors"]
+control = "Dispatch the test oracle by scoring model and compare prices and replay with each configured worker."
+tests = ["src/tests/batch.rs#invalid_models_fail_before_any_pairs_are_needed"]
+support = ["src/tests/batch/oracle.rs", "fuzz/src/lib.rs"]
+requires = ["unit-distance", "flank-score", "infix-end", "affine-prices", "affine-edges", "local-objective"]
+status = "partial"
+open = "A future variant could enter a different engine on one operation."
+review = "Trace every constructor, mode conversion and bound direction."
+
+[pairs-limit]
+claim = "Omitted and inclusive maximum bounds survive conversion without folding overflow into a miss."
+for_each = "Every affine and local score, location and alignment, including machine-sized tariffs."
+boundary = "An unrepresentable affine optimum exceeds an explicit maximum. Without that bound it raises an error. Local similarity overflow remains an error even at a maximal floor."
+assumes = "Unbounded methods check overflow. A batch slot retains its own Result."
+case = "With extension MAX and no opening fee, ab versus empty costs twice MAX. Some(MAX) misses, None fails. Two identical bytes with reward MAX overflow."
+code = [
+  "src/batch/engine.rs#score",
+  "src/batch/engine.rs#locate",
+  "src/batch/engine.rs#align",
+  "src/batch.rs#Error",
+]
+contract = "docs/alignment.md#processing-pairs-in-rust"
+tests = ["src/tests/batch.rs#overflow_is_a_slot_error_except_above_an_affine_maximum"]
+requires = ["pairs-engine", "affine-optimal", "local-scale"]
+status = "partial"
+open = "Extreme prices in mixed free-end slots need more cross-product coverage."
+review = "Check all three methods and the distinction between absence and MAX."
+
+[pairs-ranges]
+claim = "All three operations expose the same optimum or miss. Locations and paths use original half-open ranges."
+for_each = "Each successful pair including clipped and empty answers."
+boundary = "Only unit-cost calls synthesize the entire query range. Tied starts can differ. Paths own their runs, scores and locations do not request paths."
+assumes = "Each native result is converted without exchanging axes or recomputing a tied placement."
+case = "A local score can omit both flanks of both inputs. A tied prefix location need not choose the script returned by align."
+code = [
+  "src/batch/engine.rs#score",
+  "src/batch/engine.rs#locate",
+  "src/batch/engine.rs#align",
+  "src/batch.rs#Location",
+  "src/batch.rs#Alignment",
+  "src/batch.rs#steps",
+  "src/batch.rs#align",
+  "src/batch.rs#score",
+  "src/batch.rs#locate",
+  "src/batch.rs#cigar",
+]
+contract = "docs/alignment.md#processing-pairs-in-rust"
+compare = ["src/tests/batch.rs#partitions_and_workers_preserve_hits_misses_and_pair_errors"]
+control = "Check requested boundaries, score selected substrings and replay returned paths against independent model-specific optima."
+tests = [
+  "src/tests/batch.rs#unique_paths_agree_with_individual_apis",
+  "src/tests/batch.rs#adjacent_fragments_of_the_same_gap_open_only_once",
+]
+support = ["src/tests/batch/oracle.rs"]
+requires = ["pairs-limit", "unit-trace", "affine-replay", "local-global", "path-ops"]
+status = "partial"
+open = "Slot replay covers feasibility. It cannot prove absence of another tied optimum."
+review = "Check every new result field against the actual worker result."
+
+[pairs-order]
+claim = "Serial and indexed parallel batches preserve input positions across hits, errors and misses."
+for_each = "All finite slices or streamed chunks under a stable pool during a join."
+boundary = "Borrow input outside worker locks. Reset the selected scratch before reuse. Collect exactly one result per input, even after an error."
+assumes = "Rayon preserves indexed order. Worker indices stay within the current pool and input views do not change."
+case = "A long first job and a short invalid pair must leave the following hit at its own index."
+code = ["src/batch.rs#compute", "src/batch.rs#align_batch", "src/batch.rs#score_batch"]
+contract = "docs/alignment.md#processing-pairs-in-rust"
+compare = [
+  "src/tests/batch.rs#partitions_and_workers_preserve_hits_misses_and_pair_errors",
+  "src/tests/batch.rs#fixed_local_reuses_strips_and_traceback_across_shapes",
+]
+control = "Compare the ordered results against per-pair model oracles at different partitions and check fixed local work with Smith–Waterman."
+tests = [
+  "src/tests/batch.rs#unit_traceback_reuses_spill_and_checkpoints_across_hits_and_misses",
+  "src/tests/batch.rs#long_first_job_then_small_jobs_across_a_stream_boundary",
+]
+support = ["src/tests/batch/oracle.rs", "fuzz/src/lib.rs"]
+requires = ["pairs-ranges"]
+status = "partial"
+open = "The scheduler and all possible reuse sequences are outside the finite comparison."
+review = "Check pool changes, index selection and mixed errors at chunk seams."
+
+[pairs-pull]
+claim = "A paused or dropped pair stream never starts a further chunk."
+for_each = "Every positive byte target and record limit, with independent targets or one shared reference."
+boundary = "Count complete pairs up to the record limit, stop at or beyond the byte target, and count shared target storage zero times. Slice calls process the supplied slice directly."
+assumes = "Saturating input lengths, fused source and caller-driven pulls. Retained scratch, paths and caller memory are additional."
+case = "One oversized query must make progress and an infinite stream of empty pairs must stop filling at the record limit."
+code = [
+  "src/batch.rs#stream",
+  "src/batch.rs#set_batch_limits",
+  "src/batch.rs#scores_against",
+  "src/batch.rs#alignments_against",
+  "src/batch.rs#scores",
+  "src/batch.rs#alignments",
+]
+contract = "docs/alignment.md#processing-pairs-in-rust"
+tests = [
+  "src/tests/batch.rs#lazy_infinite_input_is_bounded_and_released_on_drop",
+  "src/tests/batch.rs#byte_goal_counts_both_sides_but_not_a_shared_reference",
+]
+requires = ["pairs-order"]
+status = "partial"
+open = "The byte goal cannot bound process memory."
+review = "Inspect counting before and after admitting a pair, ownership on drop and calls into caller code."

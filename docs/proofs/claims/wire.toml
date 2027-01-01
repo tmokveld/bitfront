@@ -1,0 +1,135 @@
+[wire-gfa]
+claim = "The supported forward GFA profile preserves byte identities, segment boundaries and real path transitions across input orderings."
+for_each = "Every accepted GFA and each representable target exported with IDs, including named paths and duplicate progressive reads."
+boundary = "Require forward links with zero overlap and linked path steps. Assign IDs by name unless all segments supply disjoint explicit ranges. Reject unsupported topology before the header."
+assumes = "Segments are nonempty unbranched chains. Stable ID ordering resolves alignment ties. Each read path remains distinct. Exported optional tags may normalize."
+case = "Removing explicit ID tags from two equal branches can change the preferred walk. An internal stop is unrepresentable in this profile."
+code = [
+  "src/graph/io/gfa.rs#parse",
+  "src/graph/io/gfa.rs#tags",
+  "src/graph/io/gfa.rs#finish",
+  "src/graph/io/gfa.rs#write",
+  "src/graph/io/gfa.rs#write_gfa_path",
+  "src/graph/io/mod.rs#coordinate",
+  "src/graph/io/mod.rs#id_at",
+  "src/graph/io/gfa.rs#read_gfa",
+  "src/graph/io/gfa.rs#write_gfa",
+  "src/graph/io/mod.rs#paths",
+  "src/graph/io/mod.rs#segments",
+  "src/graph/io/mod.rs#read",
+]
+contract = "docs/graph-formats.md#forward-gfa1-profile"
+tests = [
+  "tests/graph_io.rs#gfa_rejects_bad_records_with_locations",
+  "tests/graph_io.rs#progressive_read_paths_are_separate_from_frozen_topology",
+  "tests/graph_io.rs#unrepresentable_graphs_fail_before_output_and_snapshots_stay_exact",
+  "tests/graph_io.rs#reference_order_mapping_and_paths_are_independent_of_storage",
+  "tests/graph_io.rs#arbitrary_ids_and_duplicates_survive_gfa_and_bfg",
+  "tests/graph_io.rs#io_failure_is_not_a_format_error",
+]
+support = ["fuzz/fuzz_targets/graph_io.rs", "tests/fixtures/graph/branch.gfa"]
+requires = ["graph-dag"]
+status = "partial"
+open = "Optional tags outside the supported profile and external name rewriting cannot be checked by a round trip."
+review = "Check link validation, ID range allocation and preflight before changing parser or writer."
+
+[wire-snapshot]
+claim = "A valid version-one snapshot round-trips byte for byte and preserves the frozen graph, mapping and charged decisions."
+for_each = "All representable vertex IDs and counts on the receiving host, with and without mapping."
+boundary = "Use unsigned little-endian numbers. Only all-ones u64 denotes the sink. Reject extra bytes, impossible counts, non-increasing records and interior side entrances."
+assumes = "Segment ranges partition the real vertices and every named path follows links. Revalidate topology. A snapshot carries no mutable votes or addition history."
+case = "The walk 1,3,2 can end at a smaller ID. A native word maximum narrower than u64 cannot silently become a real ID or the wire sink."
+code = [
+  "src/graph/io/snapshot.rs#read_snapshot",
+  "src/graph/io/snapshot.rs#length",
+  "src/graph/io/snapshot.rs#id",
+  "src/graph/io/snapshot.rs#read_mapping",
+  "src/graph/io/snapshot.rs#write",
+  "src/graph/io/mod.rs#Mapping",
+  "src/graph/io/mod.rs#dag",
+  "src/graph/io/mod.rs#into_dag",
+  "src/graph/io/mod.rs#snapshot_record",
+  "src/graph/io/snapshot.rs#write_snapshot",
+]
+contract = "docs/graph-formats.md#bfg-snapshot-version-1"
+compare = ["tests/graph_io.rs#independent_snapshot_lengths_topology_and_mapping_validation"]
+control = "Construct independent wire records and length fields, then check decoding, mapping, corruption rejection and re-encoding."
+tests = [
+  "tests/graph_io.rs#wire_ids_and_lengths_do_not_wrap_on_narrow_hosts",
+  "tests/graph_io.rs#snapshot_topology_errors_locate_sparse_nodes_and_absent_endpoints",
+  "tests/graph_memory.rs#graph_files_return_allocation_failures_without_partial_targets",
+  "tests/graph_io.rs#arbitrary_ids_and_duplicates_survive_gfa_and_bfg",
+]
+support = ["fuzz/fuzz_targets/graph_io.rs", "tests/fixtures/graph/reads.bfg", "tests/fixtures/graph/reads.fq"]
+requires = ["graph-dag"]
+status = "partial"
+open = "A structurally valid corruption has no checksum to expose it. Cross-width execution needs separate targets."
+review = "Recheck all section lengths, ordering, identity sentinels, EOF, segment invariants and allocation errors."
+
+[wire-replay]
+claim = "Replay checks structural feasibility of the supplied charged interval, walk and literal edits before GAF emission."
+for_each = "Every supplied placement including manually built records, empty walks and unpaired hits."
+boundary = "Reject invalid ranges, zero runs, overflowing totals, unknown cuts, missing edges and wrong labels. Insertions consume only query, deletions only graph. The walk ends at the end cut."
+assumes = "Original and oriented intervals agree. Predicted dense positions require ID equality. Fall back to exact lookup. The target and input bytes match the caller's intended ones."
+case = "A script with correct total length can jump between unrelated arms carrying equal letters. A legal but expensive walk can still pass replay."
+code = [
+  "src/graph/io/gaf.rs#replay",
+  "src/graph/io/gaf.rs#check_walk",
+  "src/graph/io/gaf.rs#rank_after",
+  "src/graph/io/gaf.rs#replay_stranded",
+  "src/graph/strand.rs#checked_slice",
+  "src/stats.rs#from_runs",
+]
+contract = "docs/graph-formats.md#gaf-placements"
+argument = ["docs/proofs/graph-alignment.md#validate-a-walk-before-formatting-it"]
+tests = [
+  "tests/graph_io/gaf.rs#validate_every_cut_step_and_edit_before_any_write",
+  "tests/graph_io/gaf.rs#concurrent_first_use_on_a_sparse_internal_cut",
+  "tests/graph_strands.rs#forged_hits_fail_before_any_output_including_omitted_hits",
+  "tests/graph_memory.rs#sparse_gaf_index_can_retry_after_refusal",
+  "tests/graph_io.rs#reject_bad_names_or_mismatched_replay_before_publication",
+  "tests/graph_io/gaf.rs#validation_precedes_ambiguous_late_name_and_omission_precedes_name_checks",
+]
+support = ["fuzz/fuzz_targets/graph_io.rs"]
+requires = ["strand-range", "graph-dag"]
+status = "limit"
+open = "Replay cannot establish weighted score, legal mode-specific flanks, optimality or canonicality. Those require the complete scoring request and comparison with competitors."
+review = "Attack forged cuts, orientation, consumption and literal equalities before changing the replay loop."
+
+[wire-coordinates]
+claim = "A GAF row reports the original read interval and the charged subinterval of the full forward segment path."
+for_each = "Each validated placement with a paired column and a representable query and path name."
+boundary = "Start at the first vertex offset. Add walk length including deletions, then the last segment suffix for total length. Use the reverse sign only for the query. Omit misses and unpaired valid scripts."
+assumes = "No internal branches or exits in a segment. The checked walk is a subpath. Only used segment names need to be unambiguous. ID shortcuts check their predictions."
+case = "Both cuts can fall inside one segment. A deletion adds to path length without moving the query end."
+code = [
+  "src/graph/io/gaf.rs#write_row",
+  "src/graph/io/gaf.rs#write_gaf",
+  "src/graph/io/gaf.rs#write_stranded_gaf",
+  "src/graph/io/gaf.rs#segments",
+  "src/graph/io/gaf.rs#query_id",
+  "src/graph/io/mod.rs#at",
+  "src/search.rs#original",
+]
+contract = "docs/graph-formats.md#gaf-placements"
+argument = ["docs/proofs/graph-alignment.md#validate-a-walk-before-formatting-it"]
+compare = ["tests/graph_io/gaf.rs#every_partial_interval_ignores_an_ambiguous_name_off_the_walk"]
+control = "Compute GAF columns from each raw partial interval, with an ambiguous off-walk name and a round trip through a snapshot."
+tests = [
+  "tests/graph_io/gaf.rs#sparse_segment_ids_with_two_partial_segments_and_both_gaps",
+  "tests/graph_io/gaf.rs#adjacent_runs_extreme_ids_and_short_writes",
+  "tests/graph_io.rs#original_segments_for_gaf_even_across_internal_cuts",
+  "tests/graph_strands.rs#imported_alternatives_use_the_winning_walk_and_original_name",
+  "tests/graph_io/gaf.rs#byte_segments_follow_walk_order_across_both_id_layouts",
+  "src/graph/io/gaf.rs#a_sequential_walk_does_not_build_the_general_index",
+]
+support = [
+  "tests/fixtures/graph/ggac.gfa",
+  "tests/fixtures/graph/ggatc.gfa",
+  "tests/fixtures/graph/strands.fa",
+  "tests/fixtures/graph/strands.gaf",
+]
+requires = ["wire-replay", "wire-snapshot", "wire-gfa"]
+status = "partial"
+open = "Semantic preflight cannot prevent partial output if an underlying write fails. The exported mapping quality is an unknown value."
+review = "Compare exact output bytes for reverse clips, intra-segment ends, omitted rows and escaped names."

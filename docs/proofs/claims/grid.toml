@@ -1,0 +1,585 @@
+[grid-model]
+claim = "The byte grid accepts only prices with enough signed headroom for both outgoing gap offers and every attaining pair."
+for_each = "Each normalized single or two-line affine model entering a rectangle, a pilot or a strip."
+boundary = "The two first-byte prices sum to at most 127, counting a single piece twice. The cheaper first byte u costs at most 63. A mismatch clipped to 127 still strictly loses to two opposing gaps."
+assumes = "Use checked positive starts and extensions. Sort by increasing slope even when the other piece is cheaper at one byte. Bound total spans before multiplying costs."
+case = "With starts 63 and 64 a mismatch of 126 may tie. Clipping 128 to 126 would create a new tie. Starts 63 and 65 must decline."
+code = [
+  "src/affine/grid.rs#Model",
+  "src/affine/grid.rs#Piece",
+  "src/affine/grid.rs#new",
+  "src/affine/grid.rs#MAX_SPAN",
+  "src/affine/compute/adaptive.rs#global_grid",
+  "src/affine/compute/adaptive.rs#free_grid",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/advanced-affine.md#recovering-scores-that-wrap-around-a-byte"]
+compare = [
+  "src/affine/grid/tests.rs#binary_pairs_and_byte_limits",
+  "src/affine/grid/tests.rs#clipped_mismatches_still_lose_to_opposing_gaps",
+  "src/affine/grid/tests.rs#large_mismatches_do_not_wrap_shortcuts_or_forecasts",
+]
+control = "Use whole-gap and absolute scalar prices at byte limits, then recompute the price and counts of emitted runs."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["affine-prices", "affine-units"]
+status = "partial"
+open = "These arithmetic bounds depend on initial borders and the reachability of the paired alternative in each restricted fill."
+review = "Check sums 127 and 128, narrow and huge mismatches, normalization and the outer span guard."
+
+[grid-offers]
+claim = "Each interior cell advances the best complete price and a separate perpendicular gap offer per piece by exact differences."
+for_each = "Every live lane with reachable incoming borders, under the grid model, for either number of lines."
+boundary = "Best adjacent differences lie in [−u,u]. For each line the reduced offer subtracts at most its opening. Add its own start once when taking that step. Sum edge increments in wide arithmetic."
+assumes = "Rebase on the diagonal predecessor. A continuing offer receives the extension discount only in its own direction and line. Equal-cost open offers remain available."
+case = "When an opening is expensive the longer-run line can overtake a cheaper fresh gap far beyond the first vector."
+code = [
+  "src/affine/grid.rs#Edge",
+  "src/affine/grid.rs#axis",
+  "src/affine/grid.rs#rise",
+  "src/affine/grid.rs#fill",
+  "src/affine/grid/kernel.rs#Front",
+  "src/affine/grid/kernel.rs#update",
+  "src/affine/grid/kernel.rs#min",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = [
+  "docs/proofs/advanced-affine.md#recovering-scores-that-wrap-around-a-byte",
+  "docs/proofs/traceback.md#the-same-split-at-a-grid-checkpoint",
+]
+compare = [
+  "src/affine/grid/tests.rs#binary_pairs_and_byte_limits",
+  "src/affine/grid/tests.rs#neighboring_strips_and_partial_lanes",
+  "src/affine/grid/tests.rs#paid_gaps_cross_tiles_in_both_directions",
+]
+control = "Compare grid prices with whole-gap or scalar global scores and replay across strip edges in both orientations."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-model"]
+status = "partial"
+open = "The minus-opening range and rebasing need checking again if more states or asymmetric penalties are introduced."
+review = "Expand both outgoing edge equations, including negative deltas, a crossover tie and integration of opposite sides."
+
+[grid-lanes]
+claim = "Packed column ordering, padding and vector shifts preserve the incoming offers, literal equality and final residues of all live cells."
+for_each = "16-lane diagonals and interleaved 32-lane strips where selected by target features, including incomplete final strips."
+boundary = "Start each strip at its paid or free edge. Ignore padding on both sides of the reversed target. Keep the final live row and column, including widths of one."
+assumes = "Bias unsigned minima where signed byte order is unavailable. A dummy byte may equal an input byte. Only the dependency geometry excludes dummy contributions."
+case = "Use 0 and 255 on both sides of a partial strip. The bottom integral and the independent right integral must agree."
+code = [
+  "src/affine/grid.rs#SIMD",
+  "src/affine/grid.rs#load",
+  "src/affine/grid/kernel.rs#columns",
+  "src/affine/grid/kernel.rs#vectors",
+  "src/affine/grid/kernel.rs#fill",
+  "src/affine/grid/kernel/diagonal.rs#Cut",
+  "src/affine/grid/kernel/diagonal.rs#fill",
+  "src/affine/grid/kernel/strips.rs#shift",
+  "src/affine/grid/kernel/strips.rs#step",
+  "src/affine/grid/kernel/strips.rs#fill",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/advanced-affine.md#recovering-scores-that-wrap-around-a-byte"]
+compare = [
+  "src/affine/grid/tests.rs#binary_pairs_and_byte_limits",
+  "src/affine/grid/tests.rs#neighboring_strips_and_partial_lanes",
+  "src/affine/grid/tests.rs#wrapped_direct_history_across_strips_and_price_limits",
+]
+control = "Check against absolute prices and integrate the bottom boundary independently when available. Verify consumption by replay."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-offers"]
+status = "partial"
+open = "A native run exercises only compiled paths. Recheck SSE2 with and without signed minima, AVX2 and NEON on the corresponding targets."
+review = "Sweep every tail length, a strip seam and unequal widths on each implementation and compare with absolute scalar costs."
+
+[grid-free-screen]
+claim = "A free-end word screen can reject only a cutoff below a lower bound for mandatory bytes."
+for_each = "Each eligible forward or reversed free-end search where one nonempty compulsory slice supplies disjoint eight-byte words."
+boundary = "Each absent word costs at least min(X,e) for a substitution or a disrupted byte. Reject strictly above the budget. Density and the first displacement screen decide whether to build the index or use this route."
+assumes = "Look for a word anywhere on the opposite string. Include all potentially present projected keys. Never charge a skipped free flank. A single long gap pays its extension per consumed byte."
+case = "A first occurrence at offset two can preserve half the disjoint words. A word straddling a free boundary need not be paired at all."
+code = [
+  "src/affine/compute/adaptive.rs#free_grid",
+  "src/affine/grid/missing.rs#skip_index",
+  "src/affine/grid/missing.rs#disjoint",
+  "src/affine/grid/missing.rs#Words",
+  "src/affine/grid/missing.rs#insert_all",
+  "src/affine/grid/missing.rs#absent",
+  "src/affine/compute.rs#spans",
+]
+contract = "docs/alignment.md#aligning-an-overlap"
+argument = ["docs/proofs/advanced-affine.md#seeding-the-compulsory-part-of-a-free-end-query"]
+compare = [
+  "src/affine/tests.rs#all_four_allowances_on_small_binary_inputs",
+  "src/affine/grid/tests.rs#free_axes_and_competing_endpoints",
+]
+control = "Compare cutoff decisions with a complete-gap matrix over all short free-axis combinations."
+tests = ["src/affine/grid/tests.rs#free_word_screen_preserves_density_and_cutoff"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-model", "affine-edges"]
+status = "partial"
+open = "Small independent cases can bypass the screen. The displacement regression checks the skip criterion separately."
+review = "Vary mandatory length around multiples of eight, first-word phase, displaced copies, hash collisions and equality at the lower bound."
+
+[grid-free]
+claim = "Free rectangles initialize only the allowed axis prefixes at zero and choose the preferred endpoint over both admissible edges."
+for_each = "Each nontrivial free rectangle, including reverse location queries, direct fills and saved tiles."
+boundary = "Integrate from each corner through the complete permitted suffix. Minimize price, target end and negated query end. Include the axis corner for a whole-side allowance."
+assumes = "Preserve every equal flank. Reverse the query by slabs and the target in the opposite storage order. Reset the band and any active row recovery before reuse."
+case = "A free target suffix can admit an empty target interval at equal price. Omitting j=0 can return a later endpoint."
+code = [
+  "src/affine/grid/free.rs#prices",
+  "src/affine/grid/free.rs#free",
+  "src/affine/grid.rs#axis",
+  "src/affine/compute/adaptive.rs#free_grid",
+  "src/affine/compute.rs#location",
+]
+contract = "docs/alignment.md#aligning-an-overlap"
+argument = ["docs/proofs/advanced-affine.md#several-free-starts-and-ends"]
+compare = [
+  "src/affine/grid/tests.rs#free_axes_and_competing_endpoints",
+  "src/affine/grid/tests.rs#free_end_checkpoints_and_reverse_locations",
+  "src/affine/tests.rs#asymmetric_free_ends_match_complete_gap_dp_in_both_orders",
+]
+control = "Compute both preferred ends and starts in a scalar matrix, then compare recovered paths by replay."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-free-screen", "grid-lanes", "affine-location"]
+status = "partial"
+open = "The reverse endpoint order does not by itself fix all traceback ties."
+review = "Inspect both paid remainders, zero and full allowances, a tie between edges and an incomplete reverse slab."
+
+[grid-pilot]
+claim = "An upper price from a pilot is backed by a complete feasible walk or bounded by a separately supplied cap."
+for_each = "Every interval used by global band selection, including displaced literal chains, tails and already loaded subranges."
+boundary = "Opposite end diagonals remain connected. A skipped expensive sample or an early cap leaves the previous upper bound. None of the sampled placements is forced on the solution."
+assumes = "Carry gap credits across adjacent walls. Price all holes and both ends. A clipped diagonal can be replaced by cheaper opposing gaps. Charge a short tail with a single gap only where justified."
+case = "A repeated sampled word can point to a detour outside both endpoint diagonals. Two opposing gaps can beat a short mismatching tail."
+code = [
+  "src/affine/grid/band.rs#one_gap",
+  "src/affine/grid/band.rs#walk",
+  "src/affine/grid/band.rs#cheap_walk",
+  "src/affine/grid/band.rs#margins",
+  "src/affine/grid/band.rs#wall",
+  "src/affine/grid/band.rs#pilot",
+  "src/affine/grid/band.rs#between",
+  "src/affine/grid/band.rs#between_words",
+  "src/affine/grid/band.rs#displaced",
+  "src/affine/grid/band.rs#upper_bound",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/exact-corridors.md#from-the-pilot-to-a-certified-region",
+  "docs/proofs/advanced-affine.md#keeping-a-complete-forecast",
+]
+compare = [
+  "src/affine/grid/tests.rs#displaced_middle_and_a_false_pilot_match",
+  "src/affine/grid/band.rs#a_walk_never_costs_less_than_the_best_path",
+  "src/affine/grid/tests.rs#pilot_axes_with_opposing_gaps",
+]
+control = "Compare proposed and resulting prices with an unrestricted scalar recurrence, including detours and opposing gaps."
+tests = [
+  "src/affine/grid/band.rs#a_short_tail_can_be_cheaper_with_two_opposite_gaps",
+  "src/affine/grid/band.rs#reject_an_expensive_detour_through_a_false_match",
+  "src/affine/grid/band.rs#a_reused_pilot_can_load_just_the_interval",
+  "src/affine/grid/band.rs#a_gap_crosses_interior_diagonals_without_reopening",
+  "src/affine/grid/band.rs#a_short_stretch_costs_its_walk_and_the_best_path_after_it",
+  "src/affine/grid/band.rs#price_a_shift_beyond_both_endpoint_diagonals",
+  "src/affine/grid/band.rs#slide_one_gap_past_every_paired_byte",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-lanes", "shortcut-forecast"]
+status = "partial"
+open = "A pilot alone gives no lower bound or tie guarantee. A caller budget alone need not be attainable."
+review = "Reprice a partial walk with a final gap, a false word hit and a seam where the cheaper piece changes."
+
+[grid-band]
+claim = "Any global path within the selected upper price stays between the displacement walls computed from the two gap totals."
+for_each = "Every finite feasible ceiling or inclusive score limit passed to global band construction."
+boundary = "If the shorter axis skips k bytes, the other skips k+drift. Merging each direction gives a lower bound g(k)+g(k+drift). Include equality and round outward on both axes."
+assumes = "Use the original cutoff for declaring a miss. A narrower failed speculative probe gives no information above its own price. Clear a declined band before reusing the workspace."
+case = "With equal lengths a one-byte displacement already requires two gaps even if the displacement later vanishes."
+code = [
+  "src/affine/grid/band.rs#band",
+  "src/affine/grid/band.rs#banded",
+  "src/affine/grid/corridor.rs#new",
+  "src/affine/grid/corridor.rs#corridor",
+  "src/affine/grid/corridor.rs#fits",
+  "src/affine/grid.rs#compute",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/exact-corridors.md#when-opening-a-gap-has-its-own-price"]
+compare = [
+  "src/affine/grid/tests.rs#certified_edges_with_a_shift_and_an_open_gap",
+  "src/affine/grid/tests.rs#displaced_middle_and_a_false_pilot_match",
+]
+control = "Compare priced and recovered outcomes with unbanded scalar global solutions on shifted and displaced cases."
+tests = [
+  "src/affine/grid/tests.rs#cheap_shift_can_finish_inside_a_trial",
+  "src/affine/grid/tests.rs#restricted_strips_keep_the_full_script",
+  "src/affine/grid/tests.rs#tight_cutoff_preserves_tied_gaps_after_a_long_shift",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-pilot", "affine-drift"]
+status = "partial"
+open = "A cost bound protects the set of affordable optima. Identical scripts also depend on how the same cells are replayed."
+review = "Check zero drift, one missing diagonal, a caller budget below the ceiling and both orientations at equality."
+
+[grid-slide]
+claim = "The sliding antidiagonal calculation restricts legal predecessors without changing the price of the best path known to stay inside."
+for_each = "Each rounded small global band and the special axis handling of a speculative diagonal pilot."
+boundary = "Alternate down and right with the same paired lanes. An outside detour charged from the inside plus u cannot beat the corresponding two inside gaps. A pilot requires a paired price no greater than u."
+assumes = "Inject a legal axis as the diagonal base even where the next outside gap must use the wall. Reconstruct the last live diagonal and retain history only where needed."
+case = "Allowing an outside axis continuation discount to feed the next cell can underprice a pilot across the whole band."
+code = [
+  "src/affine/grid/corridor.rs#row",
+  "src/affine/grid/corridor.rs#up",
+  "src/affine/grid/corridor.rs#down",
+  "src/affine/grid/corridor.rs#slide",
+  "src/affine/grid/corridor.rs#fill_band",
+  "src/affine/grid/corridor.rs#run",
+  "src/affine/grid/corridor.rs#residue",
+  "src/affine/grid/band.rs#upper_bound",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+compare = [
+  "src/affine/grid/tests.rs#pilot_axes_with_opposing_gaps",
+  "src/affine/grid/tests.rs#pilot_axes_stop_at_both_walls",
+]
+control = "Use unrestricted scalar prices and replay on both wall orientations, including gaps in opposing directions."
+tests = ["src/affine/grid/tests.rs#restricted_strips_keep_the_full_script"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-band", "grid-offers"]
+status = "partial"
+open = "The wall argument is specific to the entry conditions of each call. Pilot paths and final band histories have different uses."
+review = "Inspect first and last clocks on both parities, width rounding, the live corner and the outside offer after the last legal axis."
+
+[grid-events]
+claim = "The reverse return scan counts every row where an excursion might overflow the capped match credit."
+for_each = "Each exit and later inner return on either side in a supported short band."
+boundary = "Index endpoints strictly beyond the inner diagonal. At an overflow the last four projected pairs agree and the preceding four have at most one mismatch. Allow a missing eighth letter."
+assumes = "Project both inputs identically. Read before inserting the current suffix. Additional possible overflows only weaken the bound."
+case = "Seven matches since reset permit overflow without an eighth paired byte. Requiring an exact eight-byte suffix could drop the return."
+code = [
+  "src/affine/grid/corridor/returning.rs#bits",
+  "src/affine/grid/corridor/returning.rs#last_word",
+  "src/affine/grid/corridor/returning.rs#previous",
+  "src/affine/grid/corridor/returning.rs#returns",
+  "src/affine/grid/corridor/returning.rs#inner_lanes",
+  "src/affine/grid/corridor.rs#run",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/returns.md#counting-possible-overflows", "docs/proofs/returns.md#the-reverse-scan"]
+compare = ["src/affine/grid/corridor/returning.rs#speculative_bands_must_allow_the_return"]
+control = "Use absolute global scores to test the effect of the return scan on speculative acceptance. This checks the outcome indirectly."
+tests = ["src/affine/grid/corridor/returning.rs#terminal_triples_allow_one_change"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-slide"]
+status = "partial"
+open = "The occurrence table counts possible events. Actual excursion placement is unconstrained by collisions."
+review = "Revisit the projection masks, short prefixes, reversal, simultaneous axes and the read-before-insert boundary."
+
+[grid-return]
+claim = "A speculative short band can settle a price only when both first exits lose strictly after allowing a return with an open gap."
+for_each = "Global one-piece (X,u,e)=(2,4,1) or two-piece (4,8,1), where an inner diagonal separates each outside wall from the finish."
+boundary = "For exit R at i, return r at t and possible overflow count E, require 2H_R(i)+t−i−E+R−r−3>2H_r(t) for one line. For two require H_R(i)+t−i−E−6>H_r(t). Mirror on the left."
+assumes = "Reserve the opening on the actual last piece. Reconstruct differences from the four residue sequences relative to their axis prices. Any failed comparison invalidates the candidate including its history."
+case = "A shifted copy just beyond the band can give the cheaper result after returning. A tie on the return boundary also requires fallback."
+code = [
+  "src/affine/grid/corridor/returning.rs#short_band",
+  "src/affine/grid/corridor/returning.rs#inner",
+  "src/affine/grid/corridor/returning.rs#covered",
+  "src/affine/grid/corridor/returning.rs#returns",
+  "src/affine/compute/adaptive.rs#choose",
+  "src/affine/compute/adaptive.rs#adaptive",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = [
+  "docs/proofs/returns.md#one-excursion",
+  "docs/proofs/returns.md#two-pieces",
+  "docs/proofs/returns.md#the-reverse-scan",
+]
+compare = [
+  "src/affine/grid/corridor/returning.rs#speculative_bands_must_allow_the_return",
+  "src/affine/grid/corridor/returning.rs#a_shifted_copy_just_outside_the_band_can_be_cheaper",
+]
+control = "Compute unrestricted scalar costs for excursions returning inside the trial and for a cheaper neighboring copy."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-events"]
+status = "partial"
+open = "The inequalities rely on specific normalized tariffs. Widening the eligibility rules requires a new excursion bound."
+review = "Check the zero margin case, both sides, a crossing tariff, retained borders versus full history and a discarded attempt."
+
+[grid-words]
+claim = "The sum of mandatory drift and discounted suffix word charges lower-bounds every affordable continuation leaving an edge in the applicable direction."
+for_each = "Disjoint missing eight-byte suffix words on an ordinary global band, for a row with excess target bytes or the transposed column."
+boundary = "Index all opposite starts reachable under total gap budgets, including windows crossing the old index frontier. Charge at most min(X,g(1)−e,4e) per missing word after the first."
+assumes = "An already open gap may lack its opening. A fresh opposite gap disrupts at most one word, a run spanning r disjoint words consumes at least 2(r−1) bytes. Collisions only hide absences."
+case = "A single long continuing gap can break the first missed word for extension alone. Even one extra opening could invalidate the cutoff."
+code = [
+  "src/affine/grid/missing.rs#slot",
+  "src/affine/grid/missing.rs#prices",
+  "src/affine/grid/missing.rs#suffixes",
+  "src/affine/grid.rs#disruption",
+  "src/affine/grid/floors.rs#missing",
+  "src/affine/grid/floors.rs#down",
+  "src/affine/grid/floors.rs#across",
+  "src/affine/grid/moving.rs#sweep",
+  "src/witness.rs#bucket",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/exact-corridors.md#when-opening-a-gap-has-its-own-price"]
+compare = ["src/affine/grid/moving/tests.rs#missing_words_and_the_drift_never_exceed_the_rest"]
+control = "Construct scalar forward and backward cost arrays and compare drift plus word floors with the available suffix price in each live state."
+tests = ["src/affine/grid/missing.rs#windows_crossing_an_index_boundary"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-band"]
+status = "partial"
+open = "The charge applies only with the correct sign of drift. A free-end screen uses a different decomposition."
+review = "Compare all five scalar suffix states, both exits, reach exactly on an indexed start and an open gap already paid."
+
+[grid-near]
+claim = "A near-window piece floor allows every legal entrance, including entry in an open line."
+for_each = "Whole remaining query pieces up to 512 bytes within a guide window and placements that touch the guide but extend outside the window."
+boundary = "Free every top start, initialize each incoming gap with its own opening removed and charge e down the left. Minimize over all bottom columns including zero. Cap at e times the padding."
+assumes = "The window covers the guide at both ends plus piece length and padding on either side, clipped at the string bounds. Crossing it farther costs at least that cap."
+case = "A piece entirely inside a long gap may cost only extensions. Charging an opening at its start can erase the optimum."
+code = [
+  "src/affine/grid/floors.rs#new",
+  "src/affine/grid/floors.rs#Near",
+  "src/affine/grid/floors.rs#price",
+  "src/affine/grid.rs#fill",
+  "src/affine/grid/moving.rs#guide",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/exact-corridors.md#when-opening-a-gap-has-its-own-price"]
+compare = ["src/affine/grid/moving/tests.rs#no_bound_exceeds_the_rest_of_an_affordable_script"]
+control = "Compare at each affordable field with an absolute backward recurrence that retains open gaps. This observes the combined bound."
+tests = ["src/affine/grid/moving/tests.rs#a_window_only_prices_what_it_can_hold"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-lanes", "grid-band"]
+status = "partial"
+open = "A value local to the window needs a separate bound for placements wholly to the left or right."
+review = "Check a zero-width window, both open pieces, a final short piece and a start exactly on the near edge."
+
+[grid-far]
+claim = "A distant placement is charged no more than its price by the projected insertion and deletion scan."
+for_each = "Whole or shortened query pieces outside the guide, when X≥2e and each gap byte costs at least e."
+boundary = "Replace a mismatch by two indels. Drop partial unscanned rows conservatively. Subtract one for the alternating top edge before charging e. Permit all ends in each group of 64."
+assumes = "Project the two strings identically. A short scan that could improve price v triggers the wider scan with a lookback of at least piece length plus ceil(v/e). Missing data must weaken the bound."
+case = "A perfect infix starting on the high phase can read one too high. Using the raw minimum may overprice a free entrance."
+code = [
+  "src/affine/grid/floors.rs#masks",
+  "src/affine/grid/floors.rs#scan",
+  "src/affine/grid/floors.rs#run",
+  "src/affine/grid/floors.rs#far",
+  "src/affine/grid/floors.rs#places",
+  "src/affine/grid/floors.rs#new",
+  "src/affine/grid/moving.rs#moving",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/exact-corridors.md#when-opening-a-gap-has-its-own-price"]
+compare = ["src/affine/grid/moving/tests.rs#no_bound_exceeds_the_rest_of_an_affordable_script"]
+control = "Perturb the guide and compare every applicable combined lower bound with unpruned scalar completion prices."
+tests = ["src/affine/grid/moving/tests.rs#a_window_only_prices_what_it_can_hold"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-near"]
+status = "partial"
+open = "The far reduction fails for cheap mismatches. Word recurrences, partial groups and sentinel sizes require implementation review."
+review = "Recheck X=2e and X<2e, a colliding alphabet, the last group and an early start at the lookback limit."
+
+[grid-travel]
+claim = "A remaining floor by place combines only disjoint whole pieces and never double charges their shifts."
+for_each = "Each queried column group and earlier side vertex of a tiled global corridor, including joined groups under the storage limit."
+boundary = "Take the larger of piece price and e times a lower bound on net shift. At distance d cells use 64 max(0,d−1) bytes. Preserve minima under joining and zero outside the known left range."
+assumes = "Look back far enough for both a piece and the tile above the sampled row. Skip the current incomplete piece. Keep the last row zero. Use a near price only where all relevant ends qualify."
+case = "A deletion spanning a whole piece can pay its shift in the same bytes. Adding the two bounds would count that gap twice."
+code = [
+  "src/affine/grid/floors.rs#by_place",
+  "src/affine/grid/floors.rs#at",
+  "src/affine/grid/floors.rs#new",
+  "src/affine/grid/moving.rs#sweep",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/exact-corridors.md#when-opening-a-gap-has-its-own-price"]
+compare = ["src/affine/grid/moving/tests.rs#no_bound_exceeds_the_rest_of_an_affordable_script"]
+control = "Check the combined floor at every affordable position against the absolute remaining price in each directional state."
+tests = ["src/affine/grid/moving/tests.rs#cells_join_until_the_table_fits"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-near", "grid-far"]
+status = "partial"
+open = "The table geometry is specialized to the supported tile heights and grouping. Final scores alone rarely expose a one-unit error here."
+review = "Check each bound against scalar remaining costs in all five states at the previous tile, group boundary, partial and last row."
+
+[grid-exit]
+claim = "A moving wall may remove only exits through which every completion exceeds the current ceiling."
+for_each = "Every row or column dropped by an ordinary band or moving global sweep, including corners and all five states."
+boundary = "The completed price F bounds each open-state price from below. Require F+max(rest,floor)>U on all possible exits, or exclude them by the affordable band. Keep equality. Failure to reach the last column yields an over-budget sentinel."
+assumes = "Use e times absolute drift behind the exit. Ahead, a gap along the edge has closed, so use max(g(d),e·d+words). Preserve both corner offers. A guide may reduce U only via a complete walk."
+case = "A side vertex one row above a corner may continue a gap much more cheaply than a newly opened gap. Checking the corner alone is unsound."
+code = [
+  "src/affine/grid/moving.rs#sweep",
+  "src/affine/grid/moving.rs#moving",
+  "src/affine/grid/moving.rs#certify",
+  "src/affine/grid/moving.rs#along",
+  "src/affine/grid/moving.rs#strip",
+  "src/affine/grid/moving.rs#guide",
+  "src/affine/grid/moving.rs#settle",
+  "src/affine/grid/band.rs#wall",
+  "src/affine/grid/band.rs#banded",
+  "src/affine/grid/anchors.rs#best",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = [
+  "docs/proofs/exact-corridors.md#when-opening-a-gap-has-its-own-price",
+  "docs/proofs/exact-corridors.md#why-checking-the-first-exit-suffices",
+]
+compare = [
+  "src/affine/grid/moving/tests.rs#no_bound_exceeds_the_rest_of_an_affordable_script",
+  "src/affine/grid/moving/tests.rs#missing_words_and_the_drift_never_exceed_the_rest",
+  "src/affine/grid/moving/tests.rs#corridors_keep_the_price_the_script_and_the_cutoff",
+]
+control = "Check suffix charges with scalar prefix and completion arrays and test accepted results against unpruned scores and replay."
+tests = [
+  "src/affine/grid/moving/tests.rs#leaving_the_right_edge_requires_a_new_query_gap",
+  "src/affine/grid/moving/tests.rs#a_guide_survives_any_length_and_no_match",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-words", "grid-travel"]
+status = "partial"
+open = "A price above the ceiling can stand for a dead corridor. It provides no exact value above that ceiling."
+review = "Vary both corners, every adjacent exit at equality, guide quality and the direction that must reopen. Compare unrestricted prices and scripts."
+
+[grid-residue]
+claim = "Local price differences identify attaining diagonal and gap predecessors even after the stored prefix price wraps."
+for_each = "Whole-byte history and direct global single-line AVX2 history with u≤7, for each live cell and paid border."
+boundary = "Modulo 256 recover adjacent signed differences. For nibbles distinguish [−u,u] and diagonal increases 0 through 2u. Compare a mismatch with min(X,15). Sum long jumps one signed step at a time."
+assumes = "The paired lanes are 16 apart. Unpack using strip, lane and clock parity. The bound applies to adjacent differences only. A band and a free rectangle use full bytes."
+case = "A mismatch of 16 can alias a zero diagonal increment if truncated. A 100-byte gap at price 304 has residue 48."
+code = [
+  "src/affine/grid.rs#packed",
+  "src/affine/grid.rs#compute",
+  "src/affine/grid/kernel/strips.rs#fill",
+  "src/affine/grid/trace.rs#at",
+  "src/affine/grid/trace.rs#walk",
+  "src/affine/grid/trace.rs#gap",
+  "src/affine/grid/corridor.rs#residue",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/advanced-affine.md#recovering-scores-that-wrap-around-a-byte"]
+compare = [
+  "src/affine/grid/tests.rs#wrapped_direct_history_across_strips_and_price_limits",
+  "src/affine/grid/tests.rs#losing_mismatch_cannot_wrap_to_a_diagonal_tie",
+  "src/affine/grid/tests.rs#binary_pairs_and_byte_limits",
+]
+control = "Use absolute scalar prices and rescore recovered runs after modular wrap, including a dominated diagonal."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-lanes", "grid-slide"]
+status = "partial"
+open = "A run on a platform with 16-byte lanes cannot exercise the AVX2 nibble path."
+review = "Recheck lanes 15,16 and 31, signs at wrap, X=14,15,16 and switching from byte to nibble after a larger call."
+
+[grid-seam]
+claim = "Tile replay retains the price and identity of an open gap until its true opening is consumed."
+for_each = "Each saved tile visited by traceback, including visits cut short in both dimensions, on either piece and direction."
+boundary = "Use the original slab height for offsets. On equality prefer an attaining pair when free, then increasing visible gap lengths, target first. At a boundary try continuation credit on that same line when a fresh run does not explain the jump."
+assumes = "At the boundary with credit c for opening a carry excess a−c over the completed prefix. Match the same direction and piece. Charge extensions until the block containing the opening. Reset the carry only there."
+case = "At X=61 and g(l)=min(40+16l,4+20l), a ten-byte gap costs 200. Two five-byte minima cost 208. Continuing the long piece requires retaining its excess 16 at length five."
+code = [
+  "src/affine/grid/band.rs#checkpoint",
+  "src/affine/grid/band.rs#height",
+  "src/affine/grid/trace.rs#refill",
+  "src/affine/grid/trace.rs#Carry",
+  "src/affine/grid/trace.rs#gap",
+  "src/affine/grid/trace.rs#walk",
+  "src/affine/grid.rs#Slab",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = [
+  "docs/proofs/traceback.md#the-same-split-at-a-grid-checkpoint",
+  "docs/proofs/advanced-affine.md#recovering-scores-that-wrap-around-a-byte",
+]
+compare = [
+  "src/affine/grid/tests.rs#paid_gaps_cross_tiles_in_both_directions",
+  "src/affine/grid/tests.rs#an_open_gap_goes_first_at_the_edge_of_a_tile",
+  "src/affine/grid/tests.rs#free_axes_and_competing_endpoints",
+]
+control = "Replay the emitted runs and compare with scalar costs at horizontal, vertical and free-end checkpoint crossings."
+tests = ["src/affine/grid/tests.rs#a_cutoff_keeps_the_path_that_a_tile_edge_picked"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-residue", "grid-free"]
+status = "partial"
+open = "A boundary can select a different tied gap than one uninterrupted rectangle. This is a replay rule within a fixed layout."
+review = "Check fresh versus continuing credit, row and column seams, a two-line crossover and the original strides on a clipped final block."
+
+[grid-resume]
+claim = "Sparse saved rows recover the live tiles of the same affordable script, including any open state of the cursor."
+for_each = "Global paths exceeding the ordinary edge allowance or using moving rows, including recursively split refill blocks."
+boundary = "Keep the whole-pair affordability band. Trim only where drift plus the saved price exceeds the goal state price. If a block exceeds room, resweep to an intermediate row, preserving the first saved row."
+assumes = "The cursor lies on an optimal script. Pass its own remaining price by subtracting paid suffix steps, including only extensions for an unclosed run. Keep both offer fields of every saved edge."
+case = "At the five-byte split a state costing 120 can be needed even though the best complete prefix costs 104. Cutting the refill at 104 loses that state."
+code = [
+  "src/affine/grid/moving.rs#save",
+  "src/affine/grid/moving.rs#trace_rows",
+  "src/affine/grid/moving.rs#resume",
+  "src/affine/grid/moving.rs#trim",
+  "src/affine/grid/moving.rs#sweep",
+  "src/affine/grid/moving.rs#reach",
+  "src/affine/grid/moving.rs#settle",
+  "src/affine/grid/trace.rs#walk",
+  "src/affine/grid.rs#begin_global",
+  "src/affine/grid/free.rs#free",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/exact-corridors.md#when-opening-a-gap-has-its-own-price",
+  "docs/proofs/traceback.md#the-same-split-at-a-grid-checkpoint",
+]
+compare = ["src/affine/grid/moving/tests.rs#corridors_keep_the_price_the_script_and_the_cutoff"]
+control = "Use unrestricted prices and full recovery as controls for resumed corridors. Replay the emitted edits independently."
+tests = [
+  "src/affine/grid/moving/tests.rs#a_long_noisy_pair_moves_and_leaves_no_state_behind",
+  "src/affine/grid/moving/tests.rs#a_tail_gap_and_a_free_opening_leave_exact_ties",
+  "src/affine/grid/moving/tests.rs#saved_slabs_stay_regular_when_room_runs_out",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-exit", "grid-seam"]
+status = "partial"
+open = "The tests cover forced block splits and reuse. They cannot establish that every allocator failure is recoverable."
+review = "Force fewer saved rows, a terminal open gap, an intervening miss and a later free rectangle in the same worker."
+
+[grid-layout]
+claim = "A storage or scheduling decision cannot turn a decline into a miss or change an attaining path with a successful cutoff."
+for_each = "Every score, location, summary and path using direct, tiled, moving or free grids and their fallback paths."
+boundary = "Limit direct history by unpacked size. Use the script for capacity-sensitive global trace bounds. A deterministic checkpoint cap may trigger a restart. A transient allocation decline on this traced dispatch reports an error."
+assumes = "On a restart discard old rows, periods and guide history. With score-only calls storage may be narrower. Keep the trace tile height and the recovery rule fixed across successful limits."
+case = "Two tied last gaps can choose different scripts one byte either side of a tile edge. Rebuilding with another height only for a tight cutoff could change the result."
+code = [
+  "src/affine/grid.rs#direct",
+  "src/affine/grid.rs#direct_shape",
+  "src/affine/grid.rs#compute",
+  "src/affine/grid.rs#Decline",
+  "src/affine/grid.rs#grow",
+  "src/affine/grid.rs#release",
+  "src/affine/grid.rs#begin_global",
+  "src/affine/grid/band.rs#height",
+  "src/affine/grid/band.rs#checkpoint",
+  "src/affine/compute/adaptive.rs#declined",
+  "src/affine/compute/adaptive.rs#choose",
+  "src/affine/grid/trace.rs#visit",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/traceback.md#the-same-split-at-a-grid-checkpoint"]
+compare = [
+  "src/affine/grid/tests.rs#an_open_gap_goes_first_at_the_edge_of_a_tile",
+  "src/affine/grid/moving/tests.rs#corridors_keep_the_price_the_script_and_the_cutoff",
+]
+control = "Compare sparse and direct runs, independently rescore their paths and check prices against an absolute scalar solve."
+tests = [
+  "src/affine/compute/adaptive.rs#only_deterministic_limits_can_change_traceback",
+  "src/affine/grid/tests.rs#a_cutoff_keeps_the_path_that_a_tile_edge_picked",
+  "src/affine/grid/tests.rs#expensive_middle_after_a_cheap_start_then_reuse",
+  "src/affine/grid/moving/tests.rs#a_long_noisy_pair_moves_and_leaves_no_state_behind",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-resume", "grid-return"]
+status = "partial"
+open = "This is a decision rule for reported declines. Infallible allocations and process-level exhaustion are outside that rule."
+review = "Review traced versus rolling decisions, trace cap and allocation errors, clearing stale band and row selectors, and reused cutoffs."

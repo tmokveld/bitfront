@@ -1,0 +1,403 @@
+[guide-path]
+claim = "A pilot guide supplies feasible segment prices at the marked paired steps and corners used in the strip bound."
+for_each = "Traced and cost-only global strip attempts with monotone chain positions and all supported gap tariffs."
+boundary = "Include both ends of each marked pair. A trace charges at least the actual cost of each run and exposes each column. A price guide records both ends of literal stretches and prices intervening holes."
+assumes = "Only a shared paired edge closes the path for substitution of a segment. A guide need not be optimal. A projected occurrence must pass a literal equality check to become a literal guide word."
+case = "A two-byte gap with g(l)=6+2l costs ten but separate one-byte gaps cost sixteen. An arbitrary shared point can be mid-gap."
+code = [
+  "src/affine/grid/strip/scan.rs#make",
+  "src/affine/grid/strip/scan.rs#extend",
+  "src/affine/grid/strip/scan.rs#prescribe",
+  "src/affine/grid/strip/scan.rs#contacts",
+  "src/affine/grid/strip/scan.rs#bridge",
+  "src/affine/grid/strip/scan.rs#flank",
+  "src/affine/grid/strip/scan.rs#pay",
+  "src/affine/grid/anchors.rs#best",
+  "src/affine/grid/anchors.rs#anchors",
+  "src/affine/grid/strip/scan.rs#known",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/contacts.md#contacts", "docs/proofs/contacts.md#a-strip-around-the-known-path"]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#walls_leave_room_around_every_optimum_beside_the_guide",
+  "src/affine/grid/strip/scan/tests.rs#cost_only_contacts_leave_room_for_tied_paths",
+]
+control = "Compare guide prices with unconstrained scalar prices. A second table prefers touching any artificial wall on a tie."
+tests = [
+  "src/affine/grid/strip/scan/tests.rs#projected_aliases_cannot_create_literal_anchors",
+  "src/affine/grid/strip/scan/tests.rs#paired_edges_need_no_opening_allowance",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-pilot", "cut-index"]
+status = "partial"
+open = "The cumulative guide overprice can weaken the bound. Guide-only attainment does not exclude a cheaper path."
+review = "Replay each bridge, check word order and the final corner, and verify every shared-edge substitution starts and ends closed."
+
+[guide-price]
+claim = "Cost-only subdivision uses a literal ordered word or prices the complete hole without reading a pilot path."
+for_each = "Untraced price guides with a reused u16 word table and seven-byte candidate contacts."
+boundary = "Index by projected suffix but recheck all seven bytes, both range ends and monotonicity after wrapping subtraction. Price both adjoining intervals and restore exact flanks."
+assumes = "Absolute base offsets may wrap. The candidate interval length must fit the stored relative address. Old slots are suggestions. Every unmatched hole retains an upper price."
+case = "Reusing slots after an absolute offset crosses 65535 may point to a previous interval or to a projected alias."
+code = [
+  "src/affine/grid/strip/scan/price.rs#Words",
+  "src/affine/grid/strip/scan/price.rs#price",
+  "src/affine/grid/strip/scan/price.rs#part",
+  "src/affine/grid/strip/scan.rs#diagonal",
+  "src/affine/grid/strip/scan.rs#make",
+  "src/affine/grid/strip/scan.rs#flank",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#a-strip-around-the-known-path"]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#a_wrapped_local_word_position_still_needs_a_literal_match",
+  "src/affine/grid/strip/scan/tests.rs#cost_only_contacts_leave_room_for_tied_paths",
+]
+control = "Use the scalar global optimum as a floor on wrapped-index and cost-only guide prices, including aliases."
+tests = ["src/affine/grid/strip/scan/tests.rs#only_traced_searches_build_or_recover_a_pilot_path"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-path"]
+status = "partial"
+open = "The procedure need not find all literal contacts. Any resulting event bound must still account for unmarked matches."
+review = "Reuse the same table over a wrap, a true word and an alias, reprice every interval and count actual path work."
+
+[guide-balance]
+claim = "Capped credit bounds the gain of an excursion between consecutive shared pairs with no restart at an intermediate vertex."
+for_each = "Each scaled strip price with e=1 and (X,u) in {(2,4),(4,8)}, or e≥2, u in {7,8} and 4≤X≤u."
+boundary = "Take b=min(2,e), x=min(X,floor(2(u−b)/3)), h=2kb−x>0. At scale k a match earns x, a mismatch costs at least (k−1)x and a whole gap pays at least k(u−b) beyond reserved drift."
+assumes = "Use the actual guide prices. The ordinary cap is at most one gap premium. Bound positive overflow separately on every unmarked match. Arithmetic covers scaled positions, prices and event counts."
+case = "For u=7 and e≥2 reserve two and reward three even when X is larger. Replacing the real guide price by a discounted rate can exclude a winner."
+code = [
+  "src/affine/grid/strip/scan.rs#Balance",
+  "src/affine/grid/strip/scan.rs#units",
+  "src/affine/grid/strip/scan.rs#diagonal",
+  "src/affine/grid/strip/scan.rs#prices",
+  "src/affine/grid/strip/scan.rs#rate",
+  "src/affine/grid/strip/scan.rs#short",
+  "src/affine/grid/strip/scan.rs#bounds",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/contacts.md#pricing-displacement-and-matches-separately"]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#masks_cover_overflows_at_the_axis_and_after_any_prefix",
+  "src/affine/grid/strip/scan/tests.rs#walls_leave_room_around_every_optimum_beside_the_guide",
+]
+control = "Compute scalar capped balances on short words and check the resulting walls with a table that prefers wall contact."
+tests = ["src/affine/grid/strip/scan/tests.rs#dispatch_uses_the_script_ceiling_and_clears_the_previous_trace"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-path"]
+status = "partial"
+open = "A higher cap requires a separate argument for credit that survives a gap."
+review = "Recompute all inequalities for each admitted tariff, cap, signed sentinel and length limit. Test a breakpoint exactly."
+
+[guide-masks]
+claim = "Every ordinary positive overflow has a terminal projected pattern that the active mask family can report."
+for_each = "Each eligible projected suffix at the axis or after an arbitrary prefix, including rates k=4,5,6,8."
+boundary = "The final k pairs must match at a positive overflow. Shorter stored suffixes must include early possibilities such as seven matches at k=4 with the short cap. More hits only widen the strip."
+assumes = "Use all patterns for that rate, a common two-bit mapping on both inputs and the correct earliest position. Key equality never certifies a literal match."
+case = "Starting every index at an eight-byte endpoint drops the shorter winning suffix in the short-cap case."
+code = [
+  "src/affine/grid/strip/witness.rs#Projection",
+  "src/affine/grid/strip/witness.rs#new",
+  "src/affine/grid/strip/witness.rs#key",
+  "src/affine/grid/strip/witness.rs#patterns",
+  "src/affine/grid/strip/witness.rs#first",
+  "src/affine/grid/strip/witness.rs#packed",
+  "src/affine/grid/strip/scan.rs#rate",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#pricing-displacement-and-matches-separately"]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#masks_cover_overflows_at_the_axis_and_after_any_prefix",
+  "src/affine/grid/strip/scan/tests.rs#walls_leave_room_around_every_optimum_beside_the_guide",
+]
+control = "Enumerate mismatch patterns and check that every scalar credit overflow appears in the projected hit lists."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-balance"]
+status = "partial"
+open = "A change in scale, cap or suffix length can invalidate all old projections even if the end-to-end answer still passes."
+review = "Compare each projected event against scalar credit for a prefix at full cap and at zero, including incomplete leading words."
+
+[guide-copies]
+claim = "The complete projected-hit scan reports all necessary target endpoints in range even when the left bound moves through the word."
+for_each = "Contiguous indexes and rolling big or small linked windows at either edge of the affordable band."
+boundary = "Clip ends only. Keep the leading context, expose every repeated copy and validate the stored key when slots collide. The last corner may be beyond the last indexed byte."
+assumes = "Both bounds advance. Refill through the current right end before querying. Preserve global offsets and the full projected key through compact links. Budget exhaustion discards a partial result."
+case = "Two identical keys on opposite sides of a slab can cover different excursions. A single representative loses one."
+code = [
+  "src/affine/grid/strip/witness.rs#windows",
+  "src/affine/grid/strip/witness.rs#indexes",
+  "src/affine/grid/strip/witness.rs#advance",
+  "src/affine/grid/strip/witness.rs#hits",
+  "src/affine/grid/strip/witness.rs#prepare",
+  "src/affine/grid/strip/witness.rs#Rolling",
+  "src/affine/grid/strip/witness.rs#next",
+  "src/affine/grid/strip/scan.rs#envelope",
+  "src/affine/grid/strip/scan.rs#sliding",
+  "src/affine/grid/strip/scan.rs#witness",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#a-strip-around-the-known-path"]
+compare = ["src/affine/grid/strip/scan/tests.rs#every_projected_copy_in_a_moving_window_is_reported"]
+control = "Compare moving hits with a filtered complete index, including aliases and edge bins. Both use the same projection."
+tests = ["src/affine/grid/strip/scan/tests.rs#walls_leave_room_around_every_optimum_beside_the_guide"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-masks", "grid-band"]
+status = "partial"
+open = "The visit limit is safe only if the incomplete set is never used to remove a cell."
+review = "Compare full lists under collisions, repeats, windows shorter than the key, late prefix padding and the exact last visit."
+
+[guide-deficit]
+claim = "A cost guide may omit an event just after a literal stretch only while a positive credit deficit excludes overflow."
+for_each = "Any untraced interval following a marked run or the initial corner."
+boundary = "Start four match rewards below the short cap or five below the other cap. Decrease by one on agreement. Increase by two on mismatch up to the initial amount. Stop at zero or the next marked row."
+assumes = "An excursion cannot arrive over the last shared pair. A gap arrival or restart leaves at least that initial deficit. This suppression creates no new contact."
+case = "With four rewards of deficit the fourth consecutive match can reach the cap and the fifth could overflow. Continuing the exclusion by one can break the bound."
+code = [
+  "src/affine/grid/strip/scan.rs#exclude_after_flanks",
+  "src/affine/grid/strip/scan.rs#prescribe",
+  "src/affine/grid/strip/scan.rs#contacts",
+  "src/affine/grid/strip/scan.rs#witness",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#immediately-after-a-marked-stretch"]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#a_missing_contact_can_delay_the_next_overflow",
+  "src/affine/grid/strip/scan/tests.rs#cost_only_contacts_leave_room_for_tied_paths",
+]
+control = "Compute credit with all gap arrivals and only the marked exclusions, then test every skip and compare tied optima with the walls."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-balance", "guide-price"]
+status = "partial"
+open = "Only whole-step vertices and the stated rates justify the initial deficit."
+review = "Check gaps after a literal flank, no next contact, a mismatch before the deficit reaches zero and an overflow on the next pair."
+
+[guide-carry]
+claim = "The denser refinement accounts for credit that can survive a short gap on another diagonal."
+for_each = "Only scale three, b=1, X=x=4, u=8, minimum extension one and g(4)≥14 when using cap 28."
+boundary = "A one-byte gap costs at least 21 beyond displacement. Allow both directions, all affordable lengths and the best possible balance before the gap. Underestimate losses when the history runs out."
+assumes = "The eight-position table clamps each projected deficit to [0,21]. A hit must cover every positive whole-step overflow, even following another gap. Unsupported prices use the ordinary cap."
+case = "Seven matches earn 28, the next gap can leave seven and six more matches raise the balance to 31. Resetting at that gap loses the final event."
+code = [
+  "src/affine/grid/strip/scan/carry.rs#RATE",
+  "src/affine/grid/strip/scan/carry.rs#eligible",
+  "src/affine/grid/strip/scan/carry.rs#LOSS",
+  "src/affine/grid/strip/scan/carry.rs#loss",
+  "src/affine/grid/strip/scan/carry.rs#possible",
+  "src/affine/grid/strip/scan.rs#refine",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/contacts.md#pricing-displacement-and-matches-separately"]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#a_short_gap_can_carry_credit_between_diagonals",
+  "src/affine/grid/strip/scan/carry.rs#packed_deficits_match_the_scalar_recurrence",
+  "src/affine/grid/strip/scan/tests.rs#walls_leave_room_around_every_optimum_beside_the_guide",
+]
+control = "Enumerate all whole gaps for an unsparsified balance and compare packed deficits against scalar updates."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-balance"]
+status = "partial"
+open = "This higher-cap filter relies on the full short-gap price profile. The larger cap is not generally valid for another tariff."
+review = "Recheck g(4)=13 and 14, both offset signs, missing earlier letters and the last mask bit against unsparsified balance."
+
+[guide-refund]
+claim = "The prefix potential refunds enough credit for all unmarked events that an excursion can collect between its two contacts."
+for_each = "All strip slabs including the initial axis, final short slab and an excursion overlapping bins or a moving window."
+boundary = "Count each target position at most once per bin. A strictly increasing sequence of paired steps cannot reuse that column. Use potential after the last bin less potential before the first, including contact bins."
+assumes = "Propagate the larger preceding potential from above or left, fill unseen columns from the last value, clear consumed marks and include both endpoints of any untraced literal stretch."
+case = "A nearly repeating stretch on another diagonal can beat the straight guide by a small amount. Suppressing all off-guide events can exclude every optimum."
+code = [
+  "src/affine/grid/strip/scan.rs#bounds",
+  "src/affine/grid/strip/scan.rs#witness",
+  "src/affine/grid/strip/scan.rs#max_both",
+  "src/affine/grid/strip/scan.rs#contacts",
+  "src/affine/grid/strip/scan.rs#sliding",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/contacts.md#a-strip-around-the-known-path",
+  "docs/proofs/contacts.md#pricing-displacement-and-matches-separately",
+]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#omitting_the_refund_can_exclude_every_optimum",
+  "src/affine/grid/strip/scan/tests.rs#walls_leave_room_around_every_optimum_beside_the_guide",
+  "src/affine/grid/strip/scan/tests.rs#cost_only_contacts_leave_room_for_tied_paths",
+]
+control = "Use absolute grid costs that favor wall contact on a tie, then deliberately remove events to expose a lost optimum."
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-copies", "guide-deficit"]
+status = "partial"
+open = "Monotone contact traversal and the bin boundary conventions are separate from the pricing inequality."
+review = "Compare touched cells with a full table favoring wall contact and inspect an excursion wholly inside one bin."
+
+[guide-walls]
+claim = "Both monotone scans over contact extrema enclose every vertex of every optimum, including vertices inside gaps."
+for_each = "Each completed strip bound, including low slabs merged for short inputs and conversion to one enclosing diagonal band."
+boundary = "Use the largest possible start and finish contributions independently for each wall. Round rows outwards and reject a column group only if its nearest member loses strictly. Leave an extra refill cell at artificial walls."
+assumes = "The bound pays once over the whole excursion between shared paired edges. Keep the actual terminal corner. An untraced hole may have fewer contacts and different walls."
+case = "A low slab at the far corner can be narrower than the terminal displacement. Rounding inwards can make an attaining band unreachable."
+code = [
+  "src/affine/grid/strip/scan.rs#bounds",
+  "src/affine/grid/strip/scan.rs#max_both",
+  "src/affine/grid/strip/scan.rs#merge",
+  "src/affine/grid/strip/scan.rs#drift",
+  "src/affine/grid/strip/scan.rs#narrow",
+  "src/affine/grid/strip.rs#Walls",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/contacts.md#a-strip-around-the-known-path",
+  "docs/proofs/contacts.md#pricing-displacement-and-matches-separately",
+]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#walls_leave_room_around_every_optimum_beside_the_guide",
+  "src/affine/grid/strip/scan/tests.rs#short_strips_match_full_tables",
+  "src/affine/grid/strip/scan/tests.rs#a_band_keeps_the_path_of_a_whole_table",
+]
+control = "Give wall contact priority on every absolute-cost tie in a full scalar table. Compare observed walls with exact event positions."
+tests = [
+  "src/affine/grid/strip/scan/tests.rs#a_narrowed_envelope_must_reach_the_last_corner",
+  "src/affine/grid/strip/scan/tests.rs#paired_edges_need_no_opening_allowance",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-refund"]
+status = "partial"
+open = "There is no inference here from a valid path in a smaller table to optimality without the enclosing argument."
+review = "Inspect equal margins, both axes, group boundaries, final partial slabs and contact bins after advancing the left wall."
+
+[guide-refine]
+claim = "A second pass may tighten an existing strip only with a complete conservative event set in the first region."
+for_each = "Linked or ordered triplet lists searched within monotone coarse walls, with or without the higher-cap rule."
+boundary = "Discard old columns only to the left of the new inclusive region. Preserve possible overflows at the upper edge. Intersect each coarse interval only after the complete pass succeeds."
+assumes = "Refining inside the old region presupposes it encloses every optimum. A partial traversal, even one hit short, retains every original wall."
+case = "A budget that expires at hit 31 of 32 must not accept the first 31 as the full list."
+code = [
+  "src/affine/grid/strip/fine.rs#Triplets",
+  "src/affine/grid/strip/fine.rs#supported",
+  "src/affine/grid/strip/fine.rs#order",
+  "src/affine/grid/strip/fine.rs#forward",
+  "src/affine/grid/strip/fine.rs#mark",
+  "src/affine/grid/strip/scan.rs#refine",
+  "src/affine/grid/strip/scan.rs#try_scan",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/contacts.md#a-strip-around-the-known-path",
+  "docs/proofs/contacts.md#pricing-displacement-and-matches-separately",
+]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#walls_leave_room_around_every_optimum_beside_the_guide",
+  "src/affine/grid/strip/scan/tests.rs#a_short_gap_can_carry_credit_between_diagonals",
+]
+control = "Compare against dense whole-gap credit and a scalar table that detects even a tied optimum at an artificial wall."
+tests = ["src/affine/grid/strip/scan/tests.rs#sorted_and_linked_events_agree_as_both_walls_advance"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-walls", "guide-carry"]
+status = "partial"
+open = "The sorted cursor assumes the lower boundary never retreats for that key."
+review = "Compare both enumerators at every moving boundary. Interrupt the last list just below, exactly at and above the visit count."
+
+[guide-fill]
+claim = "The filled strip uses actual overlapping borders and reaches the original terminal corner without restarting any gap at a moving wall."
+for_each = "Every accepted strip, both rolling price and saved-row modes, including shifted 128-row slabs and a partial last one."
+boundary = "Save the overlap before growing the next edges. Carry both perpendicular offers. Integrate from the updated left origin, adding the bottom increments through the terminal column."
+assumes = "Both walls are monotone and consecutive slabs overlap. A 256-row checkpoint must have enough data for the finer moving boundaries. A smaller enclosing band is used only with its own coverage."
+case = "A gap may span two 128-row slabs with different left columns. Recomputing the second from a fresh opening can increase its cost."
+code = [
+  "src/affine/grid/strip.rs#fill_strip",
+  "src/affine/grid/band.rs#wall",
+  "src/affine/grid/moving.rs#record",
+  "src/affine/grid/moving.rs#trace_rows",
+  "src/affine/grid/strip/scan.rs#narrow",
+  "src/affine/grid/strip/scan.rs#try_scan",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = [
+  "docs/proofs/contacts.md#a-strip-around-the-known-path",
+  "docs/proofs/traceback.md#the-same-split-at-a-grid-checkpoint",
+]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#short_strips_match_full_tables",
+  "src/affine/grid/strip/scan/tests.rs#public_cutoffs_and_ties_on_trimmed_inputs",
+  "src/affine/grid/strip/scan/tests.rs#repair_an_overpayment_or_recover_from_checkpoints",
+]
+control = "Compute full scalar global prices and independently replay successful guide, repaired and checkpoint answers."
+tests = [
+  "src/affine/grid/strip/scan/tests.rs#sparse_rows_restore_a_shifted_strip_across_both_gap_orientations",
+  "src/affine/grid/strip/scan/tests.rs#a_narrowed_envelope_must_reach_the_last_corner",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-refine", "grid-resume"]
+status = "partial"
+open = "Row recording and refill use different granularities. Price samples alone do not establish the prefix path used for recovery."
+review = "Shift each wall across a gap, vary saved-row spacing, force a short last slab and compare against the unrestricted cost."
+
+[guide-repair]
+claim = "Only an entire attaining guide or replacement script can bypass exact checkpoint recovery."
+for_each = "Every traced strip whose pilot overpays or exactly attains the certified cost, including false sample hints and work limits."
+boundary = "Samples only select intervals. Replace ordered compatible segments, reprice the whole proposal and require equality with the completed strip. Otherwise refill with saved rows or propagate allocation failure."
+assumes = "Use all runs of each successful subtrace, paid interval boundaries and the true cost of the unmodified remainder. A prefix saving alone cannot certify a join. Merge compatible neighboring runs on output."
+case = "Several disjoint overpayments may exceed the retry budget even if the first one is fixed. Returning that partial repair can miss the optimum."
+code = [
+  "src/affine/grid/strip/scan/repair.rs#points",
+  "src/affine/grid/strip/scan/repair.rs#changes",
+  "src/affine/grid/strip/scan/repair.rs#append",
+  "src/affine/grid/strip/scan/repair.rs#correct",
+  "src/affine/grid/strip/scan/repair.rs#with_pilot",
+  "src/affine/grid/strip/scan.rs#Script",
+  "src/affine/grid/strip/scan.rs#trace",
+  "src/affine/grid/trace.rs#visit",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/contacts.md#a-strip-around-the-known-path"]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#repair_an_overpayment_or_recover_from_checkpoints",
+  "src/affine/grid/strip/scan/tests.rs#an_attaining_guide_can_be_read_and_discarded",
+  "src/affine/grid/strip/scan/tests.rs#public_cutoffs_and_ties_on_trimmed_inputs",
+]
+control = "Check candidate replacements against full global scores and reprice complete returned scripts on original bytes."
+tests = [
+  "src/affine/grid/strip/scan/tests.rs#false_prefix_hints_can_only_delay_or_defeat_a_repair",
+  "src/affine/grid/strip/scan/tests.rs#dispatch_uses_the_script_ceiling_and_clears_the_previous_trace",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-fill", "grid-seam", "path-ops"]
+status = "partial"
+open = "A different winning repair could affect ties while preserving cost. Verify the same guide, script and samples for every successful trace budget."
+review = "Review a no-change plateau, one and several overpayments, a failed repair, immediate reuse and emitted matches."
+
+[guide-decline]
+claim = "A crowded, unsupported, over-budget or overly wide strip leaves the outstanding global request intact."
+for_each = "Each independent attempt before the ordinary grid or the split path, including different admission of rolling and traced calls."
+boundary = "Only a completed certificate and fill settle the price. A partial mask list or guide yields no restriction. A prior valid split remains available. A traced attempt uses a cutoff-stable script ceiling."
+assumes = "Keep estimates, pair counts and mean widths separate from correctness limits. Clear provisional paths. Preserve deterministic versus transient storage declines."
+case = "A repetitive pair can fail the strip density gate and still fit the original cutoff exactly."
+code = [
+  "src/affine/grid/strip.rs#pairs",
+  "src/affine/grid/strip/scan.rs#brisk",
+  "src/affine/grid/strip/scan.rs#compact",
+  "src/affine/grid/strip/scan.rs#rivals",
+  "src/affine/grid/strip/scan.rs#unsuited",
+  "src/affine/grid/strip/scan.rs#whole",
+  "src/affine/grid/strip/scan.rs#scan",
+  "src/affine/grid/strip/scan.rs#try_scan",
+  "src/affine/grid.rs#compute",
+  "src/affine/compute/adaptive.rs#choose",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#what-is-proved"]
+compare = [
+  "src/affine/grid/strip/scan/tests.rs#a_crowded_short_strip_leaves_the_full_cutoff_to_the_next_search",
+  "src/affine/grid/strip/scan/tests.rs#short_strips_match_full_tables",
+  "src/affine/grid/strip/scan/tests.rs#public_cutoffs_and_ties_on_trimmed_inputs",
+]
+control = "Use full global scores and replay to check the outcome after abandoning a crowded strip, including exact caller cutoffs."
+tests = [
+  "src/affine/grid/strip/scan/tests.rs#only_traced_searches_build_or_recover_a_pilot_path",
+  "src/affine/grid/strip/scan/tests.rs#dispatch_uses_the_script_ceiling_and_clears_the_previous_trace",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["guide-repair", "grid-layout", "cut-join"]
+status = "partial"
+open = "Different shortlist decisions for price and trace have to converge on the same optimum. A length heuristic can change which path is used."
+review = "Exercise every early exit on both sides of eligibility thresholds and repeat with a successful tight cutoff."

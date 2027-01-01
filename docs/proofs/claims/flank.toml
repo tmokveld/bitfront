@@ -1,0 +1,96 @@
+[flank-trim]
+claim = "Only the pinned target end is cancelled before a prefix or suffix solve. The remaining window includes every potentially improving extent."
+for_each = "Full queries against target prefixes or suffixes, with unrestricted or inclusive bounded cost."
+boundary = "For remaining query length n retain at most n+min(k,n) target bytes at the pinned side. A shorter span than the pinned match cannot improve it. An empty span is legal."
+assumes = "All bytes in the cancelled match are equal. A longer extent would cost more than k or deleting the rest of the query. Reverse traversal keeps the argument roles."
+case = "xxxAB against ABC can take just AB at cutoff three, one above the length gap. Forcing the whole target would change the price."
+code = [
+  "src/flank.rs#trimmed_window",
+  "src/flank.rs#search",
+  "src/alignment.rs#search",
+  "src/wavefront.rs#matching_words",
+]
+contract = "docs/alignment.md#finding-the-read-in-a-longer-reference"
+compare = [
+  "src/tests.rs#exhaustive_binary_strings_through_six_bytes",
+  "src/tests/alignment.rs#exhaustive_binary_alignment_paths_through_four_bytes",
+]
+control = "Compute scalar minima on untrimmed inputs and replay full paths including the cancelled end."
+tests = [
+  "src/tests.rs#only_the_pinned_end_can_be_trimmed",
+  "src/tests/alignment.rs#alignment_trims_only_the_ends_it_pins",
+  "src/tests/alignment.rs#one_edit_above_the_length_gap_can_choose_a_shorter_span",
+  "src/tests/alignment.rs#sparse_indels_replay_across_long_free_flanks",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-trim"]
+status = "partial"
+open = "Cancellation may change the chosen tied length. An anchored trace must restore the actual pinned coordinates."
+review = "Check an optimum ending at the last retained byte and both traversal directions."
+
+[flank-score]
+claim = "The first anchored frontier consuming the full query gives the minimum over every eligible extent. A dense handoff retains the original bound."
+for_each = "Each full-query prefix or suffix distance, including a shorter target and the smallest or largest feasible diagonal."
+boundary = "A positive query surplus is mandatory. At equality every target byte is required. After trimming, a mismatch at the pinned end excludes zero. At k≥n an empty remaining span suffices."
+assumes = "The inline row keeps the three old neighbors during overwrite. The wide path uses the same free-end band. A partial row is never an exhaustion certificate."
+case = "A 129-byte query can need 24 substitutions before a long free flank. A 16-edit trial cannot report a miss at 24."
+code = [
+  "src/lib.rs#prefix_distance",
+  "src/lib.rs#prefix_distance_at_most",
+  "src/lib.rs#suffix_distance",
+  "src/lib.rs#suffix_distance_at_most",
+  "src/flank.rs#at_most",
+  "src/flank.rs#with_cap",
+  "src/flank.rs#search",
+  "src/flank.rs#anchored",
+  "src/flank.rs#anchored_inline",
+  "src/wavefront.rs#inline_step",
+  "src/dispatch.rs#switch_anchor",
+]
+contract = "docs/alignment.md#choose-a-function"
+argument = ["docs/proofs/algorithm-selection.md#what-a-restart-can-prove"]
+compare = [
+  "src/tests.rs#exhaustive_binary_strings_through_six_bytes",
+  "src/tests.rs#bounded_global_rows_expand_spill_and_shrink",
+]
+control = "Compare both anchored directions with scalar rows, including bounded expansion and empty input."
+tests = [
+  "src/tests.rs#dense_flanks_keep_the_full_cutoff_after_the_probe",
+  "src/tests.rs#bounded_flanks_cover_full_and_clipped_inline_rows",
+  "src/tests.rs#shifted_flanks_finish_after_a_dense_first_front",
+  "src/tests.rs#sparse_anchored_indels_reach_a_free_endpoint_after_the_initial_probe",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["flank-trim", "unit-handoff"]
+status = "partial"
+open = "The fallback uses the dependency's pinned-end convention. Zero checkpoint and density policy may change the completing implementation."
+review = "Test inline, spilled and backend results at k−1, k and a vacuous bound."
+
+[flank-range]
+claim = "An anchored location reports one attaining half-open range in original target coordinates."
+for_each = "Every native or backend location, including empty query, empty target and a clipped scratch window."
+boundary = "Add the cancelled length to consumed target bytes. Prefix begins at zero. Suffix ends at the original target length even after a reverse search."
+assumes = "Backend location length is measured inside the selected window. The score and extent come from the same search. Pairwise ties can select different optima."
+case = "The suffix TACGG of TTACGATACGG is 6..11. A clipped window still ends at 11."
+code = [
+  "src/lib.rs#prefix_locate",
+  "src/lib.rs#prefix_locate_at_most",
+  "src/lib.rs#suffix_locate",
+  "src/lib.rs#suffix_locate_at_most",
+  "src/flank.rs#locate_at_most",
+  "src/flank.rs#search",
+  "src/dispatch.rs#Endpoint",
+]
+contract = "docs/alignment.md#finding-the-read-in-a-longer-reference"
+compare = ["src/tests.rs#exhaustive_binary_strings_through_six_bytes"]
+control = "Recompute the optimum across eligible extents and score the selected interval independently."
+tests = [
+  "src/tests.rs#anchored_location_restores_the_pinned_end_after_dense_edits",
+  "src/tests.rs#flank_optima_cross_words_and_probe_budgets",
+  "src/tests/alignment.rs#anchored_hit_can_use_the_last_byte_allowed_by_the_cutoff",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["flank-score"]
+status = "partial"
+open = "No promise connects the chosen extent with an independently issued path call on a tie."
+review = "Compare the score of the reported slice and restore the full target length after dense restart."

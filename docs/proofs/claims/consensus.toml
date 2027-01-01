@@ -1,0 +1,188 @@
+[consensus-incoming]
+claim = "Incoming selects a deterministic supported walk by local votes at every vertex, including the sink."
+for_each = "Each fixed progressive graph with positive counts, including one direct edge or competing terminal arcs."
+boundary = "Prefer higher incoming count, then greater accumulated count at the predecessor, then smaller stable predecessor ID. The source starts at zero. A direct edge loses a count tie to any nonempty path."
+assumes = "Each non-source has a complete incidence list. Predecessors have settled by topological order. Only the winner's sum is carried forward."
+case = "A three times and BCD twice at mismatch 2 and gap 5+k. Incoming selects A despite total 6 versus 8."
+code = [
+  "src/poa/consensus.rs#incoming",
+  "src/poa/consensus.rs#select",
+  "src/poa/consensus.rs#consensus",
+  "src/poa/consensus/score.rs#consensus_with",
+]
+contract = "docs/graph.md#choose-a-consensus"
+argument = ["docs/proofs/consensus.md#what-can-the-last-edge-decide"]
+compare = ["src/poa/tests/construction.rs#through_four_reads"]
+control = "Reconstruct traversal counts and compare incoming choices with explicit choices on every short stream prefix."
+tests = [
+  "src/poa/tests/consensus.rs#edge_beats_predecessor_coverage_then_break_ties_by_prefix_and_id",
+  "src/poa/tests/consensus.rs#leading_trailing_and_competing_empty_edges",
+  "src/poa/tests/consensus.rs#long_minority_detour",
+  "src/poa/tests/consensus.rs#tied_deletion_changes_the_next_vote_and_price",
+  "src/poa/tests/mod.rs#parent_assignments_from_read_paths",
+]
+support = ["src/poa/tests/choices.rs", "src/poa/tests/check.rs"]
+requires = ["poa-votes"]
+status = "partial"
+open = "A majority spelling can split across IDs. This rule optimizes no claim about the true sequence."
+review = "Check every destination, stable order and direct competition when changing adjacency layout or rank."
+
+[consensus-weights]
+claim = "Heaviest and weighted selection apply their per-edge objective to exactly the eligible pairs, including both endpoint edges."
+for_each = "Every signed i64 coefficient pair and inclusive minimum support in a fixed graph."
+boundary = "An edge contributes its weighted count plus the weighted destination node count. The sink node term is zero. Default weights agree with heaviest."
+assumes = "Check both products and their sum in i128 before testing predecessor reachability. The unfiltered graph has strictly positive support."
+case = "For A,A,A,BCD,BCD a minimum of three leaves A. Four leaves no walk. Default heaviest chooses BCD."
+code = [
+  "src/poa/consensus/score.rs#ConsensusWeights",
+  "src/poa/consensus/score.rs#default",
+  "src/poa/consensus/score.rs#score",
+  "src/poa/consensus/score.rs#consensus_with",
+]
+contract = "docs/graph.md#choose-a-consensus"
+argument = ["docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice"]
+compare = ["src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk"]
+control = "Recompute edge contributions over complete paths, retaining signed totals, eligibility and the final sink transition."
+tests = [
+  "tests/consensus.rs#choose_the_objective_and_keep_raw_counts",
+  "src/poa/tests/consensus.rs#weighted_products_and_sums_are_checked",
+  "src/poa/tests/consensus.rs#overflowing_transition_fails_before_the_path_is_filtered_out",
+]
+support = ["src/poa/tests/choices.rs", "src/poa/tests/reference.rs"]
+requires = ["poa-votes"]
+status = "partial"
+open = "The overflow-before-filter case is exercised on 64-bit targets. Long supported detours can outscore short majorities."
+review = "Check threshold equality on the direct and sink edges, signed products and order of failure."
+
+[consensus-callback]
+claim = "Each supplied scoring function sees each edge exactly once in the specified order until the first error."
+for_each = "Every infallible or fallible scoring callback on a successfully indexed graph."
+boundary = "Visit DAG destinations then sink, with descending stable predecessor IDs, even for dead predecessors. Preserve the first callback error and its edge. Recovery makes no calls."
+assumes = "Prepending links reverses the sorted pair store. Test the scorer before the live-parent guard. Reproducibility needs the same values."
+case = "Excluding every source step still calls the scorer on edges to the sink. Failing there must surface the callback error."
+code = [
+  "src/poa/consensus/score.rs#consensus_by",
+  "src/poa/consensus/score.rs#try_consensus_by",
+  "src/poa/consensus/score.rs#maximize",
+  "src/poa/consensus.rs#incoming",
+  "src/poa/update.rs#edges",
+]
+contract = "docs/graph.md#supply-a-score-or-a-walk"
+tests = [
+  "tests/consensus.rs#callback_order_includes_unreachable_edges_and_stops_on_errors",
+  "tests/consensus.rs#direct_edge_negative_scores_and_all_representable_values",
+]
+requires = ["poa-votes"]
+status = "partial"
+open = "The library cannot enforce the caller's determinism or checked arithmetic."
+review = "Audit list construction, short circuit order, early errors and callbacks used from other languages."
+
+[consensus-additive]
+claim = "The additive solver returns a maximum-total complete allowed walk. It reports NoPath exactly for an unreachable sink when scoring and storage succeed."
+for_each = "All fixed i128 edge scores or exclusions, including negative offers and unreachable vertices."
+boundary = "Seed live zero only at source. Absence is distinct from i128::MIN. Check every reachable allowed offer, even a loser. Overflow stops selection."
+assumes = "Predecessors are settled before offers. A prefix needs no extra history because a step adds the same amount to each prefix reaching its source."
+case = "A direct edge scored i128::MIN is still a walk. Dropping it on an empty graph leaves no walk."
+code = [
+  "src/poa/consensus/score.rs#maximize",
+  "src/poa/consensus/score.rs#consensus_with",
+  "src/poa/consensus/score.rs#score",
+  "src/poa/consensus/score.rs#consensus_by",
+]
+contract = "docs/graph.md#supply-a-score-or-a-walk"
+argument = [
+  "docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice",
+  "docs/proofs/consensus.md#where-does-read-linkage-matter",
+]
+compare = [
+  "src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk",
+  "tests/consensus.rs#score_every_assignment_on_a_fork_and_an_empty_alternative",
+]
+control = "Enumerate complete paths against short streams and a small fork with every assignment of signed or forbidden edges."
+tests = ["tests/consensus.rs#direct_edge_negative_scores_and_all_representable_values"]
+support = ["src/poa/tests/choices.rs", "src/poa/tests/reference.rs", "fuzz/fuzz_targets/poa.rs"]
+requires = ["consensus-weights", "consensus-callback"]
+status = "partial"
+open = "History-dependent linkage is outside this objective. Exclusion cannot encode every joint preference."
+review = "Inspect reachability, all checked offers and emitted parent witnesses, including an isolated sink."
+
+[consensus-tie]
+claim = "Equal additive totals choose the lexicographically smallest predecessor list read backwards from the sink."
+for_each = "Every complete allowed tie on the same graph and assigned scores."
+boundary = "Compare immediate stable IDs first and recurse only on equal IDs. The source has ID zero, so the direct walk wins an additive tie."
+assumes = "One settled optimum per predecessor suffices. Stable IDs remain distinct even when the spellings match."
+case = "After A,AA,AB,AAB both [1,4] and [2,3] spell AB. Restrict to those edges at zero and the smaller final ID 3 wins."
+code = ["src/poa/consensus/score.rs#maximize", "src/poa/consensus.rs#recover"]
+contract = "docs/graph.md#supply-a-score-or-a-walk"
+argument = ["docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice"]
+compare = [
+  "tests/consensus.rs#score_every_assignment_on_a_fork_and_an_empty_alternative",
+  "src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk",
+]
+control = "Sort tied complete paths by reversed IDs independently of the incoming edge order."
+tests = ["tests/consensus.rs#identical_spellings_can_have_distinct_evidence_and_ties"]
+support = ["src/poa/tests/choices.rs"]
+requires = ["consensus-additive"]
+status = "partial"
+open = "Realigning observations in a different order can assign different stable IDs."
+review = "Compare IDs and edge counts on tied paths, especially a direct edge versus a nonempty walk."
+
+[consensus-recovery]
+claim = "Every recovered walk of K bytes owns its forward IDs, matching bytes and K+1 original traversal counts with their checked raw sum."
+for_each = "All successful incoming and additive selections, including recombinations and the empty walk."
+boundary = "Exclude the unlabelled endpoints from the bytes. Include both endpoint transitions or the single direct count. Reverse the three buffers together."
+assumes = "Every chosen step descends in rank. The first pass sizes from the identical chain. Incoming already knows its u128 sum. Others accumulate raw counts independently of score."
+case = "ACT twice, ACG twice and GCA three times can yield ACA with counts [4,4,3,3] even though no read was ACA."
+code = [
+  "src/poa/consensus.rs#allocate",
+  "src/poa/consensus.rs#push",
+  "src/poa/consensus.rs#accumulate",
+  "src/poa/consensus.rs#recover",
+  "src/poa/consensus.rs#select",
+  "src/poa/consensus/score.rs#maximize",
+]
+contract = "docs/graph.md#choose-a-consensus"
+argument = ["docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path"]
+compare = ["src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk"]
+control = "Spell winning paths and count transitions from the observed graph, including the terminal vote."
+tests = [
+  "src/poa/consensus.rs#checked_support_sum",
+  "src/poa/tests/consensus.rs#wide_accumulation_preserves_the_winner",
+  "src/poa/tests/consensus.rs#recombinant_is_read_only_and_owns_its_counts",
+  "tests/consensus.rs#selections_between_additions_do_not_change_later_results",
+  "tests/graph_memory.rs#consensus_refusals_never_substitute_a_different_walk",
+  "tests/poa.rs#support_selects_a_path_without_restricting_alignment",
+]
+support = ["src/poa/tests/choices.rs"]
+requires = ["consensus-incoming", "consensus-tie"]
+status = "partial"
+open = "An edge count is a vote on one transition. It carries no phasing or confidence guarantee."
+review = "Replay forward pairs from paths, check every endpoint and keep the output across later mutations."
+
+[consensus-submission]
+claim = "Walk validation checks the exact submitted stable IDs against the current graph and copies their original evidence without substituting a different path."
+for_each = "Every slice of byte IDs including empty input, too many IDs, missing steps, endpoints and repeats."
+boundary = "Reject length beyond V first. Positions start at zero. Include the source and sink steps. Use a sequential hint only if both IDs agree, else search the sorted pair list."
+assumes = "Stable IDs resolve on this graph. Strict rank excludes repeats in any legal prefix. Evidence uses exactly the matched edges."
+case = "An empty slice is invalid without a direct edge. Two adjacent entries in the edge store may share only one endpoint."
+code = [
+  "src/poa/consensus/walk.rs#consensus_from_walk",
+  "src/poa/consensus/walk.rs#copy_walk",
+  "src/poa/consensus.rs#push",
+  "src/poa/consensus.rs#accumulate",
+  "src/poa/update.rs#edges",
+]
+contract = "docs/graph.md#supply-a-score-or-a-walk"
+argument = ["docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path"]
+compare = ["src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk"]
+control = "Resubmit independently selected valid paths and compare the bytes and counts. Invalid submissions need separate negative tests."
+tests = [
+  "tests/consensus.rs#choose_a_read_or_recombine",
+  "tests/consensus.rs#reject_bad_steps_without_changing_the_graph",
+  "tests/consensus.rs#adjacent_edges_can_share_just_one_endpoint",
+]
+support = ["src/poa/tests/choices.rs"]
+requires = ["poa-votes"]
+status = "partial"
+open = "A valid walk proves support only. Matching IDs from an earlier version or another owner cannot establish provenance."
+review = "Test both hint regimes, first error position and recomputation from current counts."

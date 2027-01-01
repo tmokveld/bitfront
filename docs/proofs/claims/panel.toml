@@ -1,0 +1,206 @@
+[panel-admit]
+claim = "An accepted short batch preserves the input indices, inclusive bound and equality profiles of every lane."
+for_each = "A nonempty collection of equal query lengths n in 1..=64. Duplicates are distinct inputs."
+boundary = "Limit k to n since the empty suffix always fits at n. Invalid dimensions or an unbuildable profile decline construction. An unavailable filter leaves dense profiles."
+assumes = "The external batch constructor validates the shape before the first query is indexed. Literal and explicit equality masks stay distinct."
+case = "Two identical 33-byte lanes straddling a group boundary must both report end zero at k≥33."
+code = [
+  "src/endpoints/batch.rs#InfixBatch",
+  "src/endpoints/batch.rs#BatchIndex",
+  "src/endpoints/batch.rs#Index",
+  "src/endpoints/batch.rs#new",
+  "src/endpoints/batch.rs#profiles",
+  "src/endpoints/batch.rs#query",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = ["docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent"]
+compare = ["src/tests/endpoints.rs#infix_batch_keeps_duplicate_and_colliding_queries_across_lane_boundaries"]
+control = "Compare every input lane with its own scalar row, including duplicate patterns and literal bucket collisions."
+tests = [
+  "src/tests/endpoints.rs#infix_batch_rejects_empty_or_incompatible_queries",
+  "src/tests/endpoints.rs#infix_batch_large_index_keeps_first_and_last_query",
+]
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/search.rs"]
+requires = ["ends-dense"]
+status = "partial"
+open = "Allocation failures in ordinary vector construction and the external mask implementation are outside these fixtures."
+review = "Vary width at 32, 33, 64 and 65, empty input, duplicates and a saturating cutoff."
+
+[panel-seeds]
+claim = "A literal batch probe covers every qualifying alignment with an intact paired seed or its unpaired last seed."
+for_each = "Lanes split into k+1 balanced pieces of minimum length s≥5. Each indexed shift covers a key of width min(s,8)."
+boundary = "Stride is s−width+1. Confirm both four-byte ends and any interior. A lost one-based link must disable the index. Check the partner away from the anchor."
+assumes = "Disjoint pair costs add to at most k. A literal occurrence implies a matching projected key even with collisions. The lane byte source follows the original index."
+case = "At k=2 both edits can hit the first pair. A five-byte final seed alone must suffice, including its last phase."
+code = [
+  "src/endpoints/batch.rs#Seeds",
+  "src/endpoints/batch.rs#Probe",
+  "src/endpoints/batch.rs#new",
+  "src/endpoints/batch.rs#collect",
+  "src/endpoints/batch.rs#key4",
+  "src/endpoints/batch.rs#roll",
+  "src/endpoints/batch.rs#rolling_keys",
+  "src/endpoints/packed.rs#one_edit",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#at-least-one-seed-survives",
+  "docs/proofs/lossless-search.md#stronger-filters-need-their-own-witnesses",
+]
+compare = [
+  "src/tests/endpoints.rs#infix_batch_keeps_single_surviving_seeds_at_every_stride_phase",
+  "src/tests/endpoints.rs#infix_batch_keeps_duplicate_and_colliding_queries_across_lane_boundaries",
+]
+control = "Use the unfiltered scalar row per query, including edits leaving a single usable seed and duplicate lanes."
+tests = ["src/search/tests.rs#strided_literal_panels_check_all_bytes_of_colliding_keys"]
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/search.rs"]
+requires = ["panel-admit", "ends-paired"]
+status = "partial"
+open = "A different packing, peer bound or shift convention needs a new completeness check."
+review = "Force interior collisions above eight bytes, both partner directions, an odd last seed and EOF."
+
+[panel-triads]
+claim = "The twelve-byte filter retains a prediction from a cheap block or from the complementary edges of two expensive overlapping blocks."
+for_each = "Four-byte seed regime with k from two through five and 8..=256 lanes. Masks refer to original lane IDs within each group."
+boundary = "At cost ≤2 either one six-byte half is exact or both cost one. At k=5 two disjoint blocks suffice. At k=3 or 4 both expensive blocks force each complementary edge to cost ≤k−3."
+assumes = "Split at the aligned midpoint. Missing digits in an edge lookup may be padded only as a conservative test. Opposite an exact half, allow displacement through two edits."
+case = "Three substitutions in the overlap at k=3 can damage both blocks. Rejecting on their failure alone loses an exact outer edge."
+code = [
+  "src/endpoints/batch/triads.rs#Triads",
+  "src/endpoints/batch/triads.rs#Block",
+  "src/endpoints/batch/triads.rs#Edges",
+  "src/endpoints/batch/triads.rs#one_edit_keys",
+  "src/endpoints/batch/triads.rs#matches",
+  "src/endpoints/batch/triads.rs#new",
+  "src/endpoints/batch/triads.rs#collect",
+  "src/endpoints/batch/triads.rs#predict",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = ["docs/proofs/lossless-search.md#stronger-filters-need-their-own-witnesses"]
+tests = ["src/tests/endpoints.rs#infix_batch_keeps_shifted_triads_and_complementary_edges"]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["panel-admit", "ends-prediction"]
+status = "partial"
+open = "The large panel test compares individual scans, sharing endpoint verification. It does not enumerate the full midpoint mask table."
+review = "Review both sides, displaced outer pairs, partial lane groups and overlap at each k."
+
+[panel-neighborhood]
+claim = "A one-edit block spelling reaches its lane even when the final lookup is shorter than the rolling word."
+for_each = "Large literal panels admitted for odd k=2b−1 with b balanced blocks of length 11 through 14."
+boundary = "At least one block costs ≤1. Original, substitution, insertion or deletion spellings retain ten prefix digits. A padded lookup cannot extend the actual text."
+assumes = "Equivalent edits inside a projected run can share a representative. Rank must count occupied prefixes strictly below the key. Full verification uses the original alphabet."
+case = "At k=1 a final deletion from an eleven-byte query can end the record after ten real digits."
+code = [
+  "src/endpoints/batch/neighborhood.rs#Neighborhood",
+  "src/endpoints/batch/neighborhood.rs#spellings",
+  "src/endpoints/batch/neighborhood.rs#rank",
+  "src/endpoints/batch/neighborhood.rs#new",
+  "src/endpoints/batch/neighborhood.rs#collect",
+  "src/endpoints/batch.rs#predict",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = ["docs/proofs/lossless-search.md#stronger-filters-need-their-own-witnesses"]
+tests = [
+  "src/tests/endpoints.rs#infix_batch_large_dna_panels_keep_shifted_blocks_at_seams_and_eof",
+  "src/tests/endpoints.rs#infix_batch_large_binary_panel_rejects_projection_collisions_across_dense_tiles",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["panel-admit", "ends-prediction"]
+status = "partial"
+open = "Tests compare full per-query streams. The chain and rank representation has no exhaustive machine-width check."
+review = "Check the occupancy word boundary and last bucket, projected collisions and the last shortened spelling."
+
+[panel-ambiguity]
+claim = "Expanded anchors preserve every qualifying ambiguous lane on a canonical target window."
+for_each = "Admitted ambiguous short DNA patterns. Fix the layout before accepting lanes. Limit the number of spellings per chosen anchor to 256."
+boundary = "Use k+1 exact pieces or, for eligible odd k, one-edit nine-base neighborhoods. At k=0 both flanks must match the masks. At k>0 use the original equality profile."
+assumes = "The entire read window including history is canonical. Digit order A,C,T,G maps to mask bits 1,2,8,4. Exhausted index space preserves dense lanes."
+case = "A query allowing G but excluding T must distinguish them even though their order in the mask differs from the fingerprint."
+code = [
+  "src/endpoints/batch/anchors.rs#AnchorLayout",
+  "src/endpoints/batch/anchors.rs#new",
+  "src/endpoints/batch/anchors.rs#seeds",
+  "src/endpoints/batch/anchors.rs#accepts",
+  "src/endpoints/batch/anchors.rs#expand",
+  "src/endpoints/batch/anchors.rs#variants",
+  "src/endpoints/batch/anchors.rs#collect",
+  "src/endpoints/batch.rs#index_ambiguity",
+  "src/endpoints/batch/neighborhood.rs#spellings",
+  "src/search/dna.rs#interior",
+]
+contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+tests = [
+  "src/search/tests.rs#ambiguous_anchors_keep_the_original_lanes_and_plateaus",
+  "src/search/tests.rs#selected_iupac_seeds_survive_indels_and_unexpandable_siblings",
+  "src/search/tests.rs#degenerate_neighborhoods_match_streaming_across_the_density_limit",
+]
+support = ["fuzz/fuzz_targets/search.rs"]
+requires = ["panel-admit", "panel-neighborhood"]
+status = "partial"
+open = "The literal proof excludes ambiguity. Streaming comparisons can share equality operations and canonical-window selection."
+review = "Exercise each mask bit, a rejected orientation, an ambiguous history byte, deletion at EOF and exhausted space."
+
+[panel-budget]
+claim = "Prediction overflow discards the entire uncommitted tile and dense scoring owns exactly its ends."
+for_each = "Every indexed tile, including the first failed tile and a short final tile."
+boundary = "First owned end is base+1, with up to n+k−1 history bytes. A failed first collection can delegate the whole text if that tile repeats to the end."
+assumes = "All work limits are refusal conditions before callbacks. Prediction positions fit u16 with 4096 new and at most 127 history bytes. Lane IDs fit their selected index."
+case = "A repeated dense prefix followed by one unique hit in a sparse tail cannot justify stopping the search."
+code = [
+  "src/endpoints/batch.rs#Tiles",
+  "src/endpoints/batch.rs#MAX_WINDOWS",
+  "src/endpoints/batch.rs#MAX_TILE",
+  "src/endpoints/batch.rs#new",
+  "src/endpoints/batch.rs#probe",
+  "src/endpoints/batch.rs#probe_chain",
+  "src/endpoints/batch.rs#predict",
+  "src/endpoints/batch.rs#packed_groups",
+  "src/endpoints/batch.rs#endpoints",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+]
+compare = [
+  "src/tests/endpoints.rs#infix_batch_never_replays_ends_across_sparse_and_dense_tiles",
+  "src/tests/endpoints.rs#dense_prefix_does_not_lose_later_exact_hits",
+]
+control = "Count and order all scalar hits per lane around budget exhaustion and after a dense prefix."
+tests = ["src/tests/endpoints.rs#infix_batch_large_binary_panel_rejects_projection_collisions_across_dense_tiles"]
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/search.rs"]
+requires = ["panel-admit", "ends-prediction"]
+status = "partial"
+open = "Budgets and narrowing casts depend on the current limits. No callback can observe a partial collection."
+review = "Force slot overflow and work refusal after valid predictions and compare every later end."
+
+[panel-order]
+claim = "Confirmed exact hits and merged approximate intervals produce strictly increasing ends per lane and stop globally on Break."
+for_each = "Every accepted short batch and target. Different lanes may interleave freely."
+boundary = "At zero, direct emission requires a unique confirmed spelling per occurrence per lane. For positive k, sort by lane and bounds, merge through the overlap of histories and suppress earlier ends."
+assumes = "Either dense lanes or a complete collection covers each owned end. Every callback branch propagates cancellation. Omitted ends below n−k are impossible by length."
+case = "Break on the second copy of a repeated query must suppress later lanes and tiles even if their windows are already buffered."
+code = [
+  "src/endpoints/batch.rs#endpoints",
+  "src/endpoints/batch.rs#Window",
+  "src/endpoints/batch.rs#predict",
+  "src/endpoints/batch.rs#collect",
+  "src/endpoints/batch.rs#rolling_keys",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+compare = [
+  "src/tests/endpoints.rs#infix_batch_keeps_duplicate_and_colliding_queries_across_lane_boundaries",
+  "src/tests/endpoints.rs#infix_batch_never_replays_ends_across_sparse_and_dense_tiles",
+  "src/tests/endpoints.rs#exact_batch_preserves_close_ends_and_duplicates_across_fallbacks",
+]
+control = "Group callbacks by original pattern index before comparing each vector with scalar endpoints. Cross-lane order is unrestricted."
+tests = ["src/tests/endpoints.rs#infix_batch_break_stops_all_streams_including_later_tiles"]
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/search.rs"]
+requires = ["panel-seeds", "panel-neighborhood", "panel-triads", "panel-ambiguity", "panel-budget"]
+status = "partial"
+open = "The per-lane contract leaves interleaving unspecified. Saturation at end zero depends on dispatching to dense profiles."
+review = "Check first and last owned ends, repeated queries, every early return and cancellation from dense fallback."

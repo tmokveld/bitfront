@@ -1,0 +1,715 @@
+[local-objective]
+claim = "Local alignment maximizes similarity over two substrings. Clips cost nothing and the empty alignment is always feasible."
+for_each = "Arbitrary byte inputs in fixed (+2,−1,−2 per gap byte) or configurable positive reward and penalties, with zero or positive gap openings."
+boundary = "The inclusive minimum is a lower threshold. At optimum zero return both ranges at 0..0. Any positive optimum is acceptable on ties. Every maximal gap pays its cheapest whole line."
+assumes = "Each nonempty optimum starts and ends in literal matches. Opposing gaps are legal and can beat a mismatch. Combined input length must fit strictly below i32::MAX."
+case = "A against B has score zero. A against AA admits two optimal locations. Neither tie forces a globally ranked endpoint."
+code = [
+  "src/local.rs#Scoring",
+  "src/local.rs#FIXED",
+  "src/local.rs#gap",
+  "src/local.rs#Location",
+  "src/local.rs#Alignment",
+  "src/local/affine.rs#AffineLocation",
+  "src/local/affine.rs#AffineAlignment",
+  "src/local/affine.rs#two_piece",
+  "src/local.rs#cores",
+  "src/wavefront.rs#coordinates_fit",
+]
+contract = "docs/alignment.md#aligning-two-substrings"
+argument = ["docs/proofs/local-alignment.md#what-can-we-clip-for-free"]
+compare = [
+  "src/tests/local.rs#binary_through_seven",
+  "src/tests/local.rs#random_bytes_and_related_sequences",
+  "src/tests/local/affine.rs#exhaustive_binary_sequences_and_variable_rewards",
+  "src/tests/local/two_piece.rs#exhaustive_binary_pairs",
+  "src/tests/local/two_piece.rs#adjacent_opposing_gaps_can_beat_mismatches",
+]
+control = "Use Smith–Waterman or a scalar gap-state recurrence in original similarity units. Include the empty result and opposing gaps."
+support = ["src/tests/local/oracle.rs", "fuzz/fuzz_targets/local.rs", "src/tests/oracle.rs"]
+requires = ["path-ops"]
+status = "partial"
+open = "The objective alone supplies no finite-width or dispatch guarantee. Pairwise local results do not promise the graph tie order."
+review = "Compare scalar maxima for every threshold around the optimum. Check each returned pair of spans independently."
+
+[local-scale]
+claim = "All active prices and rewards use a common exact unit. Only an unrepresentable winning similarity is a score overflow."
+for_each = "Configurable local constructors and all result types, including usize maxima, equal or dominated lines and either line order."
+boundary = "Reject zero reward, mismatch or either extension before dropping an unreachable line. Round a requested minimum up after dividing by the unit. Multiply a hit back exactly."
+assumes = "A gap length cannot reach i32::MAX. Compute the GCD across the remaining prices, including reward. The ceiling and gap comparisons must fit wide intermediates."
+case = "Zero extension on a dominated line still invalidates the scheme. A huge losing penalty or transformed weight can coexist with a tiny optimum."
+code = [
+  "src/local/affine.rs#new",
+  "src/local/affine.rs#two_piece",
+  "src/local/affine.rs#solve",
+  "src/local/affine.rs#core",
+  "src/local/affine.rs#search",
+  "src/local/affine.rs#AffineError",
+  "src/affine/mod.rs#ordered",
+  "src/affine/mod.rs#gcd",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/tests/local/affine.rs#exhaustive_binary_sequences_and_variable_rewards",
+  "src/tests/local/two_piece.rs#exhaustive_binary_pairs",
+  "src/tests/local/affine.rs#invalid_scoring_and_only_the_optimum_can_overflow",
+  "src/tests/local/two_piece.rs#overflow_depends_only_on_the_optimum_even_after_normalization",
+]
+control = "Use wide scalar arithmetic on the original prices and compare failures with the representability of the winning peak."
+tests = [
+  "src/tests/local/two_piece.rs#validate_both_extensions_before_discarding_pieces",
+  "src/tests/local/two_piece.rs#equivalent_pieces_zero_opens_and_common_factors",
+]
+support = ["src/tests/local/oracle.rs", "fuzz/fuzz_targets/local.rs"]
+requires = ["local-objective"]
+status = "partial"
+open = "The score and transformed global cost have different overflow behavior. Large penalties require the original-price fallback."
+review = "Vary each zero fee and an extreme dormant or active line, then a nonmultiple minimum on either side of the winning score."
+
+[local-trim]
+claim = "Trimming cannot remove any positive optimum. A literal containment can settle the ceiling with the correct original byte origins."
+for_each = "Both local APIs, both input orders, overhangs and searches whose maximum score is zero."
+boundary = "Trim only ends absent from the entire opposite live input. A perfect shorter span attains r·m. No other alignment reaches that ceiling. Offset only nonempty results."
+assumes = "After the first trim the other side may use the smaller alphabet. Positive penalties rule out terminal edits. Keep the original input dimension check ahead of trimming."
+case = "An N at both ends absent from the entire other input may be trimmed. A matching N far from its start prevents that inference. A zero optimum stays at the origin."
+code = [
+  "src/local.rs#matchable",
+  "src/local.rs#cores",
+  "src/local.rs#location",
+  "src/local/affine.rs#solve",
+  "src/local/affine.rs#core",
+  "src/local/wavefront.rs#probe",
+]
+contract = "docs/alignment.md#aligning-two-substrings"
+argument = ["docs/proofs/local-alignment.md#what-can-we-clip-for-free"]
+compare = [
+  "src/tests/local.rs#random_bytes_and_related_sequences",
+  "src/tests/local.rs#free_ends_ties_and_word_boundaries",
+  "src/tests/local/affine.rs#random_affine_pairs_reuse_and_transposition",
+  "src/tests/local/two_piece.rs#reuse_across_heavy_clipping_drift_imbalance_ties_and_empty_hits",
+]
+control = "Score the complete unclipped inputs by scalar local alignment and independently reprice each actual reported span."
+tests = ["src/tests/local.rs#original_coordinates_exclude_both_pairs_of_clips"]
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs"]
+requires = ["local-objective"]
+status = "partial"
+open = "Trimming is separate from selecting among multiple tied positive placements."
+review = "Test long shared and absent endpoints, empty cores, first and last copies, and transposition followed by coordinate restoration."
+
+[local-piece]
+claim = "A long-gap line can be omitted from a local search only if no qualifying positive improvement can require it."
+for_each = "Configurable calls with a minimum after normalization and any witnessed floor or earlier crop hit."
+boundary = "At the first strictly better length l, require at least g_long(l)+max(minimum,1) reward from at most min(short,long−l) matches. Keep equality. Longer runs leave no more reward."
+assumes = "Lines are ordered by first strict crossover. Both directions can be bounded with the longer side. A previously found answer is retained if no higher score is possible."
+case = "At a crossover tie the first line is sufficient. One byte later a cheaper line may make a previously unaffordable long internal gap worthwhile."
+code = [
+  "src/local/affine.rs#two_piece",
+  "src/local/affine.rs#core",
+  "src/local/affine.rs#search",
+  "src/affine/mod.rs#ordered",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+argument = ["docs/proofs/advanced-affine.md#when-one-gap-formula-suffices"]
+compare = [
+  "src/tests/local/two_piece.rs#exhaustive_binary_pairs",
+  "src/tests/local/two_piece.rs#random_scoring_bytes_and_related_or_unrelated_dna",
+  "src/tests/local/two_piece.rs#complete_gaps_choose_independently_and_cross_at_twenty",
+  "src/local/affine.rs#force_both_gap_planes_through_each_backend",
+]
+control = "Retain both lines in both directions in the scalar control and independently score whole runs after recovery."
+tests = ["src/local/affine.rs#unreachable_opening_does_not_force_quadratic_traceback"]
+support = ["src/tests/local/oracle.rs"]
+requires = ["local-scale"]
+status = "partial"
+open = "The referenced global crossover calculation locates the breakpoint. The local reward test needs the separate argument above."
+review = "Check a gap of length through and through+1 in either orientation, barely enough matches and a raised floor."
+
+[local-transform]
+claim = "The transformed local search preserves the ranking of similarity and recovers the exact internal global cost of chosen spans."
+for_each = "Fixed and configurable schemes with representable active transform and normalized ceiling within i32."
+boundary = "Before the final divisor, 2S=r(n+m)−cost. Charge r per clip, 2(r+X) per mismatch and 2o+(r+2e)l per gap. Divide by gcd(2,r). Omit clips for fixed-span recovery."
+assumes = "The additional per-byte component is independent of the line. The fixed local case reduces to S=span lengths summed minus three times the unit edit count. Wide fallback handles failed checked transforms."
+case = "Under fixed scoring two clips can beat one edit. For an odd reward the common factor two cannot be divided out."
+code = [
+  "src/local/affine.rs#Weights",
+  "src/local/affine.rs#weights",
+  "src/local/affine.rs#search",
+  "src/local.rs#location",
+  "src/local/wavefront.rs#probe",
+  "src/local/affine/front.rs#probe",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/tests/local.rs#binary_through_seven",
+  "src/tests/local/affine.rs#exhaustive_binary_sequences_and_variable_rewards",
+  "src/tests/local/two_piece.rs#exhaustive_binary_pairs",
+  "src/tests/local/affine.rs#sparse_edits_clipped_origins_and_late_divergence",
+]
+control = "Compare transformed results with Smith–Waterman and scalar one- and two-line recurrences in similarity units."
+tests = ["src/tests/local.rs#clipping_can_beat_a_single_internal_edit"]
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs"]
+requires = ["local-piece"]
+status = "partial"
+open = "This identity alone does not show a frontier visits a maximizing pair of substrings."
+review = "Compare odd and even rewards, an internal and a clipped edit, a long gap crossing tariffs and a transform that overflows while the hit fits."
+
+[local-witness]
+claim = "Early progress can raise the required minimum only to a similarity already attained or lower-bounded by a concrete walk."
+for_each = "Rolling fixed and affine probes with a short lookahead or a late switch."
+boundary = "An exact stretch adds reward. Choose a witnessed mismatch or a single gap and clip the remaining tail. Saturating subtraction may restart at zero. Keep the best witnessed value, including equality."
+assumes = "Charging adjacent gaps separately can only depress the score. Do not fix an endpoint, predict an unreachable floor or turn failed lookahead into a miss."
+case = "A good central exact run is a lower bound. A farther start with one edit can win after the trial stalls."
+code = [
+  "src/local.rs#witness",
+  "src/local/wavefront.rs#probe",
+  "src/local/affine.rs#core",
+  "src/local/affine/front.rs#probe",
+  "src/local/affine.rs#search",
+]
+contract = "docs/alignment.md#aligning-two-substrings"
+compare = [
+  "src/tests/local.rs#a_better_alignment_can_lie_outside_the_first_band",
+  "src/tests/local/affine.rs#clipped_middle_match_is_only_a_lower_bound",
+  "src/tests/local/affine.rs#random_affine_pairs_reuse_and_transposition",
+]
+control = "Compare with the unrestricted scalar peak on examples with early matches and a better later alignment."
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs"]
+requires = ["local-trim", "local-scale"]
+status = "partial"
+open = "Forecast and progress thresholds only choose work. They must not decide which real placements survive a switch."
+review = "Check a misleading six-byte lookahead, a long overhang before the best copy and a witness exactly at the target floor."
+
+[local-window]
+claim = "A qualifying local placement must keep at least one indexed literal seed and fit the drift interval of its occurrence."
+for_each = "Short length m from 24 to 4096, longer length at least 4m, c=min(64,floor(m/12)) disjoint seeds, reward r in reduced units."
+boundary = "Only use the bound from floor r·m−min(r·c,g(c))+1 upwards. Counting short clips as lost rewards, fewer than c lost short matches plus long-only bytes are possible. Cover both long endpoints within c−1 of the corresponding diagonal bounds."
+assumes = "Check every seeded occurrence literally. An incomplete scan declines. A complete empty set can reject only a caller already at the trial floor. Clamp to the real input and include the last legal endpoint."
+case = "At m=60 with fixed fees the floor is 111. No placement at this floor can decide a request for 110. A match with a short leading clip can start at the first long byte."
+code = [
+  "src/local/window.rs#window",
+  "src/local/window.rs#Crop",
+  "src/seed.rs#collect",
+  "src/seed.rs#bounds",
+  "src/seed.rs#indexed",
+  "src/seed.rs#clip",
+  "src/local.rs#gap",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+argument = ["docs/proofs/local-alignment.md#cropping-long-overhangs"]
+compare = [
+  "src/tests/local/two_piece.rs#local_seed_windows_preserve_origins_and_floors",
+  "src/tests/local/two_piece.rs#local_window_miss_below_trial_floor_restarts_full_search",
+  "src/tests/local.rs#a_distant_copy_with_fewer_seeds_can_win",
+]
+control = "Use full local tables over every position including distant copies. Replay on the selected slices in both directions."
+tests = ["src/local/window.rs#clips_at_the_outermost_seed_diagonals"]
+support = ["src/tests/local/oracle.rs", "fuzz/fuzz_targets/local.rs", "src/tests/oracle.rs"]
+requires = ["local-trim", "local-scale", "infix-regions"]
+status = "partial"
+open = "If the exact scan stops for a whole perfect match, it need return only one optimum. Filtering all ties would need a different rule."
+review = "Check positions just beyond either clamp, no seeds, incomplete capacity, equality just below the strict loss cutoff and transposition."
+
+[local-ceiling]
+claim = "Missing distinct seed votes upper-bound each region's best qualifying similarity, even with cheap long-only insertions."
+for_each = "Every completed local region containing all compatible seed occurrences of a placement above the trial floor or equal to it."
+boundary = "With M missing seeds the bound is r·m−M min(r,g(1)). Count a long-only run at most once as a seed disruption. Merge gaps of at most twice the drift in diagonal space and count each seed once."
+assumes = "Supports represent at most 64 disjoint 12-byte seeds. Every qualifying placement has a surviving seed and all its surviving votes are in the same region. Extra votes only raise the bound."
+case = "With reward three, four separate one-byte insertions costing one can break four seeds at a loss of four. Charging twelve would over-prune."
+code = [
+  "src/local/window.rs#ceiling",
+  "src/local/window.rs#window",
+  "src/seed.rs#missing",
+  "src/seed.rs#support",
+  "src/seed.rs#indexed",
+  "src/local/affine.rs#crops",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+argument = ["docs/proofs/local-alignment.md#placements-far-apart"]
+compare = [
+  "src/local/affine.rs#distant_copies_compete_by_score_not_by_seeds",
+  "src/local/affine.rs#a_broken_seed_may_cost_less_than_a_match",
+  "src/tests/local/two_piece.rs#local_seed_windows_preserve_origins_and_floors",
+]
+control = "Check missing-seed counts on planted copies and compute the unrestricted two-piece optimum with cheap internal disruptions."
+support = ["src/tests/local/oracle.rs", "src/tests/local/two_piece.rs", "fuzz/fuzz_targets/local.rs"]
+requires = ["local-window"]
+status = "partial"
+open = "A cheaper region in seed votes need not be cheaper in edit loss. Below the trial floor the regional conclusion need not hold."
+review = "Review repeated occurrences, merged components, the 64th bit, a copied run at the edge and a cheap insertion inside a seed."
+
+[local-crops]
+claim = "A regional search returns the best qualifying local similarity or resumes on both complete inputs with the correct incumbent."
+for_each = "Fixed single-crop attempts and configurable searches in decreasing support, including too-wide or unallocated crops and cyclic reuse."
+boundary = "A qualifying hit lifts the next normalized floor to its score plus one with saturation. Stop only below that floor in nonincreasing upper-bound order. A tie need not displace an incumbent. Restore both origins."
+assumes = "A trial miss below the crop floor is inconclusive. A width or work refusal, empty sentinel or interrupted probe restarts. Preserve an earlier hit when the full search finds no improvement. Report real overflow."
+case = "Two distant copies can be ordered by support opposite to their true scores. Two failed trial crops can precede the winning third region."
+code = [
+  "src/local/window.rs#single_window",
+  "src/local/window.rs#spans",
+  "src/local/window.rs#window",
+  "src/local/affine.rs#crops",
+  "src/local/affine.rs#core",
+  "src/local/wavefront.rs#probe",
+  "src/seed.rs#indexed",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+argument = [
+  "docs/proofs/local-alignment.md#placements-far-apart",
+  "docs/proofs/local-alignment.md#cropping-long-overhangs",
+]
+compare = [
+  "src/local/affine.rs#distant_copies_compete_by_score_not_by_seeds",
+  "src/local/affine.rs#crops_without_room_leave_the_rest_to_the_full_search",
+  "src/tests/local/two_piece.rs#local_window_miss_below_trial_floor_restarts_full_search",
+  "src/tests/local.rs#a_distant_copy_with_fewer_seeds_can_win",
+]
+control = "Compute the uncropped scalar maximum, then compare prices and replay across distant copies and regional misses."
+support = [
+  "src/tests/local/oracle.rs",
+  "src/tests/local/two_piece.rs",
+  "fuzz/fuzz_targets/local.rs",
+  "src/tests/oracle.rs",
+]
+requires = ["local-ceiling"]
+status = "partial"
+open = "The work allowance, row order and number of attempted failures are control flow. They do not prove a missing answer."
+review = "Force a switch, an early sentinel, two empty trial outcomes and an already winning crop followed by a full search, in both orientations."
+
+[local-simple]
+claim = "An immediate local answer from containment, equal flanks, a shifted exact span or one mismatch reaches the maximum similarity."
+for_each = "Fixed-price single-edit probes and near-literal configurable candidates with equal or almost equal lengths."
+boundary = "Check both shifts and clipped edges before relying on a single internal edit. For a single interior configurable mismatch require X≤min(r,g(1)) after excluding a full-length or one-shorter literal span."
+assumes = "When unequal strings have the same length m, m rewards are impossible. With m−1 matches a nonliteral competitor pays at least one edit. The fixed one-edit path loses three transformed units."
+case = "In AABB versus AAAB clipping the first target A and the last query B yields AAB at score six. The whole diagonal scores five."
+code = [
+  "src/local/wavefront.rs#probe",
+  "src/local/affine/near.rs#simple",
+  "src/local/affine/near.rs#literal",
+  "src/local/affine/near.rs#finish",
+  "src/local/affine.rs#core",
+]
+contract = "docs/alignment.md#aligning-two-substrings"
+argument = ["docs/proofs/local-alignment.md#when-simple-local-paths-are-optimal"]
+compare = [
+  "src/tests/local.rs#clipping_can_beat_a_single_internal_edit",
+  "src/tests/local.rs#binary_through_seven",
+  "src/tests/local/affine.rs#exhaustive_binary_sequences_and_variable_rewards",
+  "src/tests/local/two_piece.rs#isolated_local_substitutions_and_literal_shifts",
+]
+control = "Try examples where clipping beats a proposed middle and compare with independent fixed and weighted local optima."
+tests = ["src/tests/local.rs#exact_and_almost_exact_offset_trials"]
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs"]
+requires = ["local-transform", "local-trim"]
+status = "partial"
+open = "An affordable single edit may still lose to a shift. Longer simple paths need additional anchors."
+review = "Test a one-base displacement hidden in a repeat, a literal on either side and an edit tying a lost reward."
+
+[local-anchors]
+claim = "Direct recovery across one inserted block or isolated mismatches requires forced matches on both sides of each charged interval."
+for_each = "Configurable candidates admitted by the near solver, including clipped differing ends and gaps up to 64 bytes."
+boundary = "With candidate loss B, a better path loses at most floor((B−1)/r) short rewards. Require more unique disjoint seeds than floor((B−1)/min(r,g(1))) on each flank. For isolated mismatches need X≤2g(1)."
+assumes = "Search the full competitor displacement range for every four-byte seed. A long-only run disrupts at most one seed internally. A short or ambiguous flank causes no exclusion. Charge differing clipped ends separately."
+case = "A repeated word can move an apparently forced gap. A second insertion cheaper than a mismatch can invalidate the isolated-substitution price."
+code = [
+  "src/local/affine/near.rs#Budget",
+  "src/local/affine/near.rs#new",
+  "src/local/affine/near.rs#anchor",
+  "src/local/affine/near.rs#simple",
+  "src/local/affine/near.rs#finish",
+  "src/local/affine.rs#core",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+argument = ["docs/proofs/local-alignment.md#forced-matches-on-both-sides"]
+compare = [
+  "src/tests/local/two_piece.rs#anchored_local_insertions_on_both_sides_of_the_crossover",
+  "src/tests/local/two_piece.rs#isolated_local_substitutions_and_literal_shifts",
+]
+control = "Use scalar two-piece optima and full script replay for displaced anchors and isolated substitutions on both axes."
+tests = [
+  "src/local/affine/near.rs#unique_seeds_certify_a_gap_but_repeats_do_not",
+  "src/tests/local/two_piece.rs#nearly_literal_paths_check_the_unscaled_optimum",
+]
+support = ["src/tests/local/oracle.rs", "fuzz/fuzz_targets/local.rs"]
+requires = ["local-simple"]
+status = "partial"
+open = "No canonical placement follows from this existence argument. Wide rescaling and direct emission still need checking."
+review = "Vary B around exact multiples of both rewards, alternative occurrences at either extreme, a clipped end and both orientations."
+
+[local-fixed-front]
+claim = "The fixed local probe propagates the highest attainable positive similarity at each legal transformed price and diagonal, or returns a lower floor for restart."
+for_each = "All fixed calls reaching the four-row wavefront after early tests, including reused spills with and without origins."
+boundary = "One clip costs one level, each substitution or gap step three. Intersect both diagonal cones. Retain threshold equality until witnessed. A nonpositive predecessor can restart only at a legal clipping vertex."
+assumes = "Read s−3 in the next circular slot, reset guards and disused spill state, and extend literal matches without crossing the real ends. The maximum may precede either full end."
+case = "Three costly early edits can hide a long late match. Extrapolating a poor first layer can choose another solver but cannot reject the hit."
+code = [
+  "src/local/wavefront.rs#probe",
+  "src/local/wavefront.rs#Cell",
+  "src/local/wavefront.rs#Row",
+  "src/local/wavefront.rs#begin",
+  "src/local/wavefront.rs#predecessors",
+  "src/local/wavefront.rs#extend",
+  "src/local/wavefront.rs#Spills",
+  "src/local.rs#FixedCache",
+]
+contract = "docs/alignment.md#aligning-two-substrings"
+compare = [
+  "src/tests/local.rs#binary_through_seven",
+  "src/tests/local.rs#random_bytes_and_related_sequences",
+  "src/tests/local.rs#asymmetric_clips_and_many_interior_edits",
+  "src/tests/local.rs#fixed_worker_reuses_wide_rows_across_clips_misses_and_global_recovery",
+]
+control = "Compare with full Smith–Waterman prices, independent span checks and run replay on short and clipped examples."
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs", "fuzz/fuzz_targets/local.rs"]
+requires = ["local-crops", "local-simple", "local-witness"]
+status = "partial"
+open = "The independent reference checks returned optima. Every suppressed predecessor and origin is a separate internal argument."
+review = "Trace legal start parity, diagonal cone endpoints and every reused predecessor row through a late shift, an early switch and a miss."
+
+[local-affine-front]
+claim = "Configurable local wavefronts merge gap families only into the completed reach. An inconclusive probe transfers a safe floor to a fresh scan."
+for_each = "One or two active pieces, representable transformed lags and any requested minimum, with optional recovered origins."
+boundary = "At fixed penalty and diagonal the furthest reach has the highest similarity. Extend a gap only from its own plane. Restart on a representable clip sum and parity. An exhausted work budget alone cannot settle the request."
+assumes = "Size each ring for its read lags and move live rows safely when widening. Intersect with both cones. Keep equal-floor hits until witnessed. A restart receives the whole pair and a witnessed or requested minimum."
+case = "A cheaper fresh opening on the short line can be followed by a long run. Taking the other slope without paying its opening can create an impossible high score."
+code = [
+  "src/local/affine/front.rs#Ring",
+  "src/local/affine/front.rs#prepare",
+  "src/local/affine/front.rs#row",
+  "src/local/affine/front.rs#probe",
+  "src/local/affine/front.rs#pay",
+  "src/local/affine/front.rs#best",
+  "src/local/affine.rs#search",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/tests/local/affine.rs#exhaustive_binary_sequences_and_variable_rewards",
+  "src/tests/local/affine.rs#random_affine_pairs_reuse_and_transposition",
+  "src/tests/local/two_piece.rs#random_scoring_bytes_and_related_or_unrelated_dna",
+  "src/local/affine.rs#force_both_gap_planes_through_each_backend",
+  "src/tests/local/two_piece.rs#widening_does_not_pin_the_first_hit_or_clip_a_long_gap",
+]
+control = "Use scalar similarity with separate open states and compare forced backend and public results including widening."
+support = ["src/tests/local/oracle.rs", "src/tests/local/two_piece.rs", "fuzz/fuzz_targets/local.rs"]
+requires = ["local-transform", "local-crops", "local-witness", "local-anchors"]
+status = "partial"
+open = "A floor need not determine either start. Reduced lags and progress decisions require comparison to an unrestricted local table."
+review = "Check the lag guard, the moment a row widens, odd clip parity and a promising prefix followed by a better shifted match."
+
+[local-hull]
+claim = "A certified longest literal run gives the optimal local score without selecting a winning span."
+for_each = "Sparse configurable score-only calls admitted after a switch, with all maximal runs available for examination."
+boundary = "Set C=min(X,g(1)). An end run worth at most C can be clipped with its adjoining edits. If the smaller dimension of the bounding box of maximal runs worth strictly more than C is at most the longest run L, return rL."
+assumes = "Enumerate every literal equal pair and extend each maximal run only at its start. Include both spatial extremes. A sample, count, allocation or box failure leaves the original problem."
+case = "With r=4, X=20 and g(l)=8+4l, ABCDEFGHIJ against ABCZDEFGHIJDEFGHIJ scores 28. Prepending K to both raises the optimum to 32 with the same longest exact length."
+code = ["src/local/affine/hull.rs#score", "src/local/affine.rs#search"]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+argument = [
+  "docs/proofs/local-alignment.md#what-can-we-clip-for-free",
+  "docs/proofs/local-alignment.md#bounding-all-the-matches-that-can-fit",
+  "docs/proofs/local-alignment.md#one-extra-match-changes-the-answer",
+]
+compare = [
+  "src/local/affine.rs#sparse_run_ends_must_pay_for_the_cheapest_bridge",
+  "src/tests/local/affine.rs#random_affine_pairs_reuse_and_transposition",
+]
+control = "Compare the score and cutoff decisions on sparse literal runs with two-piece scalar similarity."
+tests = ["src/local/affine.rs#sparse_run_overflow_depends_on_the_certified_optimum"]
+support = ["src/tests/local/oracle.rs"]
+requires = ["local-affine-front"]
+status = "partial"
+open = "A gapped tie can have different endpoints from the literal winner. This shortcut supplies no location or edit script."
+review = "Test equality at C and L, no matches, a far duplicate, one extra strong byte and refusal with the original minimum."
+
+[local-bands]
+claim = "A speculative local strip supplies a lower score. The subsequent complete search preserves every needed improving or threshold-reaching path."
+for_each = "Fixed or configurable SIMD handoffs with shorter length n, longer m and witnessed or requested floor F."
+boundary = "At least ceil(F/r) pairs must fit. Allow m−ceil(F/r) below and n−ceil(F/r) above. Round outward. Prune a prefix only when the remaining rows cannot recover the deficit. Keep the first maximizing endpoint used for reverse recovery."
+assumes = "A seed, a single-piece trial or an off-center window gives a feasible lower score. Only full equality or a ceiling score can bypass the exact search. Clear stale vertical states whenever the right edge retreats and reopens."
+case = "A first copy can set a high floor but lose to a later copy beyond the initial band. Reopening a column with its previous carry can fabricate a better score."
+code = [
+  "src/local/simd.rs#Band",
+  "src/local/simd.rs#trial_rows",
+  "src/local/simd.rs#solve",
+  "src/local/simd.rs#advance",
+  "src/local/simd.rs#Frontier",
+  "src/local/simd.rs#Peak",
+]
+contract = "docs/alignment.md#aligning-two-substrings"
+compare = [
+  "src/tests/local.rs#a_better_alignment_can_lie_outside_the_first_band",
+  "src/tests/local.rs#a_later_hit_can_reopen_pruned_columns",
+  "src/tests/local/affine.rs#clipped_middle_match_is_only_a_lower_bound",
+  "src/tests/local/two_piece.rs#strip_pruning_and_reverse_widening_across_penalty_scales",
+]
+control = "Check prices against unrestricted Smith–Waterman and weighted tables when a later hit must reopen the band."
+tests = ["src/tests/local.rs#unequal_lengths_and_late_inexact_hit_in_either_order"]
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs"]
+requires = ["local-fixed-front", "local-affine-front"]
+status = "partial"
+open = "Dynamic pruning is stronger than the initial geometric bound. Review the implementation separately at strip boundaries."
+review = "Compare the narrow trial with a full scalar table at an off-center optimum, a threshold tie and a recurring column."
+
+[local-lanes]
+claim = "Signed biased SIMD updates implement a zero floor without changing real letter equality or saturating a reachable winning score."
+for_each = "Fixed linear and one or two affine planes on portable 8-, 16- and 32-bit strips."
+boundary = "Choose i16 only with signed increments and indices including last skew and ceiling≤65535. For byte state require representable increments and no row 255 or column 254 collision. Select wider lanes before capacity is exceeded."
+assumes = "The diagonal, left and upper inputs must belong to the same clock. Reopening cannot beat the best whole line through a switch. Bound active penalties at the ceiling because larger charges reset. Check padded plane products before reserve."
+case = "A literal 255 in rows can match the column pad. An i16 signed index can overflow before a nominal 65535-point score does."
+code = [
+  "src/local/simd.rs#Lane",
+  "src/local/simd.rs#strip",
+  "src/local/simd.rs#prepare",
+  "src/local/simd.rs#byte_symbols",
+  "src/local/simd.rs#search",
+  "src/local/simd.rs#solve",
+  "src/local/affine.rs#search",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/local/simd.rs#strip_edges_partial_lanes_and_pinned_reverse_ties",
+  "src/tests/local/affine.rs#dense_score_distinguishes_literal_padding_and_opposing_gaps",
+  "src/local/affine.rs#force_both_gap_planes_through_each_backend",
+  "src/local/simd.rs#byte_only_search_needs_no_wider_scratch",
+]
+control = "Use scalar Smith–Waterman and two-line similarity through strip edges, literal extremes and partial vectors."
+tests = [
+  "src/local/simd.rs#four_padded_planes_must_fit_before_reserving",
+  "src/local/simd.rs#score_width_changes_without_wrapping",
+]
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs", "src/tests/local/two_piece.rs"]
+requires = ["local-bands"]
+status = "partial"
+open = "Compiler target features and padding vary. One target does not exercise all vector implementations."
+review = "Run all byte values, partial widths, lane limits, swapped lengths, opposing gaps and excessive allocation products."
+
+[local-promote]
+claim = "Widening a live byte strip preserves the peak, current row, completed edge and each open vertical gap in the new score bias."
+for_each = "Eligible scans starting in bytes when the full ceiling exceeds 255 and fixed-width direct recording is inactive."
+boundary = "A strip can gain at most width times reward. Switch before the next strip could reach 256. Resume on the same geometry with the same pruning frontier."
+assumes = "Widen all live fields with the correct zero offset, including a losing line that can become optimal. Reload symbols for the active orientation. Never promote a padded literal collision."
+case = "An open gap can start on the last byte row and win only after promotion. Copying just the best value could pay its opening twice."
+code = [
+  "src/local/simd.rs#widen",
+  "src/local/simd.rs#advance",
+  "src/local/simd.rs#solve",
+  "src/local/simd.rs#Frontier",
+  "src/local/simd.rs#byte_symbols",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/tests/local/two_piece.rs#an_open_gap_can_cross_the_byte_to_wide_boundary",
+  "src/local/simd.rs#byte_promotion_coordinates_and_padding_collisions",
+  "src/tests/local/affine.rs#off_diagonal_gap_crosses_stripes_and_the_byte_ceiling",
+  "src/tests/local/two_piece.rs#score_width_changes_in_both_directions",
+]
+control = "Compare promoted scores and coordinates with scalar similarity on inputs with open gaps across lane and width boundaries."
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs"]
+requires = ["local-lanes"]
+status = "partial"
+open = "The striped profile scorer has a different lane count and transition. It needs its own checks."
+review = "Translate both biases explicitly at scores 254,255 and 256, with both pieces live, then reuse on a smaller pair."
+
+[local-striped]
+claim = "A deferred striped profile can return the unrestricted maximum for one active affine line only under its opening, alphabet and lane guards."
+for_each = "Score-only local search on compiled NEON or AVX2 kernels, with supported 256–4096 column profiles and word-sized ceiling."
+boundary = "Paired-only openings require X≤2e so the ends of opposing gaps can be paired no more expensively. Propagate across lanes to a fixed point. Before widening fold all deferred gaps into H and translate each open vertical state."
+assumes = "At most eight column symbols, a separate all-mismatch profile and no contribution from padding. Check extensions across a whole lane. Byte batches must end before saturation. Unsupported calls continue with the ordinary strips."
+case = "If X>2e two opposing long gaps may be cheaper than pairing their adjacent ends. A false substitution at the sentinel column can also raise the maximum."
+code = ["src/local/simd/striped.rs#score", "src/local/simd/striped.rs#widen", "src/local/simd.rs#solve"]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/local/simd/striped.rs#random_pairs_match_scalar_across_strides_and_prices",
+  "src/local/simd/striped.rs#promotion_keeps_every_open_gap_at_every_row",
+  "src/local/simd/striped.rs#cheap_gaps_cross_all_lanes",
+  "src/tests/local/affine.rs#dense_score_at_length_and_profile_limits",
+]
+control = "Check the striped score directly against scalar affine similarity, including cheap gaps and reuse through promotion."
+tests = [
+  "src/local/simd/striped.rs#unsupported_inputs_are_declined_and_padding_never_matches",
+  "src/local/simd/striped.rs#scores_around_the_byte_ceiling_are_exact",
+]
+support = ["src/tests/local/oracle.rs"]
+requires = ["local-lanes"]
+status = "partial"
+open = "The striped module and its private tests require AArch64 NEON or x86-64 AVX2 at compile time. A run on another build must report absent filters."
+review = "Check X=2e and 2e+1, absent letters, padding, a gap spanning every lane and promotion at every row of a byte batch."
+
+[local-reverse]
+claim = "A reverse recovery returning the known positive peak supplies compatible starts for the selected forward end."
+for_each = "Every local location or path whose unrecorded forward strip found a maximum, including transposition and a late exact suffix."
+boundary = "Use only the winning prefixes. The first forward endpoint in scan order forces every equally good hit within those prefixes to use that corner. Accept a narrower trial only at the known peak. Otherwise widen through both drift cones."
+assumes = "At drift d one line has paid its opening and at least d extensions while at most the remaining paired bytes can earn reward. Take the maximum allowed radius across lines in each direction. Restore swapped origins."
+case = "An early tied match strictly before the chosen corner would invalidate the reverse pin. Keeping an arbitrary later forward tie would need a new argument."
+code = [
+  "src/local/simd.rs#Peak",
+  "src/local/simd.rs#advance",
+  "src/local/simd.rs#recover",
+  "src/local/simd.rs#solve",
+  "src/wavefront.rs#matching_words",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/local/simd.rs#strip_edges_partial_lanes_and_pinned_reverse_ties",
+  "src/tests/local/affine.rs#reverse_recovery_handles_opposing_gaps_and_reused_strips",
+  "src/tests/local/two_piece.rs#strip_pruning_and_reverse_widening_across_penalty_scales",
+]
+control = "Rescore actual slices under a pinned scalar recurrence and replay paths when reversing gaps or widening the search."
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs"]
+requires = ["local-promote"]
+status = "partial"
+open = "The public tie freedom does not remove the internal first-endpoint requirement for this particular recovery method."
+review = "Check repeated prefixes, opposite drift from the initial guess, both gap radii, goal equality and a failed reverse attempt."
+
+[local-scores]
+claim = "Recorded local cells reconstruct an attaining path to a zero boundary by testing a true pair or a whole gap."
+for_each = "Direct configurable forward history or a successful reverse trial within the retained limits, including partial and skewed byte vectors."
+boundary = "Use only the current band and winning prefix, treating unreadable cells as zero. For each positive gap predecessor require H_before=H_now+min_piece(open+length·extend). Reverse output only for a forward scan."
+assumes = "Stored score rows with their skew and pitch cover each tested predecessor. Along a gap the available axis intersection is contiguous. Swap Insert and Delete back to public orientation."
+case = "Two byte vectors sharing a block and an odd pitch can leave stale values on a partial last strip. A winning reverse cell may be in that partial vector."
+code = [
+  "src/local/simd.rs#Recording",
+  "src/local/simd.rs#walk",
+  "src/local/simd.rs#pitch",
+  "src/local/simd.rs#blocks",
+  "src/local/simd.rs#prepare_blocks",
+  "src/local/simd.rs#recover",
+  "src/local/trace.rs#from_scores",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/tests/local/two_piece.rs#byte_trace_with_odd_strip_pitch_and_literal_padding",
+  "src/tests/local/affine.rs#reverse_trace_at_the_byte_score_ceiling",
+  "src/tests/local/affine.rs#clipped_trace_across_score_widths_and_partial_strips",
+  "src/tests/local/two_piece.rs#reuse_across_heavy_clipping_drift_imbalance_ties_and_empty_hits",
+]
+control = "Compare each recovered similarity with an absolute scalar maximum and independently consume the script on the selected slices."
+support = ["src/tests/local/oracle.rs"]
+requires = ["local-reverse", "path-ops"]
+status = "partial"
+open = "A whole-gap equality in recorded H is useful only with correct addressing and continuous reachability."
+review = "Replay steps on both orientations from fresh and dirty history, clipping both sequences, crossing a stripe and changing score widths."
+
+[local-wide]
+claim = "An active transform or internal bound that cannot be represented falls back to original normalized similarity in u128."
+for_each = "Large reward, mismatch, extension, ceiling or recovered global cost, including tiny true optima and either number of affine pieces."
+boundary = "Saturate only at zero when paying penalties. Select the best score before multiplying by the common unit and converting. A true overflow is an error even on a bounded hit."
+assumes = "The dimension limit keeps all arithmetic under 128 bits. Allocate the row product and optional decision matrix with checked sizes. Keep the full winning origins in active gap states."
+case = "An opening near usize::MAX can overflow the doubled transform while a single matching byte still has representable similarity."
+code = [
+  "src/local/affine.rs#weights",
+  "src/local/affine.rs#search",
+  "src/local/affine/wide.rs#prepare",
+  "src/local/affine/wide.rs#solve",
+  "src/local/affine/wide.rs#pay",
+  "src/local/affine/wide.rs#Workspace",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/local/affine.rs#force_both_gap_planes_through_each_backend",
+  "src/tests/local/two_piece.rs#very_large_penalties_and_representable_optima",
+  "src/tests/local/two_piece.rs#overflow_depends_only_on_the_optimum_even_after_normalization",
+  "src/tests/local/affine.rs#invalid_scoring_and_only_the_optimum_can_overflow",
+]
+control = "Determine the maximum in signed wide arithmetic on large penalties, then compare representability and selected spans."
+tests = ["src/local/affine.rs#unreachable_opening_does_not_force_quadratic_traceback"]
+support = ["src/tests/local/oracle.rs", "src/tests/local/two_piece.rs"]
+requires = ["local-transform", "local-crops"]
+status = "partial"
+open = "The retention cap is per buffer. Large path requests can still need one decision per cell. Score and location omit that matrix."
+review = "Compare a representable optimum with a losing overflowing line, then a genuinely overflowing optimum and a miss after reusing wide state."
+
+[local-decisions]
+claim = "Wide local recovery follows each gap's own continuation choices even when another step wins the completed cell."
+for_each = "Each positive wide path, including long and short runs in either orientation and cell histories following a differently sized problem."
+boundary = "The low three bits choose the completed move and a separate flag records each continuing gap. Continue until its opening, then resume completed choices. Convert original row and column offsets before emitting runs."
+assumes = "A gap may survive through a cell whose best path is diagonal. Determine its direction and piece from the preceding traceback state. A positive optimum starts and ends with a real match."
+case = "Paying the opening twice when the best field changes in the middle of a long run can turn a winning two-piece path into a losing one."
+code = [
+  "src/local/affine/wide.rs#solve",
+  "src/local/affine/wide.rs#prepare",
+  "src/local/trace.rs#continuation",
+  "src/local/trace.rs#from_decisions",
+]
+contract = "docs/alignment.md#choosing-affine-local-scores"
+compare = [
+  "src/local/affine.rs#force_both_gap_planes_through_each_backend",
+  "src/tests/local/two_piece.rs#wide_reuse_across_piece_counts_pitches_and_misses",
+  "src/tests/local/two_piece.rs#very_large_penalties_and_representable_optima",
+]
+control = "Exercise both gap planes in forced and wide calls, then reprice each complete gap using the chosen slices."
+support = ["src/tests/local/oracle.rs", "src/tests/local/two_piece.rs"]
+requires = ["local-wide", "path-ops"]
+status = "partial"
+open = "A trace needs the same fresh history pitch, active line count and orientation used for its fill."
+review = "Exercise all four independent continuation flags, ties at opening, empty hits and an intervening miss with changed pitch."
+
+[local-global]
+claim = "When the selected local spans lack a recorded script, a global traceback at their exact internal cost returns a local optimum."
+for_each = "Fixed spans with unit distance and configurable spans with representable transformed prices, excluding all clips."
+boundary = "For fixed scoring use (query span+target span−score)/3 edits. For transformed scoring subtract scale times the normalized hit from clip times the summed lengths. A cheaper global script would strictly improve similarity."
+assumes = "Both spans attain the local score. Reuse the applicable exact scheme, handle a zero cost directly and switch to wide recovery on an unrepresentable active cost. Restore the original offsets only once."
+case = "xxABCDEFy against zABC!DEFww has similarity ten and one target-only gap. Charging either pair of clips to the internal distance would give the wrong edit count."
+code = [
+  "src/local.rs#location",
+  "src/local.rs#align_at_least",
+  "src/local.rs#FixedAligner",
+  "src/local/affine.rs#search",
+  "src/alignment.rs#search",
+  "src/affine/mod.rs#align_at_most",
+  "src/local.rs#cigar",
+  "src/local/affine.rs#cigar",
+]
+contract = "docs/alignment.md#aligning-two-substrings"
+compare = [
+  "src/tests/local.rs#fixed_worker_reuses_wide_rows_across_clips_misses_and_global_recovery",
+  "src/tests/local/affine.rs#random_affine_pairs_reuse_and_transposition",
+  "src/tests/local/two_piece.rs#reuse_across_heavy_clipping_drift_imbalance_ties_and_empty_hits",
+  "src/tests/local/affine.rs#gap_opening_extension_clipping_and_mapping",
+]
+control = "Score chosen slices with pinned scalar alignment and reprice returned edits. Multiple local optima can supply different slices."
+tests = ["src/tests/local.rs#original_coordinates_exclude_both_pairs_of_clips"]
+support = ["src/tests/local/oracle.rs", "src/tests/oracle.rs"]
+requires = ["local-transform", "local-reverse", "local-decisions", "unit-trace", "affine-replay"]
+status = "partial"
+open = "Each call may choose a different tied span or path. The transformation certifies the price on these spans only."
+review = "Verify independent global minima inside both ranges and replay on original input slices after scaled and swapped calls."
+
+[local-peak]
+claim = "Public score, location and path all attain the maximum when it meets the requested minimum. A miss means no qualifying pair of spans exists."
+for_each = "Every completed local request through the fixed functions, reusable fixed worker or configurable local aligner."
+boundary = "Allow any maximizing spans per call. A zero optimum always gives origin ranges. Paths exclude all four free ends, use coalesced forward runs and agree with their own ranges. Only fixed results promise an edit count."
+assumes = "Every speculative failure must leave the complete search available. A returned floor witness alone cannot exclude a better hit. Preserve original units and handle invalid input and allocation separately."
+case = "An interior gap can beat both exact flanks, yet the two-flank script may tie another placement with a different edit pattern. Compare value and replay separately."
+code = [
+  "src/local.rs#score",
+  "src/local.rs#score_at_least",
+  "src/local.rs#locate",
+  "src/local.rs#locate_at_least",
+  "src/local.rs#align",
+  "src/local.rs#align_at_least",
+  "src/local/affine.rs#score",
+  "src/local/affine.rs#score_at_least",
+  "src/local/affine.rs#locate",
+  "src/local/affine.rs#locate_at_least",
+  "src/local/affine.rs#align",
+  "src/local/affine.rs#align_at_least",
+  "src/local/affine.rs#solve",
+]
+contract = "docs/alignment.md#aligning-two-substrings"
+argument = ["docs/proofs/local-alignment.md#what-can-we-clip-for-free"]
+compare = [
+  "src/tests/local.rs#binary_through_seven",
+  "src/tests/local.rs#random_bytes_and_related_sequences",
+  "src/tests/local/affine.rs#exhaustive_binary_sequences_and_variable_rewards",
+  "src/tests/local/affine.rs#random_affine_pairs_reuse_and_transposition",
+  "src/tests/local/two_piece.rs#exhaustive_binary_pairs",
+  "src/tests/local/two_piece.rs#random_scoring_bytes_and_related_or_unrelated_dna",
+  "src/tests/local/two_piece.rs#reuse_across_heavy_clipping_drift_imbalance_ties_and_empty_hits",
+]
+control = "Use unrestricted scalar fixed, affine and two-line maxima, then check each reported span and script independently at minimum thresholds."
+tests = ["src/tests/local/two_piece.rs#clipped_mixed_path_cigar_and_original_coordinates"]
+support = ["src/tests/local/oracle.rs", "fuzz/fuzz_targets/local.rs", "src/tests/oracle.rs"]
+requires = ["local-global", "local-scores", "local-hull", "local-striped", "local-decisions"]
+status = "partial"
+open = "Finite scalar comparisons cover selected scores and paths. They do not prove joint correctness of every optimized route."
+review = "Compare both fixed and configured scalar tables near the threshold. Replay each returned span, edit count, steps and match labels independently."

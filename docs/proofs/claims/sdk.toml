@@ -1,0 +1,394 @@
+[sdk-abi]
+claim = "The published ABI 1 layout, symbols, constants and loader identity remain compatible with earlier clients."
+for_each = "Every supported native 64-bit SDK target using a compatible system ABI and runtime."
+boundary = "Keep fixed output strides, alignments and offsets, including reserved fields. Only size-tagged options may grow. Preserve the loader name and separate ABI major from package version."
+assumes = "A consumer is built against the intended header and loads the matching architecture. Replacement testing links the older client once."
+case = "Moving the signed status word within a 16-byte score record breaks old clients even if the new size stays 16."
+code = [
+  "bitfront-c/include/bitfront.h",
+  "bitfront-c/src/abi_v1.rs",
+  "bitfront-c/src/lib.rs#bitfront_abi_version",
+  "bitfront-c/src/lib.rs#bitfront_version",
+  "bitfront-c/src/lib.rs#bitfront_status_message",
+  "bitfront-c/CMakeLists.txt",
+  "bitfront-c/sonames.txt",
+  "bitfront-c/build.rs",
+  "bitfront-c/Cargo.toml",
+  "bitfront-c/Cargo.lock",
+]
+contract = "docs/c-api.md#binary-compatibility"
+tests = [
+  "bitfront-c/tests/v1.c#abi_v1",
+  "bitfront-c/src/graph/tests.rs#graph_layouts",
+  "bitfront-c/tests/consumer.cpp#cxx_shared",
+  "bitfront-c/tests/consumer.cpp#cxx_static",
+  "bitfront-c/tests/graph.cpp#graph_cxx_shared",
+  "bitfront-c/tests/graph.cpp#graph_cxx_static",
+]
+support = [
+  "bitfront-c/tests/check.h",
+  "bitfront-c/tests/v1.inc",
+  "bitfront-c/tests/replace.cmake",
+  "bitfront-c/tests/CMakeLists.txt",
+]
+status = "partial"
+open = "Use a genuine previous ABI SDK as the baseline. Each platform and loader needs its own check. Rebuilding the new caller cannot demonstrate compatibility."
+review = "Compare layout assertions, exported names, defaults, loader settings and replacement without relinking."
+
+[sdk-prefix]
+claim = "Readers and initializers access only a complete supported options prefix."
+for_each = "Null options and every declared size for pair and search options."
+boundary = "A null reader selects defaults. Check shape before reading the leading size. Reject a short prefix, preserve caller tail bytes and report the initialized size."
+assumes = "The caller has provided the declared allocation. Existing v1 sizes are 104 and 32 bytes and both require natural alignment."
+case = "Giving 103 bytes for pair options fails. Giving 108 initializes the supported prefix and leaves the next four bytes untouched."
+code = [
+  "bitfront-c/src/ffi.rs#options",
+  "bitfront-c/src/ffi.rs#initialize",
+  "bitfront-c/src/lib.rs#bitfront_options_init",
+  "bitfront-c/src/lib.rs#bitfront_search_options_init",
+  "bitfront-c/src/pair.rs#Options",
+  "bitfront-c/src/search.rs#SearchOptions",
+]
+contract = "docs/c-api.md#binary-compatibility"
+tests = [
+  "bitfront-c/tests/consumer.c#c_shared",
+  "bitfront-c/tests/consumer.c#c_static",
+  "bitfront-c/src/tests.rs#reject_wrapping_or_misaligned_storage_before_access",
+  "bitfront-c/tests/v1.c#abi_v1",
+]
+support = ["bitfront-c/tests/v1.inc", "bitfront-c/tests/check.h"]
+requires = ["sdk-abi"]
+status = "partial"
+open = "A future appended field needs its own size and padding review before access."
+review = "Check size before every extension read and examine all callers of the initializers."
+
+[sdk-pointers]
+claim = "Detectable invalid buffer shapes are rejected before constructing a borrowed view."
+for_each = "All nonempty descriptors, arrays and output slots with valid caller lifetimes."
+boundary = "Reject null, misaligned, over-PTRDIFF_MAX or address-wrapping extents, checking nested sequences too. Zero lengths allow null storage. Raw output arrays may be uninitialized."
+assumes = "The caller guarantees provenance, extent, contiguity, initialization of inputs, disjoint writable outputs and synchronization. These checks cannot establish those properties."
+case = "A pointer at SIZE_MAX−1 and length three wraps. An aligned first word alone does not imply an aligned options record."
+code = [
+  "bitfront-c/src/ffi.rs#check",
+  "bitfront-c/src/ffi.rs#borrow",
+  "bitfront-c/src/ffi.rs#array",
+  "bitfront-c/src/ffi.rs#views",
+  "bitfront-c/src/ffi.rs#view",
+  "bitfront-c/src/ffi.rs#outputs",
+  "bitfront-c/src/ffi.rs#output",
+  "bitfront-c/include/bitfront.h",
+]
+contract = "docs/c-api.md#errors-memory-and-threads"
+tests = [
+  "bitfront-c/src/tests.rs#reject_wrapping_or_misaligned_storage_before_access",
+  "bitfront-c/tests/consumer.c#c_shared",
+  "bitfront-c/tests/graph.c#graph_c_shared",
+]
+support = ["bitfront-c/tests/check.h"]
+requires = ["sdk-abi"]
+status = "limit"
+open = "Pointer lifetime, data races, forged handles and use after free are caller obligations. Sanitizer success is limited to executed paths."
+review = "Inspect every unsafe conversion, intermediate multiplication, address range and borrow duration."
+
+[sdk-publish]
+claim = "An owned handle is published only after success and an unwinding panic stays inside the ABI."
+for_each = "Every operation returning a handle through a valid fresh output slot."
+boundary = "Initialize the slot to null. Translate miss or error without ownership transfer. Catch unwinding including a panic dropping the payload. Release each nonnull handle once with its matching destructor."
+assumes = "Unwind-enabled Rust, live library and caller-owned output storage. The caller waits for all readers before destruction."
+case = "A caught panic before returning a constructed handle must yield the panic status with a null slot."
+code = [
+  "bitfront-c/src/ffi.rs#guard",
+  "bitfront-c/src/ffi.rs#handle",
+  "bitfront-c/src/ffi.rs#release",
+  "bitfront-c/src/lib.rs#Status",
+  "bitfront-c/src/lib.rs#bitfront_results_free",
+  "bitfront-c/src/lib.rs#bitfront_searcher_free",
+  "bitfront-c/src/graph.rs#bitfront_graph_free",
+  "bitfront-c/src/graph.rs#bitfront_graph_results_free",
+]
+contract = "docs/c-api.md#errors-memory-and-threads"
+tests = [
+  "bitfront-c/src/tests.rs#panic_payload_is_released_even_if_its_destructor_panics",
+  "bitfront-c/src/tests.rs#panic_does_not_publish_a_handle_or_cross_the_abi",
+  "bitfront-c/tests/consumer.c#c_shared",
+  "bitfront-c/tests/graph.c#graph_c_shared",
+]
+requires = ["sdk-pointers"]
+status = "partial"
+open = "Allocator aborts, process termination and invalid caller storage cannot be recovered by this boundary."
+review = "Review fallible work after ownership moves and the last use of each borrowed pointer."
+
+[sdk-pair]
+claim = "A C pair request preserves the Rust model, axes, cutoffs and error classification."
+for_each = "Every valid numeric mode, tariff and flag, including default options and empty inputs."
+boundary = "Null score options take global unit distance. Distinguish missing maximum from an explicit inclusive one. Local uses a minimum. A cutoff miss returns MISS and an invalid mode returns an error."
+assumes = "64-bit widths and initialized option prefix. Location and path may choose different equal-cost spans."
+case = "A NUL inside A,NUL,B participates in scoring. A zero maximum can miss while a zero local floor permits an empty result."
+code = [
+  "bitfront-c/src/pair.rs#plan",
+  "bitfront-c/src/pair.rs#score",
+  "bitfront-c/src/pair.rs#locate",
+  "bitfront-c/src/pair.rs#align",
+  "bitfront-c/src/lib.rs#flag",
+  "bitfront-c/src/lib.rs#word",
+  "bitfront-c/src/lib.rs#bitfront_score",
+  "bitfront-c/src/lib.rs#bitfront_locate",
+  "bitfront-c/src/lib.rs#bitfront_align",
+]
+contract = "docs/c-api.md#choose-an-operation"
+compare = [
+  "bitfront-c/src/tests.rs#edit_modes_binary_ties_and_bounds",
+  "bitfront-c/src/tests.rs#affine_costs_free_ends_and_local_similarity",
+]
+control = "Decode and rescore returned CIGAR runs against the actual spans. This checks feasibility separately from native score parity."
+tests = [
+  "bitfront-c/src/tests/conformance.rs#shared_contract",
+  "bitfront-c/tests/consumer.c#c_shared",
+  "bitfront-c/tests/consumer.c#c_static",
+]
+support = ["cli/tests/conformance.tsv", "bitfront-c/tests/check.h"]
+requires = ["sdk-prefix", "sdk-publish", "pairs-ranges"]
+status = "partial"
+open = "The Rust comparisons use related engines. Separate CIGAR replay checks feasibility on the returned bytes."
+review = "Compare direct null-options scoring against the plan and exercise option errors, local floors and tied paths."
+
+[sdk-batch]
+claim = "Pair batches keep one slot per target on success and require discarding all outputs on a call error."
+for_each = "Shared-query score and path batches with any count, including zero."
+boundary = "Validate the plan even without work. Each job computes a single pair. Preserve misses in position. A bad configuration or per-pair overflow fails the batch. Scalar outputs may already have been written."
+assumes = "Joined indexed jobs, disjoint output memory and all inputs live through return. Read slots only after success."
+case = "With one invalid target after a hit, a score slot might be written before the error. A failed align batch cannot publish its handle."
+code = [
+  "bitfront-c/src/pair.rs#batch",
+  "bitfront-c/src/pair.rs#ScoreResult",
+  "bitfront-c/src/lib.rs#bitfront_score_many",
+  "bitfront-c/src/lib.rs#bitfront_align_many",
+  "bitfront-c/src/results.rs#batch",
+  "bitfront-c/src/ffi.rs#outputs",
+]
+contract = "docs/c-api.md#errors-memory-and-threads"
+tests = [
+  "bitfront-c/tests/consumer.c#c_shared",
+  "bitfront-c/tests/consumer.c#c_static",
+  "bitfront-c/tests/consumer.cpp#cxx_shared",
+  "bitfront-c/src/tests/conformance.rs#shared_contract",
+]
+support = ["cli/tests/conformance.tsv", "bitfront-c/tests/check.h"]
+requires = ["sdk-pair", "pairs-order"]
+status = "partial"
+open = "Worker failure ordering is outside the call contract. Separate graph batches can preserve individual errors."
+review = "Audit empty validation, partial writes, status values and target indices together."
+
+[sdk-search]
+claim = "Compiled C panels own their patterns and return a flat ordered hit list or an explicit call error."
+for_each = "Every supported alphabet, strand and reporting code with independent records."
+boundary = "Automatic literal search is forward. Validate cutoff per pattern. Preserve duplicates, reporting mode and indices. Zero hits gives OK and count zero. Contains tests existence without collecting paths."
+assumes = "Copy the compiled state before pattern owners return. Only validated flags and native sizes enter Rust. No overhangs are requested."
+case = "Overwrite the caller pattern buffer after compilation. Hits on duplicated patterns retain different indices. A missing record produces no hit slot."
+code = [
+  "bitfront-c/src/search.rs#compile",
+  "bitfront-c/src/search.rs#default",
+  "bitfront-c/src/lib.rs#bitfront_searcher_new",
+  "bitfront-c/src/lib.rs#bitfront_contains",
+  "bitfront-c/src/lib.rs#bitfront_search",
+  "bitfront-c/src/lib.rs#bitfront_search_many",
+  "bitfront-c/src/results.rs#search",
+]
+contract = "docs/c-api.md#compile-and-reuse-a-panel"
+tests = [
+  "bitfront-c/src/tests.rs#panels_match_native_record_strand_and_path_order",
+  "bitfront-c/src/tests/conformance.rs#shared_contract",
+  "bitfront-c/tests/consumer.c#c_shared",
+  "bitfront-c/tests/consumer.cpp#cxx_shared",
+]
+support = ["cli/tests/conformance.tsv", "bitfront-c/tests/check.h"]
+requires = [
+  "sdk-prefix",
+  "sdk-publish",
+  "search-compile",
+  "search-routes",
+  "search-visitors",
+  "search-presence",
+  "panel-order",
+]
+status = "partial"
+open = "Same-engine parity does not establish all-hit completeness. Large alternative sets can exhaust storage."
+review = "Check alphabet defaults, index rebasing, status codes and panel ownership."
+
+[sdk-views]
+claim = "Pair and search result accessors expose the right interval, strand, row status and borrowed CIGAR."
+for_each = "All valid result handles, hits, missing rows and out-of-range lookups."
+boundary = "Original half-open intervals. Query-only I, target-only D. Search paths follow the forward target. Length excludes the trailing NUL. A miss and an out-of-range lookup return different statuses."
+assumes = "Storage belongs to the immutable result until its matching free. Accessors may copy values, while returned pointers retain that lifetime."
+case = "An empty path has a real zero-length CIGAR. Accessing the next missing row cannot reuse its pointer as a new hit."
+code = [
+  "bitfront-c/src/results.rs#store",
+  "bitfront-c/src/results.rs#get",
+  "bitfront-c/src/results.rs#len",
+  "bitfront-c/src/results.rs#Hit",
+  "bitfront-c/src/lib.rs#bitfront_results_count",
+  "bitfront-c/src/lib.rs#bitfront_results_get",
+  "bitfront-c/src/lib.rs#bitfront_results_free",
+  "bitfront-c/src/results.rs#new",
+  "bitfront-c/src/results.rs#single",
+]
+contract = "docs/c-api.md#errors-memory-and-threads"
+tests = [
+  "bitfront-c/src/tests.rs#edit_modes_binary_ties_and_bounds",
+  "bitfront-c/src/tests.rs#panels_match_native_record_strand_and_path_order",
+  "bitfront-c/tests/consumer.c#c_shared",
+  "bitfront-c/tests/consumer.cpp#cxx_shared",
+  "bitfront-c/tests/consumer.cpp#cxx_static",
+]
+support = ["bitfront-c/tests/check.h"]
+requires = ["sdk-search", "sdk-batch", "path-cigar"]
+status = "partial"
+open = "The caller must stop using every borrowed string before freeing the result or unloading the library."
+review = "Trace packed buffer offsets, terminators and lifetime of each exposed field."
+
+[sdk-target]
+claim = "A successful C graph constructor owns one complete prepared immutable target."
+for_each = "Explicit node and edge arrays or complete uncompressed GFA and snapshot inputs."
+boundary = "Reserve zero and SIZE_MAX for endpoints. Labels are literal bytes. Preserve sparse IDs. Return data or overflow errors separately from a null handle on failure."
+assumes = "Copy all borrowed data needed after return. The C handle retains the DAG without imported segment metadata. Share it only while live."
+case = "An edge from the source to sink allows an empty path. A cycle or labelled endpoint must fail even if another branch is valid."
+code = [
+  "bitfront-c/src/graph.rs#new",
+  "bitfront-c/src/graph.rs#read",
+  "bitfront-c/src/graph.rs#bitfront_graph_new",
+  "bitfront-c/src/graph.rs#bitfront_graph_read",
+  "bitfront-c/src/graph.rs#bitfront_graph_free",
+]
+contract = "docs/c-api.md#prepare-a-graph-and-align-independent-queries"
+tests = [
+  "bitfront-c/src/graph/tests.rs#graph_operations_match_all_public_objectives_on_gfa_and_snapshot",
+  "bitfront-c/tests/graph.c#graph_c_shared",
+  "bitfront-c/tests/graph.c#graph_c_static",
+  "bitfront-c/tests/graph.cpp#graph_cxx_shared",
+  "bitfront-c/tests/graph.cpp#graph_cxx_static",
+]
+support = ["tests/fixtures/graph/branch.gfa", "tests/fixtures/graph/reads.bfg", "bitfront-c/tests/check.h"]
+requires = ["sdk-publish", "graph-dag", "wire-gfa", "wire-snapshot"]
+status = "partial"
+open = "Topology identity is required. C cannot recover segment coordinates discarded during construction."
+review = "Inspect allocation, malformed input handling, ID conversion and graph ownership."
+
+[sdk-request]
+claim = "Graph option conversion preserves the objective and distinguishes invalid shared descriptors from individual failures."
+for_each = "All scalar and batch graph modes, including optional per-query bounds."
+boundary = "Null options mean global unit cost. Reject suffix, unit free ends, reserved bound bits and shared plus individual cutoffs. Target allowances count graph bytes. Preflight every descriptor before launching workers."
+assumes = "Queries remain readable and outputs disjoint until return. Each worker owns its scratch. A missing bound selects the unbounded request."
+case = "One overlong query allowance can fail only the short read. A reserved field on its bound instead invalidates the whole call."
+code = [
+  "bitfront-c/src/graph.rs#graph_worker",
+  "bitfront-c/src/graph.rs#cutoff",
+  "bitfront-c/src/graph.rs#requests",
+  "bitfront-c/src/graph.rs#bitfront_graph_score",
+  "bitfront-c/src/graph.rs#bitfront_graph_align",
+]
+contract = "docs/c-api.md#prepare-a-graph-and-align-independent-queries"
+tests = [
+  "bitfront-c/src/graph/tests.rs#graph_operations_match_all_public_objectives_on_gfa_and_snapshot",
+  "bitfront-c/tests/graph.c#graph_c_shared",
+  "bitfront-c/tests/graph.c#graph_c_static",
+]
+support = ["tests/fixtures/graph/branch.gfa", "bitfront-c/tests/check.h"]
+requires = ["sdk-target", "sdk-prefix", "batch-request"]
+status = "partial"
+open = "Shared and per-slot errors must be retested whenever another bound or mode is introduced."
+review = "Check numeric discriminants, conversion order, per-query allowance validation and array lengths."
+
+[sdk-slots]
+claim = "Successful C graph batches preserve individual misses, failures and later hits."
+for_each = "Every graph score or path array with a successful call status."
+boundary = "Preserve index and status for each query. An explicit maximum can miss where an unbounded request overflows. Path access checks the row status first. Zero count accepts a null array."
+assumes = "All input checks finish before the joined work. A failure to allocate the results still fails the call."
+case = "A read with excessive free ends can precede a valid hit at index one. Unwrapping every row after checking only the call status is incorrect."
+code = [
+  "bitfront-c/src/graph.rs#bitfront_graph_score_many",
+  "bitfront-c/src/graph.rs#bitfront_graph_align_many",
+  "bitfront-c/src/graph/results.rs#new",
+  "bitfront-c/src/graph/results.rs#row",
+  "bitfront-c/src/graph.rs#bitfront_graph_results_count",
+  "bitfront-c/src/graph/results.rs#len",
+]
+contract = "docs/c-api.md#prepare-a-graph-and-align-independent-queries"
+tests = [
+  "bitfront-c/src/graph/tests.rs#graph_operations_match_all_public_objectives_on_gfa_and_snapshot",
+  "bitfront-c/tests/graph.c#graph_c_shared",
+  "bitfront-c/tests/graph.c#graph_c_static",
+  "bitfront-c/tests/graph.cpp#graph_cxx_shared",
+]
+support = ["tests/fixtures/graph/branch.gfa", "bitfront-c/tests/check.h"]
+requires = ["sdk-request", "batch-order", "graph-overflow"]
+status = "partial"
+open = "A path array can retain every walk. Caller chunking controls the number of pending slots."
+review = "Compare call-level and per-slot errors, oversized walks and sparse success after failure."
+
+[sdk-strand]
+claim = "C graph strand operations report the chosen sign and keep invalid queries distinct from misses."
+for_each = "Every explicit forward, reverse or both policy on score and path requests."
+boundary = "Reject AUTO. Forward wins ties. A reverse request uses original query allowances. Invalid required DNA fails the query. Write zero score and strand on non-hit batch score slots. A legacy path reports +1."
+assumes = "The dedicated score layout includes signed strand and status. The caller checks the result status before inspecting a field."
+case = "An invalid U in a clipped flank still fails Both. At cost zero ACGT against ACG with one free original query prefix byte hits only on reverse."
+code = [
+  "bitfront-c/src/graph/strands.rs#policy",
+  "bitfront-c/src/graph/strands.rs#sign",
+  "bitfront-c/src/graph/strands.rs#bitfront_graph_score_stranded",
+  "bitfront-c/src/graph/strands.rs#bitfront_graph_align_stranded",
+  "bitfront-c/src/graph/strands.rs#bitfront_graph_score_many_stranded",
+  "bitfront-c/src/graph/strands.rs#bitfront_graph_align_many_stranded",
+  "bitfront-c/src/graph/strands.rs#bitfront_graph_results_strand",
+  "bitfront-c/src/graph/results.rs#strand",
+]
+contract = "docs/c-api.md#select-the-graph-query-strand"
+compare = ["bitfront-c/src/graph/tests.rs#stranded_entry_points_preserve_ordinary_winners"]
+control = "Use ordinary solves to obtain per-orientation witnesses. The reduction is independent of the wrapper, with shared solvers."
+tests = [
+  "bitfront-c/src/graph/tests.rs#graph_layouts",
+  "bitfront-c/tests/graph.c#graph_c_shared",
+  "bitfront-c/tests/graph.c#graph_c_static",
+  "bitfront-c/tests/graph.cpp#graph_cxx_shared",
+]
+support = [
+  "tests/fixtures/graph/branch.gfa",
+  "bitfront-c/tests/check.h",
+  "tests/fixtures/graph/acg.gfa",
+  "tests/fixtures/graph/ggac.gfa",
+  "tests/fixtures/graph/ggatc.gfa",
+  "tests/fixtures/graph/reads.bfg",
+]
+requires = ["sdk-slots", "strand-allowances", "strand-choice", "strand-range", "strand-errors"]
+status = "partial"
+open = "Two scalar witnesses check reduction. The C consumers cover asymmetric clipping on ACGT. Extend the same boundary to both batch result layouts and the C++ wrapper."
+review = "Compare failure precedence, zeroed slots, sign and swapped allowances for all policies."
+
+[sdk-walk]
+claim = "Graph accessors expose one consistent owned path, with borrowed strings valid through result lifetime."
+for_each = "Every successful path slot and each requested run or vertex, including empty walks."
+boundary = "Return the original query interval, solver-frame cuts and ordered walk and edits. Check row then element bounds. Include deleted vertices. NUL terminate the extended CIGAR and exclude the terminator from length."
+assumes = "The result owns placements independently of graph and queries. Borrowed strings expire when the result is freed."
+case = "After releasing the input graph, a deletion still has its vertex. Index equal to the walk length is out of range. A reverse path consumes its oriented slice."
+code = [
+  "bitfront-c/src/graph/results.rs#get",
+  "bitfront-c/src/graph/results.rs#vertex",
+  "bitfront-c/src/graph/results.rs#run",
+  "bitfront-c/src/graph/results.rs#Cigars",
+  "bitfront-c/src/graph.rs#bitfront_graph_results_get",
+  "bitfront-c/src/graph.rs#bitfront_graph_results_vertex",
+  "bitfront-c/src/graph.rs#bitfront_graph_results_run",
+  "bitfront-c/src/graph.rs#bitfront_graph_results_free",
+]
+contract = "docs/c-api.md#prepare-a-graph-and-align-independent-queries"
+tests = [
+  "bitfront-c/src/graph/tests.rs#graph_operations_match_all_public_objectives_on_gfa_and_snapshot",
+  "bitfront-c/src/graph/tests.rs#stranded_entry_points_preserve_ordinary_winners",
+  "bitfront-c/tests/graph.c#graph_c_shared",
+  "bitfront-c/tests/graph.cpp#graph_cxx_shared",
+  "bitfront-c/tests/graph.cpp#graph_cxx_static",
+]
+support = ["tests/fixtures/graph/branch.gfa", "bitfront-c/tests/check.h"]
+requires = ["sdk-strand", "graph-feasible"]
+status = "partial"
+open = "Memory safety still needs valid handle lifetimes and synchronization. Replay alone does not decide canonicality."
+review = "Check the two coordinate frames, offsets, missing rows and independent result lifetime after freeing a graph."

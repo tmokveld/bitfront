@@ -1,0 +1,632 @@
+[cli-decode]
+claim = "Detection and optional gzip decoding preserve each byte of the record stream once."
+for_each = "Every input file or pipe including concatenated members and an explicit format override."
+boundary = "Inspect a second byte only after 0x1f. Replay the prefix without seeking. Auto uses the first decoded byte. Strip LF and an immediately preceding CR from text."
+assumes = "The decompressor delivers concatenated members or signals an error. Records begin at byte zero."
+case = "An LF alone is an empty text record on a live pipe. A bare final CR remains data."
+code = [
+  "cli/src/input.rs#decoded",
+  "cli/src/input.rs#records",
+  "cli/src/input.rs#read_record",
+  "cli/src/line.rs#content",
+  "cli/src/line.rs#read",
+  "cli/src/input.rs#open",
+  "cli/src/input.rs#next",
+]
+contract = "docs/cli.md#patterns-and-input-files"
+tests = [
+  "cli/tests/cli.rs#filter_preserves_wrapped_fastq_and_decodes_concatenated_gzip",
+  "cli/tests/pairs.rs#a_single_lf_is_a_complete_query_before_eof",
+  "cli/tests/cli.rs#text_modes_preserve_input_and_escape_tsv_fields",
+]
+status = "partial"
+open = "The gzip implementation and arbitrary operating system short reads remain trusted."
+review = "Inspect prefix replay and EOF behavior with one-byte buffers and partial headers."
+
+[cli-fasta]
+claim = "Wrapped FASTA decoding yields the same bytes, IDs, line numbers and certified clean spans as reading each line."
+for_each = "Every buffer split, regular-row speculation, refill and continuation of a FASTA body."
+boundary = "A line-initial > starts the next header. Verify terminators and hidden LF before committing a regular run. Preserve split CRLF, reuse the header on a continuation and recompute spans when folding."
+assumes = "A clean span contains only normalized ACGT. Uncertified bytes remain searchable."
+case = "A hidden LF one column before the predicted terminator can introduce a real header. Reusing the old stride would splice records."
+code = [
+  "cli/src/input.rs#read_record",
+  "cli/src/input/fasta.rs#read",
+  "cli/src/input/fasta.rs#regular",
+  "cli/src/input/fasta.rs#irregular",
+  "cli/src/input/fasta.rs#normalize",
+  "cli/src/input/fasta.rs#detect",
+  "cli/src/input/fasta.rs#continuing",
+]
+contract = "docs/cli.md#formats-and-command-discovery"
+tests = [
+  "cli/src/input.rs#hidden_lf_at_an_unexpected_column_invalidates_the_row_layout",
+  "cli/src/input.rs#prefetched_crlf_and_canonical_hints_survive_partial_rows_and_reuse",
+  "cli/src/input.rs#interrupted_fasta_read_preserves_split_crlf_and_physical_line_numbers",
+  "cli/tests/cli.rs#changed_fasta_wrapping_preserves_boundary_hits_and_raw_records",
+  "cli/src/input.rs#fasta_boundaries_preserve_headers_and_split_crlf",
+  "cli/src/input.rs#parallel_fasta_groups_megabase_records_before_an_oversized_tail",
+  "cli/src/input.rs#regular_fasta_copies_overlapping_row_ends_and_replays_hidden_crlf",
+  "cli/tests/cli.rs#malformed_fasta_header_reports_the_physical_line_after_a_long_record",
+]
+requires = ["cli-decode"]
+status = "partial"
+open = "Independent scalar decoding over all buffer cuts would strengthen irregular and parallel paths."
+review = "Trace speculative advances, header detection and span reset at every refill."
+
+[cli-fastq]
+claim = "Only complete FASTQ records reach a solver. Quality values affect framing and copying alone."
+for_each = "Each wrapped read, including empty sequences and marker bytes inside qualities."
+boundary = "Read to a line starting +, then at least one quality line and exactly the decoded sequence byte count. Reject missing or excess data before delivery."
+assumes = "Headers begin with @ and a valid nonempty UTF-8 identifier token. Raw storage is distinct from folded sequence bytes."
+case = "A quality line beginning @ is data. A one-byte short last record must leave previous complete records intact."
+code = ["cli/src/input.rs#read_record", "cli/src/input.rs#line", "cli/src/line.rs#content"]
+contract = "docs/cli.md#formats-and-command-discovery"
+tests = [
+  "cli/src/input.rs#folding_leaves_wrapped_fastq_and_quality_intact",
+  "cli/src/input.rs#fastq_reuses_batches_and_reports_truncated_quality_after_the_valid_prefix",
+  "cli/tests/consensus.rs#gzip_fastq_quality_values_do_not_change_support_or_graph_exports",
+]
+requires = ["cli-decode"]
+status = "partial"
+open = "This checks byte counts, not the biological validity of quality values."
+review = "Exercise truncated records, blank qualities and special leading bytes."
+
+[cli-prefetch]
+claim = "Concurrent input delivery preserves record order, valid prefixes and early stop."
+for_each = "Every regular file eligible for read-ahead and every serial stream."
+boundary = "Deliver a ready prefix before a later parse error. A visitor failure stops delivery and unblocks channel waits. Isolate oversized tails without splitting record ownership."
+assumes = "The reader eventually returns and the parser and consumer agree on continuation state. Capacity targets can be exceeded by one input."
+case = "One very large FASTA record between two tiny records must not disappear at a batch split."
+code = [
+  "cli/src/input.rs#for_each_batch",
+  "cli/src/input.rs#fill_batch",
+  "cli/src/input.rs#release_excess",
+  "cli/src/input/fasta.rs#prefetch",
+  "cli/src/main.rs#run",
+  "cli/src/input.rs#storage",
+]
+contract = "docs/cli.md#parallel-search-and-ordering"
+tests = [
+  "cli/src/input.rs#read_ahead_delivers_prior_records_before_a_parse_error",
+  "cli/src/input.rs#visitor_error_stops_read_ahead",
+  "cli/src/input.rs#mixed_lengths_isolate_oversized_records_then_resume_batching",
+  "cli/src/input.rs#streams_and_serial_search_stop_before_the_next_read",
+  "cli/tests/cli.rs#multiple_fastq_batches_keep_file_order_and_filter_records_only_once",
+]
+requires = ["cli-fasta", "cli-fastq"]
+status = "partial"
+open = "Cancellation cannot interrupt every operating system read. Thread schedules are sampled."
+review = "Review channel ownership, oversize isolation and serial eligibility."
+
+[cli-patterns]
+claim = "Each input file uses its own declared search semantics and the ordered pattern panel."
+for_each = "All search, grep, filter and agrep invocations, including mixed formats across files."
+boundary = "Require k smaller than every pattern. Text is forward literal with optional ASCII folding. FASTA and FASTQ fold ASCII and default to both strands even for literal search."
+assumes = "One stdin owner. Searcher is compiled per file and pattern IDs and bytes remain paired. Default sequence matching uses IUPAC and a target N filter."
+case = "A lowercase text record can miss where the same FASTA body hits. A self-reverse pattern must not double its count."
+code = [
+  "cli/src/args.rs#patterns",
+  "cli/src/args.rs#alphabet",
+  "cli/src/args.rs#fraction",
+  "cli/src/args.rs#mode",
+  "cli/src/main.rs#run",
+  "cli/src/main.rs#canonical_spans",
+  "cli/src/args.rs#text",
+]
+contract = "docs/cli.md#matching-rules"
+compare = ["cli/tests/cli.rs#all_ends_agree_with_scalar_dp_across_search_partitions"]
+control = "Score endpoints using scalar dynamic programming and compare parsed output across search partitions."
+tests = [
+  "cli/tests/cli.rs#named_patterns_files_and_existing_outputs",
+  "cli/tests/cli.rs#mixed_panels_match_independent_strands_and_original_pattern_order",
+  "cli/tests/cli.rs#iupac_intersection_is_not_transitive_and_n_filter_uses_the_target_span",
+  "cli/tests/cli.rs#ambiguous_multiblock_indels_have_the_same_score_and_path",
+  "cli/tests/cli.rs#local_minima_and_best_do_not_lose_a_later_or_overlapping_hit",
+  "cli/tests/cli.rs#n_fraction_counts_the_actual_gapped_span_including_insertions",
+  "cli/tests/cli.rs#paired_filter_rejects_n_rich_hits_and_finds_reverse_only_records",
+  "cli/tests/cli.rs#sequence_strands_share_original_coordinates_but_never_join_records",
+]
+requires = ["cli-prefetch", "search-compile", "search-prepare", "search-orientation", "search-span"]
+status = "partial"
+open = "Finite panel checks do not exercise every alphabet, folding and clipping combination."
+review = "Check per-file reconstruction, strand defaults, pattern order and stdin validation."
+
+[cli-windows]
+claim = "FASTA windows own each eligible end once with enough history for recovery and context."
+for_each = "Every split record in All or Minima without record copying, previews or overhangs."
+boundary = "For maximum pattern m, limit k and flank c, keep m+k+2c+1 bytes. Cut a nonfinal part at length−c−1 and advance by length−overlap. Carry the last minimum across cuts and finish exactly once."
+assumes = "Only split when overlap fits and progress is positive. The spare byte protects an unresolved CRLF. Other modes keep whole records."
+case = "A plateau can span three windows. A rise just after a cut can select the preceding end. Finalizing at every cut duplicates it."
+code = [
+  "cli/src/windows.rs#configure",
+  "cli/src/windows.rs#process",
+  "cli/src/input.rs#split_fasta",
+  "cli/src/input/fasta.rs#read",
+  "cli/src/main.rs#run",
+  "src/search.rs#WindowSearch",
+  "cli/src/windows.rs#active",
+  "src/search.rs#visit",
+]
+contract = "docs/cli.md#parallel-search-and-ordering"
+tests = [
+  "cli/src/windows.rs#tiny_windows_match_whole_records_in_both_outputs_and_counts",
+  "cli/src/windows.rs#a_gap_after_the_cut_selects_the_previous_end",
+  "cli/src/windows.rs#a_plateau_can_cross_more_than_one_window",
+  "cli/tests/cli.rs#grep_preserves_a_gapped_hit_across_a_wrapped_chunk_boundary",
+  "cli/src/input.rs#window_release_precedes_eof_and_keeps_physical_line_numbers",
+  "cli/tests/cli.rs#batch_minima_and_best_keep_overlap_across_different_partitions",
+  "cli/tests/cli.rs#worker_count_does_not_change_strands_coordinates_context_or_filters",
+]
+requires = ["cli-patterns", "search-chunks", "search-minima", "search-delay"]
+status = "partial"
+open = "The whole-record control shares the search engine. Cross-check new cut rules against scalar complete-record results."
+review = "Recalculate the retained history for all new end or context policies."
+
+[cli-spill]
+claim = "Delayed window output preserves pattern, strand and destination order through spill and cleanup."
+for_each = "Every split record with multiple output lanes, even when the file boundary falls within one row."
+boundary = "Emit lane zero immediately. Buffer others by pattern index, reverse bit and destination. Drain before the single record end. Aggregates do not need formatted rows."
+assumes = "Temporary space and row writes succeed or surface an error. The search delivers ordered ends within each lane."
+case = "A reverse hit before the first cut must wait for a later forward hit. A spill inside a row must preserve its suffix."
+code = [
+  "cli/src/windows.rs#write_row",
+  "cli/src/windows.rs#spill",
+  "cli/src/windows.rs#drain",
+  "cli/src/windows.rs#process",
+  "cli/src/main.rs#event",
+]
+contract = "docs/cli.md#parallel-search-and-ordering"
+tests = [
+  "cli/src/windows.rs#spilling_mid_row_preserves_strand_order_and_counts",
+  "cli/src/windows.rs#input_and_output_errors_remove_spills_without_selecting_the_record",
+  "cli/tests/cli.rs#grep_reports_both_sides_of_a_fasta_window_in_strand_order",
+]
+requires = ["cli-windows", "panel-order"]
+status = "partial"
+open = "An error can leave rows already sent to a destination."
+review = "Check byte boundaries, cleanup and order for each new output lane."
+
+[cli-hits]
+claim = "Oriented regions and CIGARs describe the same bytes as the reported search hit."
+for_each = "Every forward or reverse hit in TSV, JSONL and context displays, including clipped and binary slices."
+boundary = "Output forward target coordinates and original pattern coordinates. Default reverse rows orient target and path to the pattern. SAM ordering changes their direction alone. Escape fields and retain non-UTF-8 JSON bytes in hex."
+assumes = "Use the selected alignment exactly once, restore offsets and retain originals when matching folded text."
+case = "Reversing a clipped suffix must not turn its original pattern start into zero. A multibyte character can straddle a rendering buffer."
+code = [
+  "cli/src/main.rs#event",
+  "cli/src/render.rs#match_fields",
+  "cli/src/render.rs#row",
+  "cli/src/render.rs#tsv",
+  "cli/src/render.rs#jsonl",
+  "cli/src/render.rs#grep",
+  "cli/src/render.rs#json_region",
+  "cli/src/line.rs#field",
+  "cli/src/line.rs#escape",
+  "cli/src/render.rs#header",
+]
+contract = "docs/cli.md#hit-fields"
+tests = [
+  "cli/tests/jsonl.rs#sam_changes_reverse_regions_and_paths_but_not_coordinates",
+  "cli/tests/jsonl.rs#clipped_pattern_region_keeps_original_orientation",
+  "cli/tests/jsonl.rs#reverse_region_validates_utf8_after_orientation_across_chunks",
+  "cli/tests/cli.rs#both_sides_of_long_n_runs_keep_full_context_and_global_coordinates",
+  "cli/src/render.rs#escaped_columns_keep_gaps_and_substitutions_aligned",
+  "cli/src/render.rs#plain_and_tsv_escape_ids_context_and_sequences",
+  "cli/src/render.rs#reverse_hit_reorients_only_the_tsv_region_and_path",
+  "cli/tests/cli.rs#clipped_query_coordinates_stay_in_original_orientation",
+  "cli/tests/jsonl.rs#search_round_trips_text_and_reports_byte_coordinates",
+]
+requires = ["cli-spill", "search-recover", "search-clip-trace", "path-cigar"]
+status = "partial"
+open = "Encoding tests do not independently choose an optimal path."
+review = "Check orientation, checked global offsets and byte escaping at either edge."
+
+[cli-totals]
+claim = "Hit totals, record counts, histograms and copied records use the correct unit of selection."
+for_each = "Every selected endpoint or alternative and every record, including misses and duplicate names, while counters fit u64."
+boundary = "Presence can stop once found. Endpoints count every emitted alternative. End counts the record once and resets per-record counts. Invert applies only to selection. Publish overall totals at clean completion."
+assumes = "Each record ends once, even if later windows can skip search. End scores index k+1 bins. Record output retains raw bytes."
+case = "Two alternatives on one read mean two hits and one matching record. Copying across files preserves a trailing bare CR."
+code = [
+  "cli/src/aggregate.rs#new",
+  "cli/src/aggregate.rs#detail",
+  "cli/src/aggregate.rs#event",
+  "cli/src/aggregate.rs#finish",
+  "cli/src/main.rs#detail",
+  "cli/src/main.rs#event",
+  "cli/src/main.rs#finish",
+  "cli/src/render.rs#statistics",
+  "cli/src/aggregate.rs#needs_id",
+]
+contract = "docs/cli.md#counts-summaries-and-previews"
+tests = [
+  "cli/tests/reports.rs#reports_count_selected_hits_but_each_matching_record_only_once",
+  "cli/tests/reports.rs#summary_agrees_with_reported_costs_for_alternatives_clipping_and_strands",
+  "cli/tests/reports.rs#per_record_reports_zeros_even_on_exit_one",
+  "cli/tests/reports.rs#zero_results_and_input_errors_are_not_partial_totals",
+  "cli/tests/cli.rs#copied_records_remain_separate_across_unterminated_files",
+  "cli/src/windows.rs#tiny_windows_count_across_overlaps_without_rendering_or_spilling",
+  "cli/src/render.rs#histogram_includes_zero_bins_and_aligns_distances",
+  "cli/tests/cli.rs#alternatives_have_separate_histogram_entries_but_select_the_record_once",
+  "cli/tests/cli.rs#dense_panel_replay_never_duplicates_hits_or_statistics",
+  "cli/tests/cli.rs#simultaneous_outputs_count_hits_not_records_and_keep_streams_separate",
+  "cli/tests/reports.rs#per_record_preserves_duplicate_fastq_ids_and_escapes_them",
+  "cli/tests/jsonl.rs#filter_keeps_binary_records_separate_from_lossless_match_file",
+]
+requires = ["cli-windows", "search-presence", "search-distinct", "search-visitors"]
+status = "limit"
+open = "The increments have no overflow reporting for a stream exceeding the counter range. Alternative counts can grow exponentially."
+review = "Inspect counter widths, detail selection, clean EOF, inverted selection and reset after a partial record."
+
+[cli-preview]
+claim = "A positive preview limit truncates the ordered result prefix without requiring later input."
+for_each = "Each legal preview over one or more files."
+boundary = "Stop at the Nth hit or Nth selected record. Exclude headers, reject ambiguous combinations, and preserve errors observed before stopping."
+assumes = "Whole records for previews. A visitor stop propagates to the consuming loop. Input files are distinguished from newly created outputs."
+case = "With limit one, two hits on the first record cannot leak the second or require a later malformed file to parse."
+code = ["cli/src/main.rs#run", "cli/src/main.rs#event", "cli/src/main.rs#sink"]
+contract = "docs/cli.md#counts-summaries-and-previews"
+tests = [
+  "cli/tests/reports.rs#limits_stop_at_a_hit_or_a_whole_selected_record",
+  "cli/tests/reports.rs#aggregate_and_preview_span_files_in_decoded_order",
+  "cli/tests/reports.rs#conflicting_report_requests_fail_before_writing",
+  "cli/tests/cli.rs#named_patterns_files_and_existing_outputs",
+]
+requires = ["cli-hits", "cli-totals"]
+status = "partial"
+open = "The parser can read ahead. A result limit bounds output count only."
+review = "Exercise the last allowed item at file, record and batch boundaries."
+
+[cli-pair]
+claim = "Literal and batch pair commands translate mode, prices and threshold direction consistently."
+for_each = "Distance, align and score-only requests before input decoding."
+boundary = "Use literal bytes, including UTF-8. Fixed local applies without custom prices or reward. Free ends require affine costs. Reject local ceilings and nonlocal floors. Score requests bypass path formatting."
+assumes = "One scoring plan per command. Both routes preserve which bound was omitted."
+case = "A local floor exactly equal to the similarity is a hit. A bad reward is a usage or configuration error even on an empty input."
+code = [
+  "cli/src/pair.rs#scoring",
+  "cli/src/pair.rs#run",
+  "cli/src/main.rs#run",
+  "cli/src/args.rs#numbers",
+  "cli/src/args.rs#enabled",
+]
+contract = "docs/cli.md#modes-and-scoring"
+tests = [
+  "cli/tests/cli.rs#invalid_pair_scoring_is_not_a_cutoff_miss",
+  "cli/tests/pairs.rs#invalid_scoring_is_reported_before_malformed_batch_input",
+  "cli/tests/pairs.rs#path_and_score_agree_at_inclusive_bounds_for_each_model_and_mode",
+  "cli/tests/conformance.rs#shared_contract",
+  "cli/tests/cli.rs#affine_gaps_use_the_cheaper_whole_piece_and_count_the_first_extension",
+  "cli/tests/cli.rs#local_similarity_and_cutoffs_cover_both_clipped_ranges",
+  "cli/tests/cli.rs#pairwise_paths_exclude_free_flanks_and_keep_original_coordinates",
+]
+support = ["cli/tests/conformance.tsv"]
+requires = ["pairs-limit"]
+status = "partial"
+open = "Check each new model against the shared input and error table."
+review = "Trace defaults, conflicts and objective direction before opening an input."
+
+[cli-pairing]
+claim = "Every decoded pair has the intended query, target, IDs and global index."
+for_each = "Paired files, shared references, literal references and two- or four-field TSV."
+boundary = "Open paired handles in order and read the query first. Require matched EOF and exactly one record for a file reference. TSV preserves empty fields and requires UTF-8 only in IDs."
+assumes = "No search folding or FASTA windowing. A literal reference consumes no input stream. TSV offsets borrow the original line."
+case = "A single tab denotes two empty sequences. A single dash reference string is the literal target. A second reference record is an error."
+code = [
+  "cli/src/pair/batch.rs#open",
+  "cli/src/pair/batch.rs#next",
+  "cli/src/pair/batch.rs#reference",
+  "cli/src/pair/batch.rs#read",
+  "cli/src/pair/batch.rs#sequences",
+  "cli/src/pair/tsv.rs#parse",
+  "cli/src/pair/tsv.rs#sequences",
+]
+contract = "docs/cli.md#pairing-rules"
+tests = [
+  "cli/tests/pairs.rs#wrapped_paired_records_and_shared_reference_preserve_literal_bytes",
+  "cli/tests/pairs.rs#empty_and_dash_references_are_literals_not_files",
+  "cli/tests/pairs.rs#one_empty_reference_is_valid_but_an_empty_query_file_has_no_pairs",
+  "cli/tests/pairs/startup.rs#bad_query_is_reported_before_sniffing_target",
+  "cli/tests/pairs/startup.rs#paired_pipes_open_in_order_and_drain_the_query_before_target_bytes",
+  "cli/tests/pairs.rs#literal_reference_keeps_stdin_for_queries_and_preserves_target_bytes",
+]
+support = ["fuzz/fuzz_targets/pairs.rs"]
+requires = ["cli-decode", "cli-fasta", "cli-fastq"]
+status = "partial"
+open = "Pipe liveness tests require Unix. The pair fuzz target isolates framing and output from process behavior."
+review = "Trace both EOF checks and offset lifetimes for trailing fields and repeated IDs."
+
+[cli-prefix]
+claim = "Batch pair output is a contiguous prefix on errors and covers all input pairs on success."
+for_each = "Every input chunk and worker count, including an empty chunk at EOF."
+boundary = "Charge capacities after reading a pair. Exclude a shared reference. Drain valid slots and flush before returning a later input error. Stop on output failure."
+assumes = "One chunk is computed and published in order. The input count fits the index type."
+case = "A malformed third line must not hide the first two rows. If the second computation fails, the first row alone can be published."
+code = [
+  "cli/src/pair/batch.rs#stream",
+  "cli/src/pair/batch.rs#chunk",
+  "cli/src/pair/batch.rs#storage",
+  "cli/src/pair/batch.rs#indexed",
+  "cli/src/main.rs#batch_stdout",
+]
+contract = "docs/cli.md#batching-ordering-and-errors"
+tests = [
+  "cli/tests/pairs.rs#indexed_errors_keep_only_the_valid_prefix_even_within_one_chunk",
+  "cli/tests/pairs.rs#partitions_and_workers_keep_order_after_large_pairs",
+  "cli/tests/pairs.rs#a_completed_chunk_is_visible_before_more_input",
+  "cli/tests/pairs.rs#broken_pipe_stops_before_reading_the_next_chunk",
+]
+requires = ["cli-pair", "cli-pairing", "pairs-pull"]
+status = "partial"
+open = "A partially written row can survive I/O failure. Batch bytes do not cap total memory."
+review = "Retest competing failures inside one chunk, including last flush."
+
+[cli-pair-fields]
+claim = "Pair serialization distinguishes misses, empty paths and real zeroes while preserving all requested bytes."
+for_each = "Literal paths and every batch TSV or JSONL slot."
+boundary = "Use the actual path and original lengths for statistics. Undefined ratios stay missing. Optional input fields include clips and misses, with null plus hex for non-UTF-8 JSON strings."
+assumes = "Each output borrows the matching input until formatting completes. Pretty alignment uses the charged spans."
+case = "An empty versus nonempty local path can have undefined identity and zero coverage on the nonempty side. A byte ff must survive JSON."
+code = [
+  "cli/src/pair/output.rs#row",
+  "cli/src/pair/output.rs#header",
+  "cli/src/line.rs#sequence",
+  "cli/src/line.rs#nullable",
+  "cli/src/render.rs#pair_rows",
+  "cli/src/line.rs#hex",
+  "cli/src/line.rs#number",
+]
+contract = "docs/cli.md#tsv-and-json-lines"
+tests = [
+  "cli/tests/pairs.rs#slots_distinguish_misses_empty_paths_and_binary_sequences",
+  "cli/tests/pairs.rs#included_sequences_round_trip_binary_utf8_and_empty_fields",
+  "cli/tests/pairs.rs#optional_statistics_distinguish_undefined_from_zero",
+  "cli/tests/pairs.rs#tied_repeats_and_opposing_gaps_report_the_selected_path",
+  "cli/tests/cli.rs#pretty_pairs_wrap_before_escapes_and_preserve_gap_columns",
+  "cli/tests/pairs.rs#included_sequences_keep_clipped_flanks_and_misses_across_chunks",
+  "cli/tests/cli.rs#pair_colors_highlight_edits_without_leaking_into_structured_output",
+]
+support = ["cli/tests/pairs/wire.rs", "fuzz/fuzz_targets/pairs.rs"]
+requires = ["cli-prefix", "path-stats", "path-cigar"]
+status = "partial"
+open = "An independent decoder should exercise each new output column and rounding rule."
+review = "Check header order, path column consumption, nulls and binary escape round trips."
+
+[cli-paf]
+claim = "Only mappable pair paths appear in PAF, with query-oriented gaps and edit counts."
+for_each = "Every batch pair including misses and opposing gaps."
+boundary = "Require at least one paired column. Index stays global. Strand is + and mapping quality 255. Omit NM above the unsigned 32-bit range. Escape reserved name bytes."
+assumes = "Use original coordinates and counts from the returned runs."
+case = "A cheaper insertion then deletion with no aligned pair yields no row. A weighted score of seven for one mismatch gives NM one."
+code = ["cli/src/pair/output.rs#paf", "cli/src/pair/output.rs#paf_id"]
+contract = "docs/cli.md#paf"
+tests = [
+  "cli/tests/pairs.rs#paf_interchanges_query_oriented_gaps_and_skips_unmappable_rows",
+  "cli/src/pair/output.rs#paf_keeps_large_indices_and_omits_unrepresentable_integer_tags",
+]
+support = ["fuzz/fuzz_targets/pairs.rs"]
+requires = ["cli-pair-fields"]
+status = "partial"
+open = "No mapping confidence or discovery claim follows from the record."
+review = "Check empty paths, escaping and integer tag bounds."
+
+[cli-graph]
+claim = "Graph commands preserve objective, inclusive bounds and target identity from conversion to each alignment."
+for_each = "A single immutable imported graph and every ordered query across files."
+boundary = "Validate incompatible scoring and stdin choices before decoding. Preserve literal bytes, IDs and preparation errors. Convert through the same graph codecs."
+assumes = "Decode graph bytes separately from query records. Imported metadata remains available for output."
+case = "A snapshot with a cycle must report its node record. A zero bound can admit ACT but miss ZZZ against the branch example."
+code = [
+  "cli/src/graph.rs#run",
+  "cli/src/graph.rs#read",
+  "cli/src/graph.rs#scoring",
+  "cli/src/graph.rs#codec_error",
+  "cli/src/input.rs#bytes",
+]
+contract = "docs/cli.md#aligning-against-a-fixed-graph"
+tests = [
+  "cli/tests/graph.rs#conflicts_are_diagnosed_before_consuming_a_graph",
+  "cli/tests/graph.rs#all_objectives_and_two_piece_prices_match_scalar_placements",
+  "cli/tests/graph.rs#snapshot_and_gfa_cross_read_with_rust_and_automatic_gzip",
+  "cli/tests/graph.rs#snapshot_cycle_reports_the_node_record_and_its_stable_id",
+]
+support = [
+  "tests/fixtures/graph/branch.gfa",
+  "tests/fixtures/graph/queries.fa",
+  "tests/fixtures/graph/reads.bfg",
+]
+requires = ["cli-decode", "cli-fasta", "cli-fastq", "batch-request", "wire-gfa", "wire-snapshot"]
+status = "partial"
+open = "Rust and CLI share the workers and graph codecs. Agreement checks the caller transformation."
+review = "Trace free ends, threshold sign, strand policy and format detection."
+
+[cli-graph-rows]
+claim = "Graph tabular rows retain the winning sign, original query interval, cuts and oriented walk."
+for_each = "Every successful graph query slot including misses and explicit forward requests."
+boundary = "Legacy rows omit strand. Explicit policy adds actual sign only on a hit. Empty hits keep their score and empty path. GAF path output obeys replay and omission rules."
+assumes = "The ordinary placement remains in the solver frame. Use the strand wrapper for the original interval."
+case = "A zero-cost reverse overlap of ACGT on ACG with one free original prefix byte must report minus and query 1..4. A forward-only request misses."
+code = [
+  "cli/src/graph/output.rs#header",
+  "cli/src/graph/output.rs#row",
+  "cli/src/graph.rs#deliver",
+  "cli/src/line.rs#json_string",
+]
+contract = "docs/cli.md#choose-a-query-strand"
+compare = ["cli/tests/graph/strands.rs#replay_oriented_gaf_with_offsets_cigars_clipping_and_omissions"]
+control = "Parse GAF independently and replay against the oriented query and underlying segment bytes, including clips and omissions."
+tests = [
+  "cli/tests/graph/strands.rs#layouts_distinguish_explicit_forward_from_the_legacy_columns",
+  "cli/tests/graph.rs#branch_placements_keep_misses_and_original_segment_coordinates",
+  "cli/tests/graph.rs#literal_records_and_oversized_query_are_ordered_across_files_and_workers",
+]
+support = [
+  "tests/fixtures/graph/queries.fa",
+  "tests/fixtures/graph/branch.gfa",
+  "tests/fixtures/graph/acg.gfa",
+  "tests/fixtures/graph/ggac.gfa",
+  "tests/fixtures/graph/ggatc.gfa",
+  "tests/fixtures/graph/strands.fa",
+  "tests/fixtures/graph/strands.gaf",
+]
+requires = ["cli-graph", "strand-range", "wire-coordinates"]
+status = "partial"
+open = "The asymmetric palindrome has a GAF check. Exercise that exact case in every other presentation and aggregate path."
+review = "Check column positions, original versus oriented ranges and omission handling."
+
+[cli-graph-errors]
+claim = "Graph batches publish valid earlier rows in order and identify the first failing global query."
+for_each = "All workers, placement groups and file boundaries, including queries omitted from GAF."
+boundary = "Increment a successful query even on omission. Drain earlier work before a later parse error. A failing output can take precedence. Invalid DNA retains its original offset and byte."
+assumes = "Indexed native slots and a single ordered writer. Boundaries are counted in queries."
+case = "A GAF miss before an invalid read still advances the index. A following malformed record must not mask the invalid read."
+code = [
+  "cli/src/graph.rs#run",
+  "cli/src/graph.rs#deliver",
+  "cli/src/diagnostic.rs#record",
+  "cli/src/main.rs#batch_stdout",
+]
+contract = "docs/cli.md#graph-output-and-errors"
+tests = [
+  "cli/tests/graph.rs#delivery_windows_preserve_file_order_gaf_omissions_and_late_diagnostics",
+  "cli/tests/graph/strands.rs#strand_errors_are_structured_and_earlier_than_later_parse_errors",
+  "cli/tests/graph.rs#graph_output_failure_wins_over_a_later_parse_error",
+  "cli/tests/graph/strands.rs#gzip_stdin_and_multiple_files_preserve_order_and_global_indices",
+  "cli/tests/graph.rs#late_query_and_parse_failures_flush_valid_prefix_in_order",
+  "cli/tests/graph.rs#pipe_flushes_before_next_read_and_honors_broken_stdout",
+  "cli/tests/graph.rs#query_diagnostics_keep_the_index_across_file_boundaries",
+  "cli/tests/graph/strands.rs#long_gaf_prefix_keeps_strand_order_and_indexes_even_omitted_reads",
+]
+support = ["tests/fixtures/graph/branch.gfa", "tests/fixtures/graph/strands.fa", "tests/fixtures/graph/ggac.gfa"]
+requires = ["cli-graph-rows", "batch-window", "strand-errors"]
+status = "partial"
+open = "The operating system determines which write first encounters a closed output."
+review = "Check index increments, flush failures and diagnostic precedence on the last slot of a group."
+
+[cli-reads]
+claim = "The graph and all read-indexed side data describe one ordered progression."
+for_each = "Every nonempty stream of reads including duplicates, empty spellings and binary labels."
+boundary = "Seed once, add every later read once and keep names in input order for path and row exports. Quality values do not contribute to support. A file without records fails."
+assumes = "One mutable graph through construction. Export from the completed version. JSON can distinguish null gaps from all byte values."
+case = "An empty record adds a path. An empty file adds none. Duplicate reads with equal names retain distinct indices."
+code = ["cli/src/consensus.rs#build", "cli/src/consensus.rs#paths", "cli/src/consensus.rs#msa"]
+contract = "docs/cli.md#building-a-consensus"
+tests = [
+  "cli/tests/consensus.rs#ordered_build_preserves_duplicate_reads_and_distinguishes_both_walks",
+  "cli/tests/consensus.rs#distinguish_no_reads_from_empty_spelling_and_binary_cells",
+  "cli/tests/consensus.rs#gzip_fastq_quality_values_do_not_change_support_or_graph_exports",
+  "cli/tests/consensus.rs#consensus_input_errors_give_a_read_index_and_file",
+  "cli/tests/consensus.rs#invalid_paths_and_options_fail_before_decoding_the_first_read",
+]
+support = ["tests/fixtures/graph/frozen.fa", "tests/fixtures/graph/reads.fq", "tests/fixtures/graph/reads.bfg"]
+requires = ["cli-fastq", "cli-fasta", "poa-embedding", "poa-rows", "poa-snapshot"]
+status = "partial"
+open = "Read order can affect the alignment. No inference about an ideal order follows."
+review = "Check addition count, read identity and graph version for every export."
+
+[cli-selection]
+claim = "Selector options affect the chosen walk on the final graph and preserve its reported support counts."
+for_each = "Incoming, heaviest path, weighted and robust requests with valid options."
+boundary = "Only weighted accepts weights and a minimum. Validate settings before input. Reject selection failure before publishing side files. JSON reports original counts even for signed objectives."
+assumes = "Use the same completed graph and the chosen Rust selector. Resource bounds still apply."
+case = "A negative edge weight changes the maximizing walk. It must never turn a support count negative. A refused robust fit produces no exports."
+code = ["cli/src/consensus.rs#selection", "cli/src/consensus.rs#run", "cli/src/line.rs#sequence"]
+contract = "docs/cli.md#building-a-consensus"
+tests = [
+  "cli/tests/consensus.rs#choose_method_without_changing_the_graph_or_output_fields",
+  "cli/tests/consensus.rs#validate_method_settings_before_input",
+  "cli/tests/consensus.rs#robust_is_explicit_and_limits_leave_no_exports",
+]
+requires = [
+  "cli-reads",
+  "consensus-incoming",
+  "consensus-weights",
+  "consensus-recovery",
+  "robust-choice",
+  "robust-accuracy",
+]
+status = "partial"
+open = "No selector guarantees biological accuracy. For a new method check graph immutability and reported counts separately."
+review = "Review option conflicts, budget errors and the distinction between objective and output."
+
+[cli-publish]
+claim = "A completed side file never overwrites an existing destination."
+for_each = "Each consensus MSA, graph or path export, with aliases and races at publication."
+boundary = "Reserve vacant sibling names. Flush and sync staged files, then flush stdout and link into vacant destinations. Each hard link is atomic."
+assumes = "Filesystem supports hard links and respects create-new and link failures."
+case = "A competing creator after the last check keeps its file. A broken stdout before linking leaves destinations unpublished."
+code = [
+  "cli/src/consensus/side.rs#reserve",
+  "cli/src/consensus/side.rs#write",
+  "cli/src/consensus/side.rs#publish",
+  "cli/src/consensus.rs#run",
+]
+contract = "docs/cli.md#building-a-consensus"
+tests = [
+  "cli/src/consensus/side.rs#late_destination_collision_preserves_the_competing_file",
+  "cli/tests/consensus.rs#rejected_exports_leave_no_partial_files",
+  "cli/tests/consensus.rs#stdout_failure_keeps_all_side_files_unpublished",
+]
+requires = ["cli-selection"]
+status = "limit"
+open = "There is no atomic operation across all output names. A crash or late conflict can leave a completed subset."
+review = "Recheck alias handling, sync, link ordering and cleanup on every error path."
+
+[cli-schema]
+claim = "Documented command discovery and executable examples agree with the parser."
+for_each = "Every subcommand and selected nested graph operation exposed by schema."
+boundary = "Report defaults, choices, required inputs and conflicts. Unknown selections fail. Help and version keep their usual streams."
+assumes = "Generate from the command tree and supplement constraints the parser cannot describe directly."
+case = "Implicit graph strand and an explicit forward value have different fields. A missing action must not silently describe a different operation."
+code = [
+  "cli/src/schema.rs#write",
+  "cli/src/schema.rs#describe",
+  "cli/src/schema.rs#argument",
+  "cli/src/args.rs#Command",
+  "cli/src/main.rs#run",
+]
+contract = "docs/cli.md#formats-and-command-discovery"
+tests = [
+  "cli/tests/schema.rs#nested_graph_commands_expose_modes_formats_and_limits",
+  "cli/tests/schema.rs#selected_search_includes_global_options_and_pattern_constraints",
+  "cli/tests/schema.rs#unknown_command_is_an_error_not_an_empty_schema",
+  "cli/tests/skill.rs#console_examples",
+  "cli/src/args.rs#skill_inline_options_are_public",
+  "cli/tests/schema.rs#discovery_includes_commands_and_ordered_positional_inputs",
+]
+support = ["skills/bitfront/SKILL.md"]
+requires = ["cli-graph-rows", "cli-selection", "cli-pair", "cli-patterns"]
+status = "partial"
+open = "Schema tests cannot establish every option interaction or the meaning of free prose."
+review = "Check parser, schema, examples and output field choices together."
+
+[cli-status]
+claim = "Process status and structured diagnostics distinguish a miss, successful completion and a failed request."
+for_each = "Every top-level operation and supported diagnostic setting."
+boundary = "No literal result or selected search record gives 1. A completed batch returns 0 even if empty or all misses. Errors give 2 except broken pipe. Respect the argument terminator when recovering diagnostic mode."
+assumes = "Writer errors propagate through the caller. JSON diagnostics occupy a final stderr line."
+case = "A valid pair batch consisting only of misses succeeds. A literal miss returns 1. A malformed later record can leave valid prefix output and status 2."
+code = [
+  "cli/src/main.rs#main",
+  "cli/src/diagnostic.rs#parse",
+  "cli/src/diagnostic.rs#json_requested",
+  "cli/src/diagnostic.rs#report",
+  "cli/src/args.rs#at",
+  "cli/src/render.rs#diagnostic",
+]
+contract = "docs/cli.md#exit-status"
+tests = [
+  "cli/tests/diagnostic.rs#a_parse_failure_before_the_flag_still_honors_it_but_literals_do_not",
+  "cli/tests/diagnostic.rs#runtime_errors_distinguish_bad_options_bad_data_and_missing_files",
+  "cli/tests/diagnostic.rs#json_diagnostics_do_not_change_help_version_or_misses",
+  "cli/tests/cli.rs#invalid_requests_and_truncated_records_are_not_misses",
+  "cli/tests/pairs.rs#misdirected_input_and_output_descriptors_are_fatal",
+  "cli/tests/pairs/startup.rs#missing_input_is_reported_before_reading_stdin",
+  "cli/tests/diagnostic.rs#usage_errors_include_rejected_values_and_choices",
+  "cli/tests/pairs.rs#invalid_combinations_are_not_silently_ignored",
+]
+requires = ["cli-prefix", "cli-graph-errors", "cli-publish", "cli-preview"]
+status = "partial"
+open = "No rollback of already written output. Subprocess checks cover selected environments."
+review = "Review status conversions and the channel and index of each diagnostic."

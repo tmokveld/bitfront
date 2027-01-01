@@ -1,0 +1,729 @@
+[python-build]
+claim = "Every public Python object comes from a compatible native build and type registry."
+for_each = "Standard CPython 3.11+ with a source build or a wheel, including optional x86-64 acceleration."
+boundary = "Check the required processor features before using the second module. Respect the baseline override. Replace every public name together. A missing module preserves the baseline."
+assumes = "Wheel parts match outside the native image and build metadata. Exports, stubs and native registration agree."
+case = "Passing a Dag from one build to an aligner from another can fail type extraction even with identical bytes."
+code = [
+  "bitfront-py/src/lib.rs#_runs_v3",
+  "bitfront-py/src/lib.rs#_native",
+  "bitfront-py/python/bitfront/__init__.py",
+  "bitfront-py/python/bitfront/_native.pyi",
+  "bitfront-py/merge_wheels.py",
+  "bitfront-py/pyproject.toml",
+  "bitfront-py/Cargo.toml",
+  "bitfront-py/Cargo.lock",
+]
+contract = "docs/python.md#python-alignment-and-search"
+tests = [
+  "bitfront-py/tests/test_build.py#test_public_names_come_from_one_build",
+  "bitfront-py/tests/test_build.py#test_graph_alignment_in_selected_build",
+  "bitfront-py/tests/test_build.py#test_expected_build_is_used",
+]
+status = "partial"
+open = "A native run exercises its own build only. Check merged x86 wheels with and without the baseline override on suitable hardware."
+review = "Compare exports, stub signatures, compiled flags and feature detection together."
+
+[python-bytes]
+claim = "Native code sees exactly the immutable bytes accepted from Python and keeps their owners alive while detached."
+for_each = "All sequences, eager iterables and chunked generators."
+boundary = "Arbitrary bytes are literal. Reject non-ASCII str rather than invent a character offset. Reject a bare sequence in place of an iterable of records."
+assumes = "Hold strong references through all borrowed slices. No Python callbacks consume detached data."
+case = "A generator dropping each previous item must preserve embedded NUL and ff. An accented str requires explicit encoding."
+code = [
+  "bitfront-py/src/lib.rs#ascii",
+  "bitfront-py/src/lib.rs#sequence",
+  "bitfront-py/src/lib.rs#iterable",
+  "bitfront-py/src/lib.rs#sequences",
+  "bitfront-py/src/lib.rs#views",
+  "bitfront-py/src/lib.rs#pair",
+  "bitfront-py/src/stream.rs#Sequence",
+  "bitfront-py/src/stream.rs#item",
+]
+contract = "docs/python.md#python-alignment-and-search"
+tests = [
+  "bitfront-py/tests/test_alignment.py#test_literal_bytes_and_empty_inputs",
+  "bitfront-py/tests/test_alignment.py#test_rejects_ambiguous_coordinates_and_bad_batches",
+  "bitfront-py/tests/test_search.py#test_rejects_bare_sequences_and_invalid_items",
+  "bitfront-py/tests/test_streams.py#test_dropping_partial_batch_releases_generator_and_retains_returned_path",
+]
+requires = ["python-build"]
+status = "partial"
+open = "Reference counting and attachment rely on the runtime and binding library."
+review = "Check ownership, conversion and byte coordinates before each detached call."
+
+[python-unit]
+claim = "Unit and fixed local Python calls preserve bound direction, miss slots and input axes."
+for_each = "Single, eager and streaming calls, including empty sequences."
+boundary = "Global location uses both full lengths. Unit paths consume the query. Fixed local may clip both axes. Eager many reuses a query, reference streams instead reuse the target."
+assumes = "Resolve mode before native execution. Validate eager input before returning results and preserve each target index."
+case = "Searching AC in TAC returns target 1..3. Reversing query and target changes the objective."
+code = [
+  "bitfront-py/src/pairwise.rs#distance",
+  "bitfront-py/src/pairwise.rs#locate",
+  "bitfront-py/src/pairwise.rs#align",
+  "bitfront-py/src/pairwise.rs#distance_many",
+  "bitfront-py/src/pairwise.rs#align_many",
+  "bitfront-py/src/pairwise.rs#local_score",
+  "bitfront-py/src/pairwise.rs#local_align",
+  "bitfront-py/src/pairwise.rs#local_locate",
+  "bitfront-py/src/pairwise.rs#scoring",
+  "bitfront-py/python/bitfront/_native.pyi#align",
+  "bitfront-py/python/bitfront/_native.pyi#distance",
+  "bitfront-py/python/bitfront/_native.pyi#locate",
+  "bitfront-py/python/bitfront/_native.pyi#align_many",
+  "bitfront-py/python/bitfront/_native.pyi#distance_many",
+  "bitfront-py/python/bitfront/_native.pyi#align_iter",
+  "bitfront-py/python/bitfront/_native.pyi#distance_iter",
+  "bitfront-py/python/bitfront/_native.pyi#local_score",
+  "bitfront-py/python/bitfront/_native.pyi#local_locate",
+  "bitfront-py/python/bitfront/_native.pyi#local_align",
+  "bitfront-py/python/bitfront/_native.pyi#local_score_iter",
+  "bitfront-py/python/bitfront/_native.pyi#local_align_iter",
+  "bitfront-py/python/bitfront/_native.pyi#Location.score",
+  "bitfront-py/python/bitfront/_native.pyi#Location.query",
+  "bitfront-py/python/bitfront/_native.pyi#Location.target",
+]
+contract = "docs/python.md#choosing-a-score"
+tests = [
+  "bitfront-py/tests/test_alignment.py#test_modes_and_inclusive_cutoffs",
+  "bitfront-py/tests/test_alignment.py#test_parallel_batches_preserve_order_and_misses",
+  "bitfront-py/tests/test_alignment.py#test_eager_paths_keep_lengths_and_misses_across_blocks",
+  "bitfront-py/tests/test_streams.py#test_shared_reference_is_always_the_target",
+  "bitfront-py/tests/test_conformance.py#test_shared_contract",
+]
+support = ["cli/tests/conformance.tsv"]
+requires = ["python-bytes", "pairs-ranges"]
+status = "partial"
+open = "Eager and streaming calls use different adapters. Tied paths need only meet the documented contract."
+review = "Check axis selection, slot count and missing versus empty results."
+
+[python-weighted]
+claim = "Configurable Python workers preserve original prices, optional bounds and resource errors."
+for_each = "Every affine and local operation, including reused and concurrently shared instances."
+boundary = "Mode and free ends are exclusive. Local thresholds are inclusive floors. A miss gives None. Invalid settings and native overflow remain distinct exceptions."
+assumes = "Acquire the workspace while detached. Stream plans use original tariffs and distinct engines."
+case = "An extension of zero is invalid. A long second-piece gap must pay a single whole price. A later small call must survive an overflow."
+code = [
+  "bitfront-py/src/aligner.rs#mode_or_ends",
+  "bitfront-py/src/aligner.rs#affine_error",
+  "bitfront-py/src/aligner.rs#local_error",
+  "bitfront-py/src/aligner.rs#workspace",
+  "bitfront-py/src/aligner.rs#scoring",
+  "bitfront-py/src/aligner.rs#score",
+  "bitfront-py/src/aligner.rs#locate",
+  "bitfront-py/src/aligner.rs#align",
+  "bitfront-py/python/bitfront/_native.pyi#AffineAligner.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#AffineAligner.score",
+  "bitfront-py/python/bitfront/_native.pyi#AffineAligner.locate",
+  "bitfront-py/python/bitfront/_native.pyi#AffineAligner.align",
+  "bitfront-py/python/bitfront/_native.pyi#AffineAligner.score_iter",
+  "bitfront-py/python/bitfront/_native.pyi#AffineAligner.align_iter",
+  "bitfront-py/python/bitfront/_native.pyi#LocalAligner.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#LocalAligner.score",
+  "bitfront-py/python/bitfront/_native.pyi#LocalAligner.align",
+  "bitfront-py/python/bitfront/_native.pyi#LocalAligner.locate",
+  "bitfront-py/python/bitfront/_native.pyi#LocalAligner.score_iter",
+  "bitfront-py/python/bitfront/_native.pyi#LocalAligner.align_iter",
+]
+contract = "docs/python.md#choosing-a-score"
+tests = [
+  "bitfront-py/tests/test_alignment.py#test_affine_reuse_cutoffs_and_free_ends",
+  "bitfront-py/tests/test_alignment.py#test_two_piece_pricing_for_short_and_long_gaps",
+  "bitfront-py/tests/test_alignment.py#test_local_ranges_and_similarity_threshold",
+  "bitfront-py/tests/test_alignment.py#test_invalid_penalties_free_ends_and_overflow",
+  "bitfront-py/tests/test_alignment.py#test_shared_workspace_across_python_threads",
+]
+requires = ["python-bytes", "pairs-limit", "pairs-ranges"]
+status = "partial"
+open = "Thread schedules and large intermediate allocations are sampled only."
+review = "Trace lock scope, units, exceptions and original versus normalized tariffs."
+
+[python-stats]
+claim = "A returned Alignment owns the selected path and computes statistics on that same path."
+for_each = "All single, eager and streamed paths including tied and empty intervals."
+boundary = "Preserve original lengths before dropping inputs. Cache statistics using the owned runs. Undefined denominators become None."
+assumes = "No second alignment is used to reconstruct an omitted field. Input lengths stay paired with the corresponding row."
+case = "Two tied paths can have different counts. A fully clipped nonempty input has zero coverage even when identity is undefined."
+code = [
+  "bitfront-py/src/lib.rs#Alignment",
+  "bitfront-py/src/lib.rs#stats",
+  "bitfront-py/src/lib.rs#cigar",
+  "bitfront-py/src/lib.rs#edits",
+  "bitfront-py/src/pairwise.rs#path",
+  "bitfront-py/src/stream.rs#Results",
+  "bitfront-py/src/stream.rs#next",
+  "bitfront-py/python/bitfront/_native.pyi#Alignment.score",
+  "bitfront-py/python/bitfront/_native.pyi#Alignment.query",
+  "bitfront-py/python/bitfront/_native.pyi#Alignment.target",
+  "bitfront-py/python/bitfront/_native.pyi#Alignment.cigar",
+  "bitfront-py/python/bitfront/_native.pyi#Alignment.edits",
+  "bitfront-py/python/bitfront/_native.pyi#Alignment.stats",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.matches",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.mismatches",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.deletions",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.insertions",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.edits",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.aligned_columns",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.gap_opens",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.deletion_runs",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.insertion_runs",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.identity",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.query_coverage",
+  "bitfront-py/python/bitfront/_native.pyi#AlignmentStats.target_coverage",
+]
+contract = "docs/python.md#read-the-path-and-its-statistics"
+tests = [
+  "bitfront-py/tests/test_alignment.py#test_stats_follow_the_returned_path_on_ties",
+  "bitfront-py/tests/test_alignment.py#test_zero_denominators",
+  "bitfront-py/tests/test_alignment.py#test_coverage_counts_both_free_ends_against_original_lengths",
+  "bitfront-py/tests/test_alignment.py#test_columns_gap_directions_and_affine_opens",
+]
+requires = ["python-unit", "python-weighted", "path-stats"]
+status = "partial"
+open = "Tests do not exhaust cache contention or platform rounding."
+review = "Review ownership and the lengths associated with each result slot."
+
+[python-pull]
+claim = "Iterator pulls stay bounded by whole input batches and release retained Python owners on termination."
+for_each = "Every positive batch_size and batch_bytes for pairs, graph queries and search."
+boundary = "Count empty inputs, allow one byte-target crossing and exclude shared references. No future batch is prefetched. One search pull may skip arbitrarily many empty outputs. Refuse the next record after the u64 count limit."
+assumes = "Traverse retained objects for cyclic GC, including saved traceback references. Check signals before pulling a batch."
+case = "An infinite stream of empty pairs stops filling by count. A hit after a batch of all misses keeps its original record index."
+code = [
+  "bitfront-py/src/stream.rs#batch",
+  "bitfront-py/src/stream.rs#pairs",
+  "bitfront-py/src/stream.rs#pull",
+  "bitfront-py/src/stream.rs#traverse",
+  "bitfront-py/src/stream.rs#__clear__",
+  "bitfront-py/src/search.rs#__traverse__",
+  "bitfront-py/src/graph/stream.rs#__traverse__",
+]
+contract = "docs/python.md#pull-limits-workers-and-errors"
+tests = [
+  "bitfront-py/tests/test_streams.py#test_no_prefetch_and_no_lookahead_on_infinite_input",
+  "bitfront-py/tests/test_streams.py#test_bytes_stop_after_crossing_and_exclude_shared_reference",
+  "bitfront-py/tests/test_streams.py#test_cyclic_source_reference_and_pending_traceback_are_collectable",
+  "bitfront-py/tests/test_graph_batch.py#test_unprocessed_sequence_owners_are_visible_to_gc",
+  "bitfront-py/tests/test_streams.py#test_order_misses_and_mixed_inputs_across_batches",
+  "bitfront-py/tests/test_streams.py#test_validation_before_pulling",
+]
+requires = ["python-bytes", "pairs-pull"]
+status = "partial"
+open = "The pull controls do not bound retained output or interpreter memory."
+review = "Review counters, termination, retained owners and traversal under early drop."
+
+[python-exceptions]
+claim = "A Python pair stream drains its valid prefix before propagating the earliest error."
+for_each = "Any accepted pair iterable, subclass or shared-target input with source or compute failures."
+boundary = "Only exact tuples bypass iteration. Opening a pair with StopIteration is an indexed error with a cause. A real user exception retains identity. Subsequent pulls see exhaustion."
+assumes = "Inspect iteration support without firing a second descriptor. Publish native results in input order even when a later source exception is pending."
+case = "A bad second pair must not terminate the outer stream as if it were empty. A traceback-free user TypeError must survive."
+code = [
+  "bitfront-py/src/stream.rs#unpack",
+  "bitfront-py/src/stream.rs#missing_iter",
+  "bitfront-py/src/stream.rs#indexed",
+  "bitfront-py/src/stream.rs#next",
+  "bitfront-py/src/stream.rs#batch_error",
+  "bitfront-py/src/stream.rs#__next__",
+]
+contract = "docs/python.md#pull-limits-workers-and-errors"
+tests = [
+  "bitfront-py/tests/test_streams.py#test_noniterable_pair_cannot_end_the_outer_stream",
+  "bitfront-py/tests/test_streams.py#test_traceback_free_pair_iterator_errors_keep_identity",
+  "bitfront-py/tests/test_streams.py#test_tuple_subclass_controls_pair_order",
+  "bitfront-py/tests/test_streams.py#test_original_source_exception_follows_all_prefix_results",
+  "bitfront-py/tests/test_streams.py#test_engine_errors_follow_results_in_input_order",
+  "bitfront-py/tests/test_streams.py#test_global_item_indices_and_valid_prefix_on_bad_pairs",
+  "bitfront-py/tests/test_streams.py#test_pair_iterator_setup_errors_follow_the_valid_prefix",
+]
+requires = ["python-pull", "python-stats", "pairs-order"]
+status = "partial"
+open = "Interpreter protocol edge cases remain open across Python versions."
+review = "Test reentry, descriptor errors and native failures earlier than pending exceptions."
+
+[python-panel]
+claim = "Compiled search and returned hit lists are independent of the lifetime and layout of the Python inputs."
+for_each = "Every accepted pattern panel, reporting mode and text, including literal and IUPAC."
+boundary = "Validate the real-valued N fraction before conversion to f32. Literal defaults to case-sensitive forward. Return all selected hits in order with their owning indices."
+assumes = "Compilation copies the panel and Python keeps native hit storage. No clipping option is implicitly enabled."
+case = "Two alternatives with the same end must stay distinct. Deleting the original pattern list or compiled panel must not invalidate a Hit."
+code = [
+  "bitfront-py/src/search.rs#new",
+  "bitfront-py/src/search.rs#search",
+  "bitfront-py/src/search.rs#search_many",
+  "bitfront-py/src/search.rs#contains",
+  "bitfront-py/src/search.rs#Hit",
+  "bitfront-py/python/bitfront/_native.pyi#Searcher.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#Searcher.search",
+  "bitfront-py/python/bitfront/_native.pyi#Searcher.search_many",
+  "bitfront-py/python/bitfront/_native.pyi#Searcher.contains",
+  "bitfront-py/python/bitfront/_native.pyi#Hit.cigar",
+  "bitfront-py/python/bitfront/_native.pyi#Hit.end",
+  "bitfront-py/python/bitfront/_native.pyi#Hit.pattern",
+  "bitfront-py/python/bitfront/_native.pyi#Hit.score",
+  "bitfront-py/python/bitfront/_native.pyi#Hit.start",
+  "bitfront-py/python/bitfront/_native.pyi#Hit.strand",
+]
+contract = "docs/python.md#search-independent-records"
+tests = [
+  "bitfront-py/tests/test_search.py#test_panel_outlives_patterns_and_hits_outlive_panel",
+  "bitfront-py/tests/test_search.py#test_alphabet_and_strand_selection",
+  "bitfront-py/tests/test_search.py#test_distinct_paths_at_the_same_end",
+  "bitfront-py/tests/test_search.py#test_invalid_panel_or_settings",
+  "bitfront-py/tests/test_conformance.py#test_shared_contract",
+]
+support = ["cli/tests/conformance.tsv"]
+requires = ["python-bytes", "search-equality", "search-all", "search-distinct", "panel-order"]
+status = "partial"
+open = "The adapter shares the Rust selection policy. Near-threshold comparisons use its f32 value."
+review = "Trace defaults, float conversion, owner lifetimes and list order."
+
+[python-indices]
+claim = "Search streams use global record indices across hitless batches and duplicated lanes."
+for_each = "Every successful search prefix up to the u64 record limit."
+boundary = "Save the source count before pulling each batch. Widen the native record index before adding the base. Consume complete records even when no hit is emitted."
+assumes = "The source rejects a pull past the maximum count. The worker returns bounded batch-relative indices."
+case = "Start a stream at 2^32−1 and search past a missing record. Its next index must exceed 32 bits."
+code = [
+  "bitfront-py/src/search.rs#search_iter",
+  "bitfront-py/src/search.rs#next",
+  "bitfront-py/src/search.rs#Hit",
+  "bitfront-py/src/stream.rs#batch",
+  "bitfront-py/python/bitfront/_native.pyi#Hit.pattern_index",
+  "bitfront-py/python/bitfront/_native.pyi#Hit.text_index",
+  "bitfront-py/python/bitfront/_native.pyi#Searcher.search_iter",
+]
+contract = "docs/python.md#search-independent-records"
+tests = [
+  "bitfront-py/tests/test_streams.py#test_flat_hits_keep_indices_across_empty_batches_and_duplicate_lanes",
+  "bitfront-py/tests/test_streams.py#test_all_hits_before_invalid_item",
+  "bitfront-py/src/search.rs#stream_indices_cross_the_32_bit_boundary_without_wrapping",
+  "bitfront-py/tests/test_search.py#test_misses_and_record_boundaries",
+  "bitfront-py/tests/test_search.py#test_selection_modes_on_overlapping_hits",
+]
+requires = ["python-panel", "python-pull"]
+status = "partial"
+open = "The test seeds the high counter directly. It does not materialize billions of records."
+review = "Recheck additions, narrowing and the difference between hit count and record count."
+
+[python-isolate]
+claim = "A native search failure cannot publish a partial set of hits from the failed record."
+for_each = "Every search_iter chunk with a failing native request."
+boundary = "If bulk search fails, retry individual records in order, preserving preceding hits and the global failure index. A single record needs no localization. A later pending input error loses precedence."
+assumes = "The per-record retry can succeed where a batch exhausts memory. Only a complete successful search is publishable."
+case = "After a short hit and an oversized traceback in the same record, even that early hit must stay hidden if the record fails."
+code = [
+  "bitfront-py/src/search.rs#search_chunk",
+  "bitfront-py/src/search.rs#next",
+  "bitfront-py/src/stream.rs#fail_at",
+]
+contract = "docs/python.md#pull-limits-workers-and-errors"
+tests = ["bitfront-py/tests/test_streams.py#test_native_error_after_valid_hits_is_independent_of_batch_size"]
+requires = ["python-indices"]
+status = "partial"
+open = "Exercise the native allocation failure on Linux with the address-space test in test_streams.py. It needs resource limits and procfs. Ordinary index checks cannot establish this path."
+review = "Inspect saved exceptions and per-record atomicity under forced memory pressure."
+
+[python-dag]
+claim = "Python builds the intended immutable graph once or reports the preparation error."
+for_each = "Builder sequences, empty paths, streaming node and arc pairs, sparse stable IDs."
+boundary = "Reject bad ownership, duplicate or reserved IDs, bad endpoints and cycles. Build consumes the builder even on failure. Report IDs without conversion through floats."
+assumes = "Validate actual pairs without trusting iterator size hints. Detach with owned inputs for preparation."
+case = "A valid walk can run from a larger numeric ID to a smaller one. A second build cannot rescue an invalid first one."
+code = [
+  "bitfront-py/src/graph.rs#Dag",
+  "bitfront-py/src/graph.rs#pairs",
+  "bitfront-py/src/graph.rs#prepared",
+  "bitfront-py/src/graph.rs#DagBuilder",
+  "bitfront-py/src/graph.rs#build",
+  "bitfront-py/src/graph.rs#connect",
+  "bitfront-py/src/graph.rs#consumed",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.nodes",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.edges",
+  "bitfront-py/python/bitfront/_native.pyi#DagBuilder.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#DagBuilder.sequence",
+  "bitfront-py/python/bitfront/_native.pyi#DagBuilder.connect",
+  "bitfront-py/python/bitfront/_native.pyi#DagBuilder.allow_empty",
+  "bitfront-py/python/bitfront/_native.pyi#DagBuilder.build",
+  "bitfront-py/python/bitfront/_native.pyi#DagSegment.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#DagSegment.ids",
+]
+contract = "docs/python.md#align-reads-to-a-graph"
+tests = [
+  "bitfront-py/tests/test_graph.py#test_branch",
+  "bitfront-py/tests/test_graph.py#test_cuts_can_go_backwards",
+  "bitfront-py/tests/test_graph.py#test_sparse_ids_and_errors",
+  "bitfront-py/tests/test_graph.py#test_explicit_inputs_stream_pairs",
+  "bitfront-py/tests/test_graph_cli.py#test_unmapped_sparse_ids_do_not_pass_through_json_floats",
+  "bitfront-py/tests/test_graph.py#test_bytes_and_snapshot_are_read_only",
+  "bitfront-py/tests/test_graph.py#test_validation_and_recovery",
+  "bitfront-py/tests/test_graph.py#test_unsigned_arguments",
+]
+requires = ["python-bytes", "graph-builder", "graph-dag"]
+status = "partial"
+open = "The cross-reader check needs a matching CLI. Numeric equality alone does not prove topology preservation."
+review = "Review conversion, validation order and builder consumption."
+
+[python-placement]
+claim = "Graph workers map each objective and exception to the Python contract."
+for_each = "Cost and local score or path calls on a Dag or PoaGraph, including repeated use after errors."
+boundary = "Mode and free ends are exclusive. A cost miss with no maximum raises overflow. Explicit MAX can miss. Local similarity uses an inclusive floor and can overflow. Cuts delimit charged nodes."
+assumes = "Hold the graph before the worker while detached. Keep original penalties per instance. Reuse cannot retain a previous bound."
+case = "An exact machine maximum is a real score. A larger cost can miss the explicit maximum. Local zero can be an empty hit."
+code = [
+  "bitfront-py/src/graph.rs#on_graph",
+  "bitfront-py/src/graph.rs#objective",
+  "bitfront-py/src/graph.rs#cost_result",
+  "bitfront-py/src/graph.rs#score",
+  "bitfront-py/src/graph.rs#align",
+  "bitfront-py/src/graph.rs#overlap_error",
+  "bitfront-py/src/graph.rs#GraphAlignment",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAligner.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAligner.align",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAligner.score",
+  "bitfront-py/python/bitfront/_native.pyi#GraphLocalAligner.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphLocalAligner.align",
+  "bitfront-py/python/bitfront/_native.pyi#GraphLocalAligner.score",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.cigar",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.runs",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.start_cut",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.end_cut",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.walk",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.score",
+]
+contract = "docs/python.md#choose-an-objective"
+tests = [
+  "bitfront-py/tests/test_graph.py#test_maximum_overflow_and_reuse",
+  "bitfront-py/tests/test_graph.py#test_limits_between_multiples_of_the_score_unit",
+  "bitfront-py/tests/test_graph.py#test_local_default_and_zero",
+  "bitfront-py/tests/test_graph.py#test_overlap_axes_and_thresholds",
+  "bitfront-py/tests/test_graph.py#test_shared_workers_and_long_paid_gap",
+  "bitfront-py/tests/test_graph.py#test_modes_and_gap_prices",
+  "bitfront-py/tests/test_graph.py#test_overflow_and_reuse",
+  "bitfront-py/tests/test_graph.py#test_score_cutoff_walk_and_cigar",
+  "bitfront-py/tests/test_graph.py#test_sparse_branch_and_compatible_flanks",
+  "bitfront-py/tests/test_graph.py#test_whole_gap_and_cuts",
+]
+requires = ["python-dag", "graph-canonical", "graph-overflow", "region-fallback"]
+status = "partial"
+open = "Graph scalar parity shares native algorithms. Mixed objective reuse needs independent controls."
+review = "Trace error paths through both worker types, lock order and charged intervals."
+
+[python-strand]
+claim = "Python strand queries return the winning orientation, original interval and a replayable oriented slice."
+for_each = "Omitted policy or explicit forward, reverse and both in score and path calls."
+boundary = "Omission keeps integer scores. Explicit policies return GraphScore hits. A miss is None. Forward wins ties. Validate required DNA over the full query. Reverse overlap uses swapped allowances."
+assumes = "A cached worker is keyed by mode for fixed prices and each request replaces its bound. Reorient before replay."
+case = "ACGT versus ACG, one free query prefix byte and maximum zero returns minus, query (1,4) and 3=. Forward misses despite identical reverse-complement bytes."
+code = [
+  "bitfront-py/src/graph/strands.rs#policy",
+  "bitfront-py/src/graph/strands.rs#run",
+  "bitfront-py/src/graph/strands.rs#error",
+  "bitfront-py/src/graph/strands.rs#sign",
+  "bitfront-py/src/graph.rs#oriented_query",
+  "bitfront-py/src/graph.rs#oriented_slice",
+  "bitfront-py/src/graph.rs#query",
+  "bitfront-py/src/graph.rs#strand",
+  "bitfront-py/python/bitfront/_native.pyi#GraphScore.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphScore.strand",
+  "bitfront-py/python/bitfront/_native.pyi#GraphScore.score",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.oriented_query",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.oriented_slice",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.strand",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignment.query",
+]
+contract = "docs/python.md#select-a-dna-query-strand"
+compare = ["bitfront-py/tests/test_graph_strands.py#test_against_two_ordinary_calls"]
+control = "Reduce two ordinary calls in Python with independently transformed query bytes and limits. Both calls share the Rust solvers."
+tests = [
+  "bitfront-py/tests/test_graph_strands.py#test_original_intervals_and_gaps",
+  "bitfront-py/tests/test_graph_strands.py#test_alphabet_errors_and_empty_ranges",
+  "bitfront-py/tests/test_graph_strands.py#test_winners_and_replay",
+  "bitfront-py/tests/test_graph_strands.py#test_cli_on_the_same_snapshot",
+  "bitfront-py/tests/test_graph_strands.py#test_indexed_failures_and_reuse",
+]
+support = [
+  "tests/fixtures/graph/acg.gfa",
+  "tests/fixtures/graph/ggac.gfa",
+  "tests/fixtures/graph/ggatc.gfa",
+  "tests/fixtures/graph/branch.gfa",
+]
+requires = ["python-placement", "strand-allowances", "strand-choice", "strand-errors", "strand-range"]
+status = "partial"
+open = "The two-call control checks the policy reduction, sharing the underlying graph solver."
+review = "Retry asymmetric overlaps, clipped invalid DNA, winner ties and explicit versus omitted policy."
+
+[python-capture]
+claim = "A graph iterator uses one frozen target and exactly one effective bound per query."
+for_each = "Every collected or lazy graph batch with a shared bound or aligned bound iterable."
+boundary = "Snapshot a progressive graph before invoking either iterator protocol. Keep an immutable Dag alive. Reject a shared limit plus individual bounds, missing bounds and an extra bound at clean EOF."
+assumes = "Each stream owns its worker. A bound of None explicitly selects no bound. The independent input and bounds iterators may call user code."
+case = "An append from __iter__ must not affect the target. Two equal queries with bounds zero and None can differ."
+code = [
+  "bitfront-py/src/graph/stream.rs#new",
+  "bitfront-py/src/graph/stream.rs#read",
+  "bitfront-py/src/graph/stream.rs#collect",
+  "bitfront-py/src/graph.rs#score_iter",
+  "bitfront-py/src/graph.rs#align_iter",
+  "bitfront-py/src/poa.rs#snapshot",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAligner.score_iter",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAligner.align_iter",
+  "bitfront-py/python/bitfront/_native.pyi#GraphLocalAligner.score_iter",
+  "bitfront-py/python/bitfront/_native.pyi#GraphLocalAligner.align_iter",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.snapshot",
+]
+contract = "docs/python.md#stream-queries-against-one-graph"
+tests = [
+  "bitfront-py/tests/test_graph_batch.py#test_capture_before_iter_or_next_and_reenter_same_aligner",
+  "bitfront-py/tests/test_graph_batch.py#test_all_modes_match_scalar_calls",
+  "bitfront-py/tests/test_graph_batch.py#test_early_validation_and_signatures",
+  "bitfront-py/tests/test_graph_batch.py#test_exact_maximum_versus_unbounded",
+  "bitfront-py/tests/test_graph_strands.py#test_limited_pulls_cancellation_snapshot_and_concurrent_calls",
+  "bitfront-py/tests/test_graph.py#test_long_fork_and_shared_worker",
+  "bitfront-py/tests/test_graph_batch.py#test_independent_concurrent_consumers",
+]
+requires = ["python-pull", "python-strand", "poa-snapshot", "batch-request"]
+status = "partial"
+open = "Tests sample reentry and mutation between calls. Snapshot allocation remains fallible."
+review = "Inspect capture order before any callback and bound validation at both ends."
+
+[python-delivery]
+claim = "Every delivered graph result or error refers to the correct global input position."
+for_each = "Each score or placement group, including pending later inputs and a final short group."
+boundary = "Subtract both uncomputed inputs and pending rows from the source count. Drain valid earlier slots before a pending exception. Earlier computation failure wins. Reject reentrant pulls."
+assumes = "Release the Python borrow before callbacks and detach. Traverse all retained owners, move stream state back only on a successful pull."
+case = "An invalid read first in group two must report its own index even when the source has already read group three."
+code = [
+  "bitfront-py/src/graph/stream.rs#fill",
+  "bitfront-py/src/graph/stream.rs#next",
+  "bitfront-py/src/graph/stream.rs#__next__",
+  "bitfront-py/src/graph/stream.rs#__clear__",
+  "bitfront-py/src/graph/stream.rs#__traverse__",
+  "bitfront-py/src/stream.rs#indexed",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAligner.align_many",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAligner.score_many",
+  "bitfront-py/python/bitfront/_native.pyi#GraphLocalAligner.align_many",
+  "bitfront-py/python/bitfront/_native.pyi#GraphLocalAligner.score_many",
+]
+contract = "docs/python.md#stream-queries-against-one-graph"
+tests = [
+  "bitfront-py/tests/test_graph_batch.py#test_one_input_pull_spans_multiple_delivery_windows",
+  "bitfront-py/tests/test_graph_batch.py#test_error_index_excludes_the_uncomputed_tail_of_the_batch",
+  "bitfront-py/tests/test_graph_batch.py#test_indices_and_precedence_after_a_delivery_window",
+  "bitfront-py/tests/test_graph_batch.py#test_original_exceptions_and_native_precedence",
+  "bitfront-py/tests/test_graph_batch.py#test_oversized_record_limited_pulls_reentry_and_gc",
+  "bitfront-py/tests/test_graph_strands.py#test_late_dna_error_counts_misses_in_a_large_input_batch",
+  "bitfront-py/tests/test_graph_batch.py#test_indexed_errors_do_not_hide_valid_prefix",
+]
+requires = ["python-capture", "batch-window"]
+status = "partial"
+open = "GC and user finalizer schedules are sampled, with no general deadlock argument."
+review = "Check group lengths, error precedence, callback reentry and owner release together."
+
+[python-codec]
+claim = "Python graph codecs preserve bytes, record locations and user I/O failures."
+for_each = "Every supported GFA or snapshot read and export and every mapped GAF query."
+boundary = "Validate returned lengths on binary file callbacks. Carry GFA line and field from one and snapshot records from zero. Preserve the original file exception without retry on drop."
+assumes = "Use the Rust codec with the retained target metadata. Release the graph lock before Python callbacks. A progressive export captures the original path prefix."
+case = "A three-byte reader and a five-byte writer must preserve a snapshot. Adding from a callback cannot extend the exported path prefix."
+code = [
+  "bitfront-py/src/graph/io.rs#error",
+  "bitfront-py/src/graph/io.rs#read",
+  "bitfront-py/src/graph/io.rs#write",
+  "bitfront-py/src/graph.rs#coordinate",
+  "bitfront-py/src/graph.rs#id_at",
+  "bitfront-py/src/graph.rs#gaf",
+  "bitfront-py/src/graph.rs#write_gaf",
+  "bitfront-py/src/poa.rs#write_gfa",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.from_gfa",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.from_snapshot",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.read",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.to_gfa",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.to_snapshot",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.write_gfa",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.write_snapshot",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.segments",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.paths",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.id_at",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.coordinate",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.gaf",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.write_gaf",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.to_gfa",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.write_gfa",
+]
+contract = "docs/python.md#exchange-graphs-and-write-gaf"
+compare = ["bitfront-py/tests/test_graph_io.py#test_snapshot_from_independent_writer"]
+control = "Build the little-endian snapshot directly with struct.pack and compare the decoded graph and round trip."
+tests = [
+  "bitfront-py/tests/test_graph_io.py#test_mapped_placements_and_streaming",
+  "bitfront-py/tests/test_graph_io.py#test_locations_and_file_contract",
+  "bitfront-py/tests/test_graph_io.py#test_user_error_survives_without_retrying",
+  "bitfront-py/tests/test_graph_io.py#test_multibuffer_export_preserves_the_original_path_prefix",
+  "bitfront-py/tests/test_graph_cli.py#test_preserve_gfa_mapping_and_compare_all_modes",
+  "bitfront-py/tests/test_graph_strands.py#test_gaf_misses_validate_the_query_but_emit_nothing",
+  "bitfront-py/tests/test_graph_io.py#test_poa_exports_distinguish_paths_from_previous_walks",
+  "bitfront-py/tests/test_graph_io.py#test_progressive_export_allows_callback_reentry",
+  "bitfront-py/tests/test_graph_io.py#test_snapshot_cycle_has_a_zero_based_node_record",
+]
+support = [
+  "tests/fixtures/graph/branch.gfa",
+  "tests/fixtures/graph/queries.fa",
+  "tests/fixtures/graph/reads.bfg",
+]
+requires = ["python-strand", "wire-snapshot", "wire-gfa", "wire-replay", "wire-coordinates", "poa-snapshot"]
+status = "partial"
+open = "Cross-reader comparisons share codecs. An independent writer exercises a subset of the snapshot format."
+review = "Review partial writes, location bases, mapping identity and exceptions under reentry."
+
+[python-addition]
+claim = "Each successful Python addition appends one complete read and exposes both old alignment and new embedding."
+for_each = "Ordered construction and concurrent calls on the same progressive graph."
+boundary = "Pull user items outside locks. Reserve return objects before committing. Serialize graph updates while detached. Keep old results owned. Validate row version on each pending pull."
+assumes = "Every successful update increases path count. Row copy and version check use the same graph lock."
+case = "Adding AGC to AC can create a new G that was absent from the old walk. A pending row iterator must notice an added duplicate too."
+code = [
+  "bitfront-py/src/poa.rs#from_reads",
+  "bitfront-py/src/poa.rs#add",
+  "bitfront-py/src/poa.rs#read",
+  "bitfront-py/src/poa.rs#paths",
+  "bitfront-py/src/poa.rs#msa",
+  "bitfront-py/src/poa.rs#__next__",
+  "bitfront-py/src/poa.rs#read_path",
+  "bitfront-py/src/graph.rs#single",
+  "bitfront-py/python/bitfront/_native.pyi#PoaAddition.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#PoaAddition.alignment",
+  "bitfront-py/python/bitfront/_native.pyi#PoaAddition.read_path",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.from_reads",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.add",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.node",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.edges",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.columns",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.paths",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.msa",
+  "bitfront-py/python/bitfront/_native.pyi#PoaNode.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#PoaNode.byte",
+  "bitfront-py/python/bitfront/_native.pyi#PoaNode.column",
+  "bitfront-py/python/bitfront/_native.pyi#PoaNode.support",
+]
+contract = "docs/python.md#build-a-multiple-alignment"
+tests = [
+  "bitfront-py/tests/test_graph.py#test_batch_and_incremental",
+  "bitfront-py/tests/test_graph.py#test_canonical_deletion_and_rows",
+  "bitfront-py/tests/test_graph.py#test_concurrent_additions_are_whole_reads",
+  "bitfront-py/tests/test_graph.py#test_generator_failures_and_validation",
+  "bitfront-py/tests/test_graph_cli.py#test_fastq_to_poa_to_independent_placements",
+]
+support = ["tests/fixtures/graph/frozen.fa", "tests/fixtures/graph/reads.fq"]
+requires = ["python-placement", "poa-transaction", "poa-rows"]
+status = "partial"
+open = "Successful concurrency tests cannot establish allocation rollback. Exercise refusal separately."
+review = "Inspect the last fallible step before mutation, lock order, row invalidation and return ownership."
+
+[python-refusal]
+claim = "An allocation refusal while adding a read leaves the previous graph and outstanding row iterator usable."
+for_each = "Native storage refusal before publication of an addition."
+boundary = "Failure raises an exception and cannot change read count, old rows, edges or support. Process termination is outside this claim."
+assumes = "The tested allocation reports failure to Rust. The harness can constrain mappings in a child process."
+case = "Capture rows, attempt a very large addition under an address-space limit, then check counts, consensus and the remaining rows."
+code = [
+  "bitfront-py/src/poa.rs#add",
+  "bitfront-py/src/poa.rs#msa",
+  "bitfront-py/src/poa.rs#__next__",
+  "bitfront-py/src/graph.rs#failure",
+]
+contract = "docs/python.md#build-a-multiple-alignment"
+tests = ["bitfront-py/tests/test_graph.py#test_storage_failure_keeps_reads_and_pending_rows"]
+requires = ["python-addition"]
+status = "partial"
+open = "Exercise the storage refusal in test_graph.py on Linux with procfs and enforceable address-space limits. It cannot enumerate every allocation."
+review = "Review new reservations and the point where a successful update becomes visible."
+
+[python-version]
+claim = "Python consensus never silently mixes evidence captured from a different graph version with current counts."
+for_each = "Graph-bound evidence, callbacks, weighted settings and caller-supplied walks or tables."
+boundary = "Check owner identity and path count at capture. Recheck under the selecting lock after user work. A callback error propagates before any deferred version check. Bare inputs use the current version."
+assumes = "Even a support-only update increases the read count. User code runs without the graph lock. Graph identity stays live via a strong owner."
+case = "Adding another copy of A can change counts without changing topology. Old evidence must fail. A raised callback exception must keep its identity."
+code = [
+  "bitfront-py/src/poa/selection.rs#evidence",
+  "bitfront-py/src/poa/selection.rs#capture",
+  "bitfront-py/src/poa/selection.rs#finish",
+  "bitfront-py/src/poa/selection.rs#named",
+  "bitfront-py/src/poa/selection.rs#callback",
+  "bitfront-py/src/poa.rs#consensus_evidence",
+  "bitfront-py/python/bitfront/_native.pyi#ConsensusEvidence.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#ConsensusEvidence.read_count",
+  "bitfront-py/python/bitfront/_native.pyi#ConsensusEvidence.edges",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.consensus_evidence",
+]
+contract = "docs/python.md#customize-consensus"
+tests = [
+  "bitfront-py/tests/test_consensus.py#test_graph_bound_evidence_detects_even_support_only_additions",
+  "bitfront-py/tests/test_consensus.py#test_concurrent_support_only_writer",
+  "bitfront-py/tests/test_consensus.py#test_mutation_during_python_work_invalidates_result",
+  "bitfront-py/tests/test_consensus.py#test_input_protocol_never_hides_a_user_error",
+  "bitfront-py/tests/test_consensus.py#test_read_only_node_context_and_reentry",
+]
+requires = ["python-addition", "consensus-callback"]
+status = "partial"
+open = "A future in-place edit without an added path would invalidate this version scheme."
+review = "Prove every mutation advances the version or change the guard before introducing it."
+
+[python-selection]
+claim = "Named, callback and keyed selectors preserve signed scores, edge identity, exclusions and tie order."
+for_each = "Every accepted consensus table or scoring function, including empty paths and signed boundaries."
+boundary = "Only None excludes. Reject booleans, duplicates and incomplete tables. Normalize integer protocol once before extracting signed 128-bit values. Validate submitted walks separately. Robust limits raise overflow."
+assumes = "Coefficients use their declared widths. Graph version remains valid. The objective counts endpoint edges and a returned walk keeps raw support counts."
+case = "On reads A, AA and empty, compare all assignments from None, −2, 0 and 2 against the explicitly enumerated paths. Zero remains selectable."
+code = [
+  "bitfront-py/src/poa/selection.rs#score",
+  "bitfront-py/src/poa/selection.rs#table",
+  "bitfront-py/src/poa/selection.rs#named",
+  "bitfront-py/src/poa/selection.rs#bulk",
+  "bitfront-py/src/poa/selection.rs#scored",
+  "bitfront-py/src/poa/selection.rs#validate_ids",
+  "bitfront-py/src/poa/selection.rs#selection_error",
+  "bitfront-py/src/poa.rs#consensus",
+  "bitfront-py/src/poa.rs#consensus_from_scores",
+  "bitfront-py/src/poa.rs#consensus_from_walk",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.consensus",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.consensus_by",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.consensus_from_scores",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.consensus_from_walk",
+  "bitfront-py/python/bitfront/_native.pyi#Consensus.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#Consensus.sequence",
+  "bitfront-py/python/bitfront/_native.pyi#Consensus.walk",
+  "bitfront-py/python/bitfront/_native.pyi#Consensus.edge_support",
+  "bitfront-py/python/bitfront/_native.pyi#Consensus.total_support",
+]
+contract = "docs/python.md#customize-consensus"
+compare = ["bitfront-py/tests/test_consensus.py#test_exhaustive_bulk_and_callback"]
+control = "Price each path through a tiny graph in Python for every forbidden and signed table before comparing both interfaces."
+tests = [
+  "bitfront-py/tests/test_consensus.py#test_integer_protocol_once_per_entry",
+  "bitfront-py/tests/test_consensus.py#test_signed_choices_empty_inputs_and_exact_boundaries",
+  "bitfront-py/tests/test_consensus.py#test_bad_settings_and_tables",
+  "bitfront-py/tests/test_consensus.py#test_bad_walk",
+  "bitfront-py/tests/test_consensus.py#test_robust",
+  "bitfront-py/tests/test_graph_cli.py#test_selection_on_the_same_order",
+  "bitfront-py/tests/test_consensus.py#test_extreme_weights_and_literal_bytes",
+  "bitfront-py/tests/test_consensus.py#test_linkage",
+  "bitfront-py/tests/test_consensus.py#test_objectives",
+  "bitfront-py/tests/test_consensus.py#test_raises_the_original_exception",
+  "bitfront-py/tests/test_consensus.py#test_walk",
+]
+requires = [
+  "python-version",
+  "consensus-additive",
+  "consensus-tie",
+  "consensus-submission",
+  "robust-limits",
+  "robust-accuracy",
+]
+status = "partial"
+open = "The exhaustive table is for one tiny topology. Agreement does not demonstrate biological accuracy."
+review = "Review numeric conversion, key matching, exclusion and ties on all callback routes."

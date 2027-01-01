@@ -1,0 +1,286 @@
+[wave-launch]
+claim = "An infix trial keeps the start cut of every whole-query placement within its price budget, including every tied start."
+for_each = "One or two gap lines, a validated DAG and each affordable script on any connected interval."
+boundary = "Keep equality. Only the source has offset zero. A cut excludes its own byte. Prefix and global launch only at the source."
+assumes = "Each extension is positive. The budget is capped by the caller. Segment totals include their own bytes and the longest continuation through any exit."
+case = "ABxxxxxCD in ZABCD, mismatch 15, gaps 3n and 4+n, budget 9. Only the second line buys the five inserted bytes after the Z cut."
+code = [
+  "src/graph/wave.rs#required",
+  "src/graph/wave.rs#attempt",
+  "src/graph/scalar.rs#gaps",
+  "src/graph/wave/layout.rs#infix_starts",
+  "src/graph/wave/layout.rs#compact",
+]
+contract = "docs/graph.md#choose-what-to-align"
+argument = ["docs/proofs/graph-alignment.md#which-infix-starts-can-be-skipped"]
+compare = [
+  "src/graph/wave/tests.rs#infix_starts_match_every_raw_suffix_through_four_bytes",
+  "src/graph/wave/tests.rs#longest_affordable_launch_keeps_the_second_line_and_the_last_cut",
+]
+control = "Enumerate every raw suffix and every affordable insertion length at small prices, independently of the compact layout."
+tests = [
+  "src/graph/tests/adaptive.rs#both_lines_launch_and_finish_with_free_graph_ends",
+  "src/graph/tests/adaptive.rs#mutually_exclusive_arms_do_not_count_as_room_for_an_infix",
+]
+support = ["src/graph/tests/exhaustive.rs", "src/graph/tests/oracle.rs"]
+requires = ["wave-layout", "graph-tariffs"]
+status = "partial"
+open = "The raw suffix enumeration stops at four vertices. Check large interleaved segments and failed launches independently."
+review = "Recheck maximum suffix lengths, both gap quotients and the effective budget when changing segmentation, rates or start emission."
+
+[wave-layout]
+claim = "Compaction preserves the cuts and every branch of the prepared graph, including a stop with children."
+for_each = "Every accepted wavefront layout and every real byte rank."
+boundary = "An isolated source precedes the first byte. Count the edge to the sink in outdegree. Interleaved topological ranks need separate inverse maps."
+assumes = "IDs are unique, arcs advance in rank and every non-source has a parent. Each jump enters the first byte of a later segment."
+case = "AB and A share an initial A with a direct stop. Packing through that stop would lose a legal global end."
+code = [
+  "src/graph/wave/layout.rs#compact",
+  "src/graph/wave/layout.rs#position",
+  "src/graph/wave/layout.rs#rank",
+  "src/graph/wave/layout.rs#new",
+  "src/graph/wave/layout.rs#pack_chain",
+  "src/graph/wave/layout.rs#first",
+]
+contract = "docs/graph.md#supply-explicit-ids-and-endpoints"
+argument = ["docs/proofs/graph-alignment.md#which-infix-starts-can-be-skipped"]
+compare = ["src/graph/wave/tests.rs#infix_starts_match_every_raw_suffix_through_four_bytes"]
+control = "Compare compact start decisions with suffixes of raw walks, including inside a chain. This observes layout through reachability."
+tests = ["src/graph/wave/tests.rs#maximum_source_degree_counts_the_empty_path"]
+requires = ["graph-dag"]
+status = "partial"
+open = "Check the borrowed-chain shortcut separately from the stored inverse on large sparse IDs."
+review = "Audit degree counts, segment creation order, inverse and whole-suffix totals together."
+
+[wave-reserve]
+claim = "After a move, discarding an arrival by its insertion deficit cannot eliminate a completion within budget."
+for_each = "Each checked destination of every active field, including zero-price jumps and gap closes."
+boundary = "At price w retain reserve at most B−w. A jump has already spent offset one. A zero deficit needs no opening."
+assumes = "Remaining capacity decreases at least one per byte. Only the active insertion tariff has paid its opening. All other lines can still open."
+case = "XAYYY against A with mismatch 13 and gaps 3n and 4+n costs 10. After X, opening the other line after A costs seven versus nine for three extensions."
+code = ["src/graph/wave.rs#affordable", "src/graph/wave.rs#interior", "src/graph/wave.rs#expand"]
+contract = "docs/graph.md#choose-a-gap-penalty"
+argument = [
+  "docs/proofs/graph-alignment.md#how-much-can-an-open-insertion-save",
+  "docs/proofs/graph-alignment.md#can-a-free-match-lead-to-an-unaffordable-jump",
+]
+compare = [
+  "src/graph/wave/tests.rs#filtered_advances_cover_affordable_suffixes",
+  "src/graph/wave/tests.rs#clipped_fees_compare_like_full_precision_whole_gaps",
+]
+control = "Compute tails by reversed edges and affordable wide fields by scalar rows. Compare fresh and already-paid reserves separately."
+tests = [
+  "src/graph/wave/tests.rs#paying_an_opening_neither_loses_credit_nor_forces_that_line",
+  "src/graph/tests/adaptive.rs#an_unaffordable_shortcut_cannot_claim_the_window_at_a_join",
+  "src/graph/wave/tests.rs#a_cheap_but_unusable_deletion_can_disappear",
+  "src/graph/tests/adaptive.rs#a_paid_gap_inside_a_short_infix_with_several_forks",
+]
+requires = ["wave-launch", "wave-width"]
+status = "partial"
+open = "Some cheap prefix fields are deliberately absent. Check equality only inside the affordable sublevel and soundness everywhere."
+review = "Recompute reserve consistency across all five fields and verify which destinations get tested."
+
+[wave-width]
+claim = "Narrow fields, charges, queue prices and diagonal differences represent every value used by a completed trial."
+for_each = "All requests admitted by the size guards, including maximal machine-word fees in forced trials."
+boundary = "Query and byte counts at most 65534, B at most 4095. Clip unit fees at B+1. Keep legal equality at B."
+assumes = "Positive extension is at most the first fee. The largest reserve product plus first charge fits u32 and a paid step fits u16 before filtering."
+case = "An extension of usize::MAX costs more than 4095. Truncation to a small fee could admit a false hit."
+code = [
+  "src/graph/wave.rs#attempt",
+  "src/graph/wave.rs#expand",
+  "src/graph/wave/layout.rs#compact",
+  "src/graph/wave/reach.rs#address",
+]
+contract = "docs/graph.md#reuse-a-worker"
+argument = ["docs/proofs/graph-alignment.md#how-wide-should-a-diagonal-table-be"]
+compare = ["src/graph/wave/tests.rs#clipped_fees_compare_like_full_precision_whole_gaps"]
+control = "Compare clipped charges and affordability decisions against whole-run prices computed in u128."
+tests = [
+  "src/graph/wave/tests.rs#last_representable_vertex_and_query_length",
+  "src/graph/wave/tests.rs#a_forced_insertion_can_spend_the_entire_budget_at_maximum_width",
+]
+requires = ["graph-tariffs"]
+status = "partial"
+open = "Recalculate every cast and allocation bound before raising a trial cap."
+review = "Revisit coordinate, width, event and history caps on each supported word size."
+
+[wave-clips]
+claim = "A tip supplies all required launches hidden by its earlier diagonal positions, including alternatives needed solely to recover a tie."
+for_each = "Each completed or paid field on each retained segment diagonal."
+boundary = "At a blocked direction retreat once only where legal. Never invent offset zero inside a real chain. Consider every crossing, including deletion continuations."
+assumes = "Earlier legal offsets cost no more. Local reserves are constant along a diagonal for the same field and line. H closes gaps at zero charge."
+case = "AB against a fork spelling ABB or ABC costs six at mismatch two and gap 5+n. A clipped deletion of the middle B lets the last pair win."
+code = [
+  "src/graph/wave.rs#expand",
+  "src/graph/wave/layout.rs#exits",
+  "src/graph/wave/layout.rs#matches",
+  "src/wavefront.rs#common_end",
+]
+contract = "docs/graph.md#read-the-result"
+argument = [
+  "docs/proofs/graph-alignment.md#how-a-wavefront-covers-earlier-positions",
+  "docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive",
+]
+compare = ["src/graph/wave/tests.rs#every_live_line_before_and_after_a_join"]
+control = "Compare each required live field against scalar layers through joins with reversed incoming order."
+tests = [
+  "src/graph/wave/tests.rs#a_blocked_tip_offers_only_the_required_previous_gap",
+  "src/graph/wave/tests.rs#a_deletion_clip_can_decide_the_final_pair_at_a_fork",
+  "src/graph/wave/tests.rs#an_open_deletion_can_cross_a_join_at_the_cutoff",
+  "src/graph/wave/tests.rs#chain_matches_stop_at_the_first_difference_query_limit_or_end",
+  "src/graph/tests/adaptive.rs#free_ends_and_interior_starts_on_a_paid_branch",
+]
+requires = ["wave-reserve"]
+status = "partial"
+open = "The clipped-offer argument assumes complete enumeration of legal states. Compare each retained field before testing just the output."
+review = "Inspect the final row, last byte, first legal predecessors, zero closes and every successor loop."
+
+[wave-slots]
+claim = "Every covered offset reads the same address as its advancing event. Failing to store even a losing event declines the whole trial."
+for_each = "Each segment, signed diagonal and field for score and trace."
+boundary = "Check storage before dominance. With two intervals the first always wins on overlap. Neither origin moves after assignment."
+assumes = "Per-segment ranges are disjoint in memory. All retreats stay on the original diagonal. Negative differences fail the width check."
+case = "Three distant infix arrivals may need a third window even after finding a zero-cost end."
+code = [
+  "src/graph/wave/reach.rs#address",
+  "src/graph/wave/reach.rs#claim",
+  "src/graph/wave/reach.rs#slot",
+  "src/graph/wave/reach.rs#covered",
+  "src/graph/wave/reach.rs#new",
+]
+contract = "docs/graph.md#read-the-result"
+argument = [
+  "docs/proofs/graph-alignment.md#how-wide-should-a-diagonal-table-be",
+  "docs/proofs/graph-alignment.md#a-zero-cutoff-can-still-need-distant-diagonals",
+]
+tests = [
+  "src/graph/wave/tests.rs#narrow_infix_intervals_keep_the_first_address_on_overlap",
+  "src/graph/wave/tests.rs#a_third_infix_arrival_can_invalidate_a_zero_price_winner",
+  "src/graph/wave/tests.rs#diagonal_windows_separate_keys_on_both_sides_of_a_join",
+]
+requires = ["wave-width", "wave-layout"]
+status = "partial"
+open = "The predicted span can exceed the allocated share. Correctness still depends on abandoning every failed write."
+review = "Recheck signs, overlap priority, per-field heads and read/write symmetry when resizing."
+
+[wave-queue]
+claim = "The queue processes all pending events in nondecreasing price, including free moves generated while draining the current bucket."
+for_each = "Every completed trial, even with no starts or holes between affordable prices."
+boundary = "A bucket ring is strictly larger than the largest clipped fee. Only zero pending entries permit early exhaustion between prices."
+assumes = "Charges are nonnegative. Each send and pop updates the same count exactly once. Capacity and work failures propagate."
+case = "At zero cost a new free exit can reach a smaller stable end ID after a first terminal."
+code = ["src/graph/wave.rs#Queue", "src/graph/wave.rs#send", "src/graph/wave.rs#pop", "src/graph/wave.rs#expand"]
+contract = "docs/graph.md#read-the-result"
+argument = ["docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive"]
+tests = [
+  "src/graph/wave/tests.rs#exit_and_terminal_order_on_unequal_arms",
+  "src/graph/wave/tests.rs#only_good_anchored_progress_can_extend_the_queue_once",
+  "src/graph/wave/tests.rs#refusals_are_distinct_from_a_drained_miss",
+]
+requires = ["wave-width"]
+status = "partial"
+open = "The tests exercise selected wire sizes and drains. Audit ring aliasing and count updates for all accepted fees."
+review = "Check empty prices, same-price work, enqueue limits and all early returns."
+
+[wave-finish]
+claim = "The first fully drained winning price is optimal and chooses the least eligible stable end ID at that price."
+for_each = "Each completing global, prefix or infix wavefront for either tariff count."
+boundary = "Global ends only at a real stop, including a source with a direct sink edge. Prefix and infix allow any cut on the last query row."
+assumes = "Every required offer through the winning price is supplied and no covering event understates a true prefix cost."
+case = "On arms AB and A, both A cuts win the prefix at zero. The smaller ID can be visited last."
+code = ["src/graph/wave.rs#collect", "src/graph/wave.rs#expand", "src/graph/wave.rs#attempt"]
+contract = "docs/graph.md#read-the-result"
+argument = ["docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive"]
+compare = ["src/graph/wave/tests.rs#every_live_line_before_and_after_a_join"]
+control = "The wide terminal reduction on the last scalar row supplies the expected end and price, including no eligible end."
+tests = [
+  "src/graph/wave/tests.rs#exit_and_terminal_order_on_unequal_arms",
+  "src/graph/tests/adaptive.rs#paid_branch_completes_global_score_and_canonical_walk",
+]
+requires = ["wave-clips", "wave-queue", "wave-slots", "graph-cuts"]
+status = "partial"
+open = "Terminal agreement does not establish agreement on the incoming edges used for traceback."
+review = "Revisit the closure of the entire winning bucket and stable ID order, including failures after finding an end."
+
+[wave-history]
+claim = "At a winning end, first covering prices reproduce the full table’s attaining predecessor tests through both cuts and the chosen edits."
+for_each = "Every traced wavefront hit and each backward step with an affordable completion."
+boundary = "Use the first covering advance per field. Exclude insertions at row zero, deletions at the source and paid deletions on a free first row."
+assumes = "The reverse cursor queries active fields. An incoming equality at an affordable target forces an affordable predecessor. A missing required log entry refuses the attempt."
+case = "A against AA must delete the first A and pair the second. A greedy forward parent can choose the other optimal script."
+code = [
+  "src/graph/wave/reach.rs#record",
+  "src/graph/wave/reach.rs#price",
+  "src/graph/wave/reach.rs#at",
+  "src/graph/wave.rs#attempt",
+  "src/graph/trace.rs#step",
+  "src/graph/wave/reach.rs#row",
+]
+contract = "docs/graph.md#read-the-result"
+argument = ["docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive"]
+compare = [
+  "src/graph/tests/adaptive.rs#a_wave_must_recover_prices_instead_of_the_first_greedy_parent",
+  "src/graph/wave/tests.rs#filtered_advances_cover_affordable_suffixes",
+]
+control = "Compare a forced reconstruction with a wide path and compare historical reach prices with the affordable scalar fields."
+tests = [
+  "src/graph/wave/tests.rs#a_paid_deletion_from_a_free_start_can_reach_the_last_diagonal",
+  "src/graph/tests/adaptive.rs#two_distant_arrivals_can_both_win_at_zero_cost",
+]
+requires = ["wave-finish", "graph-trace"]
+status = "partial"
+open = "Compare individual recovered choices as well as final coalesced runs. A valid replay cannot detect a disfavored optimal trace."
+review = "Audit domination, ordering of records, free-row masks, log depth and all active line flags."
+
+[wave-miss]
+claim = "An empty result certifies that no eligible alignment costs at most the caller’s bound only after complete drainage through that bound."
+for_each = "Every bounded whole-query request accepted as a wavefront miss."
+boundary = "Use the inclusive budget B and a strict proof ceiling B+1. A smaller exhausted trial returns a refusal, even with no starts."
+assumes = "The caller cap is applied before launch. Required events have all been processed or no work remains pending."
+case = "AAAAZZ against AAAA with gaps 5+n has no affordable start at six. A trial of six cannot reject a caller willing to pay seven."
+code = ["src/graph/wave.rs#attempt", "src/graph/wave.rs#expand", "src/graph/adaptive.rs#fast"]
+contract = "docs/graph.md#choose-what-to-align"
+argument = ["docs/proofs/graph-alignment.md#what-a-failed-trial-means"]
+tests = [
+  "src/graph/wave/tests.rs#no_start_can_certify_only_the_actual_cutoff",
+  "src/graph/wave/tests.rs#refusals_are_distinct_from_a_drained_miss",
+]
+requires = ["wave-finish"]
+status = "partial"
+open = "An incomplete layer remains inconclusive even if its first observed candidates exceed the cutoff."
+review = "Check the exact equality between effective and requested price limits on every no-hit route."
+
+[wave-restart]
+claim = "A speculative refusal passes the unchanged problem to an independent exact solve. A forecast cannot exclude a cut or certify a miss."
+for_each = "Every failed, skipped or resource-limited wavefront, including failures in the winning layer."
+boundary = "Retain the original query, DAG, prices, mode, trace demand and inclusive bound. Ignore partial history and previous worker state."
+assumes = "Only completed attempts return an answer. A refused packed retry also falls back to wide rows."
+case = "On a 512-byte fork, replacing the last 256 bytes by absent labels costs 512 at mismatch two and gap 5+n. The fallback must distinguish 511 from 512."
+code = [
+  "src/graph/adaptive.rs#fast",
+  "src/graph/adaptive.rs#score",
+  "src/graph/adaptive.rs#place",
+  "src/graph/wave/layout.rs#unlikely_infix",
+  "src/graph/wave.rs#attempt",
+]
+contract = "docs/graph.md#reuse-a-worker"
+argument = [
+  "docs/proofs/graph-alignment.md#an-exact-restart-on-a-fork",
+  "docs/proofs/graph-alignment.md#how-much-work-can-a-trial-add",
+]
+compare = [
+  "src/graph/tests/adaptive.rs#a_failed_wave_retries_the_original_request_and_worker",
+  "src/graph/tests/adaptive.rs#a_costly_prefix_can_fool_the_forecast_but_not_the_cutoff",
+]
+control = "Use an unrestricted wide solve at fixed stride, then filter that result at the caller limit and compare both retried interfaces."
+tests = [
+  "src/graph/wave/tests.rs#a_missing_word_can_be_an_exact_match_across_a_bubble",
+  "src/graph/tests/adaptive.rs#wavefront_then_strips_then_wide_in_one_call",
+  "src/graph/tests/adaptive.rs#an_unpromising_infix_restarts_with_the_original_cutoff",
+  "src/graph/tests/adaptive.rs#both_gap_lines_pay_and_the_same_worker_restarts_in_strips",
+]
+requires = ["wave-miss", "strip-retry", "graph-wide"]
+status = "partial"
+open = "Route tests use forced and automatic cases. Reconfirm both with real allocation and work refusals."
+review = "Inspect all refusal arms and retry arguments when changing resource limits or dispatch."
