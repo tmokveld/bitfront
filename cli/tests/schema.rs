@@ -20,6 +20,9 @@ fn discovery_includes_commands_and_ordered_positional_inputs() {
     for name in ["align", "distance", "graph", "consensus", "estimate", "search", "grep", "filter", "agrep", "schema"] {
         assert!(!commands[name]["help"].as_str().unwrap().is_empty());
     }
+    let threads = &doc["options"]["--threads"];
+    assert_eq!(threads["minimum"], 1);
+    assert!(threads["help"].as_str().unwrap().contains("robust consensus"));
     let estimate = &commands["estimate"];
     assert_eq!(estimate["positionals"][0]["kind"], "path");
     assert_eq!(estimate["options"]["--affine"]["kind"], "integer_csv");

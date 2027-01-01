@@ -13,10 +13,10 @@ use bitfront::{
     graph::{Alignment, Error},
     poa,
 };
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyString};
-use std::sync::Mutex;
+use pyo3::types::{PyBool, PyBytes, PyInt, PyString};
+use std::{num::NonZeroUsize, sync::Mutex};
 
 fn result_bytes<'py>(py: Python<'py>, word: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
     PyBytes::new_with(py, word.len(), |data| {
@@ -31,6 +31,29 @@ fn diverse(order: &str) -> PyResult<bool> {
         "diverse" => Ok(true),
         _ => Err(PyValueError::new_err("order must be 'input' or 'diverse'")),
     }
+}
+
+fn thread_count(threads: Option<&Bound<'_, PyAny>>) -> PyResult<NonZeroUsize> {
+    let Some(n) = threads else {
+        return Ok(NonZeroUsize::MIN);
+    };
+    if n.is_instance_of::<PyBool>() || !n.is_instance_of::<PyInt>() {
+        return Err(PyTypeError::new_err("threads must be an integer"));
+    }
+    NonZeroUsize::new(n.extract()?).ok_or_else(|| PyValueError::new_err("threads must be positive"))
+}
+
+// Graph requests hold no mutex while a private worker pool starts.
+fn estimator(
+    py: Python<'_>,
+    threads: Option<&Bound<'_, PyAny>>,
+) -> PyResult<poa::TemplateEstimator> {
+    let n = thread_count(threads)?;
+    if n.get() == 1 {
+        return Ok(poa::TemplateEstimator::default());
+    }
+    py.detach(|| poa::TemplateEstimator::with_threads(n))
+        .map_err(Into::into)
 }
 
 // Neither the graph nor the aligner is locked while the caller's
@@ -71,24 +94,28 @@ fn collect_batch(reads: &Bound<'_, PyAny>) -> PyResult<poa::TemplateReads> {
 /// construction order described by PoaGraph.from_reads.
 /// No reads raises ValueError. More than 512 reads, 18,432 bytes per read,
 /// 131,072 input bytes or excessive graph work raises OverflowError.
-#[pyfunction(signature = (reads, *, aligner=None, order="input"))]
+/// Pass threads to fit observations with up to eight workers. Default is serial.
+#[pyfunction(signature = (reads, *, aligner=None, order="input", threads=None))]
 pub(super) fn estimate_template<'py>(
     reads: &Bound<'py, PyAny>,
     aligner: Option<&GraphAligner>,
     order: &str,
+    threads: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let py = reads.py();
     let reorder = diverse(order)?;
+    let count = thread_count(threads)?;
     if let Some(a) = aligner {
         py.detach(|| a.single(|_| Ok(())))?;
     }
     let batch = collect_batch(reads)?;
     let word = py.detach(|| {
+        let estimator = poa::TemplateEstimator::with_threads(count)?;
         let estimate = |a: &mut bitfront::graph::Aligner| {
             if reorder {
-                batch.build_diverse(a)?.estimate_template()
+                estimator.estimate_graph(&batch.build_diverse(a)?)
             } else {
-                batch.estimate(a)
+                estimator.estimate_batch(&batch, a)
             }
         };
         let result = match aligner {
@@ -262,9 +289,18 @@ impl PoaGraph {
     /// The draft can differ from every supported walk, even after a stopped revision.
     /// Unanimous inputs retain their spelling. Large or diverse inputs may
     /// retain the supported baseline. The robust resource limits apply.
-    fn estimate_template<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+    /// Pass threads for up to eight fit workers. Default is serial.
+    #[pyo3(signature = (*, threads=None))]
+    fn estimate_template<'py>(
+        &self,
+        py: Python<'py>,
+        threads: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let estimator = estimator(py, threads)?;
         let word = self.read(py, |g| {
-            g.estimate_template().map_err(selection::selection_error)
+            estimator
+                .estimate_graph(g)
+                .map_err(selection::selection_error)
         })?;
         result_bytes(py, &word)
     }
@@ -370,7 +406,8 @@ impl PoaGraph {
     /// Robust estimates a single word from read histories on each call.
     /// It raises OverflowError if a size limit is exceeded or allocation fails.
     /// Only weighted accepts edge_weight (1), node_weight (0) and min_edge_support (0).
-    #[pyo3(signature = (*, method="incoming", edge_weight=None, node_weight=None, min_edge_support=None))]
+    /// Only robust accepts threads, with at most eight workers and a serial default.
+    #[pyo3(signature = (*, method="incoming", edge_weight=None, node_weight=None, min_edge_support=None, threads=None))]
     fn consensus(
         &self,
         py: Python<'_>,
@@ -378,8 +415,16 @@ impl PoaGraph {
         edge_weight: Option<&Bound<'_, PyAny>>,
         node_weight: Option<&Bound<'_, PyAny>>,
         min_edge_support: Option<&Bound<'_, PyAny>>,
+        threads: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Consensus> {
-        self.named(py, method, edge_weight, node_weight, min_edge_support)
+        self.named(
+            py,
+            method,
+            edge_weight,
+            node_weight,
+            min_edge_support,
+            threads,
+        )
     }
 
     /// Maximize the sum of scorer(src, dst, count), called once per edge

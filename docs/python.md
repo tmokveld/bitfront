@@ -382,6 +382,14 @@ above 512 reads, 18,432 bytes per read or 131,072 total input bytes.
 [Graph and draft limits](graph.md#work-and-limits) also raise
 `OverflowError`. Iterator exceptions propagate.
 
+The default is serial. For larger calls, `bf.estimate_template(reads, threads=4)`,
+`g.estimate_template(threads=4)` and `g.consensus(method="robust", threads=4)`
+can share fitting work across observations. Pass a positive integer.
+Each such call can start a private pool of up to eight workers, which
+uses extra scratch space. A pool creation failure raises `OSError`.
+Graph construction stays sequential. Calls on one graph still take turns.
+Other consensus methods do not accept a worker count.
+
 ## Customize consensus
 
 Select after adding reads. `g.consensus()` and

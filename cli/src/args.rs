@@ -39,7 +39,9 @@ Common tasks:
 Use bitfront COMMAND --help for examples or bitfront schema COMMAND for JSON options."
 )]
 pub struct Cli {
-    /// Batch alignment or search workers (default: available CPUs). Use 1 for serial execution.
+    /// Workers for batch alignment and search (defaults to available CPUs).
+    /// Estimation and robust consensus default to one and use at most eight.
+    /// Graph construction stays sequential.
     #[arg(short = 'j', long, global = true, value_name = "N")]
     pub threads: Option<std::num::NonZeroUsize>,
     /// Suppress the edit-distance histogram on stderr.

@@ -10,11 +10,12 @@ use crate::{
 };
 use bitfront::{
     graph::Aligner,
-    poa::{ConsensusMethod, ConsensusWeights, Graph, TemplateReads},
+    poa::{ConsensusMethod, ConsensusWeights, Graph, TemplateEstimator, TemplateReads},
 };
 use clap::{Args, ValueEnum};
 use std::{
     io::{self, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -114,16 +115,17 @@ pub struct Estimate {
 }
 
 impl Estimate {
-    pub fn run(self) -> io::Result<bool> {
+    pub fn run(self, threads: Option<NonZeroUsize>) -> io::Result<bool> {
         let [mismatch, open, extend] = self.affine;
         let mut aligner = Aligner::new(mismatch, open, extend)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let (batch, count) = read_batch(&self.reads, self.input_format, None)?;
+        let estimator = TemplateEstimator::with_threads(threads.unwrap_or(NonZeroUsize::MIN))?;
         let result = match self.order {
-            Order::Input => batch.estimate(&mut aligner),
+            Order::Input => estimator.estimate_batch(&batch, &mut aligner),
             Order::Diverse => batch
                 .build_diverse(&mut aligner)
-                .and_then(|g| g.estimate_template()),
+                .and_then(|g| estimator.estimate_graph(&g)),
         };
         let word = result.map_err(|e| at(&self.reads, io::Error::other(e)))?;
         let mut out = crate::batch_stdout()?;
@@ -223,7 +225,7 @@ impl Consensus {
         })
     }
 
-    pub fn run(self) -> io::Result<bool> {
+    pub fn run(self, threads: Option<NonZeroUsize>) -> io::Result<bool> {
         let selection = self.selection()?;
         let [mismatch, open, extend] = self.affine.unwrap_or([2, 5, 1]);
         let mut aligner = Aligner::new(mismatch, open, extend)
@@ -246,7 +248,14 @@ impl Consensus {
         }
         let mut out = crate::batch_stdout()?;
         let (graph, ids) = self.build(&mut aligner)?;
-        let consensus = graph.consensus_with(selection).map_err(io::Error::other)?;
+        let consensus = match selection {
+            ConsensusMethod::Robust => {
+                TemplateEstimator::with_threads(threads.unwrap_or(NonZeroUsize::MIN))?
+                    .robust(&graph)
+            }
+            _ => graph.consensus_with(selection),
+        }
+        .map_err(io::Error::other)?;
         outputs.write(|export, file| match export {
             Export::Msa(format) => msa(file, &graph, &ids, format),
             Export::Paths => paths(file, &graph, &ids),

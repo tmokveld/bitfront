@@ -213,6 +213,12 @@ including headers, separators and quality, must fit in 4 MiB.
 [Graph and draft limits](graph.md#work-and-limits) apply. A failed
 estimate exits with status 2.
 
+Use `bitfront estimate -j 4 reads.txt` or
+`bitfront consensus -j 4 --method robust reads.txt` to fit observations
+with up to four workers. Both default to one and use at most eight.
+Workers require extra temporary memory. `-j` has no effect on graph
+construction or other consensus methods.
+
 ## Building a consensus
 
 `bitfront consensus` reads one file in order. Omit it or use `-` for

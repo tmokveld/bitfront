@@ -703,3 +703,40 @@ fn construction_order_is_explicit_and_separate_from_walk_selection() {
         assert_eq!(dir.files(), 0);
     }
 }
+
+#[test]
+fn fitting_workers_preserve_estimates_and_supported_output() {
+    let mut bytes = Vec::new();
+    for k in 0..13 {
+        let mut r = b"0120133021".repeat(17);
+        r.remove(11 * k);
+        r[5 * k] = b'0';
+        if k % 3 != 0 {
+            r.insert(3 * k, b'1');
+        }
+        bytes.extend(r);
+        bytes.push(b'\n');
+    }
+    for cmd in [
+        &["estimate"][..],
+        &["consensus", "--method", "robust"],
+        &["consensus"],
+    ] {
+        for order in ["input", "diverse"] {
+            let opts = ["--output-format", "json", "--order", order, "--affine", "2,2,1"];
+            let args = [cmd, &opts].concat();
+            let expected = cli(&args, &bytes, 0);
+            for n in ["1", "3", "16"] {
+                let threaded = [&args[..], &["-j", n]].concat();
+                assert_eq!(cli(&threaded, &bytes, 0), expected);
+            }
+            assert!(invoke(&[cmd, &["-j", "0"]].concat(), &bytes, 2).stdout.is_empty());
+        }
+    }
+    for cmd in [&["estimate"][..], &["consensus", "--method", "robust"]] {
+        let args = [cmd, &["--threads", "4"]].concat();
+        let out = invoke(&args, &b"A\n".repeat(513), 2);
+        assert!(out.stdout.is_empty());
+        assert!(str::from_utf8(&out.stderr).unwrap().contains("512 reads"));
+    }
+}

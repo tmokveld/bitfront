@@ -591,3 +591,64 @@ class BatchOrderTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             bf.PoaGraph.from_reads(["AB"], a, "diverse")
         self.assertEqual(len(bf.PoaGraph.from_reads([b""] * 513, a).paths()), 513)
+
+
+class TemplateWorkerTests(unittest.TestCase):
+    @staticmethod
+    def reads():
+        rows = []
+        for k in range(13):
+            r = bytearray(b"0120133021" * 17)
+            r.pop(11 * k)
+            r[5 * k] = ord("0")
+            if k % 3:
+                r.insert(3 * k, ord("1"))
+            rows.append(bytes(r))
+        return rows
+
+    def test_same_result_under_contention(self):
+        reads = self.reads()
+        a = bf.GraphAligner(2, 2, 1)
+        for order in ["input", "diverse"]:
+            g = bf.PoaGraph.from_reads(reads, a, order=order)
+            expected = g.estimate_template(), fields(g.consensus(method="robust"))
+            paths = g.paths()
+
+            def compute(n):
+                guess = bf.estimate_template(iter(reads), aligner=a, order=order, threads=n)
+                self.assertEqual(g.estimate_template(threads=n), guess)
+                return guess, fields(g.consensus(method="robust", threads=n))
+
+            with ThreadPoolExecutor(max_workers=3) as workers:
+                results = list(workers.map(compute, [1, 3, 4, 9, None]))
+            self.assertEqual(results, [expected] * len(results))
+            self.assertEqual(g.paths(), paths)
+            g.add(a, b"")
+            self.assertEqual(g.estimate_template(threads=2), g.estimate_template())
+
+    def test_worker_validation_and_limits(self):
+        g = graph([b"a", b"b"])
+        for n, error in [
+            (True, TypeError), ("4", TypeError), (1.5, TypeError),
+            (0, ValueError), (-1, OverflowError), (1 << 128, OverflowError),
+        ]:
+            it = iter([b"a"])
+            with self.assertRaises(error):
+                bf.estimate_template(it, threads=n)
+            self.assertEqual(next(it), b"a")
+            with self.assertRaises(error):
+                g.estimate_template(threads=n)
+            with self.assertRaises(error):
+                g.consensus(method="robust", threads=n)
+        for name in ("incoming", "heaviest_path", "weighted"):
+            with self.assertRaisesRegex(ValueError, "threads"):
+                g.consensus(method=name, threads=2)
+        with self.assertRaisesRegex(ValueError, "weight"):
+            g.consensus(method="robust", threads=3, edge_weight=1)
+        with self.assertRaisesRegex(OverflowError, "512"):
+            bf.estimate_template([b""] * 513, threads=3)
+        excess = graph([b""] * 513)
+        with self.assertRaisesRegex(OverflowError, "512"):
+            excess.estimate_template(threads=3)
+        with self.assertRaisesRegex(OverflowError, "512"):
+            excess.consensus(method="robust", threads=3)
