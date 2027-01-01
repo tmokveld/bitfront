@@ -162,6 +162,13 @@ establish optimality or recompute a weighted score without the prices.
 A reverse hit consumes the reverse complement of the reported interval.
 Segments always run forward, including in the `-` row.
 
+Use the same original read to replay either witness of a
+[different-walk comparison](graph.md#is-there-an-equally-good-way-through-the-graph).
+The CLI rejects `--strand-evidence` and `--alternative` with GAF.
+Use [TSV or JSON Lines](cli.md#compare-strands-or-walks) for those fields.
+The GAF mapping quality stays 255. A score margin cannot supply a
+mapping probability.
+
 Run this from the repository root after `cargo build --release --locked`.
 The read `GTCC` becomes `GGAC` on the reverse strand.
 

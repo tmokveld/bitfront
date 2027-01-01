@@ -302,9 +302,9 @@ timing. `--seed` controls arm order in each round.
   `heap.tsv`. The first peak and live values and the reused peak are
   relative to the prepared inputs and pool. Retained bytes exclude the
   residual after dropping the worker. Traffic and allocation counts cover
-  the warm pass. `buffers.tsv` isolates the reverse buffer with an empty
-  graph, a zero cutoff and already warmed forward scratch. It includes
-  a one-MiB outlier followed by a short read.
+  the warm pass. `buffers.tsv` isolates the reverse buffer before creating
+  any worker pools. It uses an empty graph, a zero cutoff and already
+  warmed forward scratch, including a one-MiB outlier followed by a short read.
 
 ### Strand evidence, different walks and read support
 

@@ -556,7 +556,7 @@ an error, reusing only storage. The canonical backward decisions therefore
 give the same walks, cuts and runs on any worker.
 
 The caller takes whole inputs up to the count or byte target. For
-traceback it admits a contiguous prefix of at most
+ordinary traceback it admits a contiguous prefix of at most
 [`placement_window`](../graph.md#predict-pending-walk-storage) records.
 Each admitted input has exactly one slot. During the join, unfinished and
 finished slots together cannot exceed that prefix length, even if the
@@ -567,6 +567,19 @@ All workers finish before the first result leaves the group. Admission
 of the next group requires the consumer to drain this one.
 Thus a stalled reader cannot grow the queue. Even if one path alone
 exceeds the estimate, every nonempty prefix admits at least one input.
+
+For [two witnesses](../../src/graph/batch/alternatives.rs), halve
+the ID budget per path and the record cap. Let $W$ be the resulting
+number of admitted reads and $P$ the pool size. During primary
+selection a slot can have two live orientations. During the next
+selection it can hold that one primary and two competitors. A completed
+slot holds at most two paths. Only a worker still selecting a competitor
+can need the third path, and it processes one slot at a time. Thus
+$2W + \min(P,W)$ bounds the number of live walk and run payloads.
+A trial that retries has produced no qualifying competitor to retain.
+The bound excludes caller-owned results and worker scratch. Offsets,
+scores and slot storage are separate. An exhausted result vector can
+still own its slot storage while the next group is computed.
 
 Rust returns errors in their slots. Python drains earlier slots before
 raising a saved input exception. The CLI writes the valid prefix in
@@ -624,6 +637,12 @@ the unpaired category. Otherwise the logical union of the two exclusion
 reasons decides between one exclusion and one vote. A bounded miss on
 the competitor cannot hide a tie because the primary qualified at the
 same threshold. No competitor ever contributes a second vote.
+
+When both comparisons are supplied, an alternative is also a qualifying
+placement before exclusion. Its strand's original optimum cannot be
+worse than that alternative or better than the primary. This orders the
+three scores for either objective and can expose mismatched input parts
+without solving the problem again.
 
 Each accepted read with walk length $n$ contributes $n$ visits and $n-1$
 edges. Each individual counter and each diagnostic is bounded by the

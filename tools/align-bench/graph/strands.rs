@@ -348,10 +348,12 @@ fn main() {
     let rounds = args[2].parse().unwrap();
     let goal = Duration::from_nanos(args[3].parse().unwrap());
     let mut rng = Rng::new(args[4].parse().unwrap(), "strand-order");
-    let pools = [(1, pool(1)), (threads, pool(threads))];
     if cfg!(heap) {
+        // The allocator sees the entire process. Even after a broadcast,
+        // a worker can still allocate while the scalar probe is running.
         buffers();
     }
+    let pools = [(1, pool(1)), (threads, pool(threads))];
     for &(name, n, count) in PANEL {
         let (target, scoring, data) = workload(name, n, count);
         let reads: Vec<_> = data.iter().map(|r| Request::new(&r.query[..], r.bound)).collect();
