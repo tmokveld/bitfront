@@ -502,3 +502,19 @@ fn support_build_is_fallible_and_checked_updates_need_no_storage() {
     table.align(&mut b, q).unwrap();
     assert_eq!(table.totals().reads, 2);
 }
+
+#[test]
+fn competing_walk_refusal_is_never_reported_as_absence() {
+    use bitfront::graph::{StrandPolicy::Both, StrandError, batch};
+    let t = bitfront::graph::io::Target::read_gfa(&include_bytes!("fixtures/graph/parallel.gfa")[..]).unwrap();
+    for mode in [batch::Mode::Global, batch::Mode::Local { reward: 3 }, batch::Mode::Infix] {
+        let fresh = || batch::Aligner::new(batch::Scoring { mode, ..Default::default() }).unwrap();
+        let (_, failures) = each(fresh, |a| {
+            a.strands(Both).evidence().alternatives().align("ACT", t.dag()).map_err(|error| match error {
+                StrandError::Alignment(OverlapError::Alignment(e)) => e,
+                other => panic!("{other:?}"),
+            })
+        });
+        assert!(failures > 0);
+    }
+}

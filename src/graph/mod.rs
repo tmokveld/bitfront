@@ -84,6 +84,7 @@ use crate::Run;
 use std::{collections::TryReserveError, fmt, ops::Range};
 
 mod adaptive;
+mod alternative;
 pub mod batch;
 mod builder;
 mod clipped;
@@ -100,6 +101,7 @@ mod strand;
 mod strip;
 pub mod support;
 mod trace;
+mod walks;
 mod wave;
 
 #[cfg(test)]
@@ -108,6 +110,7 @@ pub(crate) mod tests;
 pub use builder::{BuildError, DagBuilder, Segment};
 pub use dag::Dag;
 pub use evidence::{Selection, StrandEvidence, StrandOutcome};
+pub use walks::{WalkEvidence, WalkOutcome, WalkResult};
 pub(crate) use dag::reserved;
 pub use local::LocalAligner;
 pub use overlap::{FreeEnds, OverlapError};

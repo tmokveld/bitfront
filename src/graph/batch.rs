@@ -28,8 +28,10 @@
 //! results. There is no background producer. Use [`crate::poa::Graph::add`]
 //! separately for ordered, progressive changes to a graph.
 
+mod alternatives;
 mod evidence;
 mod strands;
+pub use alternatives::{Alternatives, alternative_window};
 pub use evidence::Evidence;
 pub use strands::Strands;
 

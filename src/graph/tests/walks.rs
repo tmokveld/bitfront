@@ -223,6 +223,45 @@ const DEFAULT: Scoring = Scoring {
     bound: None,
 };
 
+fn forced(
+    dag: &Dag,
+    q: &[u8],
+    s: Scoring,
+    p: StrandPolicy,
+    winner: &StrandPlacement,
+    stride: usize,
+) -> Option<StrandPlacement> {
+    use crate::graph::{Prices, alternative::Exclusion, strand::Reverse as Select};
+    let excluded = Exclusion::new(dag, &winner.oriented.alignment.walk, s.mode).unwrap();
+    Select::default()
+        .select(
+            p,
+            s.mode,
+            q,
+            |mode, bytes| {
+                Ok(match s.second_gap {
+                    Some(b) => excluded.with_stride(
+                        Prices::new(s.mismatch, [s.gap, b])?,
+                        mode,
+                        bytes,
+                        s.bound,
+                        stride,
+                    )?,
+                    None => excluded.with_stride(
+                        Prices::new(s.mismatch, [s.gap])?,
+                        mode,
+                        bytes,
+                        s.bound,
+                        stride,
+                    )?,
+                })
+            },
+            |p| p.alignment.score,
+        )
+        .unwrap()
+        .map(|(strand, hit)| StrandPlacement::new(strand, q.len(), hit))
+}
+
 fn check(g: &Input, q: &[u8], s: Scoring, p: StrandPolicy) -> Vec<Candidate> {
     let paths = g.paths().unwrap();
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
@@ -234,6 +273,57 @@ fn check(g: &Input, q: &[u8], s: Scoring, p: StrandPolicy) -> Vec<Candidate> {
         ranked.first().map(|w| &w.placement),
         "{g:?} {q:?} {s:?} {p:?}"
     );
+    use crate::graph::{StrandScore, WalkOutcome};
+    let expected = ranked.get(1).map(|c| &c.placement);
+    let ordinary = a.strands(p).alternatives().align(q, &dag).unwrap();
+    assert!(ordinary.strands().is_none());
+    let paired = a
+        .strands(p)
+        .evidence()
+        .alternatives()
+        .align(q, &dag)
+        .unwrap();
+    assert_eq!(ordinary.walks(), paired.walks());
+    assert_eq!(
+        paired.strands(),
+        Some(a.strands(p).evidence().score(q, &dag).unwrap().evidence())
+    );
+    for result in [&ordinary, &paired] {
+        assert_eq!(result.winner(), primary.as_ref());
+        assert_eq!(
+            result.alternative(),
+            expected,
+            "{g:?} {q:?} {s:?} {p:?} primary={primary:?}"
+        );
+    }
+    let comparison = ordinary.walks();
+    assert_eq!(comparison.policy(), p);
+    assert_eq!(comparison.winner(), paired.strands().unwrap().winner());
+    let outcome = match (primary.as_ref(), expected) {
+        (None, _) => WalkOutcome::NoHit,
+        (_, Some(hit)) => WalkOutcome::Hit(StrandScore {
+            strand: hit.strand,
+            score: hit.score(),
+        }),
+        _ if s.bound.is_some() => WalkOutcome::Miss,
+        _ => WalkOutcome::Absent,
+    };
+    assert_eq!(comparison.outcome(), outcome);
+    assert_eq!(
+        comparison.tied(),
+        primary
+            .as_ref()
+            .map(|h| expected.is_some_and(|other| h.score() == other.score()))
+    );
+    assert_eq!(
+        comparison.margin(),
+        expected.map(|h| h.score().abs_diff(primary.as_ref().unwrap().score()))
+    );
+    if let Some(hit) = primary.as_ref() {
+        // Force a seam at every query row, including on inputs eligible
+        // for the unique global walk or zero local shortcut.
+        assert_eq!(forced(&dag, q, s, p, hit, 1).as_ref(), expected);
+    }
     ranked
 }
 
@@ -392,4 +482,177 @@ fn ranked_groups_agree_with_the_existing_primary_on_sparse_inputs() {
             panel(&g, &q);
         },
     );
+}
+
+fn exhaustive_groups(nodes: usize) -> usize {
+    use super::exhaustive;
+    let words = |n| {
+        exhaustive::words(n).map(|mut q| {
+            for b in &mut q {
+                if *b == b'C' {
+                    *b = b'T';
+                }
+            }
+            q
+        })
+    };
+    let queries = (0..=3).flat_map(words).collect::<Vec<_>>();
+    let mut count = 0;
+    for n in 0..=nodes {
+        exhaustive::ordered(n, |topology| {
+            if topology.paths().is_none() {
+                return;
+            }
+            for labels in words(n) {
+                let g = Input::new(&labels, &topology.edges);
+                for q in &queries {
+                    panel(&g, q);
+                    count += 1;
+                }
+            }
+        });
+    }
+    count
+}
+
+#[test]
+fn all_short_walk_groups() {
+    assert_eq!(exhaustive_groups(2), 675);
+}
+
+#[test]
+#[ignore = "all labelled three-vertex DAGs and short queries, with complete scripts"]
+fn extended_walk_groups() {
+    assert_eq!(exhaustive_groups(3), 15315);
+}
+
+// Larger, skewed inputs. Enumerate complete spellings, solve each one
+// with the whole-run reference and rank their complete backward keys.
+// A fixed spelling has a single predecessor at each charged byte.
+#[test]
+fn whole_runs_on_long_sparse_branches_and_across_checkpoints() {
+    use super::whole::Reference;
+    let mut seed = 851729_u64;
+    let mut next = || {
+        seed = seed * 16807 % 2147483647;
+        seed as usize
+    };
+    for (n, m) in [
+        (7, 151),
+        (136, 6),
+        (31, 32),
+        (64, 65),
+        (104, 2),
+        (34, 87),
+        (133, 129),
+    ] {
+        let alphabet: &[u8] = if m == 65 { b"AA" } else { b"AGCCTtN" };
+        let mut g = Input::chain(
+            &(0..n)
+                .map(|_| alphabet[next() % alphabet.len()])
+                .collect::<Vec<_>>(),
+        );
+        g.edges.extend([(1, n / 2), (2, n - 1), (n / 2, T)]);
+        let id = |v| if v == T || v == S { v } else { T - v * 101 };
+        for vertex in &mut g.nodes {
+            vertex.0 = id(vertex.0);
+        }
+        for edge in &mut g.edges {
+            *edge = (id(edge.0), id(edge.1));
+        }
+        g.nodes.reverse();
+        g.edges.reverse();
+        let paths = g.paths().unwrap();
+        let mut d = Dag::new(&g.nodes, &g.edges).unwrap();
+        d.reverse_incoming();
+        let q = (0..m)
+            .map(|_| alphabet[next() % alphabet.len()])
+            .collect::<Vec<_>>();
+        let costs = Costs {
+            mismatch: 7,
+            gaps: &[(0, 3), (4, 1)],
+        };
+        let s = Scoring {
+            mismatch: 7,
+            gap: Gap { open: 0, extend: 3 },
+            second_gap: Some(Gap { open: 4, extend: 1 }),
+            ..DEFAULT
+        };
+        let mut a = Aligner::new(s).unwrap();
+        let mut options = Vec::new();
+        for path in &paths {
+            let fixed = Reference::new(&Input::chain(&path.text));
+            for strand in [Strand::Reverse, Strand::Forward] {
+                let bytes = if strand == Strand::Reverse {
+                    rc(&q)
+                } else {
+                    q.clone()
+                };
+                let mut oriented = fixed.region(&bytes, Objective::Overlap([0; 4]), costs);
+                oriented.alignment.walk.clone_from(&path.ids);
+                oriented.end = *path.ids.last().unwrap();
+                intervals::replay(&bytes, &paths, costs, Objective::Overlap([0; 4]), &oriented);
+                let steps = oriented
+                    .alignment
+                    .runs
+                    .iter()
+                    .flat_map(|run| std::iter::repeat_n(run.op, run.len))
+                    .collect();
+                options.push(Candidate {
+                    placement: StrandPlacement {
+                        strand,
+                        query: 0..m,
+                        oriented,
+                    },
+                    steps,
+                    scripts: 1,
+                });
+            }
+        }
+        options.sort_by(|a, b| a.compare(b, false));
+        let best = &options[0].placement;
+        let second = &options
+            .iter()
+            .find(|x| x.placement.oriented.alignment.walk != best.oriented.alignment.walk)
+            .unwrap()
+            .placement;
+        let answer = a.strands(Both).alternatives().align(&q, &d).unwrap();
+        assert_eq!(answer.winner(), Some(best));
+        assert_eq!(answer.alternative(), Some(second));
+        for stride in [1, 3, 19, m] {
+            assert_eq!(forced(&d, &q, s, Both, best, stride).as_ref(), Some(second));
+        }
+        for mode in [
+            Mode::Infix,
+            Mode::Prefix,
+            Mode::Overlap(FreeEnds {
+                query_prefix: m / 2,
+                query_suffix: m / 3,
+                graph_prefix: 2,
+                graph_suffix: n / 4,
+            }),
+            Mode::Local { reward: 4 },
+        ] {
+            let s = Scoring { mode, ..s };
+            let mut worker = Aligner::new(s).unwrap();
+            let hit = worker.strands(Both).alternatives().align(&q, &d).unwrap();
+            for stride in [1, 7, m] {
+                assert_eq!(
+                    forced(&d, &q, s, Both, hit.winner().unwrap(), stride).as_ref(),
+                    hit.alternative()
+                );
+            }
+            if let Some(alt) = hit.alternative() {
+                let reverse = alt.strand == Strand::Reverse;
+                let bytes = if reverse { rc(&q) } else { q.clone() };
+                intervals::replay(
+                    &bytes,
+                    &paths,
+                    costs,
+                    objective(mode, reverse),
+                    &alt.oriented,
+                );
+            }
+        }
+    }
 }

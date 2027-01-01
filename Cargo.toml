@@ -18,7 +18,7 @@ categories = [
 include = [
     "/src/**/*.rs", "/cli/src/**/*.rs", "/cli/tests/**/*.rs", "/cli/tests/conformance.tsv", "!._*",
     "/examples/poa.rs", "/examples/graph_modes.rs", "/examples/graph_batch.rs", "/examples/graph_strands.rs", "/examples/consensus.rs",
-    "/examples/graph_evidence.rs", "/tests/graph_evidence.rs", "/tests/graph_support.rs",
+    "/examples/graph_evidence.rs", "/tests/graph_evidence.rs", "/tests/graph_support.rs", "/tests/graph_alternatives.rs",
     "/tests/graph.rs", "/tests/graph_batch.rs", "/tests/graph_strands.rs", "/tests/poa.rs",
     "/tests/consensus.rs", "/tests/graph_io.rs", "/tests/graph_io/*.rs", "/tests/fixtures/graph/*",
     "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/skills/bitfront/SKILL.md",

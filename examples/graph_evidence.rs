@@ -39,5 +39,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let totals = counts.totals();
     assert_eq!((totals.accepted, totals.excluded, totals.misses), (2, 1, 1));
     assert_eq!((totals.visits, totals.traversals), (8, 6));
+    // Two equally good forward walks join the same final vertex.
+    let bubble = Target::read_gfa(&include_bytes!("../tests/fixtures/graph/parallel.gfa")[..])?;
+    let mut global = Aligner::new(Default::default())?;
+    let report = global
+        .strands(Both)
+        .evidence()
+        .alternatives()
+        .align("ACT", bubble.dag())?;
+    assert_eq!(report.strands().unwrap().margin(), Some(2));
+    assert_eq!(report.walks().margin(), Some(0));
+    for hit in [report.winner().unwrap(), report.alternative().unwrap()] {
+        bubble.replay_stranded(b"ACT", hit)?;
+        println!("ACT {:?} {:?}", hit.strand, hit.oriented.alignment.walk);
+    }
     Ok(())
 }

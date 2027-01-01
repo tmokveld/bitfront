@@ -134,6 +134,80 @@ operation are common by construction. Reusing that single evaluation
 preserves its error, miss or winning forward hit. Equal bytes alone fail
 for `ACGT` against `ACG` with query limits $(1,0)$.
 
+## How can one entire walk be excluded?
+
+Take the ordinary canonical winner and call its charged ID list $W$.
+For every cut $v$ define $B(v)$ to be the prefix of $W$ through $v$
+if present and the empty list otherwise. A DAG visits each ID at most
+once. A single pass over topological ranks can mark every member and
+its preceding member, with a separate mark for the first byte.
+
+The [second search](../../src/graph/alternative.rs) keeps two copies
+of every completed and paid gap field. The free copy admits every
+history. The restricted copy admits exactly those histories whose
+charged list differs from $B(v)$. The restriction propagates **backward**
+as a deterministic choice of which predecessor field to read.
+
+* A start or restart has empty history, so it is legal in the restricted
+  copy exactly at cuts on $W$. Query insertions preserve the copy.
+* A pair or deletion on edge $u$ to $v$ appends $v$ to a history at $u$.
+  Off $W$, that nonempty result necessarily differs from $B(v)$.
+  Use the free predecessor.
+* At the first byte of $W$, exclude precisely the empty histories at
+  every predecessor. All of those cuts precede $W$ in rank, so their
+  restricted copies implement this test, regardless of the left cut.
+* At any later byte of $W$, equality requires the previous charged
+  byte to be the preceding member of $W$. A nonempty history at $u$
+  ends in $u$. Read its restricted copy if $u$ is that member and
+  the free copy otherwise. A deviation before a merge thus survives
+  arbitrarily many further common bytes.
+* At a legal end use the restricted copy if $W$ is empty or the cut
+  is its last byte. All histories at other ends already differ.
+  This retains shorter prefixes and longer continuations.
+
+These equivalences give induction on query row and topological rank.
+Every remaining history contributes to the appropriate field.
+For a fixed reverse move the predecessor copy is predetermined. It
+adds no tie key. Take the ordinary best in each field separately,
+including every paid line, and trace the usual attaining transitions
+in their original order. An opening and extension use the same copy
+rule. A tied split of a whole gap can be joined without changing its
+list of IDs. Extension still has priority. Apply the original endpoint
+order within each orientation, then compare orientations with forward
+first on equal values. Excluding $W$ only on the winning strand would
+allow an identical walk to return on the other strand.
+
+On the cost axes a paid arrival can now be essential. With an empty
+query and free graph flanks, dropping a deletion can change a nonempty
+walk into the excluded empty one. Keep these arrivals. For local
+alignment only completed fields may restart, and only when the empty
+history is admitted. A nonpositive prefix discards its history. Paid
+fields continue only at positive similarity. At any positive endpoint
+the same affine dominance holds because improving a live predecessor
+cannot make a later positive prefix fail. A zero end is never a local
+competitor. If the best primary similarity is zero, there is no
+positive placement in any requested orientation.
+
+An unreachable field is distinct from a reachable cost above the
+machine maximum. All charges are nonnegative. Clamping a reachable
+cost to one more than that maximum preserves every representable
+decision and distinguishes unbounded overflow from actual absence.
+Similarity uses wide arithmetic as above. The threshold is applied
+to each orientation unchanged. A refusal or overflow fails the request.
+
+A complete global walk is forced when the edge count is the number of
+non-source vertices including the sink. Each has positive indegree, so
+all have exactly one predecessor. Following those predecessors from
+the sink determines the whole list. Otherwise a row of the second
+search takes linear time in the prepared graph. Complete checkpoints
+and a single active slab use [the same spacing](../../src/graph/trace.rs)
+as ordinary wide traceback with twice the width. Keep both copies,
+rank, tying lines and current restriction at seams. Each layer is
+filled at most twice. With $V$ cuts, $E$ edges and $m$ query bytes this
+costs $O((m+1)(V+E))$ time and $O(V(1+√m))$ temporary cells. The
+[small independent reference](../../src/graph/tests/walks.rs) instead
+enumerates complete scripts and groups them by the full list.
+
 ## Can clipped queries use packed strips?
 
 Keep the full graph width. An expensive query row can precede a future restart. A cheap overlap can skip query bytes that a whole-query bound would require it to insert. Therefore neither mode uses a whole-query mask, launch filter, intermediate-row failure test or wavefront. Overlap uses the [cost kernel](../../src/graph/strip/kernel.rs) below, starting the source tile with zero through the free query prefix. It uses the same strict cost ceiling as a whole-query strip.

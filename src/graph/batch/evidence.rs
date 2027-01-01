@@ -22,7 +22,7 @@ impl Engine {
         )
     }
 
-    fn align_evidence(
+    pub(super) fn align_evidence(
         &mut self,
         policy: StrandPolicy,
         query: &[u8],
@@ -66,7 +66,7 @@ impl<'a> Strands<'a> {
 /// A borrowed worker returning [`Selection`] for every successful request.
 /// Obtain it with [`Strands::evidence`]. Inputs, ordering, bounds and
 /// cancellation follow [`Strands`].
-pub struct Evidence<'a>(Strands<'a>);
+pub struct Evidence<'a>(pub(super) Strands<'a>);
 
 impl Evidence<'_> {
     /// Compare scores without traceback.

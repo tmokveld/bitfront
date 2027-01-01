@@ -183,8 +183,16 @@ impl<const N: usize> Cursor<N> {
         Ok(false)
     }
 
+    // A constrained path can have paid arrivals on a free axis. Only
+    // a completed, zero-valued state there may stop the traceback.
+    pub(super) fn restart(&mut self, i: usize) -> bool {
+        if !matches!(self.state, State::Best) { return false; }
+        self.path.query.start = i;
+        true
+    }
+
     // Emit one backward edit and return the number of query bytes used.
-    fn take<const LOCAL: bool, R: Row<N>>(
+    pub(super) fn take<const LOCAL: bool, R: Row<N>>(
         &mut self, prices: Prices<N>, reward: u128, dag: &Dag, q: &[u8], row: &impl Fn(usize) -> R,
     ) -> Result<usize, Error> {
         let prev = if q.is_empty() { R::default() } else { row(q.len() - 1) };

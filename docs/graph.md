@@ -297,6 +297,51 @@ scores. A strict win at a cutoff gives no exact margin when the other
 orientation misses. These scores describe the requested objective and
 do not estimate a probability.
 
+### Is there an equally good way through the graph?
+
+Call `worker.strands(policy).alternatives()` for a placement and the
+best qualifying **different walk** on any requested orientation.
+Use `.evidence().alternatives()` to keep the primary strand comparison
+as well. Both views provide `align`, `align_batch` and `alignments_against`.
+The primary uses the usual automatic solver and tie order. A second
+exact search excludes its entire walk, even on the other orientation.
+
+For example, align `ACT` globally to the [parallel C vertices](../tests/fixtures/graph/parallel.gfa)
+with both strands. The forward score wins by 2, yet the walk margin
+is zero. One forward placement visits IDs `[1, 2, 4]` and another visits
+`[1, 3, 4]`. Compare that with global `A` against a single `AA` chain.
+Both choices of deleted A visit `[1, 2]`. A unique walk cannot certify
+a unique base-to-vertex alignment.
+
+Walk identity uses only the ordered, charged byte IDs, including
+deletions. A cut, free flank, insertion, query interval, gap family
+or strand change alone leaves that list unchanged. Every empty walk
+is equal. Local competitors must stay positive after their restart.
+A zero-only local optimum has no positive competitor.
+
+Read `winner()` and `alternative()` and replay each hit with
+`target.replay_stranded(original, hit)`. The result's `strands()` is
+present only when requested. Read `walks().outcome()` even on a miss.
+
+| Outcome | Meaning | `walks().tied()` | `walks().margin()` |
+| --- | --- | --- | --- |
+| `NoHit` | No primary qualified | None | None |
+| `Miss` | No other walk qualified under the same bound | False | None |
+| `Absent` | No other legal walk on an unbounded request | False | None |
+| `Hit(score)` | Exact score and orientation with a witness | Whether equal | Cost increase or similarity loss |
+
+An equal score would satisfy the same cutoff. A bounded miss rules out
+a tie without proving absence. An unbounded cost overflow is an error.
+No margin here is a mapping probability.
+
+For a query of length `m`, `V` byte vertices plus source, and `E` edges,
+the [second search](proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded)
+takes O((m + 1)(V + E)) time per orientation and O(V(1 + √m)) temporary
+cells. This applies even to exponentially many equal spellings. A single
+global chain needs only a count check after the primary. Free ends on
+that same chain can still require the full second search. Use
+`evidence().score` when the question concerns only orientation.
+
 ## Align independent reads in order
 
 Use `graph::batch::Aligner` with any prepared target, including `graph.dag()`
@@ -376,6 +421,15 @@ up to one extra path per active worker during selection. At most one
 placement per query survives that comparison. Allow space for slot
 headers, graph and indexes, input buffers, worker scratch, output and
 any results you keep.
+
+A different-walk stream uses `batch::alternative_window(dag)`. Halve
+the ID budget above before dividing by the vertex count, retain the
+minimum of one per worker and cap the group at 512. On the same 8,192
+vertices a single worker now takes at most 16 queries. For a group of
+`W` slots, allow at most `2W + min(P, W)` live payloads. Each slot holds
+at most a primary and an alternative. An active worker may also have a
+losing orientation until selection finishes. Only the current group
+can hold results, even if the consumer stops reading.
 
 `score_batch` and `align_batch` return every slot of a supplied slice
 at once, regardless of iterator limits. For long streams, consume and

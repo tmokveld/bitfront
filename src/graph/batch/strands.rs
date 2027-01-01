@@ -23,7 +23,7 @@ impl Engine {
         Ok(answer.map(|(strand, score)| StrandScore { score, strand }))
     }
 
-    fn strand_align(
+    pub(super) fn strand_align(
         &mut self,
         policy: StrandPolicy,
         query: &[u8],
