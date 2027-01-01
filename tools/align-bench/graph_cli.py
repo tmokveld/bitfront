@@ -19,9 +19,12 @@ from time import CLOCK_MONOTONIC, clock_gettime_ns
 def native(word, ids):
     """An independent little-endian BFG v1 encoder for a chain without a name table."""
     n = len(word)
+    # Chain order can differ from the canonical order of both wire sections.
+    nodes = sorted(zip(ids, word, strict=True))
+    edges = sorted(zip([0] + ids, ids + [2**64 - 1], strict=True))
     return (struct.pack("<4sHH4Q", b"\x89BFG", 1, 0, n, n + 1, 0, 0)
-            + b"".join(struct.pack("<QB", i, b) for i, b in zip(ids, word, strict=True))
-            + b"".join(struct.pack("<QQ", a, b) for a, b in zip([0] + ids, ids + [2**64 - 1], strict=True)))
+            + b"".join(struct.pack("<QB", i, b) for i, b in nodes)
+            + b"".join(struct.pack("<QQ", a, b) for a, b in edges))
 
 
 def cases(panel, root):
