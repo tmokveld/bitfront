@@ -262,6 +262,49 @@ The graph can rule out exact recovery. Even when it contains the template,
 two different originals can give the same reads. The comparison describes
 these particular synthetic workloads.
 
+### Query strand selection
+
+Run the [strand panel](graph/strands.rs) on a quiet machine. Use a fresh
+output directory. Set `--rounds 0` for deterministic answer checks and
+allocation probes alone. There is no timing assertion.
+
+```sh
+python3 tools/align-bench/graph.py strands --threads 4 --rounds 9 --ms 20 \
+    --out tools/align-bench/target/graph-strands
+```
+
+The [workloads](graph/strand_cases.rs) use the same original reads, prices,
+bounds and prepared DAG across arms. They cover short and long mixed
+orientations, divergent reads, repeats, sparse substitutions, nearly all
+misses, local similarity, both gap families, palindromes and a palindromic
+overlap whose two allowance pairs differ. Check `cases.tsv` for query
+counts, bytes and how often reverse wins. Each worker is warm before
+timing. `--seed` controls arm order in each round.
+
+| Arm | Work per query |
+| --- | --- |
+| `ordinary` | One forward scalar call. |
+| `dual` | Prepare the reverse complement and call the ordinary worker twice. Compare objectives with forward first on ties. |
+| `score-first` | Score twice, then trace only the winner, if any. This comparison covers representable results on the panel. It does not test failure of a losing traceback. |
+| `scalar` | One `strands(Both)` scalar call. Compare it with `dual`. |
+| `legacy` | Original forward stream on one or the requested number of workers. |
+| `forward`, `reverse`, `both` | Corresponding strand-aware streams with the same input limits and worker counts. |
+
+- `samples.tsv` records timed nanoseconds and passes. `summary.tsv` gives
+  median nanoseconds per read and throughput for a complete pass (`all`).
+  For `first` it gives nanoseconds from opening the iterator to receiving
+  one slot, excluding cancellation. Compare scores and traces separately.
+- `gaf` measures checked output of precomputed forward or selected hits
+  into a reusable byte buffer. See `gaf.tsv` for actual rows and byte counts.
+  A change in winners can change both the emitted paths and the omissions.
+- A separate allocator-instrumented binary reports requested bytes in
+  `heap.tsv`. The first peak and live values and the reused peak are
+  relative to the prepared inputs and pool. Retained bytes exclude the
+  residual after dropping the worker. Traffic and allocation counts cover
+  the warm pass. `buffers.tsv` isolates the reverse buffer with an empty
+  graph, a zero cutoff and already warmed forward scratch. It includes
+  a one-MiB outlier followed by a short read.
+
 ### Many queries on one DAG
 
 Run the [batch panel](graph/batch.rs) on a quiet machine in a fresh output

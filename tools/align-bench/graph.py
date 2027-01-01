@@ -344,6 +344,8 @@ class Arm:
             features = ["--no-default-features"]
             if tool == "accuracy":
                 shutil.copyfile(example / "accuracy.rs", example / "main.rs")
+            if tool in ("strands", "strands-heap"):
+                shutil.copyfile(example / "strands.rs", example / "main.rs")
             if tool in ("batch", "batch-heap"):
                 # Compile the real record reader and output routines alongside
                 # the benchmark. Use the current checkout's locked CLI feature.
@@ -352,6 +354,7 @@ class Arm:
                 shutil.copyfile(tree / "cli/src/input.rs", example / "input.rs")
                 shutil.copytree(tree / "cli/src/input", example / "input")
             flags = {"accuracy": [], "timed": [], "heap": ["--cfg", "heap"], "route": ["--cfg", "routes"],
+                     "strands": [], "strands-heap": ["--cfg", "heap"],
                      "batch": [], "batch-heap": ["--cfg", "heap"]}[tool]
             if (tree / "src" / "graph" / "clipped.rs").exists():
                 flags += ["--cfg", "graph_modes"]
@@ -843,6 +846,52 @@ def accuracy(args):
             print(f"{order:8} {method:14} {exact:4}/{n} exact, {errors:5} edits, {excess:5} above floor")
 
 
+def strands(args):
+    """Compare warm two-call, score-first, scalar and streaming strand selection."""
+    if args.threads < 2 or args.rounds < 0 or not 1 <= args.ms * 1e6 < 2**64 or not 0 <= args.seed < 2**64:
+        raise Failure("choose at least two threads, nonnegative rounds, positive ms and a u64 seed")
+    out = args.out.resolve()
+    if (out / "cases.tsv").exists():
+        raise Failure(f"{out} already holds results")
+    out.mkdir(parents=True, exist_ok=True)
+    arm = Arm("work", (args.build or out / "build").resolve())
+    tools = ("strands-heap", "strands")
+    build([arm], tools)
+    info = environment([arm], args, "strands")
+    info.update(threads=[1, args.threads], tree=tree_hash(),
+                heap_binary=hashlib.sha256(arm.binary("strands-heap").read_bytes()).hexdigest())
+    (out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
+    data = defaultdict(list)
+    for tool in tools:
+        cmd = [arm.binary(tool), args.threads, args.rounds, int(args.ms * 1e6), args.seed]
+        for line in subprocess.check_output(list(map(str, cmd)), cwd=out, text=True).splitlines():
+            tag, *row = line.split("\t")
+            data[tag].append(row)
+    key = ("case", "op", "arm", "threads")
+    tsv(out / "heap.tsv", (*key, "first_peak", "first_live", "reuse_peak", "retained",
+                          "traffic", "requests", "residual"), data["heap"])
+    tsv(out / "gaf.tsv", ("case", "arm", "rows", "bytes"), data["gaf"])
+    tsv(out / "buffers.tsv", ("read_bytes", "peak", "retained", "traffic"), data["buffer"])
+    tsv(out / "samples.tsv", (*key, "phase", "round", "passes", "ns"), data["time"])
+    sizes = {name: int(count) for name, count, *_ in data["case"]}
+    print(f"Verified {sum(sizes.values()):,} scores and paths with 1 and {args.threads} workers")
+    times = defaultdict(dict)
+    for name, op, arm, threads, phase, r, passes, ns in data["time"]:
+        times[name, op, arm, threads, phase][r] = int(ns) / int(passes)
+    rows = []
+    for (name, op, arm, threads, phase), samples in sorted(times.items()):
+        n = 1 if phase == "first" else sizes[name]
+        dt = median(samples.values())
+        rows.append((name, op, arm, threads, phase, round(dt / n, 2),
+                     round(n * 1e9 / dt, 1) if phase == "all" else ""))
+        if arm == "scalar":
+            dual = times[name, op, "dual", threads, phase]
+            speed = median(dual[r] / t for r, t in samples.items())
+            print(f"{name:16} {op:5} {n * 1e9 / dt:11,.0f} reads/s   {speed:5.2f}x vs two calls")
+    tsv(out / "summary.tsv", (*key, "phase", "ns_read", "reads_s"), rows)
+    tsv(out / "cases.tsv", ("case", "reads", "query_bytes", "reverse", "misses"), data["case"])
+
+
 def batch(args):
     """One shared target per workload. The time and heap probes run separately."""
     if args.threads < 2 or args.rounds < 0 or not 1 <= args.ms * 1e6 < 2**64 or not 0 <= args.seed < 2**64:
@@ -907,6 +956,14 @@ def main():
     p.add_argument("--replicates", type=int, default=8, help="templates per model, size and depth")
     p.add_argument("--seed", type=int, default=71, help="u32 seed for templates, noise and shuffles")
     p.set_defaults(run=accuracy, rounds=0, ms=0)
+    p = commands.add_parser("strands", help="compare two ordinary calls with graph strand selection")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--build", type=Path, help="reuse builds in this directory")
+    p.add_argument("--threads", type=int, default=4, help="parallel worker count (also runs one worker)")
+    p.add_argument("--rounds", type=int, default=7, help="timing rounds, zero for correctness and memory only")
+    p.add_argument("--ms", type=float, default=10, help="minimum time per sample")
+    p.add_argument("--seed", type=int, default=117, help="shuffle order within a round")
+    p.set_defaults(run=strands)
     p = commands.add_parser("batch", help="verify and compare reused scalar and batch graph workers")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--build", type=Path, help="reuse builds in this directory")
