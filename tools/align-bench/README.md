@@ -212,7 +212,7 @@ To use other reads, pass `--reads FILE` with one stream per line, a name without
 
 ### Consensus accuracy
 
-Run the [synthetic comparison](graph/accuracy.rs) on the current checkout.
+Run the [synthetic cases](graph/accuracy.rs) on the current checkout.
 It needs only the root library dependencies and the graph harness tools.
 Choose a fresh output directory.
 
@@ -238,7 +238,7 @@ and two custom rules on each graph. The weighted rule uses twice the edge
 count minus destination byte support. The custom rules use squared edge
 counts and the read medoid (the first read minimizing total unit edit
 distance to all reads).
-Every output must replay using counts reconstructed from recorded paths.
+Every supported output must replay using counts reconstructed from recorded paths.
 
 * `cases.tsv` reports global unit edits to the template, the smallest
   possible error on this graph (`floor`), the difference (`excess`),
@@ -259,9 +259,34 @@ Every output must replay using counts reconstructed from recorded paths.
 * `environment.json` records the seed, replicates, construction prices,
   compiler and build. Repeat with those settings to reproduce the TSVs.
 
+For a short run that also scores the estimated bytes, use a new directory.
+The following command creates one and runs a single replicate.
+
+```sh
+python3 tools/align-bench/graph.py accuracy --replicates 1 --construction --out "$(mktemp -d)"
+```
+
+With `--construction`, the two reports above keep their usual format.
+The `order` field identifies a presentation. The `builder` field records
+input-order or diverse construction, independent of `prices`. The driver
+builds each graph once per presentation and checks observations,
+column placements, paths and support. The independent
+solver also checks the distance from each estimate to a nearest walk.
+On short streams, a separate enumeration visits every complete path.
+
+* `construction.tsv` records graph size, answer bytes in hex, the edit
+  breakdown and the signed difference `gap` between error and floor.
+  For an estimate, `gap` can be negative. A positive `nearest` means
+  that no complete walk spells the estimate. The three change columns
+  use the same operation on the default construction as the reference,
+  with `delta = floor_delta + gap_delta`.
+* `construction-summary.tsv` groups totals by model, order, construction
+  and operation. `changed` counts spellings that differ from the
+  original read order under the same construction settings.
+
 The graph can rule out exact recovery. Even when it contains the template,
-two different originals can give the same reads. The comparison describes
-these particular synthetic workloads.
+two different originals can give the same reads. These scores describe
+only the generated inputs.
 
 ### Query strand selection
 
