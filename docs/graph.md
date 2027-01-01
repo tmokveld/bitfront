@@ -505,7 +505,10 @@ on a miss. Supply each result once.
 Use the same query, graph, scoring and threshold for a result and its
 evidence. [Checked replay](graph-formats.md#gaf-placements) validates
 structure and labels for both witnesses, including excluded hits.
-Support also requires coalesced runs. Replay cannot establish
+Support also requires coalesced runs. If you supply both comparisons
+separately with `observe_parts`, the competitor's strand must have
+qualified with an exact score between the winner and competitor,
+including either endpoint. Replay cannot establish
 optimality or prove that the caller paired the right inputs. Integrated
 operations consume the required results directly, with no replay or
 repeat of the primary alignment.

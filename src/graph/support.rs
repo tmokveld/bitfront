@@ -20,8 +20,8 @@
 //! ```
 
 use super::{
-    Dag, Placement, Strand, StrandError, StrandEvidence, StrandPlacement, StrandPolicy,
-    StrandScore, WalkEvidence, WalkOutcome, WalkResult,
+    Dag, Placement, Strand, StrandError, StrandEvidence, StrandOutcome, StrandPlacement,
+    StrandPolicy, StrandScore, WalkEvidence, WalkOutcome, WalkResult,
     batch::{Aligner, Query},
     io::{self, replay},
     strand::complement,
@@ -297,6 +297,7 @@ impl<D: Deref<Target = Dag>> Support<D> {
 
     /// Checked observation for callers that store the parts of a
     /// [`WalkResult`] separately. All parts must come from one request.
+    /// A competitor must also qualify on its strand before exclusion.
     /// As in [`Self::observe`], structural replay cannot verify optimality.
     pub fn observe_parts(
         &mut self,
@@ -317,6 +318,19 @@ impl<D: Deref<Target = Dag>> Support<D> {
                 if summary(alt) == score
                     && w.oriented.alignment.walk != alt.oriented.alignment.walk =>
             {
+                if let Some(e) = strands {
+                    // Removing a walk can only worsen that strand's best
+                    // score. This ordering works for either objective.
+                    let outcome = match alt.strand {
+                        Strand::Forward => e.forward(),
+                        Strand::Reverse => e.reverse(),
+                    };
+                    let lo = w.score().min(alt.score());
+                    let hi = w.score().max(alt.score());
+                    if !matches!(outcome, StrandOutcome::Score(n) if (lo..=hi).contains(&n)) {
+                        return Err(Error::Incompatible);
+                    }
+                }
                 self.validate(query, Some(alt), None)?;
             }
             _ => return Err(Error::Incompatible),

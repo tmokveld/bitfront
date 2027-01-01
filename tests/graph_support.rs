@@ -573,6 +573,24 @@ fn missing_or_forged_alternative_cannot_update_even_diagnostics() {
             Err(Error::Incompatible)
         ));
     }
+    // Same policy, same winning score and strand, but the other
+    // orientation cannot lose or miss if the competitor ties on it.
+    assert_eq!(other.strand, Strand::Reverse);
+    for bound in [None, Some(0)] {
+        let mixed = a
+            .strands(Both)
+            .evidence()
+            .score(Request::new("GGAC", bound), d)
+            .unwrap()
+            .evidence();
+        assert_eq!(mixed.winner(), w.winner());
+        assert_eq!(mixed.tied(), Some(false));
+        assert!(matches!(
+            s.observe_parts(q, first.as_ref(), Some(&other), w, Some(mixed)),
+            Err(Error::Incompatible)
+        ));
+        assert_eq!(before, dump(&s));
+    }
     other.oriented.alignment.walk[1] = SINK;
     assert!(
         s.observe_parts(q, first.as_ref(), Some(&other), w, e)
