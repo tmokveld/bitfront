@@ -4,6 +4,7 @@ import gc
 import json
 import os
 import subprocess
+import sys
 import unittest
 import weakref
 from collections import Counter
@@ -278,6 +279,54 @@ class FixedEvidence(unittest.TestCase):
             with self.assertRaisesRegex(OverflowError, "item 1"):
                 next(it)
         self.assertEqual(v.score_many(["AA"], bounds=[top])[0].strands.reverse_status, "miss")
+
+    @unittest.skipUnless(
+        sys.platform == "linux" and os.access("/proc/self/statm", os.R_OK),
+        "requires Linux address-space limits and readable /proc/self/statm",
+    )
+    def test_competitor_storage_failure_preserves_the_prefix(self):
+        # The exact primary fits easily. An unrelated long arm makes the
+        # second search need over 200 MiB even at four bytes per price.
+        subprocess.run([sys.executable, "-c", """
+import resource
+import bitfront as bf
+
+read = b"ACGT" * 1024
+builder = bf.DagBuilder()
+builder.sequence(read)
+builder.sequence(b"G" * 65536)
+graph = builder.build()
+view = bf.GraphAligner(2, 5, 1).evidence(graph, max_score=0)
+table = view.support(filter="exclude_walk_ties")
+assert view.align(read).winner.score == 0
+assert view.alternatives(b"N").status == "no_hit"
+table.align_many([b"N", b"N"])
+table.clear()
+soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+with open("/proc/self/statm") as f:
+    mapped = int(f.read().split()[0]) * resource.getpagesize()
+limit = mapped + (64 << 20)
+if soft != resource.RLIM_INFINITY:
+    limit = min(limit, soft)
+resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
+assert view.align(read).winner.score == 0
+queries = [b"N", read, b"N"]
+rows = view.alternatives_iter(queries)
+assert next(rows).status == "no_hit"
+for call in (lambda: next(rows), lambda: table.align_many(queries)):
+    try:
+        call()
+    except OverflowError as exc:
+        assert "item 1" in str(exc) and "buffers" in str(exc), exc
+    else:
+        raise AssertionError("failed second search reported a result")
+assert list(rows) == []
+assert table.totals.reads == table.totals.misses == 1
+assert table.totals.visits == table.totals.walk_ties == 0
+table.align(b"N")
+assert table.totals.reads == table.totals.misses == 2
+assert view.align(read).winner.score == 0
+"""], env={**os.environ, "RAYON_NUM_THREADS": "1"}, check=True)
 
     def test_pull_limits_freeze_cancellation_gc_and_threads(self):
         growing = bf.PoaGraph("GGAC")
