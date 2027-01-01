@@ -1,4 +1,7 @@
 //! Interchange checks with hand-built wire data and independent GAF replay.
+#[path = "graph_io/gaf.rs"]
+mod gaf;
+
 use bitfront::{
     graph::{
         Aligner, BuildError, Dag, LocalAligner, Placement, SINK, SOURCE,
