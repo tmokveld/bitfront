@@ -467,8 +467,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 the distribution toward forward or a smaller ID. `ExcludeStrandTies`
 requires `Both` and excludes equal scores, even on one walk. It uses only
 the [strand comparison](#did-the-winning-strand-tie). A hit beating a
-threshold miss passes. Use `align` for a single query and `align_batch`
-for a slice. They use the same accounting as `align_stream`. Read counts
+threshold miss passes.
+
+`ExcludeWalkTies` requests a [different walk](#is-there-an-equally-good-way-through-the-graph)
+on the chosen orientation or orientations. It does not require strand
+evidence. `ExcludeTies` requires `Both`, tests both reasons and excludes
+a paired hit **once** if either reason applies. For example, `ACT`
+on the branch fixture ties on both strand and walk. Under `ExcludeTies`
+both diagnostic counters increase by one and `excluded` increases by
+one. A palindrome on a single chain can tie only on strand in global mode.
+
+Use `align` for a single query and `align_batch` for a slice. They use the same accounting as `align_stream`. Read counts
 are disjoint. First classify misses, then hits with no paired column
 (`unpaired`), then paired exclusions, then accepted hits. Tie diagnostics
 include unpaired hits when the filter tests for a tie. An unavailable
@@ -483,15 +492,21 @@ The preceding cut, free flanks and inserted query bytes add no visits.
 
 Already have placements? Use `observe_forward` for legacy forward results.
 For strand-aware results, pass the full original query, the optional
-winner and any required evidence to `observe`. Supply each result once.
+winner and any required strand evidence to `observe`. Use `observe_walks`
+with a `WalkResult` for a walk filter. For `ExcludeTies`, pass a report
+from `.evidence().alternatives()`. Missing comparisons are errors even
+on a miss. Supply each result once.
 Use the same query, graph, scoring and threshold for a result and its
 evidence. [Checked replay](graph-formats.md#gaf-placements) validates
-structure and labels, including excluded hits. It cannot establish
+structure and labels for both witnesses, including excluded hits.
+Support also requires coalesced runs. Replay cannot establish
 optimality or prove that the caller paired the right inputs. Integrated
-operations consume direct results without replay or a second alignment.
+operations consume the required results directly, with no replay or
+repeat of the primary alignment.
 
 Counters and their sorted index take O(V + E) space. Input batches and
-[placement groups](#predict-pending-walk-storage) use the ordinary limits.
+[placement groups](#predict-pending-walk-storage) use the ordinary limits
+unless a walk filter calls for the smaller two-witness groups.
 Counters are checked 64-bit values. A rejected observation changes nothing.
 An input error leaves the valid prefix counted and reports a zero-based
 index in this call. Use `clear` to reset the table or `merge` to combine

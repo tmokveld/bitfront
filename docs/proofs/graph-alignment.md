@@ -576,6 +576,13 @@ of match, mismatch or deletion to each ID. Carrying the previous ID across
 insertions enumerates the consecutive edges, starting only at the second
 ID. A reverse hit uses the same order.
 
+When testing both kinds of tie, record the two independent diagnostics
+before classifying the hit. A hit with no paired column increments only
+the unpaired category. Otherwise the logical union of the two exclusion
+reasons decides between one exclusion and one vote. A bounded miss on
+the competitor cannot hide a tie because the primary qualified at the
+same threshold. No competitor ever contributes a second vote.
+
 Each accepted read with walk length $n$ contributes $n$ visits and $n-1$
 edges. Each individual counter and each diagnostic is bounded by the
 number of processed reads, including after merging tables for disjoint
@@ -599,6 +606,8 @@ and [allocation tests](../../tests/graph_memory.rs) refuse the second solve.
 cargo +1.91.1 test --locked --release --lib -- graph:: poa:: --include-ignored
 cargo +1.91.1 test --locked --no-default-features --test graph --test poa --test graph_strands --test graph_memory
 cargo +1.91.1 test --locked --no-default-features --test graph_batch --test graph_io
+cargo +1.91.1 test --locked --release --test graph_evidence --test graph_alternatives --test graph_support
+cargo +1.91.1 run --locked --no-default-features --example graph_evidence
 RAYON_NUM_THREADS=1 cargo +1.91.1 run --locked --release --no-default-features --example graph_batch
 cargo +1.91.1 run --locked --no-default-features --example graph_modes
 cargo +1.91.1 run --locked --no-default-features --example poa

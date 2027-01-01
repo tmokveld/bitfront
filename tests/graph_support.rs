@@ -11,7 +11,7 @@ use bitfront::{
         io::Target,
         support::{
             Edge, Error,
-            Filter::{self, Canonical, ExcludeStrandTies},
+            Filter::{self, Canonical, ExcludeStrandTies, ExcludeTies, ExcludeWalkTies},
             Support, Totals, Vertex,
         },
     },
@@ -46,15 +46,21 @@ fn branch_totals_checked_and_integrated_in_any_order() {
     let t = branch();
     let d = t.dag();
     let mut a = worker();
-    for (filter, accepted, excluded, visits, traversals, ties) in [
-        (Canonical, 3, 0, 11, 8, None),
-        (ExcludeStrandTies, 2, 1, 8, 6, Some(1)),
+    for (filter, accepted, excluded, visits, traversals, ties, walk_ties) in [
+        (Canonical, 3, 0, 11, 8, None, None),
+        (ExcludeStrandTies, 2, 1, 8, 6, Some(1), None),
+        (ExcludeWalkTies, 2, 1, 8, 6, None, Some(1)),
+        (ExcludeTies, 2, 1, 8, 6, Some(1), Some(1)),
     ] {
         let mut s = Support::new(d, Both, filter).unwrap();
         for q in reads() {
-            let details = a.strands(Both).evidence().align(q, d).unwrap();
-            s.observe(q.as_bytes(), details.winner(), Some(details.evidence()))
+            let details = a
+                .strands(Both)
+                .evidence()
+                .alternatives()
+                .align(q, d)
                 .unwrap();
+            s.observe_walks(q.as_bytes(), &details).unwrap();
         }
         let baseline = dump(&s);
         assert_eq!(
@@ -67,6 +73,7 @@ fn branch_totals_checked_and_integrated_in_any_order() {
                 visits,
                 traversals,
                 strand_ties: ties,
+                walk_ties,
                 ..Default::default()
             }
         );
@@ -124,7 +131,7 @@ fn branch_totals_checked_and_integrated_in_any_order() {
             let h = a.strands(Both).align(q, d).unwrap();
             // Misclassifying ACT in either direction changes the base counts.
             let omit = filter == Canonical && q == "ACT";
-            mistaken.read(if omit { None } else { h.as_ref() }, false);
+            mistaken.read(if omit { None } else { h.as_ref() }, false, false);
         }
         assert_ne!(mistaken.vertices[&1][0], baseline.1[0].matches);
     }
@@ -135,26 +142,31 @@ fn branch_totals_checked_and_integrated_in_any_order() {
 fn workers_and_batch_sizes_do_not_change_counts() {
     let target = branch();
     let d = target.dag();
-    let mut baseline = None;
-    for n in [1, 2, 4] {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(n)
-            .build()
-            .unwrap();
-        for chunk in [3, 17, 1024] {
-            let result = pool.install(|| {
-                let mut a = worker();
-                a.set_batch_limits(
-                    NonZeroUsize::new(chunk).unwrap(),
-                    NonZeroUsize::new(1 << 20).unwrap(),
-                );
-                let mut s = Support::new(d, Both, ExcludeStrandTies).unwrap();
-                s.align_stream(&mut a, (0..256).flat_map(|_| reads()))
-                    .unwrap();
-                assert_eq!(s.totals().accepted, 512);
-                dump(&s)
-            });
-            assert_eq!(&result, baseline.get_or_insert_with(|| result.clone()));
+    for filter in [Canonical, ExcludeStrandTies, ExcludeWalkTies, ExcludeTies] {
+        let mut baseline = None;
+        for n in [1, 2, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap();
+            for chunk in [3, 17, 1024] {
+                let result = pool.install(|| {
+                    let mut a = worker();
+                    a.set_batch_limits(
+                        NonZeroUsize::new(chunk).unwrap(),
+                        NonZeroUsize::new(1 << 20).unwrap(),
+                    );
+                    let mut s = Support::new(d, Both, filter).unwrap();
+                    s.align_stream(&mut a, (0..256).flat_map(|_| reads()))
+                        .unwrap();
+                    assert_eq!(
+                        s.totals().accepted,
+                        if filter == Canonical { 768 } else { 512 }
+                    );
+                    dump(&s)
+                });
+                assert_eq!(&result, baseline.get_or_insert_with(|| result.clone()));
+            }
         }
     }
 }
@@ -318,7 +330,7 @@ struct Reference {
 }
 
 impl Reference {
-    fn read(&mut self, p: Option<&StrandPlacement>, tie: bool) {
+    fn read(&mut self, p: Option<&StrandPlacement>, tie: bool, walk_tie: bool) {
         self.counts.reads += 1;
         let Some(p) = p else {
             self.counts.misses += 1;
@@ -326,6 +338,9 @@ impl Reference {
         };
         if tie {
             *self.counts.strand_ties.as_mut().unwrap() += 1;
+        }
+        if walk_tie {
+            *self.counts.walk_ties.as_mut().unwrap() += 1;
         }
         let h = &p.oriented.alignment;
         let columns = h
@@ -337,7 +352,7 @@ impl Reference {
         assert_eq!(columns.len(), h.walk.len());
         if columns.iter().all(|&op| op == Op::Delete) {
             self.counts.unpaired += 1;
-        } else if tie {
+        } else if tie || walk_tie {
             self.counts.excluded += 1;
         } else {
             self.counts.accepted += 1;
@@ -370,17 +385,36 @@ fn compare(
     let mut s = Support::new(d, policy, filter).unwrap();
     s.align_batch(&mut a, requests).unwrap();
     let mut expected = Reference::default();
-    if filter == ExcludeStrandTies {
+    if matches!(filter, ExcludeStrandTies | ExcludeTies) {
         expected.counts.strand_ties = Some(0);
+    }
+    if matches!(filter, ExcludeWalkTies | ExcludeTies) {
+        expected.counts.walk_ties = Some(0);
     }
     let mut checked = Support::new(d, policy, filter).unwrap();
     for r in requests {
         let h = a.strands(policy).align(r, d).unwrap();
-        let tie = filter == ExcludeStrandTies
+        let tie = expected.counts.strand_ties.is_some()
             && h.is_some()
             && a.strands(Forward).score(r, d).unwrap().map(|s| s.score)
                 == a.strands(Reverse).score(r, d).unwrap().map(|s| s.score);
-        expected.read(h.as_ref(), tie);
+        if expected.counts.walk_ties.is_some() {
+            let r2 = a
+                .strands(policy)
+                .evidence()
+                .alternatives()
+                .align(r, d)
+                .unwrap();
+            let different = r2.alternative().is_some_and(|alt| {
+                let best = h.as_ref().unwrap();
+                assert_ne!(alt.oriented.alignment.walk, best.oriented.alignment.walk);
+                best.score() == alt.score()
+            });
+            expected.read(h.as_ref(), tie, different);
+            checked.observe_walks(&r.query, &r2).unwrap();
+            continue;
+        }
+        expected.read(h.as_ref(), tie, false);
         if policy == Forward {
             checked
                 .observe_forward(&r.query, h.as_ref().map(|h| &h.oriented))
@@ -442,6 +476,10 @@ fn script_interpreter_on_branching_reads_and_mixed_bounds() {
             (Reverse, Canonical),
             (Both, Canonical),
             (Both, ExcludeStrandTies),
+            (Forward, ExcludeWalkTies),
+            (Reverse, ExcludeWalkTies),
+            (Both, ExcludeWalkTies),
+            (Both, ExcludeTies),
         ] {
             compare(
                 t.dag(),
@@ -458,4 +496,104 @@ fn script_interpreter_on_branching_reads_and_mixed_bounds() {
             );
         }
     }
+}
+
+#[test]
+fn a_strand_tie_and_a_walk_tie_are_independent_reasons() {
+    let parallel = Target::read_gfa(&include_bytes!("fixtures/graph/parallel.gfa")[..]).unwrap();
+    let single = Graph::from_read(b"ACGT").unwrap();
+    let mut a = Aligner::new(Scoring::default()).unwrap();
+    for (d, q, strand_tie, walk_tie) in [
+        (parallel.dag(), "ACT", false, true),
+        (single.dag(), "ACGT", true, false),
+    ] {
+        for (filter, rejected) in [
+            (Canonical, false),
+            (ExcludeStrandTies, strand_tie),
+            (ExcludeWalkTies, walk_tie),
+            (ExcludeTies, true),
+        ] {
+            let mut s = Support::new(d, Both, filter).unwrap();
+            s.align(&mut a, q).unwrap();
+            assert_eq!(s.totals().accepted, u64::from(!rejected));
+            assert_eq!(s.totals().excluded, u64::from(rejected));
+            if filter == ExcludeTies {
+                assert_eq!(s.totals().strand_ties, Some(u64::from(strand_tie)));
+                assert_eq!(s.totals().walk_ties, Some(u64::from(walk_tie)));
+            }
+        }
+    }
+    let mut s = Support::new(parallel.dag(), Both, ExcludeTies).unwrap();
+    s.align(&mut a, "").unwrap();
+    assert_eq!(
+        s.totals(),
+        Totals {
+            reads: 1,
+            unpaired: 1,
+            strand_ties: Some(1),
+            walk_ties: Some(1),
+            ..Default::default()
+        }
+    );
+}
+
+#[test]
+fn missing_or_forged_alternative_cannot_update_even_diagnostics() {
+    let t = branch();
+    let d = t.dag();
+    let mut a = worker();
+    assert!(matches!(
+        Support::new(d, Forward, ExcludeTies),
+        Err(Error::MissingEvidence)
+    ));
+    let mut s = Support::new(d, Both, ExcludeTies).unwrap();
+    s.align(&mut a, "GGAC").unwrap();
+    let before = dump(&s);
+    let q = b"ACT";
+    let v = a.strands(Both).alternatives().align(q, d).unwrap();
+    assert!(matches!(
+        s.observe_walks(q, &v),
+        Err(Error::MissingEvidence)
+    ));
+    let coupled = a
+        .strands(Both)
+        .evidence()
+        .alternatives()
+        .align(q, d)
+        .unwrap();
+    let (first, second, w, e) = coupled.into_parts();
+    assert!(matches!(
+        s.observe(q, first.as_ref(), e),
+        Err(Error::MissingEvidence)
+    ));
+    let mut other = second.unwrap();
+    for alt in [None, first.as_ref()] {
+        assert!(matches!(
+            s.observe_parts(q, first.as_ref(), alt, w, e),
+            Err(Error::Incompatible)
+        ));
+    }
+    other.oriented.alignment.walk[1] = SINK;
+    assert!(
+        s.observe_parts(q, first.as_ref(), Some(&other), w, e)
+            .is_err()
+    );
+    assert_eq!(before, dump(&s));
+    let result = a
+        .strands(Both)
+        .evidence()
+        .alternatives()
+        .align(q, d)
+        .unwrap();
+    s.observe_walks(q, &result).unwrap();
+    assert_eq!(s.totals().excluded, 1);
+    assert_eq!(s.totals().accepted, 1);
+    let mut only = Support::new(d, Forward, ExcludeWalkTies).unwrap();
+    assert!(matches!(
+        only.observe_forward(q, first.as_ref().map(|h| &h.oriented)),
+        Err(Error::MissingEvidence)
+    ));
+    let miss = a.strands(Forward).alternatives().align("AAAA", d).unwrap();
+    only.observe_walks(b"AAAA", &miss).unwrap();
+    assert_eq!(only.totals().misses, 1);
 }

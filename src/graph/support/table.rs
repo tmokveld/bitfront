@@ -1,7 +1,7 @@
 //! Sorted counters also supply the rank index for checked caller input.
 use super::{
-    Dag, Edge, Error, Filter, Placement, ReadError, StrandError, StrandEvidence, StrandPlacement,
-    StrandPolicy, Totals, Vertex, io,
+    Dag, Edge, Error, Filter, Parts, Placement, ReadError, StrandError, StrandEvidence,
+    StrandPolicy, Totals, Vertex, WalkEvidence, io,
 };
 use crate::{
     Op,
@@ -19,7 +19,8 @@ pub(super) struct Table {
 impl Filter {
     fn empty(self) -> Totals {
         Totals {
-            strand_ties: (self == Self::ExcludeStrandTies).then_some(0),
+            strand_ties: self.needs_strands().then_some(0),
+            walk_ties: self.needs_walks().then_some(0),
             ..Totals::default()
         }
     }
@@ -27,7 +28,7 @@ impl Filter {
 
 impl Table {
     pub fn new(dag: &Dag, strands: StrandPolicy, filter: Filter) -> Result<Self, Error> {
-        if filter == Filter::ExcludeStrandTies && strands != StrandPolicy::Both {
+        if filter.needs_strands() && strands != StrandPolicy::Both {
             return Err(Error::MissingEvidence);
         }
         let mut vertices = Vec::new();
@@ -108,13 +109,13 @@ impl Table {
     pub fn consume<T>(
         &mut self,
         rows: impl Iterator<Item = Result<T, StrandError>>,
-        parts: impl Fn(T) -> (Option<StrandPlacement>, Option<StrandEvidence>),
+        parts: impl Fn(T) -> Parts,
     ) -> Result<(), ReadError> {
         let start = self.totals.reads;
         for row in rows {
             let result = row.map_err(Error::Alignment).and_then(|r| {
-                let (hit, e) = parts(r);
-                self.record(hit.as_ref().map(|p| &p.oriented), e)
+                let (hit, e, walks) = parts(r);
+                self.record(hit.as_ref().map(|p| &p.oriented), e, walks)
             });
             if let Err(error) = result {
                 return Err(ReadError {
@@ -134,12 +135,20 @@ impl Table {
         &mut self,
         hit: Option<&Placement>,
         evidence: Option<StrandEvidence>,
+        walks: Option<WalkEvidence>,
     ) -> Result<(), Error> {
         let mut t = self.totals;
         t.reads = t.reads.checked_add(1).ok_or(Error::Overflow)?;
         let mut excluded = false;
         if let Some(count) = &mut t.strand_ties {
             let e = evidence.ok_or(Error::MissingEvidence)?;
+            if hit.is_some() && e.tied().ok_or(Error::MissingEvidence)? {
+                *count += 1;
+                excluded = true;
+            }
+        }
+        if let Some(count) = &mut t.walk_ties {
+            let e = walks.ok_or(Error::MissingEvidence)?;
             if hit.is_some() && e.tied().ok_or(Error::MissingEvidence)? {
                 *count += 1;
                 excluded = true;
@@ -204,6 +213,9 @@ impl Table {
         t.misses += u.misses;
         t.unpaired += u.unpaired;
         if let (Some(a), Some(b)) = (&mut t.strand_ties, u.strand_ties) {
+            *a += b;
+        }
+        if let (Some(a), Some(b)) = (&mut t.walk_ties, u.walk_ties) {
             *a += b;
         }
         for ((_, a), (_, b)) in self.vertices.iter_mut().zip(&other.vertices) {

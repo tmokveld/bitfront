@@ -53,5 +53,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bubble.replay_stranded(b"ACT", hit)?;
         println!("ACT {:?} {:?}", hit.strand, hit.oriented.alignment.walk);
     }
+    let mut strict = Support::new(bubble.dag(), Both, Filter::ExcludeTies)?;
+    strict.observe_walks(b"ACT", &report)?;
+    assert_eq!(strict.totals().excluded, 1);
+    assert_eq!(strict.totals().strand_ties, Some(0));
+    assert_eq!(strict.totals().walk_ties, Some(1));
     Ok(())
 }

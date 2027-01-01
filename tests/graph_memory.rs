@@ -518,3 +518,20 @@ fn competing_walk_refusal_is_never_reported_as_absence() {
         assert!(failures > 0);
     }
 }
+
+#[test]
+fn checking_two_witnesses_is_allocation_free_and_failed_search_is_atomic() {
+    use bitfront::graph::{StrandPolicy::Both, batch, support::{Filter, Support}};
+    let t = bitfront::graph::io::Target::read_gfa(&include_bytes!("fixtures/graph/parallel.gfa")[..]).unwrap();
+    let mut a = batch::Aligner::new(Default::default()).unwrap();
+    let mut s = Support::new(t.dag(), Both, Filter::ExcludeTies).unwrap();
+    let row = a.strands(Both).evidence().alternatives().align("ACT", t.dag()).unwrap();
+    let (checked, allocations) = under(Rule::From(0), || s.observe_walks(b"ACT", &row));
+    checked.unwrap();
+    assert_eq!(allocations, 0);
+    let before = s.totals();
+    assert!(under(Rule::From(0), || s.align(&mut a, "ACT")).0.is_err());
+    assert_eq!(s.totals(), before);
+    s.align(&mut a, "ACT").unwrap();
+    assert_eq!(s.totals().walk_ties, Some(2));
+}

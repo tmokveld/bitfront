@@ -21,7 +21,7 @@
 
 use super::{
     Dag, Placement, Strand, StrandError, StrandEvidence, StrandPlacement, StrandPolicy,
-    StrandScore,
+    StrandScore, WalkEvidence, WalkOutcome, WalkResult,
     batch::{Aligner, Query},
     io::{self, replay},
     strand::complement,
@@ -37,6 +37,22 @@ pub enum Filter {
     Canonical,
     /// Consider both orientations and exclude a tied winner.
     ExcludeStrandTies,
+    /// Exclude a tied different walk across the requested orientations.
+    ExcludeWalkTies,
+    /// Exclude either or both kinds of tie. Requires both orientations.
+    ExcludeTies,
+}
+
+impl Filter {
+    /// Whether this filter requires evidence from both orientations.
+    pub fn needs_strands(self) -> bool {
+        matches!(self, Self::ExcludeStrandTies | Self::ExcludeTies)
+    }
+
+    /// Whether this filter requires a different-walk search.
+    pub fn needs_walks(self) -> bool {
+        matches!(self, Self::ExcludeWalkTies | Self::ExcludeTies)
+    }
 }
 
 /// Disjoint input categories and traversal totals. Tie counts are
@@ -59,6 +75,9 @@ pub struct Totals {
     pub traversals: u64,
     /// Hits tied across orientations, only for a filter testing that tie.
     pub strand_ties: Option<u64>,
+    /// Hits tied across walks, only for a filter testing that tie.
+    /// The two diagnostics can overlap. A paired hit is excluded once.
+    pub walk_ties: Option<u64>,
 }
 
 /// Visits to one real graph byte. Deletions make no base observation.
@@ -159,6 +178,24 @@ pub struct Support<D> {
     table: Table,
 }
 
+fn summary(p: &StrandPlacement) -> StrandScore {
+    StrandScore {
+        score: p.score(),
+        strand: p.strand,
+    }
+}
+
+type Parts = (
+    Option<StrandPlacement>,
+    Option<StrandEvidence>,
+    Option<WalkEvidence>,
+);
+
+fn primary(result: WalkResult) -> Parts {
+    let (winner, _, walks, strands) = result.into_parts();
+    (winner, strands, Some(walks))
+}
+
 impl<D: Deref<Target = Dag>> Support<D> {
     /// Allocate one zeroed table, including unvisited vertices and byte edges.
     pub fn new(dag: D, strands: StrandPolicy, filter: Filter) -> Result<Self, Error> {
@@ -226,7 +263,7 @@ impl<D: Deref<Target = Dag>> Support<D> {
                 .ok_or(Error::Replay(io::Error::Alignment("invalid query range")))?;
             self.check::<false>(query.len(), slice, p)?;
         }
-        self.table.record(hit, None)
+        self.table.record(hit, None, None)
     }
 
     /// Count an existing winner or miss without solving again. Provide
@@ -240,13 +277,62 @@ impl<D: Deref<Target = Dag>> Support<D> {
         hit: Option<&StrandPlacement>,
         evidence: Option<StrandEvidence>,
     ) -> Result<(), Error> {
+        self.validate(query, hit, evidence)?;
+        self.table.record(hit.map(|h| &h.oriented), evidence, None)
+    }
+
+    /// Count a previously computed [`WalkResult`] without realignment.
+    /// Replay both witnesses, but count at most the primary. Choose
+    /// [`crate::graph::batch::Evidence::alternatives`] if the filter
+    /// also needs strand evidence.
+    pub fn observe_walks(&mut self, query: &[u8], result: &WalkResult) -> Result<(), Error> {
+        self.observe_parts(
+            query,
+            result.winner(),
+            result.alternative(),
+            result.walks(),
+            result.strands(),
+        )
+    }
+
+    /// Checked observation for callers that store the parts of a
+    /// [`WalkResult`] separately. All parts must come from one request.
+    /// As in [`Self::observe`], structural replay cannot verify optimality.
+    pub fn observe_parts(
+        &mut self,
+        query: &[u8],
+        winner: Option<&StrandPlacement>,
+        alternative: Option<&StrandPlacement>,
+        walks: WalkEvidence,
+        strands: Option<StrandEvidence>,
+    ) -> Result<(), Error> {
+        self.validate(query, winner, strands)?;
+        if walks.policy() != self.strands() || walks.winner() != winner.map(summary) {
+            return Err(Error::Incompatible);
+        }
+        match (winner, alternative, walks.outcome()) {
+            (None, None, WalkOutcome::NoHit)
+            | (Some(_), None, WalkOutcome::Miss | WalkOutcome::Absent) => {}
+            (Some(w), Some(alt), WalkOutcome::Hit(score))
+                if summary(alt) == score
+                    && w.oriented.alignment.walk != alt.oriented.alignment.walk =>
+            {
+                self.validate(query, Some(alt), None)?;
+            }
+            _ => return Err(Error::Incompatible),
+        }
+        self.table
+            .record(winner.map(|p| &p.oriented), strands, Some(walks))
+    }
+
+    fn validate(
+        &self,
+        query: &[u8],
+        hit: Option<&StrandPlacement>,
+        evidence: Option<StrandEvidence>,
+    ) -> Result<(), Error> {
         if let Some(e) = evidence
-            && (e.policy() != self.strands()
-                || e.winner()
-                    != hit.map(|p| StrandScore {
-                        score: p.score(),
-                        strand: p.strand,
-                    }))
+            && (e.policy() != self.strands() || e.winner() != hit.map(summary))
         {
             return Err(Error::Incompatible);
         }
@@ -271,7 +357,7 @@ impl<D: Deref<Target = Dag>> Support<D> {
                 Strand::Reverse => self.check::<true>(query.len(), slice, &p.oriented)?,
             }
         }
-        self.table.record(hit.map(|h| &h.oriented), evidence)
+        Ok(())
     }
 
     fn check<const REVERSE: bool>(
@@ -281,6 +367,11 @@ impl<D: Deref<Target = Dag>> Support<D> {
         p: &Placement,
     ) -> Result<(), Error> {
         replay::lengths(len, slice, p).map_err(Error::Replay)?;
+        if p.alignment.runs.windows(2).any(|w| w[0].op == w[1].op) {
+            return Err(Error::Replay(io::Error::Alignment(
+                "adjacent edits must be coalesced",
+            )));
+        }
         replay::walk::<REVERSE>(&self.dag, slice, p, |_, id| self.table.rank(id))
             .map_err(Error::Replay)
     }
@@ -289,9 +380,10 @@ impl<D: Deref<Target = Dag>> Support<D> {
     /// results go directly into the counters without an extra replay.
     pub fn align(&mut self, worker: &mut Aligner, query: impl Query) -> Result<(), Error> {
         let mut view = worker.strands(self.strands());
-        let (hit, evidence) = match self.filter() {
+        let (hit, evidence, walks) = match self.filter() {
             Filter::Canonical => (
                 view.align(query, &self.dag).map_err(Error::Alignment)?,
+                None,
                 None,
             ),
             Filter::ExcludeStrandTies => {
@@ -300,11 +392,22 @@ impl<D: Deref<Target = Dag>> Support<D> {
                     .align(query, &self.dag)
                     .map_err(Error::Alignment)?
                     .into_parts();
-                (hit, Some(e))
+                (hit, Some(e), None)
             }
+            Filter::ExcludeWalkTies => primary(
+                view.alternatives()
+                    .align(query, &self.dag)
+                    .map_err(Error::Alignment)?,
+            ),
+            Filter::ExcludeTies => primary(
+                view.evidence()
+                    .alternatives()
+                    .align(query, &self.dag)
+                    .map_err(Error::Alignment)?,
+            ),
         };
         self.table
-            .record(hit.as_ref().map(|h| &h.oriented), evidence)
+            .record(hit.as_ref().map(|h| &h.oriented), evidence, walks)
     }
 
     /// Align a slice with the same bounded storage and prefix-on-error
@@ -334,15 +437,25 @@ impl<D: Deref<Target = Dag>> Support<D> {
         let view = worker.strands(self.strands());
         let table = &mut self.table;
         match table.filter {
-            Filter::Canonical => {
-                table.consume(view.alignments_against(queries, &self.dag), |p| (p, None))
-            }
+            Filter::Canonical => table.consume(view.alignments_against(queries, &self.dag), |p| {
+                (p, None, None)
+            }),
             Filter::ExcludeStrandTies => table.consume(
                 view.evidence().alignments_against(queries, &self.dag),
                 |p| {
                     let (hit, e) = p.into_parts();
-                    (hit, Some(e))
+                    (hit, Some(e), None)
                 },
+            ),
+            Filter::ExcludeWalkTies => table.consume(
+                view.alternatives().alignments_against(queries, &self.dag),
+                primary,
+            ),
+            Filter::ExcludeTies => table.consume(
+                view.evidence()
+                    .alternatives()
+                    .alignments_against(queries, &self.dag),
+                primary,
             ),
         }
     }
