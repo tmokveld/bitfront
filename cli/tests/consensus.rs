@@ -505,3 +505,238 @@ fn robust_is_explicit_and_limits_leave_no_exports() {
     assert!(str::from_utf8(&failure.stderr).unwrap().contains("512 reads"));
     assert_eq!(dir.files(), 0);
 }
+
+#[test]
+fn estimate_only_returns_bytes_and_read_count() {
+    let args = [
+        "estimate",
+        "--output-format",
+        "json",
+        "--input-format",
+        "text",
+    ];
+    for (input, reads, word) in [
+        (b"AA\nAB\nBC\nCC\n".as_slice(), 4, "AC"),
+        (b"\n", 1, ""),
+        (b"\nAA\n", 2, "AA"),
+        (b"A\nB\n", 2, "A"),
+        (b"B\nA\n", 2, "B"),
+        (b"A\nB\nB\n", 3, "B"),
+        (b">a\0-\r\r\n", 1, ">a\0-\r"),
+        ("安\n".as_bytes(), 1, "安"),
+    ] {
+        let bytes = cli(&args, input, 0);
+        assert_eq!(lines(&bytes), [json!({"reads":reads, "sequence":word})]);
+    }
+    assert_eq!(
+        lines(&cli(&args, &gzip(b"\x1f\x8b\xff-\0\r\r\n"), 0)),
+        [json!({"reads":1, "sequence":null, "sequence_hex":"1f8bff2d000d"})]
+    );
+    for input in [b">A\n".as_slice(), b"A\rB\n"] {
+        let fail = invoke(&["estimate", "--input-format", "text"], input, 2);
+        assert!(fail.stdout.is_empty());
+        assert!(
+            str::from_utf8(&fail.stderr)
+                .unwrap()
+                .contains("--output-format json")
+        );
+    }
+    let fasta = b">r\nA\nA\n>r\nAB\n>a\nBC\n>b\nCC\n";
+    assert_eq!(cli(&["estimate"], &gzip(fasta), 0), b">estimate\nAC\n");
+    assert_eq!(cli(&["estimate"], b"\n\n", 0), b">estimate\n\n");
+    for (price, [m, o, e]) in [
+        ("2,5,1", [2, 5, 1]),
+        ("1,0,1", [1, 0, 1]),
+        ("3,2,1", [3, 2, 1]),
+    ] {
+        let g =
+            Graph::from_reads(["AC", "AGC", "AC"], &mut Aligner::new(m, o, e).unwrap()).unwrap();
+        let bytes = cli(
+            &["estimate", "--affine", price, "--output-format", "json"],
+            FASTQ,
+            0,
+        );
+        assert_eq!(
+            lines(&bytes),
+            [
+                json!({"reads":3, "sequence":str::from_utf8(&g.estimate_template().unwrap()).unwrap()})
+            ]
+        );
+    }
+}
+
+#[test]
+fn estimate_rejects_walk_flags_and_oversized_input_before_output() {
+    for option in [
+        "--method",
+        "--node-weight",
+        "--edge-weight",
+        "--min-edge-support",
+        "--msa-out",
+        "--msa-format",
+        "--graph-out",
+        "--graph-format",
+        "--paths-out",
+    ] {
+        let out = invoke(&["estimate", option, "1"], b"@bad\n", 2);
+        assert!(out.stdout.is_empty());
+        assert!(str::from_utf8(&out.stderr).unwrap().contains(option));
+    }
+    let mut row = vec![b'A'; 16_384];
+    row.push(b'\n');
+    for input in [
+        vec![],
+        vec![b'\n'; 513],
+        vec![b'A'; 18_433],
+        row.repeat(9),
+        b"@bad\n".to_vec(),
+    ] {
+        assert!(invoke(&["estimate"], &input, 2).stdout.is_empty());
+    }
+    for price in ["1,0,0", "2,1", "1,2,3,4,5"] {
+        assert!(
+            invoke(&["estimate", "--affine", price], b"A\n", 2)
+                .stdout
+                .is_empty()
+        );
+    }
+    // Keep headers bounded, including for compressed streams, without
+    // treating the end of the budget as EOF.
+    let mut input = vec![b'a'; 4 * 1024 * 1024 - 3];
+    input[0] = b'>';
+    input.extend_from_slice(b"\nA\n");
+    assert_eq!(cli(&["estimate"], &gzip(&input), 0), b">estimate\nA\n");
+    input.push(b'B');
+    let out = invoke(&["estimate"], &gzip(&input), 2);
+    assert!(out.stdout.is_empty());
+    assert!(
+        str::from_utf8(&out.stderr)
+            .unwrap()
+            .contains("decoded input exceeds")
+    );
+}
+
+#[test]
+fn diverse_order_retains_ids_alignment_paths_and_exports() {
+    use bitfront::poa::{ConsensusMethod::Robust, TemplateReads};
+    let dir = Folder::new("diverse");
+    let msa = dir.path("rows.jsonl");
+    let paths = dir.path("paths.jsonl");
+    let graph = dir.path("reads.gfa");
+    let data = b">dup\nQAACZ\n>second\nQABCCZ\n>other\nQCABCZ\n>copy\nQAACZ\n>dup\nQCABZ\n";
+    let reads = ["QAACZ", "QABCCZ", "QCABCZ", "QAACZ", "QCABZ"];
+    let ids = ["dup", "second", "other", "copy", "dup"];
+    let mut batch = TemplateReads::default();
+    for read in reads {
+        batch.push(read.as_bytes()).unwrap();
+    }
+    let g = batch.build_diverse(&mut Aligner::new(2, 2, 1).unwrap()).unwrap();
+    let full = cli(
+        &[
+            "consensus", "--order", "diverse", "--affine", "2,2,1", "--method", "robust",
+            "--output-format", "json", "--msa-out", &msa, "--msa-format", "jsonl",
+            "--paths-out", &paths, "--graph-out", &graph, "--graph-format", "gfa",
+        ],
+        &gzip(data),
+        0,
+    );
+    let c = g.consensus_with(Robust).unwrap();
+    let row = &lines(&full)[0];
+    assert_eq!(row["reads"], reads.len());
+    assert_eq!(row["walk"], json!(c.walk));
+    assert_eq!(row["edge_support"], json!(c.edge_support));
+    assert_eq!(row["total_support"], c.total_support as u64);
+    let paths = lines(&fs::read(paths).unwrap());
+    let aligned = lines(&fs::read(msa).unwrap());
+    assert_eq!((paths.len(), aligned.len()), (reads.len(), reads.len()));
+    for (i, (p, cells)) in g.paths().zip(g.msa()).enumerate() {
+        let cells = cells.collect::<Vec<_>>();
+        assert_eq!(paths[i], json!({"read_index":i, "read_id":ids[i], "path":p}));
+        assert_eq!(aligned[i], json!({"read_index":i, "read_id":ids[i], "row":cells}));
+        assert!(cells.into_iter().flatten().eq(reads[i].bytes()));
+    }
+    assert_eq!(paths[0]["path"], paths[3]["path"]);
+    let mut expected = Vec::new();
+    g.write_gfa(&mut expected).unwrap();
+    assert_eq!(fs::read(graph).unwrap(), expected);
+    let word = cli(&["estimate", "--order", "diverse", "--affine", "2,2,1"], data, 0);
+    assert_eq!(word, [b">estimate\n".as_slice(), &g.estimate_template().unwrap(), b"\n"].concat());
+    assert_eq!(dir.files(), 3);
+}
+
+#[test]
+fn construction_order_is_explicit_and_separate_from_walk_selection() {
+    let data = b"AAC\nABCC\nCABC\n";
+    for op in ["consensus", "estimate"] {
+        let old = cli(&[op, "--output-format", "json"], data, 0);
+        assert_eq!(old, cli(&[op, "--order", "input", "--output-format", "json"], data, 0));
+        assert!(invoke(&[op, "--order", "typo"], data, 2).stdout.is_empty());
+        for input in [&b""[..], &b"\n".repeat(513), &b"X".repeat(18433)] {
+            assert!(invoke(&[op, "--order", "diverse"], input, 2).stdout.is_empty());
+        }
+    }
+    let reported = cli(
+        &["consensus", "--order", "diverse", "--affine", "2,2,1", "--method", "robust", "--output-format", "json"],
+        data, 0,
+    );
+    assert_eq!(lines(&reported)[0], json!({"reads":3, "columns":5, "sequence":"ABC",
+        "walk":[1,7,4], "edge_support":[2,1,1,3], "total_support":7}));
+    assert_eq!(cli(&["consensus", "--order", "diverse", "--affine", "2,2,1"], data, 0),
+               b">consensus\nABCC\n");
+    assert_eq!(cli(&["consensus", "--order", "input"], &b"\n".repeat(513), 0),
+               b">consensus\n\n");
+    let dir = Folder::new("batch-failure");
+    let path = dir.path("paths.jsonl");
+    // This graph contains an internal start. A failed GFA must leave
+    // all the requested exports unpublished, even after a successful build.
+    let graph = dir.path("bad.gfa");
+    let result = invoke(&["consensus", "--order", "diverse", "--affine", "2,2,1", "--paths-out", &path,
+                          "--graph-out", &graph, "--graph-format", "gfa"],
+                        b"AAC\nABCC\nCABC\nAAC\nCAB\n", 2);
+    assert!(str::from_utf8(&result.stderr).unwrap().contains("internal start"));
+    assert!(result.stdout.is_empty());
+    assert_eq!(dir.files(), 0);
+    let huge = format!("1,{},1", usize::MAX);
+    for input in [&b"\nAA\n"[..], &b"\n".repeat(513)] {
+        let out = invoke(&["consensus", "--order", "diverse", "--affine", &huge, "--paths-out", &path], input, 2);
+        assert!(out.stdout.is_empty());
+        assert_eq!(dir.files(), 0);
+    }
+}
+
+#[test]
+fn fitting_workers_preserve_estimates_and_supported_output() {
+    let mut bytes = Vec::new();
+    for k in 0..13 {
+        let mut r = b"0120133021".repeat(17);
+        r.remove(11 * k);
+        r[5 * k] = b'0';
+        if k % 3 != 0 {
+            r.insert(3 * k, b'1');
+        }
+        bytes.extend(r);
+        bytes.push(b'\n');
+    }
+    for cmd in [
+        &["estimate"][..],
+        &["consensus", "--method", "robust"],
+        &["consensus"],
+    ] {
+        for order in ["input", "diverse"] {
+            let opts = ["--output-format", "json", "--order", order, "--affine", "2,2,1"];
+            let args = [cmd, &opts].concat();
+            let expected = cli(&args, &bytes, 0);
+            for n in ["1", "3", "16"] {
+                let threaded = [&args[..], &["-j", n]].concat();
+                assert_eq!(cli(&threaded, &bytes, 0), expected);
+            }
+            assert!(invoke(&[cmd, &["-j", "0"]].concat(), &bytes, 2).stdout.is_empty());
+        }
+    }
+    for cmd in [&["estimate"][..], &["consensus", "--method", "robust"]] {
+        let args = [cmd, &["--threads", "4"]].concat();
+        let out = invoke(&args, &b"A\n".repeat(513), 2);
+        assert!(out.stdout.is_empty());
+        assert!(str::from_utf8(&out.stderr).unwrap().contains("512 reads"));
+    }
+}

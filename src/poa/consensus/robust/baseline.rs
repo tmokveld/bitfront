@@ -22,7 +22,12 @@ pub(super) struct Base {
     pub nearest: Consensus,
 }
 
-pub(super) fn build(g: &Graph, old: &Consensus, reads: &Reads) -> Result<Base> {
+pub(super) fn build(
+    g: &Graph,
+    old: &Consensus,
+    reads: &Reads,
+    workers: super::Workers,
+) -> Result<Base> {
     let w = &old.sequence;
     let size = reads.iter().map(Vec::len).sum::<usize>();
     let mass = w.len() * reads.len();
@@ -41,7 +46,7 @@ pub(super) fn build(g: &Graph, old: &Consensus, reads: &Reads) -> Result<Base> {
         }
     } else {
         let width = (4 + (edits / reads.len()).isqrt()).min(14);
-        (polish::refine(w, reads, width)?, Kind::Refined)
+        (polish::refine(w, reads, width, workers)?, Kind::Refined)
     };
     let nearest = if word == *w { duplicate(old)? } else { project::nearest(g, &word)? };
     Ok(Base { word, kind, nearest })

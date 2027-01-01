@@ -433,3 +433,376 @@ fn robust_dimension_limits_are_inclusive_and_local_to_that_method() {
         assert_eq!(g.consensus().unwrap().walk.len(), len);
     }
 }
+
+// Enumerate directly from the recorded read transitions, including the empty path.
+fn spellings(g: &Graph) -> std::collections::BTreeSet<Vec<u8>> {
+    use std::collections::BTreeSet;
+    let edges: BTreeSet<_> = g.paths().flat_map(steps).collect();
+    let mut words = BTreeSet::new();
+    let mut stack = vec![(SOURCE, Vec::new())];
+    while let Some((from, word)) = stack.pop() {
+        for &(_, to) in edges.range((from, 0)..=(from, usize::MAX)) {
+            if to == SINK {
+                words.insert(word.clone());
+            } else {
+                let mut next = word.clone();
+                next.push(g.node(to).unwrap().byte);
+                stack.push((to, next));
+            }
+        }
+    }
+    words
+}
+
+#[test]
+fn template_can_leave_the_graph_even_when_revision_stops() {
+    let reads: [&[u8]; 4] = [b"AA", b"AB", b"BC", b"CC"];
+    let g = graph(&reads);
+    let words = spellings(&g);
+    assert_eq!(words, reads.map(<[u8]>::to_vec).into());
+    let incoming = g.consensus().unwrap();
+    let supported = g.consensus_with(ConsensusMethod::Robust).unwrap();
+    let estimate = bitfront::estimate_template(reads).unwrap();
+    assert_eq!(estimate, b"AC");
+    assert_eq!(g.estimate_template().unwrap(), estimate);
+    assert!(!words.contains(&estimate));
+    assert_eq!(incoming.sequence, b"BC");
+    assert_eq!(supported.sequence, b"AA");
+    assert_eq!(supported.walk, [1, 2]);
+    assert_eq!(supported.edge_support, [2, 1, 1]);
+    replay(&g, &supported);
+    assert_eq!(g.consensus().unwrap(), incoming);
+    assert!(g.paths().eq(graph(&reads).paths()));
+}
+
+#[test]
+fn estimates_observe_bytes_multiplicity_and_order() {
+    use bitfront::estimate_template;
+    assert_eq!(estimate_template([""]).unwrap(), b"");
+    assert_eq!(estimate_template(["", "", ""]).unwrap(), b"");
+    assert_eq!(estimate_template(["", "AA"]).unwrap(), b"AA");
+    assert_eq!(estimate_template(["A", "B"]).unwrap(), b"A");
+    assert_eq!(estimate_template(["B", "A"]).unwrap(), b"B");
+    assert_eq!(estimate_template(["A", "B", "B"]).unwrap(), b"B");
+    let all: Vec<_> = (0..=255).collect();
+    for read in [all.as_slice(), b"\0-\xff\n\r"] {
+        assert_eq!(estimate_template([read]).unwrap(), read);
+        assert_eq!(estimate_template([read, read, read]).unwrap(), read);
+    }
+    // Large alphabet and high depth exercise the supported baseline.
+    for reads in [
+        vec![all.as_slice(), &all[..254], &all],
+        (0..129).map(|i| if i < 10 { b"A".as_slice() } else { b"B" }).collect(),
+    ] {
+        let g = graph(&reads);
+        let estimate = estimate_template(&reads).unwrap();
+        assert_eq!(estimate, g.consensus_with(ConsensusMethod::Robust).unwrap().sequence);
+        assert_eq!(estimate, g.estimate_template().unwrap());
+    }
+}
+
+#[test]
+fn estimate_short_streams_match_incremental_graphs_and_preserve_evidence() {
+    use bitfront::poa::TemplateReads;
+    let words: [&[u8]; 7] = [b"", b"-", b"\0", b"--", b"-\0", b"\0-", b"\0\0"];
+    for (m, o, e) in [(2, 5, 1), (3, 2, 1), (1, 0, 1)] {
+        let mut a = Aligner::new(m, o, e).unwrap();
+        for len in 1..=3 {
+            for mut n in 0..words.len().pow(len) {
+                let mut batch = TemplateReads::default();
+                let mut reads = Vec::new();
+                for _ in 0..len {
+                    let word = words[n % words.len()];
+                    reads.push(word);
+                    batch.push(word).unwrap();
+                    n /= words.len();
+                }
+                let mut g = Graph::from_read(reads[0]).unwrap();
+                for &read in &reads[1..] {
+                    g.add(&mut a, read).unwrap();
+                }
+                let old = g.consensus().unwrap();
+                let estimate = batch.estimate(&mut a).unwrap();
+                assert_eq!(g.estimate_template().unwrap(), estimate);
+                if (m, o, e) == (2, 5, 1) {
+                    assert_eq!(bitfront::estimate_template(&reads).unwrap(), estimate);
+                }
+                if reads.iter().all(|&r| r == reads[0]) {
+                    assert_eq!(estimate, reads[0]);
+                }
+                let supported = g.consensus_with(ConsensusMethod::Robust).unwrap();
+                assert_eq!(g.consensus().unwrap(), old);
+                assert!(spellings(&g).contains(&supported.sequence));
+                replay(&g, &supported);
+                let mut copy = Graph::from_reads(&reads, &mut a).unwrap();
+                assert_eq!(g.add(&mut a, b"!"), copy.add(&mut a, b"!"));
+                assert_eq!(g.edges(), copy.edges());
+                assert!(g.paths().eq(copy.paths()));
+            }
+        }
+    }
+}
+
+#[test]
+fn bound_estimation_before_copy_or_construction() {
+    use bitfront::{estimate_template, poa::TemplateReads};
+    use ConsensusError::{NoReads, RobustLimit};
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let mut batch = TemplateReads::default();
+    assert_eq!(estimate_template(std::iter::empty::<String>()), Err(NoReads));
+    assert_eq!(batch.estimate(&mut a), Err(NoReads));
+    let mut priced = TemplateReads::default();
+    priced.push(b"").unwrap();
+    priced.push(b"AA").unwrap();
+    let mut high = Aligner::new(1, usize::MAX, 1).unwrap();
+    assert_eq!(priced.estimate(&mut high),
+        Err(ConsensusError::Construction(bitfront::graph::Error::ScoreOverflow)));
+    assert_eq!(priced.estimate(&mut a).unwrap(), b"AA");
+    let long = [0; 18_433];
+    assert!(matches!(batch.push(&long), Err(RobustLimit { limit: 18_432, .. })));
+    batch.push(b"A").unwrap();
+    assert_eq!(batch.estimate(&mut a).unwrap(), b"A");
+    let mut batch = TemplateReads::default();
+    for _ in 0..8 {
+        batch.push(&long[..16_384]).unwrap();
+    }
+    assert!(matches!(batch.push(b"x"), Err(RobustLimit { limit: 131_072, .. })));
+    batch.push(b"").unwrap();
+
+    struct Endless(usize);
+    impl Iterator for Endless {
+        type Item = &'static str;
+        fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) }
+        fn next(&mut self) -> Option<Self::Item> {
+            self.0 += 1;
+            assert!(self.0 <= 513);
+            Some("")
+        }
+    }
+    assert!(matches!(estimate_template(Endless(0)), Err(RobustLimit { limit: 512, .. })));
+    assert!(matches!(estimate_template([&long[..18_432]]),
+        Err(RobustLimit { limit: 300_000_000, .. })));
+    let g = graph(&[b"".as_slice(); 513]);
+    assert!(matches!(g.estimate_template(), Err(RobustLimit { limit: 512, .. })));
+    assert_eq!(estimate_template([""; 512]).unwrap(), b"");
+}
+
+#[test]
+fn construction_prices_and_batch_order_are_independent_of_selection() {
+    use bitfront::poa::TemplateReads;
+
+    let reads: [&[u8]; 3] = [b"AAC", b"ABCC", b"CABC"];
+    let first = graph(&reads);
+    let draft = first.estimate_template().unwrap();
+    assert_eq!(draft, b"ABC");
+    assert!(!spellings(&first).contains(&draft));
+    let mut batch = TemplateReads::default();
+    for read in reads {
+        batch.push(read).unwrap();
+    }
+    for (m, open, extend) in [(2, 2, 1), (2, 1, 2)] {
+        let mut a = Aligner::new(m, open, extend).unwrap();
+        for k in [1, 2, 4, 64, 65] {
+            let gap = vec![b'X'; k];
+            let expected = open + k * extend;
+            assert_eq!(a.score(&gap, Graph::from_read(b"").unwrap().dag()).unwrap(), expected);
+            assert_eq!(a.score(b"", Graph::from_read(&gap).unwrap().dag()).unwrap(), expected);
+        }
+        let input = Graph::from_reads(reads, &mut a).unwrap();
+        let reordered = batch.build_diverse(&mut a).unwrap();
+        for g in [&input, &reordered] {
+            assert!(spellings(g).contains(&draft));
+            let selected = g.consensus_with(ConsensusMethod::Robust).unwrap();
+            assert_eq!(selected.sequence, draft);
+            assert_eq!(g.consensus().unwrap().sequence, b"ABCC");
+            replay(g, &selected);
+        }
+        assert!(first.paths().eq(graph(&reads).paths()));
+    }
+}
+
+fn independent_distance(x: &[u8], y: &[u8]) -> usize {
+    let mut row: Vec<_> = (0..=y.len()).collect();
+    for &a in x {
+        let old = row.clone();
+        row[0] += 1;
+        for (j, &b) in y.iter().enumerate() {
+            row[j + 1] = (old[j] + usize::from(a != b)).min(1 + old[j + 1].min(row[j]));
+        }
+    }
+    row[y.len()]
+}
+
+fn compare_batch(reads: &[&[u8]], a: &mut Aligner) {
+    use std::cmp::Reverse;
+    // Stable sort on ties. Construct one read at a time with no batch API.
+    let mut order: Vec<_> = reads.iter().copied().enumerate().collect();
+    order.sort_by_key(|&(_, x)| (x.len(), x));
+    let seed = order.remove((reads.len() - 1) / 2);
+    order.sort_by_key(|&(i, x)| (Reverse(independent_distance(seed.1, x)), x, i));
+    let mut simple = Graph::from_read(seed.1).unwrap();
+    for &(_, x) in &order {
+        simple.add(a, x).unwrap();
+    }
+    let mut batch = bitfront::poa::TemplateReads::default();
+    for read in reads {
+        batch.push(read).unwrap();
+    }
+    let mut g = batch.build_diverse(a).unwrap();
+    assert_eq!(g.columns(), simple.columns());
+    assert_eq!(g.edges(), simple.edges());
+    assert!(g.dag().nodes().eq(simple.dag().nodes()));
+    let mut paths = vec![Vec::new(); reads.len()];
+    for (j, (i, x)) in std::iter::once(seed).chain(order).enumerate() {
+        let path = simple.paths().nth(j).unwrap();
+        assert_eq!(g.paths().nth(i).unwrap(), path);
+        assert!(path.iter().map(|&v| g.node(v).unwrap().byte).eq(x.iter().copied()));
+        assert!(g.msa().nth(i).unwrap().eq(simple.msa().nth(j).unwrap()));
+        paths[i] = path.to_vec();
+    }
+    assert_eq!(g.consensus().unwrap(), simple.consensus().unwrap());
+    replay(&g, &g.consensus_with(ConsensusMethod::Robust).unwrap());
+    let _ = g.estimate_template().unwrap();
+    assert!(g.paths().eq(paths.iter().map(Vec::as_slice)));
+    let extra = b"\0-\xff";
+    assert_eq!(g.add(a, extra).unwrap(), simple.add(a, extra).unwrap());
+    assert_eq!(g.edges(), simple.edges());
+    assert_eq!(g.paths().last(), simple.paths().last());
+    assert!(g.paths().take(reads.len()).eq(paths.iter().map(Vec::as_slice)));
+}
+
+#[test]
+fn diverse_batch_preserves_caller_rows_and_incremental_additions() {
+    let words: [&[u8]; 7] = [b"", b"X", b"\xff", b"XX", b"X\xff", b"\xffX", b"\xff\xff"];
+    for (m, o, e) in [(2, 5, 1), (1, 0, 1), (2, 2, 1)] {
+        let mut a = Aligner::new(m, o, e).unwrap();
+        for depth in 1..=if cfg!(debug_assertions) { 3 } else { 4 } {
+            for mut n in 0..words.len().pow(depth) {
+                let reads: Vec<_> = (0..depth).map(|_| {
+                    let r = words[n % words.len()];
+                    n /= words.len();
+                    r
+                }).collect();
+                compare_batch(&reads, &mut a);
+            }
+        }
+        compare_batch(&[b"abc", b"X", b"", b"X", b"bc", b"\0-\xff", b"\xff"], &mut a);
+    }
+}
+
+#[test]
+fn diverse_batch_errors_do_not_consume_the_input() {
+    use bitfront::poa::{ConsensusError::*, TemplateReads};
+    let mut batch = TemplateReads::default();
+    let mut a = Aligner::new(2, 2, 1).unwrap();
+    assert_eq!(batch.build_diverse(&mut a).unwrap_err(), NoReads);
+    batch.push(b"AA").unwrap();
+    batch.push(b"").unwrap();
+    let mut high = Aligner::new(1, usize::MAX, 1).unwrap();
+    assert_eq!(batch.build_diverse(&mut high).unwrap_err(),
+               Construction(bitfront::graph::Error::ScoreOverflow));
+    let g = batch.build_diverse(&mut a).unwrap();
+    assert_eq!(g.paths().next().unwrap().len(), 2);
+    assert!(g.paths().last().unwrap().is_empty());
+    assert_eq!(g.paths().len(), 2);
+    for _ in 2..512 {
+        batch.push(b"").unwrap();
+    }
+    assert!(matches!(batch.push(b"x"), Err(RobustLimit { limit: 512, .. })));
+    let g = batch.build_diverse(&mut a).unwrap();
+    assert_eq!(g.paths().len(), 512);
+    assert!(g.edges().iter().any(|e| e.from == SOURCE && e.to == SINK && e.support == 511));
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn template_workers_reuse_a_pool_without_changing_the_answer() {
+    use bitfront::poa::{TemplateEstimator, TemplateReads, ConsensusMethod::Robust};
+
+    // Uneven groups, a duplicate and different insertion sites. Enough
+    // aligned cells to use several workers during fitting.
+    let base: Vec<_> = (0usize..160).map(|i| [0, 45, 128, 255][(i * i / 7 + i) % 4]).collect();
+    let mut reads = Vec::new();
+    for j in 0..13 {
+        let mut r = base.clone();
+        r.remove(9 * j);
+        r[3 * j] ^= 128;
+        if j % 3 != 0 {
+            r.insert(5 * j, 45);
+        }
+        reads.push(r);
+    }
+    reads[12] = reads[1].clone();
+    let mut batch = TemplateReads::default();
+    for read in &reads {
+        batch.push(read).unwrap();
+    }
+    let mut worker = Aligner::new(2, 2, 1).unwrap();
+    let original = bitfront::estimate_template(&reads).unwrap();
+    let input = batch.estimate(&mut worker).unwrap();
+    let mut ordered = batch.build_diverse(&mut worker).unwrap();
+    let incoming = ordered.consensus().unwrap();
+    let wanted = ordered.consensus_with(Robust).unwrap();
+    let draft = ordered.estimate_template().unwrap();
+    replay(&ordered, &wanted);
+    for n in [1usize, 3, 8, usize::MAX] {
+        let pool = TemplateEstimator::with_threads(n.try_into().unwrap()).unwrap();
+        assert_eq!(pool.estimate_template(&reads).unwrap(), original);
+        assert_eq!(pool.estimate_batch(&batch, &mut worker).unwrap(), input);
+        assert_eq!(pool.estimate_graph(&ordered).unwrap(), draft);
+        assert_eq!(pool.robust(&ordered).unwrap(), wanted);
+        assert_eq!(pool.estimate_template([""; 513]), bitfront::estimate_template([""; 513]));
+        assert_eq!(
+            pool.estimate_batch(&TemplateReads::default(), &mut worker),
+            Err(ConsensusError::NoReads)
+        );
+        assert_eq!(pool.estimate_template(["AA", "AB", "BC", "CC"]).unwrap(), b"AC");
+        assert_eq!(ordered.consensus().unwrap(), incoming);
+    }
+    let pool = TemplateEstimator::with_threads(3.try_into().unwrap()).unwrap();
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| pool.robust(&ordered));
+        let b = scope.spawn(|| pool.estimate_graph(&ordered));
+        assert_eq!(a.join().unwrap().unwrap(), wanted);
+        assert_eq!(b.join().unwrap().unwrap(), draft);
+    });
+    ordered.add(&mut worker, &base).unwrap();
+    assert_eq!(pool.robust(&ordered), ordered.consensus_with(Robust));
+    assert_eq!(pool.estimate_graph(&ordered), ordered.estimate_template());
+
+    let many = Graph::from_reads([""; 513], &mut worker).unwrap();
+    assert_eq!(pool.robust(&many), many.consensus_with(Robust));
+    assert_eq!(pool.estimate_graph(&many), many.estimate_template());
+}
+
+#[test]
+fn unanimous_reads_still_pay_the_final_row_budget() {
+    use bitfront::poa::{ConsensusMethod::Robust, TemplateEstimator};
+    let serial = TemplateEstimator::default();
+    #[cfg(not(target_family = "wasm"))]
+    let pool = TemplateEstimator::with_threads(2.try_into().unwrap()).unwrap();
+
+    // Both graphs fit the incoming check. Only the first also fits
+    // vertices * (longest + 5) with the final draft.
+    for n in [17_318, 17_319] {
+        let read = vec![0x80; n];
+        let g = graph(&[&read, &read]);
+        assert_eq!(g.dag().nodes().len(), n);
+        let incoming = g.consensus().unwrap();
+        let expected = if n == 17_318 {
+            Ok(incoming)
+        } else {
+            Err(ConsensusError::RobustLimit {
+                resource: "vertex × row pairs",
+                limit: 300_000_000,
+            })
+        };
+        assert_eq!(g.consensus_with(Robust), expected);
+        #[cfg(not(target_family = "wasm"))]
+        assert_eq!(pool.robust(&g), expected);
+        let word = expected.map(|answer| answer.sequence);
+        assert_eq!(serial.estimate_graph(&g), word);
+        #[cfg(not(target_family = "wasm"))]
+        assert_eq!(pool.estimate_graph(&g), word);
+    }
+}

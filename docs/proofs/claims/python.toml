@@ -585,7 +585,7 @@ review = "Review partial writes, location bases, mapping identity and exceptions
 
 [python-addition]
 claim = "Each successful Python addition appends one complete read and exposes both old alignment and new embedding."
-for_each = "Ordered construction and concurrent calls on the same progressive graph."
+for_each = "Input-order and diverse construction followed by sequential or concurrent calls on the same progressive graph."
 boundary = "Pull user items outside locks. Reserve return objects before committing. Serialize graph updates while detached. Keep old results owned. Validate row version on each pending pull."
 assumes = "Every successful update increases path count. Row copy and version check use the same graph lock."
 case = "Adding AGC to AC can create a new G that was absent from the old walk. A pending row iterator must notice an added duplicate too."
@@ -621,9 +621,12 @@ tests = [
   "bitfront-py/tests/test_graph.py#test_concurrent_additions_are_whole_reads",
   "bitfront-py/tests/test_graph.py#test_generator_failures_and_validation",
   "bitfront-py/tests/test_graph_cli.py#test_fastq_to_poa_to_independent_placements",
+  "bitfront-py/tests/test_consensus.py#test_graph_shape_and_read_identity",
+  "bitfront-py/tests/test_consensus.py#test_observation_order_is_not_rewritten_by_selection",
+  "bitfront-py/tests/test_graph_cli.py#test_batch_order_and_input_identity",
 ]
 support = ["tests/fixtures/graph/frozen.fa", "tests/fixtures/graph/reads.fq"]
-requires = ["python-placement", "poa-transaction", "poa-rows"]
+requires = ["python-placement", "python-batch", "poa-transaction", "poa-rows", "poa-restore"]
 status = "partial"
 open = "Successful concurrency tests cannot establish allocation rollback. Exercise refusal separately."
 review = "Inspect the last fallible step before mutation, lock order, row invalidation and return ownership."
@@ -681,7 +684,7 @@ review = "Prove every mutation advances the version or change the guard before i
 [python-selection]
 claim = "Named, callback and keyed selectors preserve signed scores, edge identity, exclusions and tie order."
 for_each = "Every accepted consensus table or scoring function, including empty paths and signed boundaries."
-boundary = "Only None excludes. Reject booleans, duplicates and incomplete tables. Normalize integer protocol once before extracting signed 128-bit values. Validate submitted walks separately. Robust limits raise overflow."
+boundary = "Only None excludes. Reject booleans, duplicates and incomplete tables. Normalize integer protocol once before extracting signed 128-bit values. Validate submitted walks separately. Only Robust accepts an explicit worker count. Robust limits raise overflow."
 assumes = "Coefficients use their declared widths. Graph version remains valid. The objective counts endpoint edges and a returned walk keeps raw support counts."
 case = "On reads A, AA and empty, compare all assignments from None, −2, 0 and 2 against the explicitly enumerated paths. Zero remains selectable."
 code = [
@@ -714,6 +717,8 @@ tests = [
   "bitfront-py/tests/test_consensus.py#test_bad_settings_and_tables",
   "bitfront-py/tests/test_consensus.py#test_bad_walk",
   "bitfront-py/tests/test_consensus.py#test_robust",
+  "bitfront-py/tests/test_consensus.py#test_same_result_under_contention",
+  "bitfront-py/tests/test_consensus.py#test_worker_validation_and_limits",
   "bitfront-py/tests/test_graph_cli.py#test_selection_on_the_same_order",
   "bitfront-py/tests/test_consensus.py#test_extreme_weights_and_literal_bytes",
   "bitfront-py/tests/test_consensus.py#test_linkage",
@@ -732,3 +737,61 @@ requires = [
 status = "partial"
 open = "The exhaustive table is for one tiny topology. Agreement does not demonstrate biological accuracy."
 review = "Review numeric conversion, key matching, exclusion and ties on all callback routes."
+
+[python-batch]
+claim = "Python collects a bounded template batch once, preserving item order and user exceptions without holding a workspace lock across iteration."
+for_each = "Estimating from an iterable or constructing a diverse graph from bytes and ASCII strings, including subclasses and single-pass generators."
+boundary = "Validate order and single-gap aligner before iteration. Reject a single sequence as the whole iterable. Check the actual string length before UTF-8 extraction and the observation budgets before copying. Stop at the first error."
+assumes = "The Python item stays alive while converting it. Use the base string length even if a subclass overrides it. The Rust batch owns the copy before the next pull."
+case = "A generator yields AA, calls estimation on its own shared aligner and raises an exception. The original exception must reach the caller without a deadlock."
+code = [
+  "bitfront-py/src/poa.rs#diverse",
+  "bitfront-py/src/poa.rs#collect_batch",
+  "bitfront-py/src/poa.rs#from_reads",
+  "bitfront-py/src/poa.rs#estimate_template",
+  "bitfront-py/src/lib.rs#iterable",
+  "bitfront-py/src/lib.rs#sequence",
+  "bitfront-py/src/graph.rs#single",
+]
+contract = "docs/python.md#estimate-a-template"
+tests = [
+  "bitfront-py/tests/test_consensus.py#test_iterator_and_validation",
+  "bitfront-py/tests/test_consensus.py#test_share_workspace_without_holding_it_during_iteration",
+  "bitfront-py/tests/test_consensus.py#test_batch_is_bounded_and_does_not_lock_the_iterator",
+]
+requires = ["python-bytes", "robust-collection"]
+status = "partial"
+open = "Caller iteration can itself allocate, block or mutate unrelated state. Ordinary input-order graph construction continues to consume one item at a time."
+review = "Check a reentrant iterator, invalid settings, untrusted length hints and subclasses that override length."
+
+[python-template]
+claim = "Both Python estimation entry points return owned bytes, with the selected construction order or an existing version of the graph and no added votes."
+for_each = "Default, single-gap custom and diverse batches and existing graphs, including repeated calls with shared workspaces."
+boundary = "Reject invalid thread counts before iteration. Start workers outside the graph lock. Run graph fitting detached under a single read lock. Copy the word to bytes. Preserve model limit and construction errors."
+assumes = "The aligner is used only for building. An order can be selected only on construction. Explicit workers share the serial fit parameters."
+case = "AA, AB, BC, CC return AC as bytes. A later addition leaves that value intact. A zero or boolean worker count must leave a generator unconsumed."
+code = [
+  "bitfront-py/python/bitfront/_native.pyi#estimate_template",
+  "bitfront-py/python/bitfront/_native.pyi#PoaGraph.estimate_template",
+  "bitfront-py/src/poa.rs#estimate_template",
+  "bitfront-py/src/poa.rs#result_bytes",
+  "bitfront-py/src/poa.rs#thread_count",
+  "bitfront-py/src/poa.rs#estimator",
+  "bitfront-py/src/poa.rs#read",
+  "bitfront-py/src/poa/selection.rs#selection_error",
+]
+contract = "docs/python.md#estimate-a-template"
+compare = [
+  "bitfront-py/tests/test_consensus.py#test_literal_ties_copies_and_prices",
+  "bitfront-py/tests/test_graph_cli.py#test_estimation_on_literal_lines",
+]
+control = "Compare input and graph calls across short streams and three price settings. Compare representable literal lines with the CLI. All routes share the Rust estimator."
+tests = [
+  "bitfront-py/tests/test_consensus.py#test_estimate_is_owned_and_may_be_unspellable",
+  "bitfront-py/tests/test_consensus.py#test_same_result_under_contention",
+  "bitfront-py/tests/test_consensus.py#test_worker_validation_and_limits",
+]
+requires = ["python-batch", "python-addition", "robust-draft"]
+status = "partial"
+open = "The tests sample schedules and share native code. The returned spelling carries no evidence that it can be followed in the graph."
+review = "Check settings before the first pull, lock order, detachment, independent ownership and worker behavior after an addition."

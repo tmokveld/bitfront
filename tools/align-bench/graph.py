@@ -804,12 +804,44 @@ def smoke(args):
     print(f"{len(rows)} cases passed")
 
 
+def construction(out):
+    """Pair each result with the same method on the default graph."""
+    groups = defaultdict(Counter)
+    settings = {}
+    original = {}
+    with (out / "construction.tsv").open() as f:
+        for r in csv.DictReader(f, delimiter="\t"):
+            n, floor, error, nearest, delta = (int(r[k]) for k in ("bytes", "floor", "edits", "nearest", "delta"))
+            key = r["builder"], r["prices"], r["method"]
+            settings.setdefault(key[:2], None)
+            if r["order"] == "original":
+                original[key] = r["answer_hex"]
+            for model in ("all", r["model"]):
+                t = groups[(model, r["order"], *key)]
+                t.update(cases=1, bases=n, exact=int(error == 0), spellable=int(floor == 0),
+                         off_graph=int(nearest != 0), below_floor=int(error < floor), rates=error / n,
+                         changed=int(r["answer_hex"] != original[key]),
+                         exact_gained=int(error == 0 and delta < 0), exact_lost=int(error == delta > 0),
+                         wins=int(delta < 0), ties=int(delta == 0), losses=int(delta > 0),
+                         serious=int(delta >= 5 or 50 * delta >= n))
+                for k in ("floor", "edits", "gap", "nearest", "floor_delta", "gap_delta", "delta"):
+                    t[k] += int(r[k])
+    fields = ("model order builder prices method cases spellable exact off_graph below_floor nearest floor edits gap "
+              "floor_delta gap_delta delta wins ties losses serious exact_gained exact_lost changed "
+              "mean_error pooled_error").split()
+    rows = [(*key, *(t[k] for k in fields[5:-2]), t["rates"] / t["cases"], t["edits"] / t["bases"])
+            for key, t in sorted(groups.items())]
+    tsv(out / "construction-summary.tsv", fields, rows)
+    return [{"builder": b, "prices": [int(v) for v in p.split(",")]} for b, p in settings]
+
+
 def accuracy(args):
     """Measure reconstruction separately from the alignment scores used to grow the graph."""
     if not 0 <= args.seed < 2**32 or not 1 <= args.replicates < 2**16:
         raise Failure("choose a u32 seed and 1 to 65535 replicates")
     out = args.out.resolve()
-    if any((out / name).exists() for name in ("cases.tsv", "summary.tsv", "environment.json")):
+    results = ("cases.tsv", "summary.tsv", "environment.json", "construction.tsv", "construction-summary.tsv")
+    if any((out / name).exists() for name in results):
         raise Failure(f"{out} already holds results")
     out.mkdir(parents=True, exist_ok=True)
     arm = Arm("work", out / "build")
@@ -820,6 +852,8 @@ def accuracy(args):
     fields = ("model bytes depth replicate order method floor edits excess delta length_bias "
               "insertions deletions substitutions").split()
     command = [arm.binary("accuracy"), str(args.seed), str(args.replicates)]
+    if args.construction:
+        command.append(out / "construction.tsv")
     with (out / "cases.tsv").open("w") as f:
         print(*fields, sep="\t", file=f, flush=True)
         subprocess.run(command, stdout=f, check=True)
@@ -847,6 +881,10 @@ def accuracy(args):
               "mean_error pooled_error wins ties losses max_delta serious length_bias "
               "insertions deletions substitutions").split()
     tsv(out / "summary.tsv", header, rows)
+    if args.construction:
+        info["construction_sweep"] = construction(out)
+        (out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
+        print(f"Wrote construction results to {out}")
     for model, _, _, order, method, n, _, exact, _, _, errors, excess, *_ in rows:
         if model == "all":
             print(f"{order:8} {method:14} {exact:4}/{n} exact, {errors:5} edits, {excess:5} above floor")
@@ -1065,6 +1103,8 @@ def main():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--replicates", type=int, default=8, help="templates per model, size and depth")
     p.add_argument("--seed", type=int, default=71, help="u32 seed for templates, noise and shuffles")
+    p.add_argument("--construction", action="store_true",
+                   help="also score template estimates while varying construction order and penalties")
     p.set_defaults(run=accuracy, rounds=0, ms=0)
     for name, text in [
         ("strands", "compare two ordinary calls with graph strand selection"),

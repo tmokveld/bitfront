@@ -29,6 +29,7 @@ Common tasks:
 Common tasks:
   Measure edit distance:        bitfront distance color colour
   Locate a query in a target:   bitfront align --mode infix ACGT TTACGTAA
+  Estimate one byte string:     bitfront estimate reads.txt --output-format json
   Build consensus and a graph:  bitfront consensus reads.fq --graph-out reads.bfg
   Align to a graph:             bitfront graph align ref.gfa reads.fq --mode infix -j 4
   Score lines against a word:   bitfront distance --reference-string color --input-format text words.txt
@@ -38,7 +39,9 @@ Common tasks:
 Use bitfront COMMAND --help for examples or bitfront schema COMMAND for JSON options."
 )]
 pub struct Cli {
-    /// Batch alignment or search workers (default: available CPUs). Use 1 for serial execution.
+    /// Workers for batch alignment and search (defaults to available CPUs).
+    /// Estimation and robust consensus default to one and use at most eight.
+    /// Graph construction stays sequential.
     #[arg(short = 'j', long, global = true, value_name = "N")]
     pub threads: Option<std::num::NonZeroUsize>,
     /// Suppress the edit-distance histogram on stderr.
@@ -88,16 +91,35 @@ Common tasks:
     /// Score or align reads, count fixed-graph support or convert graph files.
     #[command(subcommand)]
     Graph(crate::graph::Command),
-    /// Build a progressive graph in read order and report its consensus.
+    /// Estimate one byte string from noisy copies. It can leave the graph.
+    ///
+    /// The temporary graph uses input order by default. Empty reads and duplicates
+    /// count. Supply 1 to 512 reads, up to 18432 bytes each, 131072 total, and up
+    /// to 4 MiB of decoded input including headers and quality. Graph size limits
+    /// also apply. Use consensus for a supported walk and traversal counts.
+    #[command(after_help = "\
+Examples:
+  bitfront estimate reads.txt --output-format json
+  bitfront estimate reads.fq --affine 2,2,1 > estimate.fa
+  bitfront estimate reads.txt --order diverse -j 4
+
+Shared errors, repeats and conflicting copies can mislead the estimate.")]
+    Estimate(crate::consensus::Estimate),
+    /// Build a progressive graph and report a supported consensus.
+    ///
+    /// Add each read once. The diverse order buffers up to 512 reads, 18432 bytes
+    /// each, 131072 total and 4 MiB of decoded input. Only robust uses -j to fit
+    /// observations. Graph construction stays sequential.
     #[command(after_help = "\
 Examples:
   bitfront consensus reads.fq --msa-out alignment.fa --graph-out reads.bfg > consensus.fa
   bitfront consensus reads.fq --paths-out paths.jsonl --output-format json
+  bitfront consensus reads.fq --order diverse --affine 2,2,1 --method robust
   bitfront consensus reads.fq --method heaviest_path
   bitfront consensus reads.txt --method robust --output-format json
   bitfront consensus reads.fq --method weighted --edge-weight 2 --node-weight -1 --min-edge-support 3
 
-Read order matters. Each read is added once. -j never parallelizes additions.
+Read order matters. Early outliers can distort the graph.
 Use a distinct new path for each side file. For a literal dash, select --msa-format jsonl.")]
     Consensus(crate::consensus::Consensus),
     /// Write ordered hits, per-record counts or totals across all input records.

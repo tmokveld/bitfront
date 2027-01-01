@@ -342,6 +342,7 @@ fn robust_storage_refusals_do_not_select_a_fallback() {
     use bitfront::poa::{ConsensusError, ConsensusMethod::Robust};
     for reads in [
         ["AA", "AAB", "BAA", ""],
+        ["AA", "AB", "BC", "CC"], // unspellable draft, secondary projection
         ["AAA", "AA", "AAAA", "AAA"],
         ["ABBABABA", "ABABABA", "ABABBAAB", "AAABABAA"],
     ] {
@@ -492,6 +493,65 @@ fn strand_refusals_never_publish_an_unverified_winner() {
     })
     .0;
     assert_eq!(result.unwrap().unwrap().score, q.len() + 5);
+}
+
+#[test]
+fn template_storage_failures_are_explicit_and_retryable() {
+    use bitfront::{estimate_template, poa::{ConsensusError::InputTooLong, TemplateReads}};
+    let reads = ["AA", "AB", "BC", "CC"];
+    let g = Graph::from_reads(reads, &mut one()).unwrap();
+    for existing in [false, true] {
+        let call = || if existing { g.estimate_template() } else { estimate_template(reads) };
+        let (answer, allocations) = under(Rule::Never, call);
+        assert_eq!(answer.unwrap(), b"AC");
+        let mut errors = 0;
+        for k in 0..allocations {
+            for rule in [Rule::Only(k), Rule::From(k)] {
+                match under(rule, call).0 {
+                    Ok(word) => assert_eq!(word, b"AC"),
+                    Err(InputTooLong) => errors += 1,
+                    other => panic!("allocation {k} of {allocations}: {other:?}"),
+                }
+            }
+        }
+        assert!(errors >= allocations && errors > 0);
+        assert_eq!(call().unwrap(), b"AC");
+    }
+    for k in 0..2 {
+        let mut batch = TemplateReads::default();
+        assert_eq!(under(Rule::Only(k), || batch.push(b"B")).0, Err(InputTooLong));
+        batch.push(b"A").unwrap();
+        assert_eq!(batch.estimate(&mut one()).unwrap(), b"A");
+    }
+}
+
+#[test]
+fn diverse_construction_is_fallible_and_repeatable() {
+    use bitfront::poa::{ConsensusError::InputTooLong, TemplateReads};
+    let mut batch = TemplateReads::default();
+    for read in ["AAC", "ABCC", "CABC", "", "ABCC"] {
+        batch.push(read.as_bytes()).unwrap();
+    }
+    let call = || batch.build_diverse(&mut one());
+    let (expected, allocations) = under(Rule::Never, call);
+    let expected = expected.unwrap();
+    let mut errors = 0;
+    for k in 0..allocations {
+        for rule in [Rule::Only(k), Rule::From(k)] {
+            match under(rule, call).0 {
+                Err(InputTooLong) => errors += 1,
+                Ok(g) => {
+                    assert_eq!(g.edges(), expected.edges());
+                    assert!(g.paths().eq(expected.paths()));
+                }
+                other => panic!("allocation {k} of {allocations}: {other:?}"),
+            }
+        }
+    }
+    assert!(errors >= allocations && errors > 0);
+    let retry = call().unwrap();
+    assert_eq!(retry.columns(), expected.columns());
+    assert!(retry.paths().eq(expected.paths()));
 }
 
 #[test]

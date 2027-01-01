@@ -1,7 +1,7 @@
 //! Run with `cargo run --example consensus --no-default-features`.
 use bitfront::{
     graph::{Aligner, SOURCE},
-    poa::{ConsensusMethod, ConsensusWeights, Graph},
+    poa::{ConsensusMethod, ConsensusWeights, Graph, TemplateReads},
 };
 use std::collections::BTreeMap;
 
@@ -58,5 +58,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(estimate.edge_support, [1, 2, 3, 3]);
     assert_eq!(estimate.total_support, 9);
     assert_eq!(g.consensus_from_walk(&estimate.walk)?, estimate);
+    // A draft can use two bytes that the graph never connects.
+    let reads = ["AA", "AB", "BC", "CC"];
+    let word = bitfront::estimate_template(reads)?;
+    assert_eq!(word, b"AC");
+    let g = Graph::from_reads(reads, &mut a)?;
+    let mut unit = Aligner::new(1, 0, 1)?;
+    assert_eq!(unit.score(&word, g.dag())?, 1);
+    let supported = g.consensus_with(ConsensusMethod::Robust)?;
+    assert_eq!(g.consensus_from_walk(&supported.walk)?, supported);
+    assert_eq!(supported.sequence, b"AA");
+    // Two conflicting singleton observations cannot identify a unique truth.
+    assert_eq!(bitfront::estimate_template(["A", "B"])?, b"A");
+    assert_eq!(bitfront::estimate_template(["B", "A"])?, b"B");
+
+    // Choose the graph order before selecting a walk. Row zero stays AAC.
+    let mut batch = TemplateReads::default();
+    for read in ["AAC", "ABCC", "CABC"] {
+        batch.push(read.as_bytes())?;
+    }
+    let mut a = Aligner::new(2, 2, 1)?;
+    let mut g = batch.build_diverse(&mut a)?;
+    let c = g.consensus_with(ConsensusMethod::Robust)?;
+    assert_eq!(c.sequence, b"ABC");
+    assert_eq!(g.consensus_from_walk(&c.walk)?, c);
+    assert_eq!(g.estimate_template()?, b"ABC");
+    let first: Vec<_> = g.msa().next().unwrap().flatten().collect();
+    assert_eq!(first, b"AAC");
+    g.add(&mut a, b"ABC")?;
+    assert_eq!(g.paths().len(), 4);
     Ok(())
 }

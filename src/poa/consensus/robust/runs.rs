@@ -1,7 +1,7 @@
 //! Regularize short runs when the observations show recurring lengths.
 //! A substitution at the boundary of two runs changes both lengths.
 
-use super::emission::{Rates, Scores, Workspace};
+use super::emission::{Rates, Scores};
 use super::fit::{Fit, threshold};
 use super::{
     Consensus, Estimate, Graph, Reads, Result, alphabet, buffer, changes, copy, distance, duplicate,
@@ -142,13 +142,10 @@ fn scores(f: &Fit, reads: &Reads, extra: usize, personal: bool) -> Result<Option
     let letters = alphabet(reads)?;
     let mut scores = Scores::new(&f.word, &letters, Vec::new())?;
     let weights = filled(f.word.len(), 1.)?;
-    let mut tmp = Workspace::default();
+    let mut tmp = fit::Observations::default();
     let scales = if personal { fit::intensity(&f.word, reads)? } else { filled(reads.len(), 1.)? };
-    for (r, s) in reads.iter().zip(scales) {
-        let ch = fit::individual(f.rates, s).kernel(letters.len());
-        if !scores.observe(&f.word, r, f.radius + extra, ch, &weights, &mut tmp)? {
-            return Ok(None);
-        }
+    if !tmp.observe(&mut scores, f, reads, &scales, f.radius + extra, &weights)? {
+        return Ok(None);
     }
     Ok(Some(scores))
 }
@@ -220,7 +217,9 @@ pub(super) fn regularize(f: &mut Fit, reads: &Reads) -> Result<()> {
 // Infer whether an extra byte tends to precede or follow a match.
 // Try at most four further edits with this orientation held fixed.
 pub(super) fn orient(f: &Fit, reads: &Reads) -> Result<Option<Fit>> {
-    let score = |first| period::likelihood(&f.word, reads, f.radius.min(24), Rates { first, ..f.rates });
+    let score = |first| {
+        period::likelihood(&f.word, reads, f.radius.min(24), Rates { first, ..f.rates }, f.workers)
+    };
     let a = require!(score(0.005)?);
     let b = require!(score(0.995)?);
     let base = require!(score(f.rates.first)?);
@@ -229,7 +228,7 @@ pub(super) fn orient(f: &Fit, reads: &Reads) -> Result<Option<Fit>> {
         trial.rates.first = if a > b { 0.005 } else { 0.995 };
     }
     let mut visited = buffer(4)?;
-    let mut work = Workspace::default();
+    let mut work = fit::Observations::default();
     let letters = alphabet(reads)?;
     for _ in 0..4 {
         let w = &trial.word;
@@ -240,11 +239,9 @@ pub(super) fn orient(f: &Fit, reads: &Reads) -> Result<Option<Fit>> {
         tracts.retain(|t| t.period == 1 && t.end - t.start <= 42);
         let mut s = Scores::new(w, &letters, fit::proposals(&tracts, f.radius)?)?;
         let weights = filled(w.len(), 1.)?;
-        for (r, scale) in reads.iter().zip(fit::intensity(w, reads)?) {
-            let ch = fit::individual(trial.rates, scale).kernel(letters.len());
-            if !s.observe(w, r, f.radius, ch, &weights, &mut work)? {
-                return Ok(None);
-            }
+        let scales = fit::intensity(w, reads)?;
+        if !work.observe(&mut s, &trial, reads, &scales, f.radius, &weights)? {
+            return Ok(None);
         }
         period::prior(w, &mut s)?;
         let Some(next) = fit::apply(w, &s, 14, 0., &tracts)? else { break };

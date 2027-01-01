@@ -32,8 +32,9 @@ fn changed() -> PyErr {
     PyRuntimeError::new_err("graph changed since consensus evidence was captured")
 }
 
-fn selection_error<E: std::fmt::Display>(error: poa::ConsensusError<E>) -> PyErr {
+pub(super) fn selection_error<E: std::fmt::Display>(error: poa::ConsensusError<E>) -> PyErr {
     match error {
+        poa::ConsensusError::Construction(e) => crate::graph::failure(e),
         poa::ConsensusError::InputTooLong
         | poa::ConsensusError::RobustLimit { .. }
         | poa::ConsensusError::ScoreOverflow => PyOverflowError::new_err(error.to_string()),
@@ -210,8 +211,12 @@ impl PoaGraph {
         edge_weight: Option<&Bound<'_, PyAny>>,
         node_weight: Option<&Bound<'_, PyAny>>,
         min_edge_support: Option<&Bound<'_, PyAny>>,
+        threads: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Consensus> {
         use poa::ConsensusMethod::*;
+        if threads.is_some() && method != "robust" {
+            return Err(PyValueError::new_err("threads requires method='robust'"));
+        }
         if method == "weighted" {
             let (version, ()) = self.capture(py, None, |_| Ok(()))?;
             let default = poa::ConsensusWeights::default();
@@ -247,6 +252,12 @@ impl PoaGraph {
             return Err(PyValueError::new_err(
                 "weights and min_edge_support require method='weighted'",
             ));
+        }
+        if matches!(choice, Robust) {
+            let estimator = super::estimator(py, threads)?;
+            return self.read(py, |g| {
+                estimator.robust(g).map(Consensus).map_err(selection_error)
+            });
         }
         self.read(py, |g| match choice {
             Incoming => g.consensus().map(Consensus).map_err(failure),

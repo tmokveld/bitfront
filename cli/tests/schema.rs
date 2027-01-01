@@ -17,8 +17,26 @@ fn discovery_includes_commands_and_ordered_positional_inputs() {
         assert!(!doc["exit_codes"][code].as_str().unwrap().is_empty());
     }
     let commands = &doc["commands"];
-    for name in ["align", "distance", "graph", "consensus", "search", "grep", "filter", "agrep", "schema"] {
+    for name in ["align", "distance", "graph", "consensus", "estimate", "search", "grep", "filter", "agrep", "schema"] {
         assert!(!commands[name]["help"].as_str().unwrap().is_empty());
+    }
+    let threads = &doc["options"]["--threads"];
+    assert_eq!(threads["minimum"], 1);
+    assert!(threads["help"].as_str().unwrap().contains("robust consensus"));
+    let estimate = &commands["estimate"];
+    let output_help = estimate["options"]["--output-format"]["help"].as_str().unwrap();
+    assert!(output_help.contains("sequence_hex"));
+    assert_eq!(estimate["positionals"][0]["kind"], "path");
+    assert_eq!(estimate["options"]["--affine"]["kind"], "integer_csv");
+    assert_eq!(estimate["options"]["--affine"]["default"], "2,5,1");
+    assert_eq!(estimate["options"]["--output-format"]["choices"], json!(["fasta", "json"]));
+    assert!(estimate["options"].get("--method").is_none());
+    for name in ["consensus", "estimate"] {
+        let help = commands[name]["help"].as_str().unwrap();
+        assert!(help.contains("512 reads") && help.contains("4 MiB"));
+        let order = &commands[name]["options"]["--order"];
+        assert_eq!(order["choices"], json!(["input", "diverse"]));
+        assert_eq!(order["default"], "input");
     }
     let export = &commands["consensus"]["options"];
     assert_eq!(export["--graph-out"]["kind"], "path");

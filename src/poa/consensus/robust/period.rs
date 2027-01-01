@@ -147,8 +147,36 @@ impl Region {
     }
 }
 
-pub(super) fn likelihood(w: &[u8], reads: &Reads, h: usize, rates: Rates) -> Result<Option<f64>> {
+pub(super) fn likelihood(
+    w: &[u8],
+    reads: &Reads,
+    h: usize,
+    rates: Rates,
+    workers: super::Workers,
+) -> Result<Option<f64>> {
     let ch = rates.kernel(alphabet(reads)?.len());
+    let n = workers.count(w.len(), reads.len(), 0, h);
+    if n > 1 {
+        // Score read slices independently. Keep both error handling
+        // and accumulation in the original order, down to each read.
+        use rayon::prelude::*;
+        let mut logs = super::filled(reads.len(), Ok(None))?;
+        let width = reads.len().div_ceil(n);
+        logs.par_chunks_mut(width).zip(reads.par_chunks(width)).for_each(|(s, chunk)| {
+            let mut work = Workspace::default();
+            for (output, r) in s.iter_mut().zip(chunk) {
+                *output = work.likelihood(w, r, h, ch);
+                if !matches!(output, Ok(Some(_))) {
+                    break;
+                }
+            }
+        });
+        let mut score = 0.;
+        for log in logs {
+            score += require!(log?);
+        }
+        return Ok(Some(score));
+    }
     let mut work = Workspace::default();
     let mut score = 0.;
     for r in reads {
@@ -165,10 +193,12 @@ pub(super) fn improve(state: &mut Fit, reads: &Reads, penalty: f64) -> Result<Op
     let trim = lengths.len() / 12;
     let middle = &lengths[trim..lengths.len() - trim];
     let mean = middle.iter().sum::<usize>() as f64 / middle.len() as f64;
-    let expected = mean / (1. + state.rates.add - state.rates.drop) - (base.len() - r.length()) as f64;
+    let expected =
+        mean / (1. + state.rates.add - state.rates.drop) - (base.len() - r.length()) as f64;
     let h = state.radius + 6;
     let rates = state.rates;
-    compare(&mut state.word, &r, expected, penalty, |w| likelihood(w, reads, h, rates))
+    let workers = state.workers;
+    compare(&mut state.word, &r, expected, penalty, |w| likelihood(w, reads, h, rates, workers))
 }
 
 pub(super) fn compare(
