@@ -519,7 +519,7 @@ fn paid_fields_across_crossovers_saturation_and_free_borders() {
     }
 }
 
-// Which narrow trial follows a refused front, and does it finish? Every
+// Which trial is available after a refusal, and does it finish? Every
 // answer must match the wide engine at the original cutoff.
 fn after_a_refusal<const N: usize, const F: usize>(
     core: &mut Worker<N, F>, ends: Ends, dag: &Dag, q: &[u8], (narrow, masked, found): (bool, bool, bool),
@@ -586,16 +586,65 @@ fn one_narrow_trial_follows_a_refused_front() {
 }
 
 #[test]
+fn an_expensive_estimate_can_hide_a_cheap_shifted_walk() {
+    let input = Input::chain(&b"AG".repeat(256));
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let mut a = Aligner::new(1, 0, 1).unwrap();
+    let mut q = b"GA".repeat(256);
+    // Shift one byte and change every seventh byte through position
+    // 483. That erases 484 overlapping words. Adding a substitution
+    // near the end and then one at the end crosses the byte ceiling.
+    for i in (0..484).step_by(7) { q[i] = b'C'; }
+    for (i, price) in [(0, 238), (500, 239), (511, 240)] {
+        q[i] = b'C';
+        let req = Request { prices: a.core.prices, ends: Ends::Infix, query: &q, dag: &dag, cutoff: usize::MAX };
+        let (_, trial) = retry(req, None).unwrap();
+        assert_eq!(estimate(req, trial.limit), price);
+        let mut chosen = Vec::<State<u16>>::new();
+        let mut full = Vec::<State<u16>>::new();
+        let got = solve(req, true, true, &mut chosen).unwrap();
+        let want = solve(req, true, false, &mut full).unwrap();
+        assert_eq!(got.hit, want.hit);
+        assert!(got.score < trial.limit);
+        // On equality we still want the byte trial. Above the limit
+        // the full solve must keep even a much cheaper placement.
+        assert_eq!(chosen.capacity() < full.capacity(), price <= 239);
+        after_a_refusal(&mut a.core, Ends::Infix, &dag, &q, (true, false, true));
+    }
+}
+
+#[test]
+fn cheap_substitutions_can_disrupt_every_word() {
+    let text = b"AG".repeat(256);
+    let input = Input::chain(&text);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let mut a = Aligner::new(2, 5, 1).unwrap();
+    let mut q = text;
+    for i in (0..q.len()).step_by(7) { q[i] = b'C'; }
+    for overhang in [0, 3] {
+        let mut query = vec![b'T'; overhang];
+        query.extend_from_slice(&q);
+        let req = Request { prices: a.core.prices, ends: Ends::Prefix, query: &query, dag: &dag, cutoff: usize::MAX };
+        let lengths = Lengths::new(&dag).unwrap();
+        let (_, trial) = retry(req, lengths.as_ref()).unwrap();
+        assert!(estimate(req, trial.limit) <= trial.limit);
+        after_a_refusal(&mut a.core, Ends::Prefix, &dag, &query, (true, true, true));
+    }
+}
+
+#[test]
 fn a_failed_trial_leaves_no_storage_beside_a_larger_table() {
     let n = 6000;
     let input = Input::chain(&vec![b'A'; n]);
     let dag = Dag::new(&input.nodes, &input.edges).unwrap();
     // Insert the entire query. That exceeds what bytes can report, and
     // the halfword table for traceback exceeds the retained size.
-    let q = [b'B'; 128];
+    // @ and A collide in the word estimate, so the trial starts.
+    let q = [b'@'; 128];
     let prices = Aligner::new(9, 5, 2).unwrap().core.prices;
     let req = Request { prices, ends: Ends::Infix, query: &q, dag: &dag, cutoff: usize::MAX };
     let (_, trial) = retry(req, None).unwrap();
+    assert!(estimate(req, trial.limit) <= trial.limit);
     let mut cache = Vec::new();
     assert!(attempt::<u8, 1, 3>(req, Some(usize::MAX), trial, &mut cache).unwrap().is_none());
     let used = cache.capacity();
