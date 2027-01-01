@@ -848,29 +848,106 @@ def batch(args):
     if args.threads < 2 or args.rounds < 0 or not 1 <= args.ms * 1e6 < 2**64 or not 0 <= args.seed < 2**64:
         raise Failure("choose at least two threads, nonnegative rounds, positive ms and a u64 seed")
     out = args.out.resolve()
-    if (out / "cases.tsv").exists():
+    if args.skip_io and args.panel == "output":
+        raise Failure("the output panel requires I/O")
+    if (out / "environment.json").exists() or (out / "cases.tsv").exists():
         raise Failure(f"{out} already holds results")
     out.mkdir(parents=True, exist_ok=True)
-    arm = Arm("work", (args.build or out / "build").resolve())
-    tools = ("batch-heap", "batch")
-    build([arm], tools)
-    info = environment([arm], args, "batch")
-    info.update(threads=[1, args.threads], tree=tree_hash(),
-                heap_binary=hashlib.sha256(arm.binary("batch-heap").read_bytes()).hexdigest())
+    arms = [Arm(spec, (args.build or out / "build").resolve()) for spec in args.arms]
+    if len({a.home for a in arms}) != len(arms) or any(a.direct for a in arms):
+        raise Failure("choose distinct revisions without solver overrides")
+    build(arms, ("batch-heap", "batch"))
+    info = environment(arms, args, "batch")
+    info.update(threads=[1, args.threads], panel=args.panel, cases=args.cases, skip_io=args.skip_io)
+    for entry, arm in zip(info["arms"], arms):
+        entry["heap_binary"] = hashlib.sha256(arm.binary("batch-heap").read_bytes()).hexdigest()
+        if arm.revision == "work":
+            entry["tree"] = tree_hash()
     (out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
-    data = defaultdict(list)
-    for tool in tools:
-        cmd = [arm.binary(tool), args.threads, args.rounds, int(args.ms * 1e6), args.seed]
+    results = [defaultdict(list) for _ in arms]
+
+    def run(i, binary, rounds, seed, turn=None):
+        cmd = [arms[i].binary(binary), args.threads, rounds, int(args.ms * 1e6), seed,
+               args.panel, "no-io" if args.skip_io else "io", *args.cases]
         for line in subprocess.check_output(list(map(str, cmd)), cwd=out, text=True).splitlines():
             tag, *row = line.split("\t")
-            data[tag].append(row)
+            if turn is not None:
+                if tag not in ("time", "io", "first"):
+                    continue
+                row[-3] = str(turn)
+            results[i][tag].append(row)
+
+    for i in range(len(arms)):
+        run(i, "batch-heap", 0, args.seed)
+        run(i, "batch", args.rounds if len(arms) == 1 else 0, args.seed)
+        if args.cases and set(args.cases) != {r[0] for r in results[i]["case"]}:
+            raise Failure("unknown case for this panel")
+        if not results[i]["case"] or results[i]["case"] != results[0]["case"]:
+            raise Failure("empty or mismatched batch cases")
+    if len(arms) > 1:
+        # Recheck the data in each process. Preparation and verification
+        # are outside all samples. Pair revisions in shuffled round order.
+        rng = random.Random(args.seed)
+        order = list(range(len(arms)))
+        schedule = []
+        for r in range(args.rounds):
+            rng.shuffle(order)
+            seed = rng.getrandbits(64)
+            for pos, i in enumerate(order):
+                schedule.append((r, pos, i, seed, os.getloadavg()[0]))
+                run(i, "batch", 1, seed, r)
+        tsv(out / "order.tsv", ("round", "position", "arm", "seed", "load"), schedule)
+        batch_comparison(out, results)
+    for i, data in enumerate(results):
+        folder = out if len(arms) == 1 else out / str(i)
+        folder.mkdir(exist_ok=True)
+        print(f"Arm {i}: {arms[i].spec}")
+        batch_tables(folder, data, args.threads)
+
+
+def batch_comparison(out, results):
+    def times(data):
+        values = defaultdict(dict)
+        for tag in ("time", "io", "first"):
+            for *key, r, passes, ns in data[tag]:
+                if tag == "io":
+                    key.pop()  # encoded size
+                values[tag, *key][r] = int(ns) / int(passes)
+        return values
+
+    base = times(results[0])
+    rows = []
+    for i, data in enumerate(results[1:], 1):
+        if {tuple(r[:3]) for r in data["io"]} != {tuple(r[:3]) for r in results[0]["io"]}:
+            raise Failure("different byte counts between revisions")
+        other = times(data)
+        if base.keys() != other.keys():
+            raise Failure("measurement keys differ between revisions")
+        for key in sorted(base):
+            a, b = base[key], other[key]
+            if a.keys() != b.keys():
+                raise Failure(f"unpaired rounds for {key}")
+            ratios = [b[r] / a[r] for r in a]
+            mid = median(ratios)
+            rows.append((i, *key, *([""] * (5 - len(key))), len(a), round(median(a.values()), 2),
+                         round(median(b.values()), 2), round(median(b[r] - a[r] for r in a), 2),
+                         *(round(v, 5) for v in (mid, median(abs(x - mid) for x in ratios), min(ratios), max(ratios)))))
+    tsv(out / "comparison.tsv", ("revision", "kind", "case", "operation", "phase", "worker", "rounds",
+                                 "base_ns", "other_ns", "delta_ns", "ratio", "mad", "min", "max"), rows)
+
+
+def batch_tables(out, data, threads):
+    tsv(out / "windows.tsv", ("case", "threads", "kind", "batch_size", "reads", "records", "walk_bytes",
+                               "run_bytes", "peak", "retained", "residual"), data["window"])
+    tsv(out / "index.tsv", ("case", "first_peak", "retained", "first_requests", "warm_requests"), data["index"])
+    tsv(out / "first.tsv", ("case", "stage", "round", "passes", "ns"), data["first"])
     tsv(out / "probes.tsv", ("case", "op", "threads", "max_records", "max_bytes", "slice_jobs"), data["probe"])
     tsv(out / "heap.tsv", ("case", "op", "arm", "first_peak", "first_live", "reuse_peak", "retained",
                           "traffic", "requests", "residual"), data["heap"])
     tsv(out / "samples.tsv", ("case", "op", "phase", "arm", "round", "passes", "ns"), data["time"])
     tsv(out / "io-samples.tsv", ("case", "stage", "bytes", "round", "passes", "ns"), data["io"])
     sizes = {name: (int(count), int(size)) for name, count, size, *_ in data["case"]}
-    print(f"Verified {sum(n for n, _ in sizes.values()):,} score and path pairs with 1 and {args.threads} workers")
+    print(f"Verified {sum(n for n, _ in sizes.values()):,} score and path pairs with 1 and {threads} workers")
     times = defaultdict(dict)
     for name, op, phase, arm, r, passes, ns in data["time"]:
         times[name, op, phase, arm][r] = int(ns) / int(passes)
@@ -914,6 +991,11 @@ def main():
     p.add_argument("--rounds", type=int, default=7, help="timing rounds, zero for correctness and memory only")
     p.add_argument("--ms", type=float, default=20, help="minimum time per sample")
     p.add_argument("--seed", type=int, default=117, help="shuffle order within a round")
+    p.add_argument("--arms", nargs="+", default=["work"], metavar="REV",
+                   help="revisions or work, baseline first, shuffled per round")
+    p.add_argument("--panel", choices=["main", "extra", "memory", "output", "confirm"], default="main")
+    p.add_argument("--cases", nargs="+", default=[], help="select case names from the panel")
+    p.add_argument("--skip-io", action="store_true", help="omit parsing and output probes")
     p.set_defaults(run=batch)
     p = commands.add_parser("compare", help="validate, count memory and time two or more revisions")
     p.add_argument("--arms", nargs="+", default=[BASE, "work"], metavar="REV",

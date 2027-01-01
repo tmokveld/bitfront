@@ -3,6 +3,7 @@
 #![allow(unexpected_cfgs, dead_code)]
 
 mod cases;
+mod delivery;
 mod heap;
 mod input;
 #[path = "../../cli/src/line.rs"]
@@ -40,11 +41,37 @@ fn codec_error(e: bitfront::graph::io::Error) -> io::Error {
 type Read<'a> = Request<&'a [u8]>;
 
 fn workload(name: &str, n: usize, count: usize) -> (Input, Vec<Record>, Vec<Option<usize>>) {
-    let (input, truth) = cases::graph(if n < 96 { "fork" } else { "ladder" }, n, 42);
+    let (shape, seed) = match name {
+        "chain11" => ("chain", 174),
+        "chain43" => ("chain", 173),
+        "haplo" => ("haplo", 173),
+        "nested" => ("nested", 174),
+        "tandem" => ("tandem", 173),
+        "import" | "import-bfg" | "letters" => ("chain", 42),
+        "sparse" | "sparse-bfg" => ("fork", 43),
+        _ if n < 96 => ("fork", 42),
+        _ => ("ladder", 42),
+    };
+    let start = if seed > 100 { 701 } else { 31 };
+    let (input, truth) = cases::graph(shape, n, seed);
     let (reads, bounds) = (0..count)
         .map(|i| {
             let (edits, k) = match name {
-                "tiny" | "few" | "short" => ("exact", None),
+                "tiny" | "few" | "short" | "chain11" | "chain43" | "sparse" | "sparse-bfg"
+                | "import" | "import-bfg" | "letters" => ("exact", None),
+                "pair" | "haplo" => ("mix600", None),
+                "wide" => ("len8", None),
+                "tall" => ("pad2048", None),
+                "miss" => ("apart", Some(0)),
+                "dominant" => ("apart", (i > 0).then_some(0)),
+                "nested" => match i % 8 {
+                    0 => ("mix400", None),
+                    1 => ("exact", Some(0)),
+                    2 => ("len31", Some(12)),
+                    _ => ("apart", Some(0)),
+                },
+                "tandem" if i % 11 == 0 => ("exact", Some(0)),
+                "tandem" => ("apart", Some(0)),
                 "skew" if i == 0 => ("mix900", None),
                 "skew" => ("len31", Some(1)),
                 "noisy" => ("mix600", None),
@@ -55,7 +82,7 @@ fn workload(name: &str, n: usize, count: usize) -> (Input, Vec<Record>, Vec<Opti
                 "cutoff" => ("apart", Some(0)),
                 _ => unreachable!(),
             };
-            let data = cases::query(truth.clone(), edits, 31 + i as u64);
+            let data = cases::query(truth.clone(), edits, start + i as u64);
             (Record { id: format!("q{i}"), data, ..Record::default() }, k)
         })
         .unzip();
@@ -136,13 +163,13 @@ fn reference(input: &Input, dag: &Dag, reads: &[Read]) -> Answers {
     Answers { scores, paths }
 }
 
-// The slice API requests a view just before each native computation.
-// Probe it separately so counter contention cannot affect the time samples.
-struct Probe<'a>(Read<'a>, &'a [AtomicUsize]);
+// Record the last view (the one used by the solver) for each query.
+// Earlier views can be used by the scheduler. Never time the probe.
+struct Probe<'a>(Read<'a>, AtomicUsize);
 
 impl batch::Query for Probe<'_> {
     fn request(&self, _: Option<usize>) -> (&[u8], Option<usize>) {
-        self.1[rayon::current_thread_index().unwrap()].fetch_add(1, Relaxed);
+        self.1.store(rayon::current_thread_index().unwrap(), Relaxed);
         (self.0.query, self.0.bound)
     }
 }
@@ -150,8 +177,7 @@ impl batch::Query for Probe<'_> {
 fn verify(name: &str, dag: &Dag, reads: &[Read], expected: &Answers) {
     let mut a = batch::Aligner::new(batch::Scoring::default()).unwrap();
     let threads = rayon::current_num_threads();
-    let counts: Vec<_> = (0..threads).map(|_| AtomicUsize::new(0)).collect();
-    let probes: Vec<_> = reads.iter().map(|&r| Probe(r, &counts)).collect();
+    let probes: Vec<_> = reads.iter().map(|&r| Probe(r, AtomicUsize::new(usize::MAX))).collect();
     let caller = std::thread::current().id();
     for op in ["score", "trace"] {
         let pulled = Cell::new(0);
@@ -194,8 +220,10 @@ fn verify(name: &str, dag: &Dag, reads: &[Read], expected: &Answers) {
             }
             assert!(it.next().is_none());
         }
-        let jobs: Vec<_> = counts.iter().map(|n| n.swap(0, Relaxed)).collect();
-        assert_eq!(jobs.iter().sum::<usize>(), reads.len());
+        let mut jobs = vec![0; threads];
+        for p in &probes {
+            jobs[p.1.swap(usize::MAX, Relaxed)] += 1;
+        }
         if !cfg!(heap) {
             println!("probe\t{name}\t{op}\t{threads}\t{records}\t{bytes}\t{jobs:?}");
         }
@@ -406,6 +434,10 @@ fn stages(plan: &Plan, name: &str, input: &Input, target: &Target, records: &[Re
         });
         std::fs::remove_file(path).unwrap();
     }
+    writers(plan, name, target, records, expected);
+}
+
+fn writers(plan: &Plan, name: &str, target: &Target, records: &[Record], expected: Answers) {
     let scores: Vec<_> = expected.scores.into_iter().map(Answer::Score).collect();
     let paths: Vec<_> = expected.paths.into_iter().map(Answer::Path).collect();
     for (stage, format, results, trace) in [
@@ -436,6 +468,25 @@ fn pool(n: usize) -> ThreadPool {
     pool
 }
 
+fn target(name: &str, input: &Input, q: &[u8]) -> Target {
+    let mut t = if name.starts_with("import") {
+        let text = format!("S\tlong\t{}\n", str::from_utf8(q).unwrap());
+        Target::read_gfa(text.as_bytes()).unwrap()
+    } else {
+        Target::from(Dag::new(&input.nodes, &input.edges).unwrap())
+    };
+    if name == "letters" || name.ends_with("-bfg") {
+        let mut data = vec![];
+        if name == "letters" {
+            t.write_gfa(&mut data).unwrap();
+        } else {
+            t.write_snapshot(&mut data).unwrap();
+        }
+        t = Target::read(&data[..]).unwrap();
+    }
+    t
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut plan = Plan {
@@ -445,17 +496,38 @@ fn main() {
         goal: Duration::from_nanos(args[3].parse().unwrap()),
         rng: Rng::new(args[4].parse().unwrap(), "order"),
     };
-    for (name, n, count) in [
-        ("tiny", 8, 2),
-        ("few", 32, 4),
-        ("skew", 768, 32),
-        ("short", 32, 4096),
-        ("noisy", 1024, 64),
-        ("uneven", 768, 256),
-        ("cutoff", 1536, 1024),
-    ] {
+    let panel = args[5].as_str();
+    let io = args[6] == "io";
+    if panel == "memory" {
+        delivery::walk(&plan);
+        return;
+    }
+    let cases: &[(&str, usize, usize)] = match panel {
+        "main" => &[
+            ("tiny", 8, 2), ("few", 32, 4), ("skew", 768, 32), ("short", 32, 4096),
+            ("noisy", 1024, 64), ("uneven", 768, 256), ("cutoff", 1536, 1024),
+        ],
+        "extra" => &[
+            ("pair", 1024, 2), ("wide", 1024, 2), ("tall", 8, 2),
+            ("miss", 32, 4096), ("dominant", 1536, 32),
+        ],
+        "confirm" => &[
+            ("chain11", 11, 2), ("chain43", 43, 2049), ("haplo", 520, 2),
+            ("nested", 1100, 129), ("tandem", 520, 513),
+        ],
+        "output" => &[
+            ("short", 32, 4096), ("sparse", 32, 4096), ("sparse-bfg", 32, 4096),
+            ("letters", 32, 4096), ("import", 32, 4096), ("import-bfg", 1024, 128),
+            ("noisy", 1024, 64), ("cutoff", 1536, 1024),
+        ],
+        _ => unreachable!(),
+    };
+    for &(name, n, count) in cases {
+        if args.len() > 7 && !args[7..].iter().any(|x| x == name) {
+            continue;
+        }
         let (input, records, bounds) = workload(name, n, count);
-        let target = Target::from(Dag::new(&input.nodes, &input.edges).unwrap());
+        let target = target(name, &input, &records[0].data);
         let dag = target.dag();
         let reads: Vec<_> =
             records.iter().zip(bounds).map(|(r, k)| Request::new(r.data.as_slice(), k)).collect();
@@ -477,9 +549,20 @@ fn main() {
                 expected.scores.iter().filter(|s| s.is_none()).count()
             );
         }
-        plan.measure(name, dag, &reads);
-        if !cfg!(heap) {
-            stages(&plan, name, &input, &target, &records, expected);
+        if panel != "output" {
+            plan.measure(name, dag, &reads);
+        }
+        if io {
+            if let Some((q, Some(p))) = records.iter().zip(&expected.paths).find(|(_, p)| p.is_some()) {
+                delivery::index(&plan, name, &target, q, p);
+            }
+            if !cfg!(heap) {
+                if panel == "output" || panel == "confirm" {
+                    writers(&plan, name, &target, &records, expected);
+                } else {
+                    stages(&plan, name, &input, &target, &records, expected);
+                }
+            }
         }
     }
 }
