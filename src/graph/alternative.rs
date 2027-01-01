@@ -9,6 +9,8 @@ use super::{
     scalar::{INF, Row},
     trace::{self, Cursor},
 };
+mod price;
+use price::{Entry, Value, narrow};
 
 // A rank cannot be this sentinel. Source rank zero denotes the first
 // charged byte, regardless of the cut immediately preceding that byte.
@@ -123,17 +125,36 @@ impl<'a> Exclusion<'a> {
         bound: Option<usize>,
         band: Option<Band>,
     ) -> Result<Option<Placement>, Error> {
-        self.with_stride(
-            prices,
-            mode,
-            q,
-            bound,
-            band,
-            trace::spacing::<N>(q.len(), band.map_or(self.width, |b| b.width)),
-        )
+        let stride = trace::spacing::<N>(q.len(), band.map_or(self.width, |b| b.width));
+        if narrow(prices, mode, q.len(), self.dag.nodes().len()) {
+            self.typed::<u32, N>(prices, mode, q, bound, band, stride)
+        } else {
+            self.typed::<u128, N>(prices, mode, q, bound, band, stride)
+        }
     }
 
+    // The script and checkpoint tests force every legal representation.
+    #[cfg(test)]
     pub(super) fn with_stride<const N: usize>(
+        &self,
+        prices: Prices<N>,
+        mode: Mode,
+        q: &[u8],
+        bound: Option<usize>,
+        band: Option<Band>,
+        stride: usize,
+    ) -> Result<Option<Placement>, Error> {
+        let wide = self.typed::<u128, N>(prices, mode, q, bound, band, stride);
+        if narrow(prices, mode, q.len(), self.dag.nodes().len()) {
+            assert_eq!(
+                self.typed::<u32, N>(prices, mode, q, bound, band, stride),
+                wide
+            );
+        }
+        wide
+    }
+
+    fn typed<T: Value, const N: usize>(
         &self,
         prices: Prices<N>,
         mode: Mode,
@@ -167,7 +188,7 @@ impl<'a> Exclusion<'a> {
                     reward: reward as u128,
                     band: full,
                 }
-                .place::<false>(bound, stride);
+                .place::<T, false>(bound, stride);
             }
         };
         let search = Search::<N, false> {
@@ -180,9 +201,9 @@ impl<'a> Exclusion<'a> {
         };
         if band.is_some() {
             debug_assert!(mode == Mode::Global && bound.is_some());
-            search.place::<true>(bound, stride)
+            search.place::<T, true>(bound, stride)
         } else {
-            search.place::<false>(bound, stride)
+            search.place::<T, false>(bound, stride)
         }
     }
 
@@ -210,23 +231,29 @@ impl Choice {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Layer<'a, const N: usize, const COMPACT: bool> {
-    cells: &'a [Cell<N>],
+struct Layer<'a, T, const N: usize, const COMPACT: bool> {
+    cells: &'a [Entry<T, N>],
     choice: Choice,
     base: usize,
 }
-impl<const N: usize, const COMPACT: bool> Row<N> for Layer<'_, N, COMPACT> {
-    fn at(self, u: usize) -> Cell<N> {
+impl<T: Value, const N: usize, const COMPACT: bool> Layer<'_, T, N, COMPACT> {
+    fn read(self, u: usize) -> Entry<T, N> {
         let k = self.choice.index(u);
         if COMPACT {
             // A predecessor below the origin wraps outside the slice.
             self.cells
                 .get(k.wrapping_sub(self.base))
                 .copied()
-                .unwrap_or(Cell::DEAD)
+                .unwrap_or(Entry::DEAD)
         } else {
             self.cells[k]
         }
+    }
+}
+
+impl<T: Value, const N: usize, const COMPACT: bool> Row<N> for Layer<'_, T, N, COMPACT> {
+    fn at(self, u: usize) -> Cell<N> {
+        self.read(u).wide()
     }
 }
 
@@ -240,32 +267,32 @@ struct Search<'a, const N: usize, const LOCAL: bool> {
 }
 
 impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
-    // INF means no history. In local mode this differs from a restart
+    // DEAD means no history. In local mode this differs from a restart
     // at score zero. In cost mode a reachable overflow differs from INF.
-    fn choose(x: u128, y: u128) -> u128 {
+    fn choose<T: Value>(x: T, y: T) -> T {
         if !LOCAL {
             x.min(y)
-        } else if x == INF {
+        } else if x == T::DEAD {
             y
-        } else if y == INF {
+        } else if y == T::DEAD {
             x
         } else {
             x.max(y)
         }
     }
 
-    fn pay(x: u128, fee: u128) -> u128 {
-        if x == INF {
-            INF
+    fn pay<T: Value>(x: T, fee: u128) -> T {
+        let fee = T::fee(fee);
+        if x == T::DEAD {
+            T::DEAD
         } else if LOCAL {
-            if x > fee { x - fee } else { INF }
+            if x > fee { x - fee } else { T::DEAD }
         } else {
-            // Both operands are bounded by twice the largest word.
-            (x + fee).min(usize::MAX as u128 + 1)
+            x.charge(fee)
         }
     }
 
-    fn gaps(&self, best: u128, active: [u128; N]) -> [u128; N] {
+    fn gaps<T: Value>(&self, best: T, active: [T; N]) -> [T; N] {
         std::array::from_fn(|f| {
             Self::choose(
                 Self::pay(best, self.prices.first[f]),
@@ -280,7 +307,12 @@ impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
         first..(first + self.band.width / 2).min(self.graph.dag.width())
     }
 
-    fn row<const COMPACT: bool>(&self, i: usize, above: &[Cell<N>], cells: &mut [Cell<N>]) {
+    fn row<T: Value, const COMPACT: bool>(
+        &self,
+        i: usize,
+        above: &[Entry<T, N>],
+        cells: &mut [Entry<T, N>],
+    ) {
         let g = self.graph;
         let ranks = self.ranks::<COMPACT>(i);
         let base = 2 * ranks.start;
@@ -296,13 +328,13 @@ impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
                     restricted,
                 };
                 let mut best = if seed && (!restricted || choice.prior != OFF) {
-                    0
+                    T::ZERO
                 } else {
-                    INF
+                    T::DEAD
                 };
-                let mut delete = [INF; N];
-                let mut insert = [INF; N];
-                let previous = Layer::<N, COMPACT> {
+                let mut delete = [T::DEAD; N];
+                let mut insert = [T::DEAD; N];
+                let previous = Layer::<T, N, COMPACT> {
                     cells: above,
                     choice,
                     base: prev,
@@ -310,28 +342,28 @@ impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
                 // A free cut may itself be forbidden. Keep paid arrivals
                 // including deletions in row zero and insertions at source.
                 if v != 0 {
-                    let mut pair = INF;
-                    let mut open = INF;
-                    let mut extend = [INF; N];
-                    let current = Layer::<N, COMPACT> {
+                    let mut pair = T::DEAD;
+                    let mut open = T::DEAD;
+                    let mut extend = [T::DEAD; N];
+                    let current = Layer::<T, N, COMPACT> {
                         cells,
                         choice,
                         base,
                     };
                     for &u in g.dag.incoming(v) {
-                        let from = current.at(u);
+                        let from = current.read(u);
                         open = Self::choose(open, from.best);
                         for (x, y) in extend.iter_mut().zip(from.delete) {
                             *x = Self::choose(*x, y);
                         }
                         if i != 0 {
-                            pair = Self::choose(pair, previous.at(u).best);
+                            pair = Self::choose(pair, previous.read(u).best);
                         }
                     }
                     delete = self.gaps(open, extend);
-                    if pair != INF {
+                    if pair != T::DEAD {
                         let offer = if self.q[i - 1] == g.dag.byte(v) {
-                            pair + self.reward
+                            pair + T::fee(self.reward)
                         } else {
                             Self::pay(pair, self.prices.mismatch)
                         };
@@ -339,13 +371,13 @@ impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
                     }
                 }
                 if i != 0 {
-                    let from = previous.at(v);
+                    let from = previous.read(v);
                     insert = self.gaps(from.best, from.insert);
                 }
                 for f in 0..N {
                     best = Self::choose(best, Self::choose(insert[f], delete[f]));
                 }
-                cells[choice.index(v) - base] = Cell {
+                cells[choice.index(v) - base] = Entry {
                     best,
                     insert,
                     delete,
@@ -354,14 +386,14 @@ impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
         }
     }
 
-    fn scan<const COMPACT: bool>(&self, end: &mut End, i: usize, cells: &[Cell<N>]) {
+    fn scan<T: Value, const COMPACT: bool>(&self, end: &mut End, i: usize, cells: &[Entry<T, N>]) {
         let g = self.graph;
         let ranks = self.ranks::<COMPACT>(i);
         let first = ranks.start;
         let mut offer = |v| {
             let value = cells[2 * (v - first) + usize::from(g.terminal(v))].best;
-            if value != INF {
-                end.offer::<LOCAL>(g.dag, i, v, value);
+            if value != T::DEAD {
+                end.offer::<LOCAL>(g.dag, i, v, value.into());
             }
         };
         if LOCAL || i == self.q.len() {
@@ -378,9 +410,9 @@ impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
     }
 
     // A saved row contains both cells and all open gap families.
-    fn fill<const COMPACT: bool>(
+    fn fill<T: Value, const COMPACT: bool>(
         &self,
-        table: &mut [Cell<N>],
+        table: &mut [Entry<T, N>],
         from: usize,
         len: usize,
         mut end: Option<&mut End>,
@@ -390,34 +422,31 @@ impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
         let mut prev = rows.next().unwrap();
         for (j, row) in rows.take(len).enumerate() {
             let i = from + j + 1;
-            self.row::<COMPACT>(i, prev, row);
+            self.row::<T, COMPACT>(i, prev, row);
             if let Some(e) = &mut end {
-                self.scan::<COMPACT>(e, i, row);
+                self.scan::<T, COMPACT>(e, i, row);
             }
             prev = row;
         }
     }
 
-    fn place<const COMPACT: bool>(
+    fn place<T: Value, const COMPACT: bool>(
         &self,
         bound: Option<usize>,
         stride: usize,
     ) -> Result<Option<Placement>, Error> {
         let g = self.graph;
         let width = self.band.width;
-        // All extra storage belongs to this call. Reuse the ordinary
-        // checked allocation and checkpoint budget without touching a worker.
-        let mut cache = Vec::new();
-        let mut spill = Vec::new();
-        let (saved, table) = trace::history(self.q.len(), width, stride, &mut cache, &mut spill)?;
+        let (mut data, split) = Entry::<T, N>::history(self.q.len(), width, stride)?;
+        let (saved, table) = data.split_at_mut(split);
         let mut end = End::new::<LOCAL>();
-        self.row::<COMPACT>(0, &[], &mut table[..width]);
-        self.scan::<COMPACT>(&mut end, 0, &table[..width]);
+        self.row::<T, COMPACT>(0, &[], &mut table[..width]);
+        self.scan::<T, COMPACT>(&mut end, 0, &table[..width]);
         let last = saved.len() / width;
         for block in 0..=last {
             let from = block * stride;
             let len = stride.min(self.q.len() - from);
-            self.fill::<COMPACT>(table, from, len, Some(&mut end));
+            self.fill::<T, COMPACT>(table, from, len, Some(&mut end));
             if block < last {
                 let copy = &mut saved[block * width..][..width];
                 copy.copy_from_slice(&table[len * width..][..width]);
@@ -443,11 +472,11 @@ impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
             let from = block * stride;
             if block != last {
                 if block == 0 {
-                    self.row::<COMPACT>(0, &[], &mut table[..width]);
+                    self.row::<T, COMPACT>(0, &[], &mut table[..width]);
                 } else {
                     table[..width].copy_from_slice(&saved[(block - 1) * width..][..width]);
                 }
-                self.fill::<COMPACT>(table, from, i - from, None);
+                self.fill::<T, COMPACT>(table, from, i - from, None);
             }
             while i > from || from == 0 {
                 let v = cursor.rank();
@@ -456,12 +485,14 @@ impl<const N: usize, const LOCAL: bool> Search<'_, N, LOCAL> {
                     prior: g.prior[v],
                     restricted,
                 };
-                let row = |j: usize| Layer::<N, COMPACT> {
+                let row = |j: usize| Layer::<T, N, COMPACT> {
                     choice,
                     cells: &table[j * width..][..width],
                     base: 2 * self.band.first::<COMPACT>(from + j),
                 };
-                if (LOCAL || i == 0 || v == 0) && row(i - from).at(v).best == 0 && cursor.restart(i)
+                if (LOCAL || i == 0 || v == 0)
+                    && row(i - from).read(v).best == T::ZERO
+                    && cursor.restart(i)
                 {
                     break 'blocks;
                 }

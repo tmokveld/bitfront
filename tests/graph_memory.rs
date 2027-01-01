@@ -545,6 +545,18 @@ fn compact_alternative_and_full_retry_handle_refusals() {
         let (got, _) = under(Rule::Above(128 << 10), || call(&mut a));
         if retry { assert_eq!(got, Err(Error::InputTooLong)); }
         else { assert_eq!(got.as_ref(), Ok(&want)); }
+        // The full 97 × 194 history now fits under 256 KiB at ordinary
+        // prices. A large unused mismatch charge still needs wide fields.
+        assert_eq!(under(Rule::Above(256 << 10), || call(&mut a)).0.as_ref(), Ok(&want));
+        if retry {
+            let mut wide = batch::Aligner::new(batch::Scoring {
+                mismatch: usize::MAX, ..Default::default()
+            }).unwrap();
+            let other = call(&mut wide).unwrap();
+            assert_eq!(other, want);
+            assert_eq!(under(Rule::Above(256 << 10), || call(&mut wide)).0, Err(Error::InputTooLong));
+            assert_eq!(call(&mut wide), Ok(other));
+        }
         assert_eq!(call(&mut a), Ok(want));
     }
 }

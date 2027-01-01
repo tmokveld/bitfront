@@ -26,6 +26,35 @@ fn worker(mode: Mode) -> Aligner {
 }
 
 #[test]
+fn a_real_score_at_the_temporary_sentinel_is_still_exact() {
+    let d = Dag::new(&[(17, b'A')], &[(SOURCE, SINK), (SOURCE, 17), (17, SINK)]).unwrap();
+    let top = u32::MAX as usize;
+    for first in [top - 1, top, top.saturating_add(1)] {
+        let mut a = Aligner::new(Scoring {
+            gap: Gap {
+                open: first - 1,
+                extend: 1,
+            },
+            ..Default::default()
+        })
+        .unwrap();
+        let mut view = a.strands(Both).alternatives();
+        for bound in [None, Some(first), Some(usize::MAX)] {
+            let row = view.align(Request::new("", bound), &d).unwrap();
+            assert!(row.winner().unwrap().oriented.alignment.walk.is_empty());
+            let other = row.alternative().unwrap();
+            assert_eq!(other.strand, Strand::Forward);
+            assert_eq!(other.score(), first);
+            assert_eq!(other.oriented.alignment.walk, [17]);
+            assert_eq!(other.cigar(Extended).to_string(), "1D");
+            assert_eq!(row.walks().margin(), Some(first));
+        }
+        let row = view.align(Request::new("", Some(first - 1)), &d).unwrap();
+        assert_eq!(row.walks().outcome(), Miss);
+    }
+}
+
+#[test]
 fn same_strand_exact_alternative_joins_the_same_cell() {
     let t = parallel();
     let mut a = worker(Mode::Global);

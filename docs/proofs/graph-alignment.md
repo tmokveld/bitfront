@@ -192,8 +192,8 @@ An unreachable field is distinct from a reachable cost above the
 machine maximum. All charges are nonnegative. Clamping a reachable
 cost to one more than that maximum preserves every representable
 decision and distinguishes unbounded overflow from actual absence.
-Similarity uses wide arithmetic as above. The threshold is applied
-to each orientation unchanged. A refusal or overflow fails the request.
+Similarity obeys the reward bound above. The threshold is applied to
+each orientation unchanged. A refusal or overflow fails the request.
 
 A complete global walk is forced when the edge count is the number of
 non-source vertices including the sink. Each has positive indegree, so
@@ -207,6 +207,29 @@ filled at most twice per attempt. With $V$ cuts, $E$ edges and $m$ query bytes t
 costs $O((m+1)(V+E))$ time and $O(V(1+√m))$ temporary cells. The
 [small independent reference](../../src/graph/tests/walks.rs) instead
 enumerates complete scripts and groups them by the full list.
+
+### When do all the prices fit in 32 bits?
+
+Let $n$ count real bytes, $m$ query bytes and $d$ the largest of the
+mismatch price, local reward and the price of opening each gap **with**
+its first extension. This covers each extension too. At query row $i$
+and topological rank $v$, every finite offer is at most $d(i+v)$.
+Starts have value zero. Each pair or gap byte increases the sum of
+the two coordinates by at least one and adds at most $d$. A local
+penalty can only reduce the value or discard the history. Closing
+a gap preserves the value. Taking an extremum selects an existing
+offer. This applies to both copies, both gap lines and even offers
+that lose. Restricting predecessors cannot invalidate it.
+
+The [storage test](../../src/graph/alternative/price.rs) requires
+$d\max(1,m+n) < 2^{32}-1$. This leaves the top value for unreachable
+fields and covers conversion of every fee even if both inputs are
+empty. Saturating the test product in 128 bits can only reject the
+short representation on overflow. Recovery widens exact values and
+translates the unreachable marker before testing tied transitions.
+On equality or failure of the strict test, use 128-bit fields from
+the start. The checkpoint boundaries and selected ranks are identical
+for either representation.
 
 ### Narrow global trials
 

@@ -341,6 +341,11 @@ cells. This applies even to exponentially many equal spellings. A single
 global chain needs only a count check after the primary. Free ends on
 that same chain can still require the full second search.
 
+The second search stores two copies of each cell. Each copy holds
+three prices for one gap line or five for two lines. It uses four
+bytes per price when [every offer fits](proofs/graph-alignment.md#when-do-all-the-prices-fit-in-32-bits),
+otherwise sixteen. These temporary rows are released on return.
+
 For global near matches, a [narrow trial](proofs/graph-alignment.md#narrow-global-trials)
 can save work and space. It keeps every possible tie through its price
 limit. If no alternative qualifies and the requested search extends
