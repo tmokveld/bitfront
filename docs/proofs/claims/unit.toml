@@ -1,0 +1,497 @@
+[unit-trim]
+claim = "Removing identical pinned ends preserves the global literal distance. Each shared byte is removed once."
+for_each = "All pairs of byte slices in either order, including empty, nested and non-text inputs."
+boundary = "Count the common prefix first and compare the suffix only on the remainders. An empty core costs the other length. Restore cancelled matches on paths."
+assumes = "A shared final byte can be paired in some optimum. Reverse the same argument for a shared first byte. All comparisons are bytewise."
+case = "AA against AAA removes two bytes once. The remaining target byte costs one."
+code = [
+  "src/wavefront.rs#matching_ends",
+  "src/wavefront.rs#trim",
+  "src/wavefront.rs#common_end",
+  "src/wavefront.rs#matching_words",
+  "src/global.rs#distance",
+  "src/global.rs#hybrid",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+compare = [
+  "src/tests.rs#exhaustive_binary_strings_through_six_bytes",
+  "src/tests/alignment.rs#exhaustive_binary_alignment_paths_through_four_bytes",
+]
+control = "Use scalar edit rows on the original inputs and replay returned paths without first cancelling their flanks."
+tests = [
+  "src/tests.rs#trim_shared_ends_without_overlap",
+  "src/tests.rs#public_answers_after_hit_miss_and_length_gap_skip",
+]
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/levenshtein.rs"]
+status = "partial"
+open = "This cancellation can select a different optimal script. Free target ends need their own argument."
+review = "Inspect both traversal directions, overlap of trims and whole-word equality including short tails."
+
+[unit-length]
+claim = "The absolute length gap is a necessary lower bound. At equality the shorter input must be an ordered subsequence of the longer."
+for_each = "Every bounded global score, including a zero bound, extreme length difference and a maximum representable cutoff."
+boundary = "Below the gap report a miss. At the gap test containment in order. A bound covering the longer trimmed input permits an unrestricted solution."
+assumes = "Each edit changes the length by at most one. Attaining the gap uses only one direction of length changes and exact matches. The backend honors inclusive bounds."
+case = "BA is not a subsequence of AAB despite having no excess count of either letter. Cutoff one must miss."
+code = ["src/global.rs#distance_at_most", "src/global.rs#hybrid", "src/alignment.rs#search"]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = ["docs/proofs/algorithm-selection.md#which-solver-should-try-the-displaced-diagonals"]
+compare = [
+  "src/tests.rs#exhaustive_binary_strings_through_six_bytes",
+  "src/tests/alignment.rs#exhaustive_binary_alignment_paths_through_four_bytes",
+]
+control = "Enumerate all short binary inputs and derive the optimum from a full scalar row, including all equal-length and empty pairs."
+tests = [
+  "src/tests.rs#large_gap_needs_an_ordered_subsequence",
+  "src/tests/alignment.rs#skewed_global_paths_replay_in_both_directions_at_the_length_bound",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-trim"]
+status = "partial"
+open = "The containment implementation resides in the locked dependency. Inspect it again on a version change."
+review = "Test equality separately from gap plus one, both argument orders and the empty input."
+
+[unit-short]
+claim = "The two-ended small-core test can return two or three only at the least feasible edit count."
+for_each = "Trimmed nontrivial short cores with the shorter side first, length at most 64 and gap at most three."
+boundary = "The first and last positions mismatch. Check two end edits before allowing one middle edit. Use only compatible net displacements and charge a consumed target byte when appropriate."
+assumes = "Any qualifying script has at most one edit between those end edits. Both extensions are exact, including when the spans overlap."
+case = "ACGT against TACG costs two. Counting only positional mismatches gives four."
+code = [
+  "src/global.rs#within_three",
+  "src/global.rs#reaches",
+  "src/global.rs#hybrid",
+  "src/wavefront.rs#matching_words",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = ["docs/proofs/traceback.md#when-the-fronts-go-past-one-another"]
+compare = ["src/tests.rs#exhaustive_binary_strings_through_six_bytes"]
+control = "Check short binary pairs against the scalar recurrence at and around the optimum."
+tests = ["src/tests.rs#word_boundaries_and_unequal_patterns_in_both_orders"]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-trim"]
+status = "partial"
+open = "The meeting argument explains clipping. The explicit cases for three edits still need separate enumeration at the word boundary."
+review = "Compare every end-edit pair and middle displacement against scalar distance."
+
+[unit-subsequence]
+claim = "For long highly unequal inputs the earliest attainable end at each of zero, one and two excess edits suffices to certify a hit."
+for_each = "Shorter side over 64 bytes, gap at least the shorter length, after the gap-only score test."
+boundary = "Subtract the mandatory length difference. Skipping a longer-side byte is free, a substitution costs one and losing a shorter-side byte costs two. Absence at two declines."
+assumes = "An earlier end can skip forward for free. Read old ends before writing the next triple. The end beyond the slice is distinct from a match at its last byte."
+case = "One missing query symbol can be substituted even when a gap-only match failed. An extra deletion consumes two units of slack."
+code = ["src/global.rs#near_subsequence", "src/global.rs#hybrid"]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+compare = ["src/tests.rs#wide_gap_with_edits_beyond_insertions"]
+control = "Compute a full scalar distance on long-gap examples requiring edits beyond the length difference."
+tests = ["src/tests.rs#large_gap_needs_an_ordered_subsequence"]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-length"]
+status = "partial"
+open = "Exhausting all three states excludes only this small excess. Larger budgets still require an exact solver."
+review = "Check final-byte consumption, all three competing end updates and continuation on refusal."
+
+[unit-reach]
+claim = "At each unit edit depth a live diagonal stores its furthest reachable target prefix after free matches."
+for_each = "Every native forward or reverse unit wavefront with valid coordinates and correctly initialized predecessors."
+boundary = "A target-consuming move advances by one. A query-only move keeps the target coordinate. Clip to the rectangle and distinguish absent reaches even after adding one."
+assumes = "Prefix cost cannot increase on simultaneous shortening. Guard offsets are negative. Word equality and leading or trailing zero counts follow traversal order."
+case = "A byte mismatch at either end of an eight-byte word must stop extension at that byte. A dead predecessor plus one must remain dead."
+code = [
+  "src/wavefront.rs#advance",
+  "src/wavefront.rs#next_offset",
+  "src/wavefront.rs#extend_diagonal",
+  "src/wavefront.rs#word_at",
+  "src/wavefront.rs#long_runs",
+  "src/wavefront.rs#inline_step",
+  "src/wavefront.rs#UNREACHABLE",
+]
+contract = "docs/alignment.md#choose-a-function"
+argument = ["docs/proofs/traceback.md#when-the-fronts-go-past-one-another"]
+compare = [
+  "src/tests.rs#exhaustive_binary_strings_through_six_bytes",
+  "src/tests.rs#global_extension_after_a_gap_hits_each_word_lane_and_tail",
+]
+control = "Compare observable prices with scalar rows on short inputs and on diagonal offsets across word boundaries."
+tests = ["src/tests/alignment.rs#anchored_extensions_stop_at_each_chunk_boundary_in_both_directions"]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-trim"]
+status = "partial"
+open = "Score and path share this primitive. Equality between those callers cannot by itself detect a common error."
+review = "Inspect offset signs, clipping, reverse word loads and one-byte tails against scalar rows."
+
+[unit-band]
+claim = "Pruning a unit front retains every diagonal still able to reach an eligible end at or below the inclusive limit."
+for_each = "Every feasible depth s through k on a pinned or one-free-end rectangle."
+boundary = "Intersect reachable diagonals with endpoint displacement plus or minus k−s. For a free target finish omit the lower finish bound. Include both extremes and the final depth."
+assumes = "Query and target length sum is strictly below i32::MAX. Intersect in wider arithmetic. A gap moves the diagonal by one and other operations leave it unchanged."
+case = "At gap 768 and limit 776 at most nine diagonals fit. At the final global depth only the exact displacement survives."
+code = [
+  "src/wavefront.rs#coordinates_fit",
+  "src/wavefront.rs#band",
+  "src/wavefront.rs#slots",
+  "src/wavefront.rs#step",
+  "src/global.rs#bounded",
+  "src/flank.rs#anchored",
+]
+contract = "docs/alignment.md#choose-a-function"
+argument = [
+  "docs/proofs/algorithm-selection.md#which-solver-should-try-the-displaced-diagonals",
+  "docs/proofs/traceback.md#replaying-only-the-rows-that-matter",
+]
+compare = [
+  "src/tests.rs#bounded_global_rows_expand_spill_and_shrink",
+  "src/tests.rs#near_miss_path_leaves_the_first_endpoint_band",
+]
+control = "Use unbanded scalar distances for rows crossing the initial and expanded width bounds."
+tests = [
+  "src/tests.rs#wavefront_coordinate_limit_without_giant_allocations",
+  "src/tests.rs#bounded_flanks_can_finish_on_either_outermost_diagonal",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-reach"]
+status = "partial"
+open = "The coordinate test exercises arithmetic without giant allocations. Verify stale right guards when narrowing a reused row."
+review = "Check first and last retained indices and every change between inline and spilled rows."
+
+[unit-meeting]
+claim = "The first overlap of complementary forward and reverse diagonals gives the exact global score."
+for_each = "Each two-ended search on a trimmed pair, increasing the combined edit depth one at a time."
+boundary = "For displacement D match diagonal z to D−z. Target reaches must sum to at least the target length. If no smaller depth meets, the longer length is attainable."
+assumes = "Reach estimates may skip an impossible meeting only when they upper-bound all actual reaches. Test actual compatible diagonals before accepting."
+case = "XABCY against ZABCW meets across ABC at total depth two. The shared three bytes occur only once in a path."
+code = [
+  "src/global.rs#bidirectional",
+  "src/wavefront.rs#meeting",
+  "src/wavefront.rs#expand",
+  "src/wavefront.rs#furthest",
+  "src/wavefront.rs#advance",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = [
+  "docs/proofs/algorithm-selection.md#what-a-restart-can-prove",
+  "docs/proofs/traceback.md#when-the-fronts-go-past-one-another",
+]
+compare = ["src/tests.rs#global_fronts_meet_across_diagonals_and_score_parities"]
+control = "Compute scalar prices and replay the recovered paths across complementary-front and storage boundaries."
+tests = [
+  "src/global.rs#global_fronts_survive_one_interior_substitution",
+  "src/global.rs#global_fronts_distinguish_spent_islands_from_a_matching_interior",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-reach"]
+status = "partial"
+open = "Summing progress on different diagonals is a forecast only. Odd combined depths can have one more forward row."
+review = "Check the reversed intersection, upper-bound updates and parity of the last step."
+
+[unit-handoff]
+claim = "Only a certified hit or exhaustion through the caller's effective inclusive cutoff can finalize a speculative unit search."
+for_each = "All unit probes for scoring, locating and tracing, including exhausted smaller trials and storage refusals."
+boundary = "Exhaustion through k excludes k itself. A smaller exhaustion restarts without a hint. A switch may offer a prediction but cannot change the request."
+assumes = "Restart receives the same effective problem. A predicted first band can widen. An error from the required fallback remains an error."
+case = "After exhaustion through 64, a caller bound of 81 still allows every score from 65 through 81."
+code = [
+  "src/dispatch.rs#Probe",
+  "src/dispatch.rs#finish",
+  "src/dispatch.rs#inspect",
+  "src/dispatch.rs#keep_fronts",
+  "src/dispatch.rs#matching_interior",
+  "src/dispatch.rs#middle_edits",
+  "src/global.rs#bounded",
+  "src/global.rs#bidirectional",
+  "src/alignment.rs#longer_path",
+]
+contract = "docs/alignment.md#choose-a-function"
+argument = [
+  "docs/proofs/algorithm-selection.md#what-a-restart-can-prove",
+  "docs/proofs/algorithm-selection.md#four-pairs-with-a-known-distance",
+  "docs/proofs/algorithm-selection.md#what-the-wavefront-sees",
+]
+compare = ["src/tests.rs#global_handoff_honors_the_original_bound_in_both_directions"]
+control = "Count bytes absent from the other string, construct a script attaining the count and compare bounded calls and replay in both directions."
+tests = [
+  "src/tests.rs#dense_handoff_does_not_treat_a_missed_prediction_as_a_score",
+  "src/tests/alignment.rs#matching_interior_does_not_certify_a_score_or_limit_a_restart",
+  "src/alignment/checkpoint.rs#exhausted_bound_is_a_miss_even_at_a_density_checkpoint",
+  "src/dispatch.rs#noisy_ends_need_a_noisy_middle",
+  "src/dispatch.rs#similar_pairs_never_restart",
+  "src/tests.rs#bounded_scores_for_candidate_overlaps",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-band"]
+status = "partial"
+open = "Sampling blocks cannot exclude a path or anchor recovery. Future callers of Probe must justify their own exhaustion bounds."
+review = "Trace every exit including allocation errors back to the original bound and distinguish a prediction from a certificate."
+
+[unit-gap-probe]
+claim = "Widening a long-gap unit trial restarts from the origin. Failed trials leave the entire remaining problem available."
+for_each = "Highly displaced global pairs tried locally or delegated to the backend in either argument order."
+boundary = "Start with the small excess, cap growth and stop on insufficient progress. A local miss applies only to its tested width. A backend error in the optional probe declines."
+assumes = "Wider cones may require predecessors discarded by the earlier search. Score symmetry permits shorter first. Ownership and pace only select work."
+case = "Displacement 129 just beyond 128 at length 4096 can change the owner. A hit at gap plus nine must survive both routes."
+code = [
+  "src/global.rs#gap_probe",
+  "src/global.rs#bounded",
+  "src/global.rs#hybrid",
+  "src/dispatch.rs#backend_gap",
+  "src/dispatch.rs#backend_cutoff",
+  "src/dispatch.rs#switch_bounded",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = ["docs/proofs/algorithm-selection.md#which-solver-should-try-the-displaced-diagonals"]
+compare = ["src/global.rs#shorter_displaced_pairs_agree_with_the_backend"]
+control = "Use an unbounded rust-edlib price as the control for bounded retries. The fallback itself can use that backend."
+tests = [
+  "src/global.rs#bounded_displacement_has_one_probe_owner",
+  "src/global.rs#global_gap_search_keeps_the_original_bound_in_both_orders",
+  "src/tests/alignment.rs#long_gap_strips_preserve_the_full_bound_after_a_speculative_miss",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-handoff", "unit-length"]
+status = "partial"
+open = "Agreement with the dependency is weaker on delegated inputs. Check a constructed optimum independently of the selected route."
+review = "Check the transition from optional probes to committed restart, including the first extra edit beyond each cone."
+
+[unit-backend]
+claim = "Global restarts preserve the trimmed problem, inclusive bound and exact error distinction across the backend boundary."
+for_each = "Every committed global distance or run handoff, supported or unsupported local dimensions, and a reusable diagonal classification."
+boundary = "A diagonal script is only an upper bound without a certificate. Reuse the probe after an inconclusive classification. A failed hinted call cannot narrow the final search."
+assumes = "The selected dependency honors resume_distance and resume_runs, exact corridor certification and ordinary fallback. The manifest controls features and the lock fixes the tested version."
+case = "For ACGT and TACG the diagonal costs four but leaving and returning costs two. A pilot at four cannot certify a miss through two."
+code = [
+  "src/global.rs#hybrid",
+  "src/global.rs#distance_at_most",
+  "src/global.rs#paid_scan",
+  "src/global.rs#bounded",
+  "src/alignment.rs#longer_path",
+  "src/path.rs#from_edlib",
+  "Cargo.toml",
+  "Cargo.lock",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = [
+  "docs/proofs/algorithm-selection.md#when-an-early-density-estimate-was-optimistic",
+  "docs/proofs/exact-corridors.md#why-checking-the-first-exit-suffices",
+  "docs/proofs/exact-corridors.md#which-ties-must-survive",
+  "docs/proofs/exact-corridors.md#how-much-must-the-rest-of-a-path-cost",
+]
+compare = [
+  "src/tests.rs#global_worker_survives_an_unsupported_profile_and_a_large_handoff",
+  "src/tests.rs#global_handoff_honors_the_original_bound_in_both_directions",
+]
+control = "Count unmatched marker bytes on large pairs and replay returned paths in both directions on reused workers."
+tests = [
+  "src/global.rs#global_diagonal_after_a_one_sided_match",
+  "src/tests/alignment.rs#underestimated_myers_band_retries_a_dense_middle",
+  "src/tests/alignment.rs#bounded_global_substitutions_and_a_cheaper_indel_path",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-handoff"]
+status = "partial"
+open = "This checks the caller and locked inputs. The external solver, target-specific SIMD and alternative resolutions by downstream builds require separate review."
+review = "Check release features and all fallback paths on dependency updates, including failures after a retained probe."
+
+[unit-distance]
+claim = "Global score returns the exact literal minimum for both full inputs or a certified inclusive miss."
+for_each = "Every pair accepted by the Rust score entry points, regardless of argument order or reuse."
+boundary = "Bypass impossible gaps before arithmetic. The bounded front checks the final diagonal through k. Preserve a hit at equality and keep a storage error distinct."
+assumes = "Each shortcut either attains its lower bound or leaves an exact route available. Trimming preserves distance and partition refusal never settles a score."
+case = "ACGTAC against ACGATAC costs one, so k=0 misses and k=1 hits. Embedded zero bytes are ordinary data."
+code = [
+  "src/global.rs#distance",
+  "src/global.rs#distance_at_most",
+  "src/global.rs#hybrid",
+  "src/global.rs#bounded",
+  "src/global.rs#bidirectional",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = ["docs/proofs/algorithm-selection.md#what-a-restart-can-prove"]
+compare = [
+  "src/tests.rs#exhaustive_binary_strings_through_six_bytes",
+  "src/tests.rs#word_boundaries_and_unequal_patterns_in_both_orders",
+]
+control = "Compare against scalar edit rows, including asymmetric lengths on either side of a word boundary."
+tests = ["src/tests.rs#public_answers_after_hit_miss_and_length_gap_skip"]
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/levenshtein.rs"]
+requires = [
+  "unit-short",
+  "unit-subsequence",
+  "unit-meeting",
+  "unit-gap-probe",
+  "unit-backend",
+  "partition-schedule",
+]
+status = "partial"
+open = "Finite checks do not cover all lengths, feature sets or interactions between successive probes."
+review = "Follow the first return of every new shortcut, including misses at one below the proposed answer."
+
+[unit-leaf]
+claim = "A reduced trace cone produces a valid path at the first attainable depth. Only exhaustive search to the effective caller limit may reject the request."
+for_each = "Each nontrivial pinned or anchored path after trimming, including a long length gap and unfavorable geometry."
+boundary = "Respect the global history fit test, four guard slots per row and the real limit used for a shortened trial. An endpoint outside a reduced cone triggers restart."
+assumes = "Save each predecessor row before use. Retained capacity cannot turn stale offsets into live cells. The dense and rolling rows use identical diagonal bounds."
+case = "A long gap followed by five extra edits can defeat a trial allowing four. The path at its actual bound must still be found."
+code = [
+  "src/alignment/trace.rs#probe",
+  "src/alignment/trace.rs#global_history_fits",
+  "src/alignment/trace.rs#wavefront",
+  "src/alignment/trace.rs#traceback",
+  "src/alignment.rs#reserve_history",
+  "src/alignment.rs#search",
+  "src/wavefront.rs#band",
+]
+contract = "docs/alignment.md#reading-the-edit-path"
+argument = [
+  "docs/proofs/traceback.md#replaying-only-the-rows-that-matter",
+  "docs/proofs/algorithm-selection.md#what-a-restart-can-prove",
+]
+compare = [
+  "src/tests/alignment.rs#global_trace_crosses_a_long_gap_at_the_inline_history_boundary",
+  "src/tests/alignment.rs#long_gap_strips_preserve_the_full_bound_after_a_speculative_miss",
+]
+control = "Use marker-byte lower bounds and replay scripts across the short history threshold and long gaps."
+tests = ["src/tests/alignment.rs#high_score_two_run_anchored_path_does_not_reserve_per_edit"]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-handoff", "flank-trim"]
+status = "partial"
+open = "The history cap excludes output and active frontiers. A replay check establishes consumption separately from minimality."
+review = "Inspect guard initialization, shortened limits, spill boundaries and reused storage after a miss."
+
+[unit-undo]
+claim = "Undoing one paid unit edit at an exact-cost cell yields an exact predecessor and the correct trailing matches."
+for_each = "Every dense or replayed interior cell, including the reverse side of a clipped meeting."
+boundary = "Take the largest pre-extension offer. Match only the nonnegative remainder. On equal offers use mismatch, query insertion, then target deletion. On an axis only the remaining gap is needed."
+assumes = "Shortening both prefixes cannot cost more. A cheaper predecessor would contradict the known optimum. A charged mismatch cannot be a literal equality at that cell."
+case = "XABCY against ZABCW overlaps on ABC. Starting reverse recovery at the forward reach must avoid emitting ABC twice."
+code = [
+  "src/alignment.rs#trace_edit",
+  "src/alignment.rs#push_run",
+  "src/alignment/trace.rs#traceback",
+  "src/alignment/checkpoint.rs#rewind",
+]
+contract = "docs/alignment.md#reading-the-edit-path"
+argument = [
+  "docs/proofs/traceback.md#recovering-an-edit-at-a-clipped-cell",
+  "docs/proofs/traceback.md#when-the-fronts-go-past-one-another",
+]
+compare = [
+  "src/tests/alignment.rs#exhaustive_binary_alignment_paths_through_four_bytes",
+  "src/tests.rs#global_fronts_meet_across_diagonals_and_score_parities",
+]
+control = "Replay paths from exhaustive binary and long meeting cases against scalar prices on the original inputs."
+tests = ["src/tests/alignment.rs#suffix_indels_replay_in_forward_order"]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-reach"]
+status = "partial"
+open = "This argument requires exact cost at the recovered position, beyond simply being reachable in a larger budget."
+review = "Check overshoot, both gap directions, zero matched bytes and axis termination."
+
+[unit-checkpoints]
+claim = "Each saved row and narrowed replay tile reproduce all predecessors needed to undo a known unit exit."
+for_each = "Every one-sided resume and every half of a two-ended path after dense history, including a partially filled final interval."
+boundary = "Save on departure. Use the previous checkpoint strictly below the exit. At depth 256 that is 240, at 257 it is 256. Intersect the backward cone with the original band."
+assumes = "A remaining edit moves a diagonal by at most one. Each retained cell's parents are present or guarded dead. Preserve separate saved lengths for both ends."
+case = "At depth 35 on diagonal two the depth-32 predecessors lie in −1 through five. An odd meeting can leave the last forward checkpoint unpaired."
+code = [
+  "src/alignment/checkpoint.rs#stride",
+  "src/alignment/checkpoint.rs#save",
+  "src/alignment/checkpoint.rs#step",
+  "src/alignment/checkpoint.rs#rewind",
+  "src/alignment/checkpoint.rs#replay",
+  "src/alignment/checkpoint.rs#resume",
+  "src/alignment/checkpoint.rs#probe",
+  "src/alignment/checkpoint.rs#likely_to_spill",
+  "src/alignment.rs#reserve_history",
+  "src/alignment.rs#HISTORY_BYTES",
+]
+contract = "docs/alignment.md#reading-the-edit-path"
+argument = ["docs/proofs/traceback.md#replaying-only-the-rows-that-matter"]
+compare = [
+  "src/tests/alignment.rs#replay_at_both_checkpoint_strides_and_the_history_ceiling",
+  "src/tests/alignment.rs#thin_anchored_trace_restores_the_pinned_match_across_checkpoints",
+]
+control = "Check marker lower bounds, backend scores and anchored scalar rows, then replay paths across both stride changes."
+tests = [
+  "src/alignment/checkpoint.rs#global_checkpoints_survive_one_interior_substitution",
+  "src/alignment/checkpoint.rs#dense_ends_can_meet_just_past_the_first_checkpoint",
+  "src/alignment/checkpoint.rs#noisy_ends_do_not_evict_a_traceable_middle",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-leaf", "unit-undo", "unit-meeting"]
+status = "partial"
+open = "The cone argument assumes correct slice indexing, capacity and clipping. These are implementation checks."
+review = "Retest exits exactly at, immediately before and after each stride change and the final save that fits."
+
+[unit-diagonal]
+claim = "A substitution-only traceback can finish a handed-off path only with the necessary price and optimality evidence."
+for_each = "Equal-length nonempty trimmed cores considered during a global path switch."
+boundary = "For h>0 mismatches require h within the caller limit. Only a certified miss through h−1 accepts the diagonal on the explicit verification branch. A smaller hit gives a hint and an error abandons this trial."
+assumes = "Each proposed pair uses the original literal bytes. The separate backend classification must certify its own result or leave the request intact."
+case = "A shifted repeat can have many positional mismatches but need only an insertion and a deletion."
+code = [
+  "src/alignment/checkpoint.rs#diagonal_trace",
+  "src/alignment/checkpoint.rs#probe",
+  "src/alignment.rs#longer_path",
+  "src/dispatch.rs#try_diagonal",
+]
+contract = "docs/alignment.md#reading-the-edit-path"
+argument = [
+  "docs/proofs/algorithm-selection.md#what-a-restart-can-prove",
+  "docs/proofs/exact-corridors.md#from-the-pilot-to-a-certified-region",
+]
+compare = [
+  "src/tests/alignment.rs#global_trace_after_matching_islands_checks_the_diagonal",
+  "src/tests/alignment.rs#bounded_global_substitutions_and_a_cheaper_indel_path",
+  "src/tests/alignment.rs#inconclusive_global_proof_can_fall_back_to_an_exact_path",
+]
+control = "Use full scalar scores and replay on substitutions, matching islands and a cheaper displaced alternative."
+support = ["src/tests/oracle.rs"]
+requires = ["unit-backend"]
+status = "partial"
+open = "An attractive displacement sample is insufficient to force an edit script."
+review = "Check h=1, equality at the bound, a cheaper gapped route and an inconclusive verifier."
+
+[unit-trace]
+claim = "The pinned and single-anchor path calls recover one full-query optimal script at the reported score in original coordinates."
+for_each = "All global, prefix and suffix alignment calls, including empty cores, a failed small probe and a hinted backend restart."
+boundary = "Restore pinned matches exactly once. Reverse traversal must produce forward runs. Query-only consumes Insert, target-only Delete. Drop zero lengths and merge adjacent equal operations."
+assumes = "Restart at the effective original bound if a predicted band misses. Paths own their output after scratch reuse. Both ends are pinned only in global mode."
+case = "For prefix A against AT, a zero-cost match excludes the trailing T. For suffix A against TA the matching span starts at one."
+code = [
+  "src/alignment.rs#align",
+  "src/alignment.rs#align_at_most",
+  "src/alignment.rs#prefix_align",
+  "src/alignment.rs#suffix_align",
+  "src/alignment.rs#prefix_align_at_most",
+  "src/alignment.rs#suffix_align_at_most",
+  "src/alignment.rs#search",
+  "src/alignment.rs#longer_path",
+  "src/alignment.rs#span",
+  "src/alignment.rs#single",
+  "src/alignment.rs#restore",
+  "src/alignment.rs#finish",
+  "src/path.rs#from_edlib",
+]
+contract = "docs/alignment.md#reading-the-edit-path"
+argument = [
+  "docs/proofs/traceback.md#when-the-fronts-go-past-one-another",
+  "docs/proofs/algorithm-selection.md#what-a-restart-can-prove",
+]
+compare = [
+  "src/tests/alignment.rs#exhaustive_binary_alignment_paths_through_four_bytes",
+  "src/tests/alignment.rs#mixed_indels_replay_with_slack_at_either_anchor",
+  "src/tests/alignment.rs#global_forecasts_restart_with_the_original_cutoff",
+  "src/tests/alignment.rs#underestimated_myers_band_retries_a_dense_middle",
+]
+control = "Replay runs and compare scores with scalar rows or attainable marker-byte lower bounds across ordinary and restarted requests."
+tests = [
+  "src/tests/alignment.rs#alignment_trims_only_the_ends_it_pins",
+  "src/tests/alignment.rs#clustered_edits_around_a_shifted_or_repetitive_interior",
+  "src/tests/alignment.rs#dense_edits_still_give_exact_paths_at_the_cutoff",
+  "src/tests/alignment.rs#many_spaced_substitutions_still_give_an_exact_path",
+]
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/levenshtein.rs"]
+requires = ["path-ops", "unit-checkpoints", "unit-diagonal", "partition-replay", "flank-range"]
+status = "partial"
+open = "Replay establishes a path at the returned price. Optimality still requires each scoring route. Exact tied runs are not promised across calls."
+review = "Review both frame orientations and all early returns, especially vacuous bounds, gap-only calls and retry."

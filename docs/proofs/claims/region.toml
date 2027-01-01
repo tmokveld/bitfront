@@ -1,0 +1,251 @@
+[region-axes]
+claim = "Each eligible overlap has one complete spelling with both free flanks and the charged walk between the named cuts."
+for_each = "All prepared graphs and all four nonnegative allowances, including empty paths and empty charged intervals."
+boundary = "Check each query allowance independently against m. Graph allowances can exceed any spelling. A nonzero skipped query prefix requires the source and a nonzero skipped query suffix requires a direct stop."
+assumes = "Shortest prefix includes its vertex. Shortest suffix excludes it. Join witnesses at the exact same cut. Acyclicity permits the concatenation."
+case = "XA versus YA with one free prefix byte on each side cannot seed at (1,1). The apparent free A-only match is illegal."
+code = [
+  "src/graph/clipped.rs#distances",
+  "src/graph/clipped.rs#overlap",
+  "src/graph/clipped.rs#first",
+  "src/graph/clipped.rs#scan",
+  "src/graph/overlap.rs#FreeEnds",
+  "src/graph/overlap.rs#align_overlap_at_most",
+  "src/graph/clipped.rs#new",
+]
+contract = "docs/graph.md#bound-an-overlap"
+argument = ["docs/proofs/graph-alignment.md#which-overlaps-are-legal"]
+compare = [
+  "src/graph/tests/clipped.rs#all_axis_limits_through_two_nodes",
+  "src/graph/tests/clipped.rs#clipped_intervals_through_four_nodes",
+]
+control = "Enumerate charged subintervals inside complete raw walks and check both flank limits without the distance summaries."
+tests = [
+  "src/graph/tests/clipped.rs#flanks_follow_real_branches_and_allow_internal_stops",
+  "src/graph/tests/clipped.rs#invalid_limits_overflow_and_reuse",
+  "src/graph/tests/intervals.rs#independent_crop_and_script_choices",
+]
+support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs", "src/graph/tests/oracle.rs"]
+requires = ["graph-dag"]
+status = "partial"
+open = "Arbitrary large reconverging paths with repeated labels are outside the exhaustive panel."
+review = "Recheck both distance passes and every start and stop predicate together."
+
+[region-overlap]
+claim = "The overlap minimum includes all legal starts and stops, even a row-zero finish, with no paid state at a free start."
+for_each = "Every legal one-line or two-line overlap, in wide and packed cost computations."
+boundary = "Seed only the two permitted axes with closed zero. Charge the next byte after an allowance. At the final row also include nonterminal cuts within the graph allowance."
+assumes = "Positive extension makes a paid approach to a free axis strictly worse than restarting. Never apply a whole-query reserve or mask."
+case = "Freeing the whole query suffix permits a stop on row zero. Seeding only later rows can miss an empty zero-cost optimum."
+code = [
+  "src/graph/clipped.rs#first",
+  "src/graph/clipped.rs#layer",
+  "src/graph/clipped.rs#scan",
+  "src/graph/scalar.rs#seeded",
+  "src/graph/strip/region.rs#initial",
+  "src/graph/strip/region.rs#fill",
+  "src/graph/strip/region.rs#scan",
+  "src/graph/strip/kernel.rs#source",
+]
+contract = "docs/graph.md#bound-an-overlap"
+argument = [
+  "docs/proofs/graph-alignment.md#which-overlaps-are-legal",
+  "docs/proofs/graph-alignment.md#can-clipped-queries-use-packed-strips",
+]
+compare = [
+  "src/graph/tests/clipped.rs#clipped_intervals",
+  "src/graph/tests/clipped.rs#sparse_permutations_both_orders_and_reductions",
+  "src/graph/tests/regions.rs#two_piece_intervals_through_four_nodes",
+]
+control = "Compare against all scripts on tiny clipped intervals and reductions with independent terminal selection."
+tests = [
+  "src/graph/tests/clipped.rs#worked_examples_and_anchoring",
+  "src/graph/tests/regions.rs#two_line_worked_intervals_and_pairwise_scores",
+]
+support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs"]
+requires = ["region-axes", "graph-tariffs", "strip-border"]
+status = "partial"
+open = "Check the equivalence of all three whole-query reductions under changing free-band sizes and reordered edges."
+review = "Exercise the last free source byte in a strip, its successor and every legal terminal at the allowance."
+
+[region-reset]
+claim = "Local similarity keeps the maximum attainable score at each cut. Only a completed zero restarts a walk."
+for_each = "Every local call with a positive reward, positive mismatch penalty and positive extension on each line."
+boundary = "Floor every penalized offer at zero. Every rewarded pair may start at zero. A zero paid field cannot confer a free opening. Stop traceback on a completed zero before a tying move."
+assumes = "At most one reward per consumed query byte. Every consumed path extends to a full spelling. Separate incoming extrema for every paid deletion."
+case = "AXBB versus AYBB at reward and mismatch two, gap 2n. The zero after AX and AY gives way to just BB."
+code = [
+  "src/graph/local.rs#new",
+  "src/graph/local.rs#two_piece",
+  "src/graph/clipped.rs#first",
+  "src/graph/clipped.rs#layer",
+  "src/graph/trace.rs#clipped",
+  "src/graph/clipped.rs#local",
+  "src/graph/local.rs#align",
+  "src/graph/local.rs#score",
+]
+contract = "docs/graph.md#find-a-local-match"
+argument = ["docs/proofs/graph-alignment.md#where-can-local-alignment-restart"]
+compare = [
+  "src/graph/tests/clipped.rs#clipped_intervals_through_four_nodes",
+  "src/graph/tests/clipped.rs#pairwise_scores_on_chains",
+]
+control = "Compare local prices with exhaustive interval scoring and pairwise local alignment on chains."
+tests = ["src/graph/tests/clipped.rs#local_restarts_ties_and_branch_choice"]
+support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs"]
+requires = ["graph-dag", "graph-tariffs"]
+status = "partial"
+open = "Pairwise chain agreement concerns scores. It cannot establish graph tie order or restart coordinates."
+review = "Test zero plateaus and reopening after every change to reward arithmetic or state initialization."
+
+[region-scale]
+claim = "Reducing graph prices by a common unit preserves both objectives and all attaining predecessors after exact restoration."
+for_each = "Each clipped packed trial, with either number of lines and any common divisor selected by the worker."
+boundary = "Recover openings in wide arithmetic first. Multiply the optimum back before the original inclusive comparison. Refuse failed restoration and restart in original units."
+assumes = "The positive divisor divides reward, mismatch, every opening and extension. Full-width retry receives the unscaled job."
+case = "A reduced local score of three in units of ten qualifies at 30 and fails at 31. An original first gap charge can exceed usize."
+code = [
+  "src/graph/strip/region.rs#units",
+  "src/graph/strip/region.rs#attempt",
+  "src/graph/clipped.rs#solve",
+  "src/graph/strip.rs#Fees",
+  "src/affine/mod.rs#gcd",
+]
+contract = "docs/graph.md#choose-a-gap-penalty"
+argument = ["docs/proofs/graph-alignment.md#can-clipped-queries-use-packed-strips"]
+compare = ["src/graph/tests/clipped.rs#common_price_unit_preserves_placements_and_unrounded_bounds"]
+control = "Compare scaled and reduced costs with a separately computed whole-gap or interval winner and rescore the script."
+tests = ["src/graph/tests/clipped.rs#restoring_a_price_can_overflow_after_the_lanes_fit"]
+requires = ["graph-overflow", "graph-tariffs"]
+status = "partial"
+open = "Test arithmetic on narrower hosts and on jobs with different common divisors sharing one worker."
+review = "Recheck divisibility including the match reward and the ordering of restoration, comparison and traceback."
+
+[region-lanes]
+claim = "Packed local insertion scans and paid-field correction reproduce the live wide maxima or decline on saturation."
+for_each = "Each full or partial eight-lane vector across every legal rank and both affine lines."
+boundary = "Shift by 1, 2 and 4, clamp penalties at zero and restore openings from previous H. A live 65,535 declines even if later scores drop. Exclude padding from detection."
+assumes = "Only a rewarded pair can increase H. Carry actual H and both paid values. All live cells participate, with no whole-query filter."
+case = "A padded zero can match a literal zero label after the last query byte. It cannot win or force a retry."
+code = [
+  "src/graph/strip/region/similarity.rs#fill",
+  "src/graph/strip/region/similarity.rs#slide",
+  "src/graph/strip/region/similarity.rs#shift",
+  "src/graph/strip/region.rs#eligible",
+  "src/graph/strip/region.rs#attempt",
+  "src/graph/strip/region.rs#scan",
+]
+contract = "docs/graph.md#find-a-local-match"
+argument = ["docs/proofs/graph-alignment.md#can-clipped-queries-use-packed-strips"]
+compare = ["src/graph/strip/region/tests.rs#all_live_fields_including_partial_lanes_and_retired_ranks"]
+control = "Compare live tile fields with scalar region layers and circular reductions with a wide result after poisoning storage."
+tests = [
+  "src/graph/strip/region/tests.rs#no_saturated_answer_or_false_miss",
+  "src/graph/strip/region/tests.rs#ignored_padding_cannot_win_or_saturate",
+]
+support = ["fuzz/fuzz_targets/shared/modes.rs", "fuzz/fuzz_targets/graph.rs"]
+requires = ["region-reset", "region-scale", "strip-retire"]
+status = "partial"
+open = "The tests sample field values. Hardware saturation and lane ordering still need cross-target validation."
+review = "Audit the actual sentinel scan, every carry and the live final length when changing vector layout."
+
+[region-end]
+claim = "Endpoint selection preserves the contract's priority independently of storage or retirement order."
+for_each = "All local and overlap calls, for each tied maximum or minimum, including the empty answer."
+boundary = "Local prefers smaller query end then stable ID. Overlap prefers smaller stable ID then query end. At zero local returns the empty source interval. Thresholds include equality."
+assumes = "Every eligible live cell competes. Within one local tile the earliest occurrence of its maximum suffices. Reduce the whole tile before reusing its slot."
+case = "Two tied matches ending earlier in the query at a larger ID and later at a smaller ID must be compared in objective order."
+code = [
+  "src/graph/clipped.rs#offer",
+  "src/graph/clipped.rs#accept",
+  "src/graph/clipped.rs#scan",
+  "src/graph/strip/region.rs#score",
+  "src/graph/strip/region.rs#scan",
+  "src/graph/local.rs#align_at_least",
+  "src/graph/overlap.rs#score_overlap",
+]
+contract = "docs/graph.md#read-the-result"
+argument = [
+  "docs/proofs/graph-alignment.md#where-can-local-alignment-restart",
+  "docs/proofs/graph-alignment.md#which-overlaps-are-legal",
+]
+compare = [
+  "src/graph/tests/clipped.rs#sparse_permutations_both_orders_and_reductions",
+  "src/graph/tests/clipped.rs#clipped_intervals_through_four_nodes",
+]
+control = "Use explicit interval candidates on sparse IDs to choose a winner independently of graph traversal order."
+tests = [
+  "src/graph/tests/clipped.rs#local_restarts_ties_and_branch_choice",
+  "src/graph/tests/regions.rs#two_line_limits_empty_walks_and_sparse_ties",
+  "tests/graph.rs#graph_workers_use_stable_cuts_across_objectives",
+]
+support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs"]
+requires = ["region-overlap", "region-lanes", "region-scale"]
+status = "partial"
+open = "Indexing and retirement order are separate from the mathematical existence of a least endpoint."
+review = "Compare full endpoint keys for ties in different tiles, before and after the winning slab and at row zero."
+
+[region-replay]
+claim = "Recovery from the winning slab yields the preferred query interval, excluded left cut, consumed walk and coalesced edits."
+for_each = "Every successful overlap and local traceback, even when the winning slab is no longer resident."
+boundary = "Use the slab above a boundary row. Keep all lines and direction until an opening. Interior zero-cost matches still trace. Local completed zero stops anywhere."
+assumes = "Refill all ranks with original axis semantics and the same arithmetic used to choose the winner. No new endpoint selection during refill."
+case = "An early matching island followed by many costly rows can win entirely before the final saved slab."
+code = [
+  "src/graph/clipped.rs#place",
+  "src/graph/clipped.rs#fill",
+  "src/graph/strip/region.rs#attempt",
+  "src/graph/strip/region.rs#region",
+  "src/graph/trace.rs#clipped",
+  "src/graph/trace.rs#take",
+  "src/graph/trace.rs#step",
+  "src/graph/trace.rs#finish",
+]
+contract = "docs/graph.md#read-the-result"
+argument = ["docs/proofs/graph-alignment.md#can-clipped-queries-use-packed-strips"]
+compare = [
+  "src/graph/strip/region/tests.rs#winner_earlier_than_the_last_slab",
+  "src/graph/tests/clipped.rs#every_seam_before_inside_and_after_an_island",
+]
+control = "Compare forced strips and wide runs at different seams, including a winning endpoint in an earlier slab."
+tests = [
+  "src/graph/tests/clipped.rs#paid_deletion_crosses_a_join_and_opposing_gaps_pay_separately",
+  "tests/graph_memory.rs#clipped_calls_survive_refusals_including_output_growth",
+]
+support = [
+  "src/graph/tests/intervals.rs",
+  "src/graph/tests/whole.rs",
+  "fuzz/fuzz_targets/shared/modes.rs",
+  "fuzz/fuzz_targets/graph.rs",
+]
+requires = ["region-end", "graph-feasible", "strip-storage"]
+status = "partial"
+open = "Full backward traversal through arbitrary tied slabs and refills still needs comparison against an independently recovered walk."
+review = "Inspect branch order, cursor handoff, final reversal and query start after changing trace or scale."
+
+[region-fallback]
+claim = "Clipped requests bypass whole-query pruning and recover from a compact refusal without changing objective or threshold."
+for_each = "Each clipped request with no usable compact answer and each score-only path."
+boundary = "Refuse trial on unrepresentable fees, saturation, failed scale restoration or refused storage. Local overflow is an error. Overlap above an explicit maximum is a miss."
+assumes = "Use the original prices and limit at wide entry. Scores scan all eligible rows and avoid traceback workspace."
+case = "A poor first strip followed by a high local island invalidates any rejection based solely on the first strip."
+code = [
+  "src/graph/clipped.rs#solve",
+  "src/graph/clipped.rs#score",
+  "src/graph/clipped.rs#accept",
+  "src/graph/strip/region.rs#attempt",
+  "src/graph/local.rs#score_at_least",
+  "src/graph/overlap.rs#score_overlap_at_most",
+  "src/graph/overlap.rs#align_overlap",
+]
+contract = "docs/graph.md#reuse-a-worker"
+argument = ["docs/proofs/graph-alignment.md#can-clipped-queries-use-packed-strips"]
+tests = [
+  "src/graph/strip/region/tests.rs#no_saturated_answer_or_false_miss",
+  "tests/graph_memory.rs#no_path_allocation_or_history_needed_for_clipped_scores",
+  "src/graph/tests/clipped.rs#invalid_limits_overflow_and_reuse",
+]
+requires = ["region-end", "graph-allocation"]
+status = "partial"
+open = "No exhaustive check of combined allocator failures and an unrepresentable optimum."
+review = "Follow both score-only and path branches across each disabled, refused and successful attempt."

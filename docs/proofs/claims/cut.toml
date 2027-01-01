@@ -1,0 +1,209 @@
+[cut-index]
+claim = "A unique-word certificate can count only a verified unique occurrence or a word genuinely missing from the other string."
+for_each = "Disjoint query words and every potential opposing start, including overlapping target occurrences, repeats, table collisions and displaced chain members."
+boundary = "A lost slot, repeated projection or unverified candidate earns no uniqueness. Discarding a detour cannot change a present word into a missing one."
+assumes = "The packed key matches the rolling key at each shift. Reserved encodings stay distinct from every live entry. Accepted placements require full literal bytes."
+case = "An all-ones key remainder can collide with the empty slot marker. Treating it as a real hit can change a cut."
+code = [
+  "src/affine/grid/anchors.rs#letter",
+  "src/affine/grid/anchors.rs#packed",
+  "src/affine/grid/anchors.rs#word_key",
+  "src/affine/grid/anchors.rs#hash",
+  "src/affine/grid/anchors.rs#fill",
+  "src/affine/grid/anchors.rs#find",
+  "src/affine/grid/anchors.rs#index",
+  "src/affine/grid/anchors.rs#scan",
+  "src/affine/grid/anchors.rs#NOWHERE",
+  "src/affine/grid/anchors.rs#UNKNOWN",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#cuts-at-words-that-occur-once"]
+compare = [
+  "src/affine/grid/anchors.rs#every_slot_winner_agrees_with_an_unpacked_table",
+  "src/affine/compute/cuts/tests.rs#full_table_at_production_word_lengths",
+]
+control = "Compare projected slot winners with an unpacked ordered map and check candidate pieces against a full optimum."
+tests = [
+  "src/affine/grid/anchors.rs#an_empty_slot_must_reject_an_all_ones_remainder",
+  "src/affine/grid/anchors.rs#packed_key_agrees_with_the_rolling_search",
+  "src/affine/grid/anchors.rs#only_literal_matches_can_be_unique_and_only_missing_words_get_credit",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["affine-prices"]
+status = "partial"
+open = "Changing the sampled words can weaken the certificate. It must never create credit for an unchecked occurrence."
+review = "Compare packed and unpacked positions with repeated, absent and colliding keys at every alignment."
+
+[cut-chain]
+claim = "Only a monotone chain with independently priced intervals can serve as the guide for certified cuts."
+for_each = "Longer and shorter input in either order, consecutive candidate centers with disjoint short words and possibly overlapping long words."
+boundary = "Recover increasing target centers after tail replacement. Dropping a detour changes the proposed chain only. Price each interval as a feasible route between those centers."
+assumes = "A replacement can restore an older rank on the backward traversal. Weighted guide scoring is a proposal, separate from the disjoint word count used by cuts."
+case = "Increasing centers of overlapping long words are legal. Reusing an overwritten tail newer than the next chosen word can reverse their order."
+code = [
+  "src/affine/grid/anchors.rs#longest",
+  "src/affine/grid/anchors.rs#for_cuts",
+  "src/affine/grid/anchors.rs#best",
+  "src/affine/grid/anchors.rs#anchors",
+  "src/affine/grid/cuts.rs#plan",
+  "src/affine/grid/cuts.rs#refine",
+  "src/affine/grid/cuts.rs#enough",
+  "src/affine/grid/cuts.rs#fits",
+  "src/affine/grid/cuts.rs#hopeless",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#cuts-at-words-that-occur-once"]
+compare = ["src/affine/compute/cuts/tests.rs#full_table_at_production_word_lengths"]
+control = "Compare the priced result of joining candidate pieces with unrestricted whole-gap alignment and script replay."
+tests = [
+  "src/affine/grid/anchors.rs#undoing_tail_replacements_recovers_a_longest_chain",
+  "src/affine/grid/anchors.rs#dropping_a_detour_never_earns_missing_word_credit",
+  "src/affine/grid/cuts.rs#overlapping_target_words_do_not_lose_two_halves",
+  "src/affine/grid/anchors.rs#a_chain_is_worth_as_much_as_any",
+  "src/affine/grid/anchors.rs#a_detour_is_left_out_if_its_words_do_not_pay_for_it",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["cut-index"]
+status = "partial"
+open = "A long chain need not be optimal. Existence of an affordable concatenation requires the later contact test."
+review = "Check displaced tails, a pruned turn, both axis orders and interval prices through overlapping target words."
+
+[cut-contact]
+claim = "Selected word centers can be imposed together as closed contacts on at least one optimum."
+for_each = "Global pieces with known feasible prices and disjoint credited words of length at least two."
+boundary = "With credit z=min(X,g(1)−e,4e), subtract e times drift and cumulative credit from guide price. Minimum before a cut must reach maximum after it plus z. Use the original intact contacts to replace skipped intervals."
+assumes = "A center lies between matches in an intact word. Only chain words or certified missing words can earn disruption credit. Preserve the far-corner count and consistent normalized units."
+case = "Two one-byte closed subproblems cost 16 when a continuing two-byte gap costs 10. An arbitrary shared vertex is an unsafe cut."
+code = [
+  "src/affine/grid/cuts.rs#Node",
+  "src/affine/grid/cuts.rs#Stretch",
+  "src/affine/grid/cuts.rs#cuts",
+  "src/affine/grid/cuts.rs#certify_cuts",
+  "src/affine/grid/cuts.rs#refine",
+  "src/affine/grid.rs#disruption",
+  "src/affine/grid.rs#extend",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/contacts.md#contacts",
+  "docs/proofs/contacts.md#cuts-at-words-that-occur-once",
+  "docs/proofs/affine-anchors.md#how-many-words-can-a-cheaper-path-disrupt",
+]
+compare = [
+  "src/affine/compute/cuts/tests.rs#full_table_at_production_word_lengths",
+  "src/affine/compute/cuts/tests.rs#gaps_may_touch_a_cut",
+]
+control = "Compute the unrestricted optimum and reprice the joined path, including examples where a gap touches a proposed cut."
+tests = [
+  "src/affine/compute/cuts/tests.rs#a_larger_credit_or_smaller_threshold_is_wrong",
+  "src/affine/compute/cuts/tests.rs#words_of_a_wrong_turn_earn_no_credit",
+  "src/affine/grid/cuts.rs#stretches_have_the_cuts_of_their_words",
+  "src/affine/grid/cuts.rs#credit_is_in_common_units_even_with_a_dominated_piece",
+  "src/affine/compute/cuts/tests.rs#pieces_between_cuts_add_up_to_the_optimum",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["cut-chain", "shortcut-locked"]
+status = "partial"
+open = "This is an existence argument for the combined optimum. It need not preserve every tied path or all intact words after replacement."
+review = "Force equality of the threshold, an open gap at an ordinary vertex, simultaneous and recursively refined cuts."
+
+[cut-join]
+claim = "A split result is consumed only by a caller prepared to solve every piece with its own remaining allowance and assemble them in order."
+for_each = "Fixed forward global requests with a plan, including maximum caller budgets, flipped inputs, restored common ends and summaries."
+boundary = "A break with pending pieces is not an alignment miss. Solve backwards, subtract each exact normalized price and preserve its script bound. A certified piece exceeding the remainder rules out the whole."
+assumes = "Cuts admit a closed optimum. Preserve gap direction and combine equal adjacent operations at seams. Trace each piece before reusing its buffers. A score never needs a script."
+case = "Two individually representable pieces can exceed the remaining normalized limit when added. A saturated partial sum cannot be returned as a hit."
+code = [
+  "src/affine/compute/cuts.rs#split",
+  "src/affine/compute/cuts.rs#joined",
+  "src/affine/compute/cuts.rs#cut_or_solve",
+  "src/affine/compute/cuts.rs#assemble",
+  "src/affine/compute/cuts.rs#matched",
+  "src/affine/compute/cuts.rs#next",
+  "src/affine/compute.rs#solve_or_split",
+  "src/affine/compute/dense/offsets.rs#discard_wide",
+  "src/affine/grid/cuts.rs#Plan",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#cuts-at-words-that-occur-once"]
+compare = [
+  "src/affine/compute/cuts/tests.rs#summed_pieces_obey_the_public_limit_before_rescaling",
+  "src/affine/compute/cuts/tests.rs#no_cut_keeps_the_usual_path",
+  "src/affine/compute/cuts/tests.rs#gaps_may_touch_a_cut",
+]
+control = "Compare summed prices and bounded interfaces with an uncut scalar global solve and check replay at cut positions."
+tests = [
+  "src/affine/compute/cuts/tests.rs#only_a_caller_with_room_for_the_pieces_can_stop_at_a_split",
+  "src/affine/grid/cuts.rs#adjacent_free_pieces_collapse_to_one_run",
+  "src/affine/compute/cuts/tests.rs#successful_cutoffs_keep_the_unbounded_script",
+  "src/affine/compute/cuts/tests.rs#a_long_piece_need_not_double_later_trace_rows",
+  "src/affine/compute/cuts/tests.rs#long_pairs_keep_their_price",
+  "src/affine/compute/cuts/tests.rs#noisy_pairs_may_go_to_a_strip_first",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["cut-contact", "affine-units", "front-compose"]
+status = "partial"
+open = "Joining one optimum is weaker than selecting the same path at every successful cutoff. The plan used for a trace cannot depend on an arbitrary tight price."
+review = "Check normalized MAX, zero-cost neighbors, reversal, allocation reuse and all consumers of the break signal."
+
+[cut-repair]
+claim = "A short repair walk supplies an upper script and can split at a literal stretch only when every cheaper route is allowed by the cut proof."
+for_each = "Near-global edits in a trimmed fixed pair with eligible prices, positive opening and usable word credit."
+boundary = "A completed step at diagonal k requires at least g(|k|)+g(|d−k|)−g(|d|) excess. For uniqueness check all competitor diagonals, including when the guide lies outside them."
+assumes = "Test a full word of eight bytes at every alternative displacement. Moving an intact contact back to the start of its matching stretch adds no cost. A walk refusal preserves the original problem."
+case = "A guide word outside the cheaper band can have exactly one different copy inside. Counting one occurrence as unique would force the wrong cut."
+code = [
+  "src/affine/compute/near.rs#repairs",
+  "src/affine/compute/near.rs#near",
+  "src/affine/compute/near.rs#walk",
+  "src/affine/compute/near.rs#alone",
+  "src/affine/compute/near.rs#cut",
+  "src/affine/compute/near.rs#visit",
+  "src/affine/compute/near.rs#rest",
+  "src/affine/compute/near.rs#Prefix",
+  "src/affine/compute/cuts.rs#join",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#the-corners-alone", "docs/proofs/contacts.md#cuts-at-words-that-occur-once"]
+compare = [
+  "src/affine/compute/near.rs#sliding_a_gap_can_remove_one_substitution_between_cuts",
+  "src/affine/compute/near.rs#any_script_leads_to_the_optimum",
+]
+control = "Use an independent global recurrence on inputs needing different repairs and replay the completed scripts."
+tests = ["src/affine/compute/near.rs#a_cutoff_does_not_change_who_answers"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["cut-contact", "shortcut-forecast"]
+status = "partial"
+open = "The complete-step drift argument cannot be used inside a gap. Word and work thresholds can only abandon or schedule the attempt."
+review = "Force a false guide, a copy at an extreme displacement and a gap sliding across the proposed stretch."
+
+[cut-excess]
+claim = "An accepted local repair subproblem attains the least affordable excess over mandatory drift or is resolved by the complete solver."
+for_each = "Whole-step subproblems inside a certified fixed-global repair, including narrow excess searches, failed budgets and traceback."
+boundary = "A gap transition adds its price plus the change in remaining compulsory cost. Use only affordable diagonal masks. A partial failure can delegate the subproblem with the proposed script as ceiling."
+assumes = "Only closed-step states can use this excess pricing. A zero-excess compulsory gap needs processing at the same level. Restore original orientation, prices and runs on every handoff."
+case = "A single gap that slides past a substitution may save its entire mismatch price. Trusting the repair's first gap position can overprice the piece."
+code = [
+  "src/affine/compute/near.rs#Reaches",
+  "src/affine/compute/near.rs#step",
+  "src/affine/compute/near.rs#search",
+  "src/affine/compute/near.rs#settle",
+  "src/affine/compute/near.rs#part",
+  "src/affine/compute/near.rs#elsewhere",
+  "src/affine/compute/near.rs#trace",
+  "src/affine/compute/cuts.rs#other",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/contacts.md#the-corners-alone"]
+compare = [
+  "src/affine/compute/near.rs#a_cheap_excess_is_exact_at_every_cutoff",
+  "src/affine/compute/near.rs#close_calls",
+  "src/affine/compute/near.rs#any_script_leads_to_the_optimum",
+]
+control = "Compare the excess result after restoring mandatory cost with full global prices on nearby and repaired cases."
+tests = ["src/affine/compute/near.rs#a_cutoff_does_not_change_who_answers"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["cut-repair", "cut-join"]
+status = "partial"
+open = "The displacement argument alone does not establish all exclusions between successive paid moves. Keep exact full-table controls for them."
+review = "Test consecutive opposing moves, an exact drift-only crossing, a refused excess scope and tight path recovery."

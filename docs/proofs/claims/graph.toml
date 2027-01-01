@@ -1,0 +1,404 @@
+[graph-builder]
+claim = "Building sequences preserves literal labels, insertion-order IDs and exactly the requested connections, with inferred endpoints."
+for_each = "Every DagBuilder, segment handle and deferred build result."
+boundary = "IDs start at one. The empty graph spells only the empty string. A nonempty builder needs allow_empty for the direct edge."
+assumes = "Owner tokens do not wrap or alias. Only roots and leaves gain inferred edges. The first recorded error survives until build."
+case = "Two distinct builders both assign their first byte ID one. A handle from the other builder must fail."
+code = [
+  "src/graph/builder.rs#take_owner",
+  "src/graph/builder.rs#sequence",
+  "src/graph/builder.rs#connect",
+  "src/graph/builder.rs#build",
+  "src/graph/dag.rs#prepare",
+  "src/graph/builder.rs#allow_empty",
+  "src/graph/builder.rs#ids",
+  "src/graph/builder.rs#new",
+]
+contract = "docs/graph.md#prepare-two-alternatives"
+compare = ["tests/graph.rs#every_connection_pattern_on_three_multibyte_segments"]
+control = "A transitive closure on three raw segments finds cycles. Construct the expected edge set before calling the builder."
+tests = [
+  "tests/graph.rs#deferred_errors_are_sticky_and_handles_are_local",
+  "src/graph/builder.rs#builder_tokens_cross_the_32_bit_boundary_and_never_wrap",
+  "tests/graph.rs#segments_own_their_labels_and_keep_their_ids",
+  "tests/graph.rs#branch_then_rejoin",
+]
+support = ["fuzz/fuzz_targets/graph.rs"]
+requires = ["graph-dag"]
+status = "partial"
+open = "The connectivity panel is small. Recheck token exhaustion and locking on hosts without 64-bit atomics."
+review = "Inspect handle checks, deferred errors, sequence ownership and inferred endpoint insertion."
+
+[graph-dag]
+claim = "Explicit construction accepts exactly well-formed finite byte DAGs with every vertex on a complete path, subject to representability and storage."
+for_each = "All node and arc lists, including sparse IDs, arbitrary order and an empty byte set."
+boundary = "Reserve zero and usize::MAX. Reject repeated nodes or edges, unknown IDs, bad directions, missing connectivity and cycles. A reported cycle vertex lies on a cycle."
+assumes = "All non-source vertices have parents and all non-sink vertices have successors. A complete reverse topological pass is necessary. Preserve original IDs apart from rank."
+case = "A stem leading into a cycle can survive elimination without lying on the cycle. Following residual successors must pass the stem."
+code = [
+  "src/graph/dag.rs#new_detailed",
+  "src/graph/dag.rs#prepare",
+  "src/graph/dag.rs#build",
+  "src/graph/dag.rs#dense",
+  "src/graph/mod.rs#Error",
+  "src/graph/dag.rs#edges",
+  "src/graph/dag.rs#new",
+  "src/graph/dag.rs#nodes",
+]
+contract = "docs/graph.md#supply-explicit-ids-and-endpoints"
+compare = [
+  "src/graph/tests/exhaustive.rs#every_walk_and_topology_through_four_nodes",
+  "src/graph/tests/scoring.rs#every_orientation_on_three_nodes_including_cycles",
+  "src/graph/dag.rs#dense_adjacency_matches_public_preparation",
+]
+control = "Enumerate raw walks and topology validity, then compare the prepared edges and predecessor slices."
+tests = [
+  "tests/graph.rs#explicit_diagnostics_preserve_the_original_error",
+  "src/graph/dag.rs#dense_slots_and_edge_order_are_checked",
+  "src/graph/tests/mod.rs#malformed_graphs",
+  "src/graph/tests/mod.rs#all_byte_labels_are_literal",
+]
+support = ["src/graph/tests/oracle.rs"]
+status = "partial"
+open = "No exhaustive test covers all sparse ID orders or storage failures. Recheck the dense constructor separately."
+review = "Audit slot lookup, arc sorting, degree arithmetic, cycle witnesses and rank-to-ID mapping."
+
+[graph-cuts]
+claim = "Global, prefix and infix consume the whole query against a legal part of one complete spelling."
+for_each = "Every validated graph and query, with one or two gap lines."
+boundary = "Global runs from source to a sink predecessor. Prefix starts at source and can stop at any cut. Infix uses any connected pair of cuts. The left cut is excluded."
+assumes = "Coverage supplies the free flanks. An initial paid deletion cannot beat starting later on a free first row. Query insertions remain charged."
+case = "On A and C as disconnected alternatives, AC cannot match exactly. Adding an edge from A to C permits the exact walk."
+code = [
+  "src/graph/scalar.rs#start",
+  "src/graph/scalar.rs#finish",
+  "src/graph/placement.rs#align_infix_at_most",
+  "src/graph/placement.rs#align_prefix_at_most",
+  "src/graph/mod.rs#align_at_most",
+  "src/graph/pieces.rs#align_at_most",
+  "src/graph/placement.rs#align_prefix",
+  "src/graph/placement.rs#id",
+  "src/graph/placement.rs#score_infix",
+]
+contract = "docs/graph.md#choose-what-to-align"
+argument = ["docs/proofs/graph-alignment.md#cuts-and-prices"]
+compare = [
+  "src/graph/tests/placement.rs#prefixes_through_three_nodes",
+  "src/graph/tests/placement.rs#infixes_through_three_nodes",
+  "src/graph/tests/regions.rs#two_piece_intervals",
+  "src/graph/tests/placement.rs#infixes_through_four_nodes",
+  "src/graph/tests/placement.rs#prefixes_through_four_nodes",
+]
+control = "Enumerate intervals of raw spellings, including empty ones, and compare the selected cuts and script."
+tests = [
+  "src/graph/tests/mod.rs#endpoint_edges_and_recombination_change_the_objective",
+  "src/graph/tests/placement.rs#infix_can_be_empty_and_charges_both_query_flanks",
+  "src/graph/tests/placement.rs#infix_follows_one_path_and_pays_for_internal_deletions",
+  "src/graph/tests/placement.rs#prefix_cuts_are_free_only_after_the_charged_walk",
+  "src/graph/tests/placement.rs#prefix_respects_real_edges_and_stable_cuts",
+]
+support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs", "fuzz/fuzz_targets/graph.rs"]
+requires = ["graph-dag"]
+status = "partial"
+open = "Enumeration covers only bounded path lengths. Recheck admissible starts and stops for each optimized solver."
+review = "Inspect first-row prices, legal terminal sets and both cut IDs when changing modes."
+
+[graph-tariffs]
+claim = "Each maximal gap run pays the smaller whole-line price, including across joins. Opposite adjacent gaps pay separately."
+for_each = "All valid one-line and two-line graph costs, including dominated, equal and crossing lines."
+boundary = "A positive run pays opening plus length times extension. No opening on an empty run. Require positive mismatch and every extension."
+assumes = "A completed state can open either direction. A paid field extends only its own tariff. Splitting cannot improve on one whole gap."
+case = "With 3n and 4+n the lines tie at two bytes. At five bytes the second wins at nine."
+code = [
+  "src/graph/scalar.rs#Prices",
+  "src/graph/scalar.rs#gap",
+  "src/graph/scalar.rs#new",
+  "src/graph/pieces.rs#new",
+  "src/graph/mod.rs#new",
+  "src/affine/mod.rs#Gap",
+]
+contract = "docs/graph.md#choose-a-gap-penalty"
+argument = ["docs/proofs/graph-alignment.md#cuts-and-prices"]
+compare = [
+  "src/graph/tests/pieces.rs#maximal_runs_change_lines_but_opposing_gaps_pay_separately",
+  "src/graph/tests/pieces.rs#reductions_and_permutations_on_sparse_ids",
+]
+control = "Rescore maximal runs and compare with script enumeration and pairwise reductions. Check both orders of the lines."
+tests = [
+  "src/graph/tests/scoring.rs#reject_invalid_penalties_and_unaddressable_storage",
+  "src/graph/tests/mod.rs#empty_paths_opposing_gaps_and_gaps_across_vertices",
+  "src/graph/tests/regions.rs#cheaper_long_run_changes_the_branch",
+]
+support = ["src/graph/tests/scripts.rs", "src/affine/tests/oracle.rs"]
+status = "partial"
+open = "Check prices at and beyond crossovers for each representation of a paid field."
+review = "Reprice complete runs independently after changing validation, first charges or line ordering."
+
+[graph-wide]
+claim = "The wide recurrence computes the least prefix cost at every live field, taking separate incoming minima for completed, paired and paid offers."
+for_each = "Each graph rank and query row of a whole-query cost solve."
+boundary = "Row zero allows paid deletions for anchored modes. Only insertions move down at source. A free seed clears paid states."
+assumes = "Incoming ranks precede the current cell. Every nonempty path ends in a pair, deletion or insertion. Missing offers cannot win."
+case = "A against ABG or XG at (2,5,1) has cheaper completed prefix X. Extending from B still wins seven to eight at G."
+code = [
+  "src/graph/scalar.rs#seeded",
+  "src/graph/scalar.rs#layer",
+  "src/graph/scalar.rs#score",
+  "src/graph/scalar.rs#complete",
+]
+contract = "docs/graph.md#choose-a-gap-penalty"
+argument = ["docs/proofs/graph-alignment.md#cuts-and-prices"]
+compare = [
+  "src/graph/tests/mod.rs#the_best_prefix_and_open_deletion_come_from_different_predecessors",
+  "src/graph/tests/mod.rs#an_open_deletion_can_lose_at_the_join_and_win_at_the_sink",
+]
+control = "Enumerate scripts at joins and replay the winner. Intermediate losing fields are observed through the continuation."
+support = ["src/graph/tests/oracle.rs", "src/graph/tests/scripts.rs"]
+requires = ["graph-tariffs", "graph-cuts"]
+status = "partial"
+open = "Whole-spelling oracles cover selected examples. Shared recurrences in two solvers can share a defect."
+review = "Check initialization, graph order and each incoming reduction separately from the final minimum."
+
+[graph-overflow]
+claim = "A representable optimum survives wider losing offers. An unrepresentable minimum misses a bounded call and raises overflow on an unbounded call."
+for_each = "All graph cost modes and each representable inclusive cutoff."
+boundary = "An exact usize::MAX is finite. Distinguish an explicit maximum from no bound. Similarity checks the maximum before its minimum filter."
+assumes = "Nonnegative costs never recover from saturation above the public range. Use wide addition before narrowing and distinguish allocation errors."
+case = "One mismatch priced at usize::MAX may win exactly. Two such charges can exceed the public word."
+code = [
+  "src/graph/scalar.rs#finish",
+  "src/graph/scalar.rs#INF",
+  "src/graph/mod.rs#score",
+  "src/graph/pieces.rs#score",
+  "src/graph/placement.rs#score_prefix",
+  "src/graph/clipped.rs",
+]
+contract = "docs/graph.md#choose-what-to-align"
+argument = ["docs/proofs/graph-alignment.md#what-a-failed-trial-means"]
+tests = [
+  "src/graph/tests/mod.rs#exact_maximum_overflow_and_a_losing_oversized_candidate",
+  "src/graph/tests/placement.rs#prefix_prices_at_the_word_limit",
+  "src/graph/tests/clipped.rs#invalid_limits_overflow_and_reuse",
+  "src/graph/tests/scoring.rs#extreme_prices_and_reuse_after_overflow",
+  "src/graph/tests/pieces.rs#unpriced_or_unaddressable_inputs",
+  "tests/graph.rs#distinct_validation_and_true_overflow_errors",
+  "src/graph/tests/pieces.rs#literal_bytes_and_limits",
+]
+requires = ["graph-tariffs"]
+status = "partial"
+open = "Word size changes the exact boundary. Recheck both integer widths and translated caller errors."
+review = "Compare winning prices before narrowing, and trace omitted versus explicit bounds through every wrapper."
+
+[graph-end]
+claim = "The least stable ID wins among minimum-cost whole-query ends, independent of graph preparation and edge order."
+for_each = "Every legal final cut tied with the optimum."
+boundary = "Include source when eligible. Resolve the end before any predecessor, including the excluded infix start."
+assumes = "Only a legal stop can win. Use caller IDs and preserve all ties under inclusive filtering."
+case = "Give the last byte ID one. A tied earlier rank with ID 601 must lose."
+code = ["src/graph/scalar.rs#finish", "src/graph/dag.rs#id", "src/graph/placement.rs#cuts"]
+contract = "docs/graph.md#read-the-result"
+argument = ["docs/proofs/graph-alignment.md#cuts-and-prices"]
+tests = [
+  "src/graph/tests/placement.rs#the_last_byte_can_have_the_first_end_id",
+  "src/graph/tests/placement.rs#infix_names_the_excluded_predecessor_and_uses_end_ids_first",
+  "src/graph/tests/pieces.rs#a_wide_join_keeps_the_lowest_stable_id",
+  "src/graph/tests/placement.rs#placements_at_a_wide_join_and_all_byte_values",
+]
+requires = ["graph-wide", "graph-overflow"]
+status = "partial"
+open = "A correct end does not determine the charged start or script. Check the remaining decisions separately."
+review = "Recheck comparison key, terminal eligibility and source priority."
+
+[graph-trace]
+claim = "At each backward step, choose the first attaining operation and predecessor, retaining exactly the gap lines still consistent with the chosen suffix."
+for_each = "Every reachable cursor of a reportable graph winner in wide, packed or wavefront recovery."
+boundary = "After legal stops prefer pair, deletion, insertion. Prefer extension across all edges before any opening, then least stable predecessor ID."
+assumes = "Every queried attainable field is exact. Intersect surviving lines at every step. Only a completed state can stop."
+case = "BA against AAC with mismatch four and gaps 3n and 4+n costs seven. Reviving a losing family can return a script costing nine."
+code = [
+  "src/graph/trace.rs#attaining",
+  "src/graph/trace.rs#step",
+  "src/graph/trace.rs#predecessor",
+  "src/graph/trace.rs#State",
+  "src/graph/trace.rs#new",
+  "src/graph/trace.rs#rank",
+]
+contract = "docs/graph.md#read-the-result"
+argument = [
+  "docs/proofs/graph-alignment.md#cuts-and-prices",
+  "docs/proofs/graph-alignment.md#can-clipped-queries-use-packed-strips",
+]
+compare = [
+  "src/graph/tests/pieces.rs#ties_choose_the_step_and_predecessor_before_the_family",
+  "src/graph/tests/mod.rs#extension_precedes_a_cheaper_id_and_source_precedes_byte_ids",
+]
+control = "Choose among scripts on raw walks and compare backward priorities in ties, including reversed predecessor storage."
+support = ["src/graph/tests/scripts.rs", "src/graph/tests/oracle.rs"]
+requires = ["graph-tariffs", "graph-dag"]
+status = "partial"
+open = "Inspect that every reachable insertion without an extension has an opening. The final equality is a debug assertion."
+review = "Check every equality, the order across incoming edges and carry of both marks on tied steps."
+
+[graph-checkpoint]
+claim = "Wide traceback reconstructs the same fields and backward choices as full history for any valid stride."
+for_each = "Every whole-query placement with interior saves, including partial final slabs."
+boundary = "Save all fields. Give every deletion on a noninitial seam to the preceding slab. At row zero continue to source only when anchored."
+assumes = "A saved layer seeds exactly the original recurrence. The cursor carries rank, direction and all surviving lines across a refill."
+case = "ACG against CA with an internal start can extend an insertion that lost at the AC checkpoint."
+code = [
+  "src/graph/trace.rs#history",
+  "src/graph/trace.rs#place",
+  "src/graph/trace.rs#fill",
+  "src/graph/trace.rs#trace",
+]
+contract = "docs/graph.md#reuse-a-worker"
+argument = ["docs/proofs/graph-alignment.md#can-clipped-queries-use-packed-strips"]
+compare = [
+  "src/graph/tests/traceback.rs#a_more_expensive_insertion_crosses_the_checkpoint",
+  "src/graph/tests/traceback.rs#deletions_stay_on_the_boundary_layer",
+  "src/graph/tests/pieces.rs#losing_open_line_must_cross_joins_and_checkpoints",
+]
+control = "Replay on the raw spelling and vary wide checkpoint spacing. Both spacings share a recurrence."
+tests = [
+  "src/graph/tests/placement.rs#infix_rebuilds_the_free_start_and_keeps_paid_deletions_at_a_save",
+  "src/graph/tests/placement.rs#prefix_maximum_across_slabs_and_a_long_free_suffix",
+  "tests/graph_memory.rs#a_chain_needs_a_border_and_65_tiles",
+]
+requires = ["graph-end", "graph-trace"]
+status = "partial"
+open = "The stride panel exercises small lengths and selected large seams. Validate offsets and cursor state for each new storage layout."
+review = "Recompute saved and active row counts and compare replay with a single slab."
+
+[graph-feasible]
+claim = "A reported graph path consumes exactly its query slice and charged walk, follows real edges and replays at the reported objective value."
+for_each = "Every returned Alignment or Placement, including empty walks."
+boundary = "Half-open query coordinates. The left cut is excluded. Include every deleted vertex, exclude free flanks and coalesce adjacent equal operations."
+assumes = "Emitted pairs compare actual labels. Insert consumes query only. Delete consumes graph only. Reverse the walk and runs once."
+case = "On IDs 9,3,7 the subwalk [3] has cuts (9,3). A numeric interval of IDs is meaningless."
+code = [
+  "src/graph/trace.rs#take",
+  "src/graph/trace.rs#finish",
+  "src/graph/trace.rs#placement",
+  "src/graph/placement.rs#cuts",
+  "src/graph/mod.rs#cigar",
+  "src/graph/placement.rs#cigar",
+]
+contract = "docs/graph.md#read-the-result"
+argument = ["docs/proofs/graph-alignment.md#cuts-and-prices"]
+compare = [
+  "src/graph/tests/differential.rs#whole_runs_and_cuts",
+  "src/graph/tests/differential.rs#randomized_paths_permutations_and_reuse",
+]
+control = "Independently consume the returned edits on the charged subwalk and recompute whole-gap costs."
+support = [
+  "src/graph/tests/oracle.rs",
+  "src/graph/tests/whole.rs",
+  "fuzz/fuzz_targets/graph.rs",
+  "fuzz/fuzz_targets/shared/modes.rs",
+]
+requires = ["graph-trace", "graph-cuts"]
+status = "partial"
+open = "Replay establishes feasibility only. A more expensive valid walk or an equally good disfavored walk can replay perfectly."
+review = "Replay the reported cuts, literal labels, operations, consumption and complete gap costs from raw inputs."
+
+[graph-optimal]
+claim = "Whole-query score and path calls minimize cost over every eligible walk and script, returning a hit exactly through the inclusive bound."
+for_each = "Every supported DAG and global, prefix or infix request that completes without error."
+boundary = "Include empty intervals where legal and recombined paths absent from any input read. A price of k is a hit at k."
+assumes = "Every selected engine preserves all affordable competitors or restarts exactly. Terminal and overflow rules are applied after solving."
+case = "Reads ACT and GCA sharing C can spell ACA at zero. Comparing only submitted walks misses that winner."
+code = [
+  "src/graph/adaptive.rs#score",
+  "src/graph/adaptive.rs#place",
+  "src/graph/mod.rs#align",
+  "src/graph/pieces.rs#align",
+  "src/graph/placement.rs#align_infix",
+  "src/graph/mod.rs#score_at_most",
+  "src/graph/pieces.rs#score_at_most",
+  "src/graph/placement.rs#score_infix_at_most",
+  "src/graph/placement.rs#score_prefix_at_most",
+]
+contract = "docs/graph.md#choose-what-to-align"
+argument = [
+  "docs/proofs/graph-alignment.md#cuts-and-prices",
+  "docs/proofs/graph-alignment.md#what-a-failed-trial-means",
+]
+compare = [
+  "src/graph/tests/exhaustive.rs#through_three_nodes",
+  "src/graph/tests/pieces.rs#pieces_through_three_nodes",
+  "src/graph/tests/regions.rs#two_piece_intervals",
+  "src/graph/tests/placement.rs#placement_random_sparse_ids_and_reuse",
+  "src/graph/tests/exhaustive.rs#through_four_nodes",
+  "src/graph/tests/pieces.rs#pieces_through_four_nodes",
+]
+control = "Enumerate paths and scripts on tiny DAGs and check prices on both sides of the exact cutoff."
+tests = [
+  "src/graph/tests/differential.rs#independent_pairwise_scores_on_single_paths",
+  "src/graph/tests/differential.rs#extended_random_graphs",
+]
+support = [
+  "src/graph/tests/scripts.rs",
+  "src/graph/tests/scoring.rs",
+  "src/graph/tests/oracle.rs",
+  "src/graph/tests/traceback.rs",
+  "fuzz/fuzz_targets/graph.rs",
+]
+requires = ["graph-feasible", "wave-restart", "graph-overflow", "graph-wide"]
+status = "partial"
+open = "Finite enumeration and differential tests leave large mixed dispatches unchecked. Compare hits and misses to an independent unrestricted optimum."
+review = "Compare price and threshold outcome across every forced solver, then assert route completion."
+
+[graph-canonical]
+claim = "A successful bounded graph cost path equals the unbounded winner down to both cuts, IDs and runs across all completing routes."
+for_each = "Every representable global, prefix and infix optimum, including all ties."
+boundary = "End ID first, then the entire reverse decision order including the left cut. Changing input order or swapping lines must preserve the result."
+assumes = "No tied competitor is hidden by screening, saturation or restart. The same cursor sees all required equalities."
+case = "A against AA permits two one-deletion optima. Only deleting the first A matches the preferred last pair."
+code = ["src/graph/adaptive.rs#place", "src/graph/trace.rs#step", "src/graph/trace.rs#placement"]
+contract = "docs/graph.md#read-the-result"
+argument = ["docs/proofs/graph-alignment.md#exact-scores-and-reproducible-walks-on-a-graph"]
+compare = [
+  "src/graph/tests/mod.rs#stable_ids_break_ties_even_when_the_spellings_coincide",
+  "src/graph/tests/whole.rs#complete_matrix_matches_script_enumeration",
+  "src/graph/tests/differential.rs#extended_whole_runs_and_cuts",
+]
+control = "Check the independent whole-gap table against complete script enumeration, then compare production winners including tied IDs."
+tests = ["src/graph/tests/differential.rs#very_different_path_lengths_and_homopolymer_ties"]
+support = [
+  "src/graph/tests/scripts.rs",
+  "src/graph/tests/adaptive.rs",
+  "src/graph/tests/intervals.rs",
+  "fuzz/fuzz_targets/graph.rs",
+]
+requires = ["graph-optimal", "graph-checkpoint", "wave-history", "strip-replay"]
+status = "partial"
+open = "An all-input comparison of returned reports to an independently ordered solver is outstanding."
+review = "Compare ordered full reports, including every intermediate gap decision when a tie changes."
+
+[graph-allocation]
+claim = "An optional reservation may fall back. A required allocation failure reports an error without exposing a partial placement or poisoning the worker."
+for_each = "Every graph worker across size changes, errors, score-only requests and path recovery."
+boundary = "A bounded miss needs no output. A score allocates no walk. The retained cell budget excludes output, temporary outliers and allocator overhead."
+assumes = "Products and byte counts are checked. Only one cell representation is retained. Required growth is fallible even after a failed hint."
+case = "Deny space for a traceback but allow two wide rows. A score must still succeed."
+code = [
+  "src/graph/scalar.rs#storage",
+  "src/graph/trace.rs#history",
+  "src/graph/trace.rs#for_compact",
+  "src/graph/trace.rs#take",
+  "src/graph/adaptive.rs#wide",
+  "src/graph/adaptive.rs#packed",
+  "src/graph/adaptive.rs#new",
+  "src/graph/adaptive.rs#capacities",
+  "src/graph/adaptive.rs#wide_len",
+]
+contract = "docs/graph.md#reuse-a-worker"
+argument = ["docs/proofs/graph-alignment.md#how-much-space-does-a-score-need"]
+tests = [
+  "tests/graph_memory.rs#a_score_can_finish_with_only_two_wide_rows",
+  "src/graph/tests/traceback.rs#checkpoints_and_active_rows_share_one_bounded_cache",
+  "src/graph/tests/adaptive.rs#wavefronts_preserve_the_active_two_piece_cache",
+]
+status = "partial"
+open = "Failure injection exercises specific reservations. It does not bound process memory or operating-system behavior."
+review = "Recheck count products, spill ownership, recovery failures and reuse after an error."

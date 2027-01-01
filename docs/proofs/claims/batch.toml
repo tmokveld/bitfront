@@ -1,0 +1,93 @@
+[batch-request]
+claim = "Each graph batch slot uses its own complete request, with identical semantics to the scalar objective."
+for_each = "Every input position on an immutable DAG in slice and streaming calls, including strand views."
+boundary = "A request replaces the shared bound even with None. Validate prices upfront and overlap limits per read. Omitted maximum and explicit machine maximum differ on overflow."
+assumes = "Query views remain stable across size estimation and execution. No result of an earlier read is used as a bound."
+case = "Two identical reads with None and a zero override can have different results. A bad overlap allowance may affect only the shorter read."
+code = [
+  "src/graph/batch.rs#Request",
+  "src/graph/batch.rs#request",
+  "src/graph/batch.rs#new",
+  "src/graph/batch.rs#cost",
+  "src/graph/batch.rs#score",
+  "src/graph/batch.rs#align",
+  "src/graph/batch/strands.rs#strand_score",
+  "src/graph/batch/strands.rs#strand_align",
+  "src/graph/batch/strands.rs#strands",
+]
+contract = "docs/graph.md#align-independent-reads-in-order"
+argument = ["docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph"]
+compare = [
+  "src/graph/tests/batch.rs#scripts_and_walks_across_all_modes_and_thresholds",
+  "tests/graph_batch.rs#strands_match_separate_scalar_calls_on_the_same_branching_graph",
+]
+control = "Replay scripts on small raw paths and compare stranded reductions with separate scalar calls. Scalar calls share the kernels."
+tests = [
+  "tests/graph_batch.rs#omitted_and_maximum_bounds_exact_overflow_and_recovery",
+  "tests/graph_batch.rs#invalid_configuration_is_eager",
+  "src/graph/batch.rs#dispatch_uses_both_graph_and_query_work",
+  "src/graph/batch.rs#retry_and_fresh_dispatch_on_the_same_worker",
+]
+support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs"]
+requires = ["strand-errors", "graph-optimal", "region-fallback"]
+status = "partial"
+open = "Scalar comparisons cannot detect an error common to both dispatchers. Check overrides in each caller separately."
+review = "Verify which bound enters each operation and how misses and errors share a batch."
+
+[batch-order]
+claim = "Serial and parallel execution produce exactly one result per input, preserving errors and positions."
+for_each = "Every finite input prefix, including duplicates, empty reads, mixed costs and different thread pools."
+boundary = "Indexed collection preserves input order. Each active worker owns scratch during an operation. A query view executes outside the worker lock."
+assumes = "Stable query views, immutable target, indexed parallel collection and freshly initialized solves after errors or a pool change."
+case = "A slow first query followed by a duplicate fast hit and an error cannot publish the fast hit first."
+code = [
+  "src/graph/batch.rs#worker_count",
+  "src/graph/batch.rs#compute",
+  "src/graph/batch.rs#score_batch",
+  "src/graph/batch.rs#align_batch",
+  "src/graph/batch/strands.rs#align_batch",
+  "src/graph/batch/strands.rs#score_batch",
+]
+contract = "docs/graph.md#align-independent-reads-in-order"
+argument = ["docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph"]
+compare = ["tests/graph_batch.rs#uneven_mixed_batches_match_public_workers_in_different_pools"]
+control = "Index scalar calls by input position before comparing whole serial and parallel result vectors, including errors."
+tests = [
+  "tests/graph_batch.rs#a_panicking_query_view_never_poisons_a_worker",
+  "tests/graph_batch.rs#duplicate_spellings_at_group_and_input_boundaries",
+  "src/graph/batch.rs#retain_by_worker_index_across_different_pools",
+]
+requires = ["batch-request", "strand-choice"]
+status = "partial"
+open = "The scheduler and mutex implementation are trusted. Tests cannot enumerate all interleavings."
+review = "Recheck query-view evaluation, scratch indexing and indexed output before changing pool or scheduling policy."
+
+[batch-window]
+claim = "Dropping or pausing an ordered graph stream cannot start an additional result group. Every nonempty group makes progress."
+for_each = "Each record and byte target, each placement window, and both ordinary and stranded iterators."
+boundary = "Admit whole inputs through the limit. Count empty queries. Admit at least one oversized walk. Drain current results before computing the next group."
+assumes = "The caller pulls records and joins a contiguous prefix. Result slots exclude graph storage, caller capacities and active second-orientation paths."
+case = "A single walk larger than the estimate must still run. A stalled consumer must not grow the pending result queue."
+code = [
+  "src/graph/batch.rs#stream",
+  "src/graph/batch.rs#placement_window",
+  "src/graph/batch.rs#set_batch_limits",
+  "src/graph/batch.rs#alignments_against",
+  "src/graph/batch.rs#scores_against",
+  "src/graph/batch/strands.rs#scores_against",
+  "src/graph/batch/strands.rs#alignments_against",
+]
+contract = "docs/graph.md#predict-pending-walk-storage"
+argument = ["docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph"]
+tests = [
+  "tests/graph_batch.rs#blocked_first_query_and_early_drop_do_not_start_the_next_group",
+  "tests/graph_batch.rs#oversized_walk_makes_progress_and_a_slice_still_returns_every_slot",
+  "tests/graph_batch.rs#pull_one_chunk_on_caller_and_release_on_drop",
+  "tests/graph_batch.rs#both_strands_share_one_window_and_only_the_winner_leaves_it",
+  "tests/graph_strands.rs#ordered_streams_reuse_graph_workers_and_drop_without_more_pulls",
+  "tests/graph_batch.rs#long_deletions_bound_live_capacity_independently_of_input_chunks",
+]
+requires = ["batch-order"]
+status = "partial"
+open = "The window bounds pending walks. It cannot bound total process memory or caller-owned output."
+review = "Exercise count and byte limits, cancellation and a stalled first slot for each new producer."

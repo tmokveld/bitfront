@@ -1,0 +1,380 @@
+[ends-dense]
+claim = "At each exclusive target end the dense endpoint scan uses the minimum cost over all suffixes of that prefix."
+for_each = "Every literal pair and inclusive limit, even empty inputs, high cutoffs and hits overlapping earlier hits."
+boundary = "End zero has score n for a query of length n. An empty query scores zero everywhere. If n exceeds target length by more than k no end can qualify."
+assumes = "Free starts correspond to zero on the top row. Keep enough score range to retain k. Required profile failures propagate as errors."
+case = "aba in ababa at zero has ends 3 and 5. An empty pattern in that text has six ends."
+code = [
+  "src/endpoints.rs#scan",
+  "src/endpoints.rs#plan",
+  "src/endpoints.rs#infix_endpoints_at_most",
+  "src/path.rs#from_edlib",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#what-must-survive-a-filter",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+compare = [
+  "src/tests/endpoints.rs#infix_endpoints_cover_empty_overlapping_and_wide_scores",
+  "src/tests/endpoints.rs#infix_endpoints_keep_the_last_seed_phase_and_the_first_unfiltered_cutoff",
+]
+control = "Use full scalar rows and a subsequence family whose exact prices follow from the length difference."
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/levenshtein.rs"]
+status = "partial"
+open = "The dense engine comes from the locked dependency. Only successful completion establishes a complete list."
+review = "Compare the whole scalar row including end zero and a saturated limit before changing profiles or cutoffs."
+
+[ends-uniform]
+claim = "On a uniform target each end costs n minus the lesser of its position and the number of copies of the repeated byte in the query."
+for_each = "Every uniform text admitted to the shortcut after exact and short dispatch, including an empty query."
+boundary = "Emit from max(0,n−k) through the final end only when enough copies exist. Stop at the first visitor break."
+assumes = "At most that many matching columns are possible. Matching that many occurrences in order and removing all other query bytes attains the bound."
+case = "ABA against only As costs three at end zero, two at one and one from two onward."
+code = ["src/endpoints.rs#scan", "src/endpoints.rs#plan"]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = ["docs/proofs/lossless-search.md#what-must-survive-a-filter"]
+compare = ["src/tests/endpoints.rs#uniform_literal_ends_saturate_when_matching_query_bytes_run_out"]
+control = "Use scalar rows as a control when the count of equal bytes reaches the saturation boundary."
+support = ["src/tests/oracle.rs"]
+requires = ["ends-dense"]
+status = "partial"
+open = "Applies only to literal equality on a genuinely uniform target. A shared-pair scan can bypass this shortcut."
+review = "Inspect the uniformity test, zero-end case and cutoff subtraction on empty and repeated inputs."
+
+[ends-exact]
+claim = "The zero-edit scanner reports every full literal occurrence once even across partial loads and a change to indexed scanning."
+for_each = "Nonempty literal exact queries over short, periodic or long text."
+boundary = "One possible start per lane. Mask already visited tails, confirm a full match and resume at the first unreported start after a burst. Consecutive matches permit the single-byte run check."
+assumes = "Each witness lies inside the query. Two consecutive exact matches force a period of one. Offsets convert starts into exclusive ends exactly once."
+case = "AAA in AAAAA has three overlapping hits. A partial vector at the end cannot repeat the second or omit the third."
+code = [
+  "src/endpoints/short.rs#exact",
+  "src/endpoints/short.rs#probes",
+  "src/endpoints/short.rs#probe",
+  "src/endpoints.rs#scan",
+  "src/endpoints.rs#ranges",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#at-least-one-seed-survives",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+compare = [
+  "src/tests/endpoints.rs#exact_endpoints_keep_overlaps_in_the_last_partial_block",
+  "src/tests/endpoints.rs#exact_endpoints_resume_after_periodic_false_candidates",
+]
+control = "Filter a scalar row at zero to count every overlapping occurrence, including the final partial block."
+support = ["src/tests/oracle.rs"]
+requires = ["infix-index"]
+status = "partial"
+open = "The indexed restart is part of the result. A successful prefix alone supplies no evidence about the tail."
+review = "Vary query period and the number of final starts around a 16-lane load."
+
+[ends-short]
+claim = "For short approximate queries every qualifying end is covered by a verified candidate bin or the dense continuation."
+for_each = "Each input passing the short-window gate with k from one through three."
+boundary = "Probe k+1 disjoint seeds. A bit marks eight possible start diagonals, not a single known alignment. Merge touching verification ranges and suppress previously delivered ends."
+assumes = "The hit mask is a superset. Full verification includes enough history on both sides. A dense burst must preserve the unsettled ends."
+case = "A gap just before the sole intact seed can move its diagonal into the neighboring eight-position bin."
+code = [
+  "src/endpoints/short.rs#eligible",
+  "src/endpoints/short.rs#windows",
+  "src/endpoints/short.rs#probe",
+  "src/endpoints.rs#plan",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#at-least-one-seed-survives",
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+compare = [
+  "src/tests/endpoints.rs#short_endpoints_keep_disjoint_and_overlapping_verification_windows",
+  "src/tests/endpoints.rs#short_endpoints_keep_the_only_intact_seed_after_indels",
+]
+control = "Compare every affordable end with a full row, including repeated occurrences and a lone surviving seed."
+support = ["src/tests/oracle.rs"]
+requires = ["ends-dense"]
+status = "partial"
+open = "Tests cover selected bin and lane seams. Changing width also changes the work limit and tail mask."
+review = "Check sparse and dense bins, a last possible seed and a profile allocated only after the first hit."
+
+[ends-prediction]
+claim = "An intact literal seed predicts a closed interval containing the true exclusive end. The verifier has all bytes an optimum at any owned end may need."
+for_each = "Every nonempty indexed witness with k below query length and any merged inclusive end interval [f,l]."
+boundary = "For a seed at query i and target j use j+n−i plus or minus k, clipped to include the evidence and stay in the text. Read from max(0,f−n−k) through l and suppress earlier ends."
+assumes = "Every gap changes the prediction by at most one. Each qualifying suffix consumes at most n+k bytes. Verify unprojected full patterns, never a fingerprint."
+case = "ABCDEZFGHIJ consumes eleven bytes for ABCDEFGHIJ with one edit. An end at eleven needs the initial A."
+code = [
+  "src/endpoints.rs#end_bounds",
+  "src/endpoints.rs#indexed",
+  "src/endpoints.rs#ranges",
+  "src/endpoints.rs#filtered",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#from-a-seed-to-possible-ends",
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+]
+compare = [
+  "src/tests/endpoints.rs#mixed_infix_seeds_keep_every_single_survivor_through_indels",
+  "src/tests/endpoints.rs#infix_endpoints_keep_the_last_seed_phase_and_the_first_unfiltered_cutoff",
+]
+control = "Use scalar rows for mixed seeds and exact subsequence length differences for the last surviving seed phase."
+support = ["src/tests/oracle.rs"]
+requires = ["infix-index", "ends-dense"]
+status = "partial"
+open = "For a longer short seed the lower evidence bound can be conservative. Extra candidates are safe only with exact verification."
+review = "Review signed drift, clipping at EOF, coordinate restoration and the very first owned end."
+
+[ends-pending]
+claim = "Out-of-order predictions and an interrupted scan preserve exactly the unsettled suffix of the endpoint stream."
+for_each = "Each ordered verifier with a pending interval and settled prefix, including budget exhaustion, visitor stop or an error."
+boundary = "Wait until later probes cannot support the last pending end. After an incomplete scan verify everything strictly after through. After visitor break or failure stop the entire delivery."
+assumes = "A witness covers its probed byte, so later probes at or beyond the last exclusive end cannot belong to it. Only emitted or conclusively excluded ends advance through."
+case = "If 11 is settled and the first pending prediction starts at 20, a budget failure must resume at 12."
+code = [
+  "src/endpoints.rs#Pending",
+  "src/endpoints.rs#push",
+  "src/endpoints.rs#finish",
+  "src/endpoints.rs#filtered",
+  "src/endpoints.rs#paired",
+  "src/endpoints.rs#indexed",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#from-a-seed-to-possible-ends",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+compare = [
+  "src/tests/endpoints.rs#infix_endpoints_merge_reordered_seeds_and_never_replay_after_density_fallback",
+  "src/tests/endpoints.rs#infix_endpoints_resume_after_a_multiword_collision_burst",
+  "src/tests/endpoints.rs#multiword_partner_burst_never_replays_accepted_ends",
+]
+control = "Compare ordered vectors with a scalar row before and after bursts. Omissions and duplicate ends both change the vector."
+support = ["src/tests/oracle.rs"]
+requires = ["ends-prediction"]
+status = "partial"
+open = "The scan's completion flag alone cannot distinguish callback termination from a work refusal. The consumer must retain that distinction."
+review = "Test a late earlier prediction, a pending gap on interruption and an already emitted boundary."
+
+[ends-paired]
+claim = "Adjacent-seed approval preserves at least count−k supporting occurrences for every qualifying end when all indexed seeds are paired."
+for_each = "Every paired plan with an even count of disjoint seeds, including gaps at the shared boundary."
+boundary = "A zero-cost pair supplies two approvals, cost one supplies at least one. Check an intact word's neighbor away from it with one anchored edit. Apply the threshold only after merging all possible supporters."
+assumes = "A boundary edit is charged at most once. Excess approvals can only trigger more verification. Reaching the work limit restarts the remaining ends regardless of the current count."
+case = "A single deletion in the left seed can leave only the right one intact. Its peer must be checked backwards."
+code = [
+  "src/endpoints.rs#paired_seed",
+  "src/endpoints.rs#paired",
+  "src/endpoints.rs#paired_retry",
+  "src/endpoints/packed.rs#supports_peer",
+  "src/endpoints/packed.rs#one_edit",
+  "src/seed.rs#bounds",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#stronger-filters-need-their-own-witnesses",
+  "docs/proofs/lossless-search.md#from-a-seed-to-possible-ends",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+compare = [
+  "src/tests/endpoints.rs#multiword_one_edit_pairs_keep_both_seed_sides_and_last_phase",
+  "src/tests/endpoints.rs#multiword_partner_burst_never_replays_accepted_ends",
+  "src/tests/endpoints.rs#multiword_tied_windows_recover_optimal_spans",
+]
+control = "Compute scalar endpoint rows around multiword indels and rescore or replay selected tied windows."
+support = ["src/tests/oracle.rs"]
+requires = ["ends-pending"]
+status = "partial"
+open = "This lower bound concerns the combined approvals. The exact full-query verifier alone supplies the score."
+review = "Check both directions, rounded seed counts, repeated approvals and the minimum count at a flush."
+
+[ends-packed]
+claim = "Packed digit lookups cannot suppress the only surviving literal witness, including an unpaired final seed."
+for_each = "Admitted four- to seven-byte nominal seeds and k from two through seven, for one or two queries."
+boundary = "Compare six projected digits or intersect three two-digit masks. Accept all padded completions for short seeds. Confirm literal bytes and the neighbor where required."
+assumes = "Projection maps equal bytes equally. If every paired block costs at least two, an odd remaining singleton must be intact. No carry or bit can cross a lane."
+case = "A and a can share projected digits. Treating the projection as full equality would introduce false matches."
+code = [
+  "src/endpoints/packed.rs#eligible",
+  "src/endpoints/packed.rs#digit",
+  "src/endpoints/packed.rs#keys",
+  "src/endpoints/packed.rs#new",
+  "src/endpoints/packed.rs#candidates",
+  "src/endpoints/packed.rs#supports",
+  "src/endpoints/packed.rs#ranges",
+  "src/endpoints/packed.rs#supports_peer",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#stronger-filters-need-their-own-witnesses",
+  "docs/proofs/lossless-search.md#at-least-one-seed-survives",
+]
+compare = [
+  "src/tests/endpoints.rs#infix_pair_distinguishes_binary_seeds_at_every_start_phase",
+  "src/tests/endpoints.rs#infix_pair_keeps_indels_on_either_side_of_seed_boundaries",
+]
+control = "Compare each packed lane with its own full scalar row after inserting collisions or indels on either side."
+support = ["src/tests/oracle.rs"]
+requires = ["ends-prediction", "ends-paired"]
+status = "partial"
+open = "Native target tests exercise the compiled shuffle path only. Other target paths need their own runs."
+review = "Check padding, projection collisions, odd final seeds and the x86 comparison alternative."
+
+[ends-pair]
+claim = "A shared pair scan emits the same complete stream per query as two independent literal scans."
+for_each = "All pairs including unequal or duplicate patterns, saturated bounds and a dense burst in only one query."
+boundary = "Share probes only for equal-length eligible queries. Preserve both original indices. Interleaving is allowed. A tile owns new ends only and keeps n+k−1 history bytes."
+assumes = "Separate pending state, profiles and fallback per query. If either scan fails callers must handle the error after any earlier callbacks."
+case = "Two identical queries matching the same end require both indices. A dense repeat in lane zero cannot suppress a later hit in lane one."
+code = [
+  "src/endpoints.rs#infix_pair_endpoints_at_most",
+  "src/endpoints.rs#indexed",
+  "src/endpoints/packed.rs#ranges",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+compare = [
+  "src/tests/endpoints.rs#infix_pair_keeps_both_indices_for_empty_unequal_and_identical_queries",
+  "src/tests/endpoints.rs#infix_pair_dense_matches_do_not_replay_or_hide_sparse_hits",
+  "src/tests/endpoints.rs#infix_pair_keeps_max_span_indels_at_first_end_after_a_dense_tile",
+]
+control = "Split callbacks by query and compare each ordered sequence with all affordable scalar entries for that query."
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/search.rs"]
+requires = ["ends-packed", "ends-pending"]
+status = "partial"
+open = "The stream has a per-index order. No transaction or cross-index sorting guarantee follows."
+review = "Compare both complete callback sequences including the first maximum-span hit after a dense tile."
+
+[ends-projected]
+claim = "A projected short suffix can reject an end only when the full literal query cannot qualify. Every surviving bin receives full verification."
+for_each = "Each eligible SIMD suffix filter on a supported compile target, including short tails and dense rows."
+boundary = "Drop a query prefix and project up to 32 bytes into two-bit digits. Every bin containing a hit must survive. Restore full history for each owned verification interval."
+assumes = "Dropping prefix columns leaves a suffix at the same end. Projection cannot turn equality into mismatch. The carry and top boundary are local to each stripe."
+case = "A one-edit alignment crossing the last stripe boundary can need its first byte from the previous tile. Digit collisions can only add checks."
+code = [
+  "src/endpoints/suffix.rs#eligible",
+  "src/endpoints/suffix.rs#advance",
+  "src/endpoints/suffix.rs#equality",
+  "src/endpoints/suffix.rs#filter",
+  "src/endpoints/suffix.rs#ranges",
+  "src/endpoints.rs#indexed",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#stronger-filters-need-their-own-witnesses",
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+]
+compare = [
+  "src/tests/endpoints.rs#suffix_filter_keeps_full_span_indels_at_stripe_and_tile_seams",
+  "src/tests/endpoints.rs#suffix_filter_verifies_collisions_and_resumes_after_a_dense_tile",
+]
+control = "Compare projected candidate results with full bytewise scalar rows on collisions and maximal indels."
+support = ["src/tests/oracle.rs"]
+requires = ["ends-prediction"]
+status = "partial"
+open = "The suffix bound does not verify vector lane math or target gating. Unsupported configurations take other plans."
+review = "Compare complete score rows around the last bin, including dense fallback and high-bit collisions."
+
+[ends-striped]
+claim = "A literal stripe reports exact endpoint costs when it covers the full query and otherwise supplies only a suffix filter."
+for_each = "Every enabled width up to four words with independent text stripes, including unused lanes and a shortened last word."
+boundary = "Carry horizontal changes across words in one lane, start with free target prefix and never cross lanes. Include end zero only on full saturation. Exact verification must cover shorter suffix hits."
+assumes = "Score bias and available history cover all live rows. Overlapping reads of history may not repeat callbacks. A crowded suffix scan continues from the first unsettled end."
+case = "A carry at query byte 64 must reach 65 in the same lane. An empty suffix qualifies at k=n but usually fails at n−1."
+code = [
+  "src/endpoints/striped.rs#width",
+  "src/endpoints/striped.rs#eligible",
+  "src/endpoints/striped.rs#advance",
+  "src/endpoints/striped.rs#scores",
+  "src/endpoints/striped.rs#scan",
+  "src/endpoints/striped.rs#ranges",
+  "src/endpoints/striped.rs#tiles",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#stronger-filters-need-their-own-witnesses",
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+compare = [
+  "src/tests/endpoints.rs#striped_distances_keep_word_carries_and_full_span_indels_at_seams",
+  "src/tests/endpoints.rs#striped_dense_ends_include_zero_only_at_saturation",
+  "src/tests/endpoints.rs#striped_suffix_checks_full_bytes_and_never_replays_a_sparse_prefix",
+]
+control = "Compare dense and sparse callbacks with full scalar rows through word carries and projected suffix collisions."
+support = ["src/tests/oracle.rs"]
+requires = ["ends-prediction"]
+status = "partial"
+open = "An answer on a scalar fallback does not exercise the vector implementation. Repeat on each supported target feature set."
+review = "Inspect first-word state, between-word carries, score bias, history seams and final partial stripes."
+
+[ends-all]
+claim = "Every qualifying exclusive end is reported once in increasing order with its minimum suffix cost."
+for_each = "All successful single literal endpoint requests, with or without a filter and at any inclusive k."
+boundary = "Include overlaps, tied ends and the empty end at saturation. An impossible length produces zero callbacks. A profile or storage error is distinct from that success."
+assumes = "Only use a positive-end filter when zero cannot qualify. Every surviving window is fully scored. A plan that falls back must preserve its settled prefix."
+case = "At k=1, ABCDEFGHIJ in ABCDEZFGHIJABCDEFGHIJ! yields ends 11,20,21,22 with prices 1,1,0,1."
+code = [
+  "src/endpoints.rs#infix_endpoints_at_most",
+  "src/endpoints.rs#plan",
+  "src/endpoints.rs#scan",
+  "src/endpoints.rs#indexed",
+]
+contract = "docs/alignment.md#finding-overlapping-hits"
+argument = [
+  "docs/proofs/lossless-search.md#what-must-survive-a-filter",
+  "docs/proofs/lossless-search.md#at-least-one-seed-survives",
+  "docs/proofs/lossless-search.md#from-a-seed-to-possible-ends",
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+compare = [
+  "src/tests/endpoints.rs#infix_endpoints_cover_empty_overlapping_and_wide_scores",
+  "src/tests/endpoints.rs#infix_endpoints_merge_reordered_seeds_and_never_replay_after_density_fallback",
+]
+control = "Filter every scalar infix-row entry by the inclusive limit, then compare the complete ordered endpoint vector."
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/levenshtein.rs"]
+requires = [
+  "ends-exact",
+  "ends-short",
+  "ends-uniform",
+  "ends-paired",
+  "ends-packed",
+  "ends-projected",
+  "ends-striped",
+]
+status = "partial"
+open = "This enumerates minima by end, without promising every start or every tied script."
+review = "Require a scalar full-row comparison for each new planner gate, including the first excluded geometry."
+
+[ends-best]
+claim = "The single-best search helper retains the earliest exclusive end among all minimum-score qualifying ends."
+for_each = "Each literal unclipped helper call with at most one desired endpoint, including a dense restart."
+boundary = "Ordered scans replace a winner only on strict score improvement. The seed stream compares score then end, including ties inside windows. Earliest exact hit can terminate."
+assumes = "Within a seed, occurrences arrive in order. An earlier exact occurrence has an earlier prefix seed or lies inside the current ordered window. A partial nonzero winner needs full fallback."
+case = "A first acceptable substitution may lose to a later exact copy, while two equally good substitutions must keep the earlier end."
+code = [
+  "src/endpoints.rs#best_at_most",
+  "src/endpoints.rs#best",
+  "src/infix.rs#best_endpoint",
+  "src/infix.rs#stream_tile",
+  "src/endpoints.rs#paired_retry",
+]
+contract = "docs/search.md#choosing-which-hits-to-report"
+argument = ["docs/proofs/lossless-search.md#what-must-survive-a-filter"]
+tests = [
+  "src/search/tests.rs#best_prefers_the_earliest_end_over_tied_substitutions",
+  "src/search/tests.rs#best_keeps_earliest_ends_in_sparse_and_repetitive_text",
+  "src/tests/alignment.rs#infix_paired_retry_recovers_a_gap_only_span_at_either_edge",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["ends-all", "infix-window"]
+status = "partial"
+open = "Compiled search adds strand and clipping order. Ordinary pairwise location promises only some optimum."
+review = "Inspect equality handling on density restart and within overlapping seed windows."

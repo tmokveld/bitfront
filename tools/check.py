@@ -22,6 +22,8 @@ def steps(seconds, seed):
     # Rosetta runs AVX2 on Apple Silicon. Linux needs an x86 machine.
     runs_x86 = x86 and (machine == "x86_64" or system == "Darwin")
     timing = [sys.executable, "tools/align-bench/timing.py", "--check", str(seconds), "--seed", str(seed)]
+    yield "proof inventory", [sys.executable, "tools/proofs.py", "check"], {}, None
+    yield "proof checker fixtures", [sys.executable, "tools/test_proofs.py"], {}, None
     yield "release pins", [sys.executable, "tools/align-bench/revisions.py", "--check-pins"], {}, None
     yield "debug tests", [*CARGO, "test", *LOCKED], native, None
     yield "release tests", [*CARGO, "test", *LOCKED, "--release"], native, None
