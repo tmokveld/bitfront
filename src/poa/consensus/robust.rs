@@ -164,10 +164,6 @@ fn draft(
     workers: Workers,
 ) -> Result<Draft> {
     let vertices = g.dag().nodes().len();
-    if reads.iter().all(|x| *x == incoming.sequence) {
-        product(vertices, longest + 5)?;
-        return Ok(Draft::held(incoming));
-    }
     let base = baseline::build(g, &incoming, reads, workers)?;
     limit(base.nearest.sequence.len(), MAX_LENGTH, "bytes in the baseline")?;
 

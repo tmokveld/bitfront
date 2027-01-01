@@ -294,6 +294,11 @@ impl TemplateEstimator {
         longest: usize,
         reads: &Reads,
     ) -> Result<Draft> {
+        // The unanimous branch has no fitting work to schedule.
+        if reads.iter().all(|x| *x == incoming.sequence) {
+            super::product(g.dag().nodes().len(), longest + 5)?;
+            return Ok(Draft::held(incoming));
+        }
         let run = |n| super::draft(g, incoming, longest, reads, Workers(n));
         if let Some(pool) = &self.pool
             && Workers::worthwhile(longest, reads.len())

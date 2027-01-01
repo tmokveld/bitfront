@@ -774,3 +774,35 @@ fn template_workers_reuse_a_pool_without_changing_the_answer() {
     assert_eq!(pool.robust(&many), many.consensus_with(Robust));
     assert_eq!(pool.estimate_graph(&many), many.estimate_template());
 }
+
+#[test]
+fn unanimous_reads_still_pay_the_final_row_budget() {
+    use bitfront::poa::{ConsensusMethod::Robust, TemplateEstimator};
+    let serial = TemplateEstimator::default();
+    #[cfg(not(target_family = "wasm"))]
+    let pool = TemplateEstimator::with_threads(2.try_into().unwrap()).unwrap();
+
+    // Both graphs fit the incoming check. Only the first also fits
+    // vertices * (longest + 5) with the final draft.
+    for n in [17_318, 17_319] {
+        let read = vec![0x80; n];
+        let g = graph(&[&read, &read]);
+        assert_eq!(g.dag().nodes().len(), n);
+        let incoming = g.consensus().unwrap();
+        let expected = if n == 17_318 {
+            Ok(incoming)
+        } else {
+            Err(ConsensusError::RobustLimit {
+                resource: "vertex × row pairs",
+                limit: 300_000_000,
+            })
+        };
+        assert_eq!(g.consensus_with(Robust), expected);
+        #[cfg(not(target_family = "wasm"))]
+        assert_eq!(pool.robust(&g), expected);
+        let word = expected.map(|answer| answer.sequence);
+        assert_eq!(serial.estimate_graph(&g), word);
+        #[cfg(not(target_family = "wasm"))]
+        assert_eq!(pool.estimate_graph(&g), word);
+    }
+}
