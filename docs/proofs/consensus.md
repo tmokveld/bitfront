@@ -159,6 +159,23 @@ including endpoints sum to B + N. Multiplying the first score by
 B + N + 1 before adding raw counts preserves both priorities. This
 standalone vote has no draft edit criterion.
 
+## Why does the position of a gap matter?
+
+The [segment model](../../src/poa/consensus/robust/segments.rs) masks
+long gaps before scoring short changes. It charges 4 per mismatch and
+the smaller of `2 + 3k` and `19 + k` per gap of length k. A minimum
+price alone does not determine a mask. For example, aligning `GTGGCCG`
+to `ATG` can place four inserted bytes before the final match or after
+it. Both scripts cost 18. In a longer repeat, moving the gap can change
+which read bytes are compared in a segment.
+
+The internal worker therefore permits the same global grid search on
+targets without hardware vector instructions. It uses the existing
+[recurrence and traceback](advanced-affine.md) and the usual price,
+dimension and storage checks. This keeps a hardware dispatch choice
+from changing the evidence used here. It places no additional tie
+requirement on the public pairwise aligner.
+
 ## Can a change be bounded without the original?
 
 Let a and b be two supported spellings and T any proposed original.

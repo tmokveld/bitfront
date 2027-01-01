@@ -261,6 +261,7 @@ pub struct Aligner {
     first: Gap,
     second: Option<SecondPiece>,
     workspace: compute::Workspace,
+    portable_grid: bool,
     #[cfg(test)]
     rule: grid::Rule,
 }
@@ -300,9 +301,18 @@ impl Aligner {
             unit, mismatch, first,
             second: second.map(|gap| SecondPiece { gap, reduction: Reduction::new(mismatch, first, gap) }),
             workspace: Default::default(),
+            portable_grid: false,
             #[cfg(test)]
             rule: grid::Rule::USUAL,
         })
+    }
+
+    // A consensus estimator uses the placement of tied gaps as evidence.
+    // Keep the same global solver choices even where grid lanes are scalar.
+    // Ordinary callers still use the hardware gate.
+    pub(crate) fn with_portable_grid(mut self) -> Self {
+        self.portable_grid = true;
+        self
     }
 
     // Settle equality, one compulsory gap or one substitution without

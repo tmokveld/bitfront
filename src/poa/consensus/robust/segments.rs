@@ -29,6 +29,7 @@ pub(super) struct Mask {
 
 pub(super) fn pair() -> Result<Aligner> {
     Aligner::two_piece(4, Gap { open: 2, extend: 3 }, Gap { open: 19, extend: 1 })
+        .map(Aligner::with_portable_grid)
         .map_err(|_| InputTooLong)
 }
 
@@ -216,4 +217,34 @@ pub(super) fn rescore(
     } else {
         alt
     }))
+}
+
+// Equal prices do not imply equal gap boundaries. A mask uses the
+// actual boundaries. Exercise both global ties on portable builds too.
+#[test]
+fn tied_gaps_use_the_same_coordinates_for_the_mask() {
+    use crate::affine::tests::oracle::{Costs, check_global};
+
+    let costs = Costs { mismatch: 4, gaps: &[(2, 3), (19, 1)] };
+    let mut a = pair().unwrap();
+    // The final G can align before or after four inserted bytes.
+    let (q, t) = (b"GTGGCCG", b"ATG");
+    check_global(&mut a, q, t, costs);
+    let r = a.align(q, t, Mode::Global).unwrap();
+    assert_eq!(r.score, 18);
+    assert_eq!(
+        r.runs.iter().map(|r| (r.op, r.len)).collect::<Vec<_>>(),
+        [(Op::Mismatch, 1), (Op::Match, 1), (Op::Insert, 4), (Op::Match, 1)]
+    );
+
+    // Two long gaps and a single match cost 50 + 50. Placing the
+    // match between the gaps would leave a different piece visible.
+    let q: Vec<u8> = b"ACE".iter().copied().cycle().take(32).collect();
+    let t = b"CBBC".repeat(8);
+    check_global(&mut a, &q, &t, costs);
+    let result = masks(&t, &[q], &mut a, 10).unwrap();
+    let m = &result[0];
+    assert_eq!((m.added, m.dropped, m.edits), (31, 31, 0));
+    let parts: Vec<_> = m.pieces.iter().map(|p| (p.lo, p.hi, p.start, p.end)).collect();
+    assert_eq!(parts, [(0, 0, 0, 0), (0, 0, 31, 31), (31, 32, 31, 32)]);
 }

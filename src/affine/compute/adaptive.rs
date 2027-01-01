@@ -188,7 +188,8 @@ impl Aligner {
         // Equal inputs and the single exact gap have already returned.
         if cutoff == 0 { return Break(Ok(None)); }
         let (query, target) = (search.query, search.target);
-        let model = if SIMD && query.len() + target.len() <= MAX_SPAN { Model::new(self) } else { None };
+        let grid = SIMD || self.portable_grid;
+        let model = if grid && query.len() + target.len() <= MAX_SPAN { Model::new(self) } else { None };
         if model.is_none() && !self.linear::<TRACE>() && query.len().abs_diff(target.len()) < 128 {
             return Continue(());
         }
