@@ -292,6 +292,39 @@ fn uneven_mixed_batches_match_public_workers_in_different_pools() {
     assert_eq!(g.consensus().unwrap().sequence, b"AC");
 }
 
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn a_panicking_query_view_never_poisons_a_worker() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct Input(bool);
+    impl graph::batch::Query for Input {
+        fn request(&self, bound: Option<usize>) -> (&[u8], Option<usize>) {
+            assert!(!self.0, "query callback failed");
+            (b"AC", bound)
+        }
+    }
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let mut a = Aligner::new(Default::default()).unwrap();
+        for text in [b"AC".to_vec(), b"AC".repeat(1024)] {
+            let g = Graph::from_read(&text).unwrap();
+            let reads = [Input(false), Input(true)];
+            assert!(catch_unwind(AssertUnwindSafe(|| a.align_batch(&reads, g.dag()))).is_err());
+            assert_eq!(a.score_batch(&[&text; 2], g.dag()), [Ok(Some(0)); 2]);
+            assert!(
+                a.align_batch(&[&text; 2], g.dag())
+                    .iter()
+                    .all(|p| { p.as_ref().unwrap().as_ref().unwrap().alignment.score == 0 })
+            );
+        }
+    });
+}
+
 #[cfg(not(target_family = "wasm"))]
 mod delivery {
     use super::*;

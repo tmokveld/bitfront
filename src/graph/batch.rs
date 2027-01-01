@@ -241,9 +241,30 @@ pub fn placement_window(dag: &Dag) -> usize {
         .min(DEFAULT_RECORDS)
 }
 
+// A short list alone can still contain expensive pairs. Estimate a
+// traversal per query byte (at least one for empty queries). A packed
+// solve or early miss can cost much less. This only chooses where to
+// run the same operation, never which queries or edges to process.
+fn small(queries: &[impl Query], dag: &Dag, shared: Option<usize>, threads: usize) -> bool {
+    const VISITS_PER_THREAD: usize = 256;
+    let mut left = threads.saturating_mul(VISITS_PER_THREAD) / dag.edge_count().max(1);
+    if queries.len() > left {
+        return false;
+    }
+    for q in queries {
+        let bytes = q.request(shared).0.len().max(1);
+        if bytes > left {
+            return false;
+        }
+        left -= bytes;
+    }
+    true
+}
+
 /// Reusable batch worker. The graph is borrowed once and never copied.
 /// Use `rayon::ThreadPool::install` around consumption to choose a pool.
-/// With one thread or one query computation is serial. Each worker keeps
+/// With one thread or one query computation is serial. Small batches
+/// can also run serially to avoid a parallel join. Each worker keeps
 /// at most 2 MiB of requested cell storage, with at most one worker per
 /// thread in the largest pool used. Drop the aligner to release this cache.
 ///
@@ -363,7 +384,12 @@ impl Aligner {
         op: Operation<T>,
     ) -> Vec<Slot<T>> {
         let shared = self.scoring.bound;
-        if queries.len() <= 1 || rayon::current_num_threads() == 1 {
+        let threads = if queries.len() <= 1 {
+            1
+        } else {
+            rayon::current_num_threads()
+        };
+        if threads == 1 || small(queries, dag, shared, threads) {
             let worker = self.first.get_mut().unwrap();
             return queries
                 .iter()
@@ -375,7 +401,7 @@ impl Aligner {
         }
         // Index by Rayon worker, never by job, graph, query or pool identity.
         // Only native computation can run under that worker's lock.
-        let extra = rayon::current_num_threads() - 1;
+        let extra = threads - 1;
         if self.others.len() < extra {
             self.others.resize_with(extra, || {
                 Mutex::new(Engine::new(self.scoring).expect("validated scoring"))
@@ -420,6 +446,47 @@ mod tests {
             if engine == adaptive::Engine::Wide {
                 assert_eq!(worker.wide_len(), 2 * g.dag().width());
             }
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn dispatch_uses_both_graph_and_query_work() {
+        let short = Graph::from_read(b"ACGTACGT").unwrap();
+        let long = Graph::from_read(&[b'A'; 2048]).unwrap();
+        for n in [1, 2, 4, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let mut a = Aligner::new(Default::default()).unwrap();
+                let reads = [
+                    Request::new("ACGTACGT", None),
+                    Request::new("ACGTACGA", Some(1)),
+                ];
+                assert_eq!(a.score_batch(&reads, short.dag()), [Ok(Some(0)), Ok(None)]);
+                let rows = a.align_batch(&reads, short.dag());
+                assert_eq!(
+                    rows[0].as_ref().unwrap().as_ref().unwrap().alignment.score,
+                    0
+                );
+                assert_eq!(rows[1], Ok(None));
+                assert!(a.others.is_empty());
+                // Both shapes should make the whole pool available, even
+                // with only two queries. Actual steals depend on timing.
+                assert_eq!(a.score_batch(&["A"; 2], long.dag()), [Ok(Some(2052)); 2]);
+                assert_eq!(a.others.len(), n - 1);
+                let mut b = Aligner::new(Default::default()).unwrap();
+                let q = b"ACGT".repeat(512);
+                assert!(
+                    b.align_batch(&[&q; 2], short.dag())
+                        .iter()
+                        .all(|p| matches!(p, Ok(Some(_))))
+                );
+                assert_eq!(b.others.len(), n - 1);
+                assert_eq!(a.score_batch(&reads, short.dag()), [Ok(Some(0)), Ok(None)]);
+            });
         }
     }
 
