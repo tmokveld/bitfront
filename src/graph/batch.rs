@@ -245,20 +245,30 @@ pub fn placement_window(dag: &Dag) -> usize {
 // traversal per query byte (at least one for empty queries). A packed
 // solve or early miss can cost much less. This only chooses where to
 // run the same operation, never which queries or edges to process.
-fn small(queries: &[impl Query], dag: &Dag, shared: Option<usize>, threads: usize) -> bool {
+fn worker_count(queries: &[impl Query], dag: &Dag, shared: Option<usize>) -> usize {
+    if queries.len() <= 1 {
+        return 1;
+    }
     const VISITS_PER_THREAD: usize = 256;
-    let mut left = threads.saturating_mul(VISITS_PER_THREAD) / dag.edge_count().max(1);
-    if queries.len() > left {
-        return false;
+    let edges = dag.edge_count().max(1);
+    // Don't take extra views of a large batch. Two workers are the
+    // smallest pool that could benefit from splitting it.
+    if queries.len().saturating_mul(edges) > 2 * VISITS_PER_THREAD {
+        return rayon::current_num_threads();
     }
-    for q in queries {
-        let bytes = q.request(shared).0.len().max(1);
-        if bytes > left {
-            return false;
-        }
-        left -= bytes;
+    let bytes = queries.iter().fold(0usize, |sum, q| {
+        sum.saturating_add(q.request(shared).0.len().max(1))
+    });
+    let work = bytes.saturating_mul(edges);
+    if work <= 2 * VISITS_PER_THREAD {
+        return 1; // Avoid initializing the global pool for tiny batches.
     }
-    true
+    let threads = rayon::current_num_threads();
+    if work <= threads.saturating_mul(VISITS_PER_THREAD) {
+        1
+    } else {
+        threads
+    }
 }
 
 /// Reusable batch worker. The graph is borrowed once and never copied.
@@ -384,12 +394,8 @@ impl Aligner {
         op: Operation<T>,
     ) -> Vec<Slot<T>> {
         let shared = self.scoring.bound;
-        let threads = if queries.len() <= 1 {
-            1
-        } else {
-            rayon::current_num_threads()
-        };
-        if threads == 1 || small(queries, dag, shared, threads) {
+        let threads = worker_count(queries, dag, shared);
+        if threads == 1 {
             let worker = self.first.get_mut().unwrap();
             return queries
                 .iter()
