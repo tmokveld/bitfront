@@ -355,14 +355,20 @@ Retain the union of these ranks across a strip. A pair into its first row reads 
 
 ### One narrow trial after a wavefront
 
-One-line global alignments of at least 128 bytes always begin their strips with a mask. For prefixes, infixes and two gap lines the worker does so [only after a wavefront has given up](../../src/graph/strip.rs). It makes at most one such trial.
+One-line global alignments of at least 128 bytes use their own initial mask when available. For prefixes, infixes and two-piece global alignments the worker considers a narrow table [only after a wavefront has given up](../../src/graph/strip.rs). It proposes at most one such trial.
 
 1. Look for the largest limit whose mask holds at most half of the cells. If that is at least twice what one-byte prices can report, use two-byte prices with that limit and mask.
 2. Otherwise use one-byte prices up to their own limit, with the mask if there is one.
 
-Both cost at most about half of a full table with two-byte prices, since a register holds twice as many one-byte prices. A successful trial saves the rest. After an unsuccessful one the worker fills the full table. The choice uses lengths and prices only. How far the wavefront came is a poor guide, since its errors can all lie at one end.
+Both cost at most about half of a full table with two-byte prices, since a register holds twice as many one-byte prices. A successful trial saves the rest. After an unsuccessful one the worker fills the full table. Lengths and prices determine which table to propose. How far the wavefront came is a poor guide, since its errors can all lie at one end.
 
 For example, align 1,152 query bytes to a prefix of a chain of as many bytes, with mismatches at 2 and gaps at $5+2n$. One-byte lanes can report a price of up to 224, since the insertion scan needs some headroom. A mask with half of the cells allows more than twice that, so the trial uses two-byte prices. On a chain of 512 bytes a mask for such a limit would hold most cells, and the trial uses one-byte prices. [The test](../../src/graph/strip/tests.rs) follows both choices on a branching graph, each with a query that the trial can finish and one that it cannot.
+
+### When is it worth trying the table?
+
+Before filling the proposed table, the worker samples one incoming edge at each vertex to form eight-byte words. It folds each byte to two bits and marks the words in a bitmap. It estimates a price from runs of overlapping query words missing from this sample. A single edit can disrupt eight words. Longer runs can suggest a gap, but substitutions every seventh byte can also erase every word. If the estimate exceeds the proposed limit, the worker still tries the table when comparing query bytes with vertices in order from either end suggests few substitutions. Equality at the limit keeps the trial. So does a failure to reserve the sample.
+
+No part of this estimate bounds the cost of a walk. Different bytes can collide, an alternative parent can supply a missing word and the vertex order need not be a walk. A [shift by one byte](../../src/graph/strip/tests.rs) can make the estimate exceed the limit even though the alignment fits. Skipping the entire trial starts the same full solve as an inconclusive trial, with the original graph, endpoints and cutoff. No estimate removes a cell or changes a tie. The scan takes linear time in the number of vertices and query bytes, using a temporary two-byte word per rank and an 8 KiB bitmap.
 
 ## What a failed trial means
 

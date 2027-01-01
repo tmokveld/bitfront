@@ -385,6 +385,71 @@ fn retry<'a, const N: usize>(
     Some((true, Trial { limit: bytes, mask: None }))
 }
 
+// Schedule work only. Sampling one incoming edge can miss a real walk,
+// and unrelated bytes can collide. Neither outcome can rule out a hit.
+// Keep the bitmap off the stack of calls that never consider a retry.
+#[inline(never)]
+fn estimate<const N: usize>(req: Request<'_, N>, limit: usize) -> usize {
+    let Request { prices, dag, query, .. } = req;
+    let Ok(mut last) = reserved::<u16>(dag.width()) else { return 0 };
+    // Eight bytes per word. These two bits distinguish A, C, G and T.
+    // Keep short prefixes as words padded with zeros on the left.
+    let push = |w: u16, b: u8| (w << 2) | u16::from((b >> 1) & 3);
+    let mut seen = [0u64; 1024];
+    last.push(0);
+    for v in 1..dag.width() {
+        let word = push(last[dag.incoming(v)[0]], dag.byte(v));
+        last.push(word);
+        seen[usize::from(word >> 6)] |= 1u64 << (word & 63);
+    }
+
+    // One substitution can erase eight overlapping words. Count runs
+    // of missing words in groups of eight, rounding each run up.
+    let (mut groups, mut long, mut short, mut single) = (0usize, 0, 0usize, 0);
+    let mut count = |n: usize| {
+        groups += n.div_ceil(8);
+        if n >= 32 { long += n / 8 - 1; }
+        short += usize::from(n < 8);
+        single += usize::from(n == 8);
+    };
+    let (mut word, mut run) = (0, 0);
+    for (i, &b) in query.iter().enumerate() {
+        word = push(word, b);
+        if i < 7 { continue; }
+        if seen[usize::from(word >> 6)] & (1u64 << (word & 63)) == 0 {
+            run += 1;
+        } else if run != 0 {
+            count(run);
+            run = 0;
+        }
+    }
+    if run != 0 { count(run); }
+
+    // Discount alternative arcs. Price sustained absences more like
+    // gap extensions and excess short breaks like gap openings. Runs
+    // of exactly eight suggest isolated substitutions instead.
+    let extra = dag.edge_count() - dag.width();
+    let first = *prices.first.iter().min().unwrap() as usize;
+    let eight = 8 * *prices.extend.iter().min().unwrap() as usize;
+    let edit = (prices.mismatch as usize).min(first).min(eight);
+    let price = groups.saturating_sub(extra) * edit
+        + long * (eight.min(4 * edit) - edit)
+        + short.saturating_sub(single + extra) * (first - edit).min(2 * edit);
+    if price <= limit { return price; }
+
+    // Regularly spaced substitutions can disrupt every word at low
+    // cost. Keep the trial if lining up the ranks from either end
+    // looks cheap. This ignores overhangs and need not follow a walk.
+    let n = dag.width() - 1;
+    let m = query.len();
+    let len = n.min(m);
+    let cap = limit / prices.mismatch as usize;
+    let similar = |i: usize, v: usize| {
+        (0..len).filter(|&j| query[i + j] != dag.byte(v + j + 1)).nth(cap).is_none()
+    };
+    if similar(0, 0) || (m != n && similar(m - len, n - len)) { 0 } else { price }
+}
+
 // A path limit requests traceback only for a qualifying hit. No limit
 // here means score only. Outliers drop before the next attempt.
 pub(super) fn solve<const N: usize, const F: usize>(
@@ -411,6 +476,7 @@ pub(super) fn solve<const N: usize, const F: usize>(
             .map(|mask| (narrow, Trial { limit, mask: Some(mask) }))
     } else {
         refused.then(|| retry(req, lengths.as_ref())).flatten()
+            .filter(|&(_, trial)| estimate(req, trial.limit) <= trial.limit)
     };
     let kept = cache.capacity();
     let answer = first.and_then(|(narrow, trial)| if narrow {

@@ -278,6 +278,8 @@ tests = [
   "src/graph/wave/tests.rs#a_missing_word_can_be_an_exact_match_across_a_bubble",
   "src/graph/tests/adaptive.rs#wavefront_then_strips_then_wide_in_one_call",
   "src/graph/tests/adaptive.rs#an_unpromising_infix_restarts_with_the_original_cutoff",
+  "src/graph/tests/adaptive.rs#an_inconclusive_byte_trial_cannot_reject_an_affordable_tail",
+  "src/graph/tests/adaptive.rs#a_costly_head_with_an_exact_suffix_keeps_the_smaller_trial",
   "src/graph/tests/adaptive.rs#both_gap_lines_pay_and_the_same_worker_restarts_in_strips",
 ]
 requires = ["wave-miss", "strip-retry", "graph-wide"]

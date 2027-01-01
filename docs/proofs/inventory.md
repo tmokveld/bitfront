@@ -4874,7 +4874,7 @@ Replaying earlier compact slabs reproduces every field needed for the preferred 
 
 **Comparison** Use fixed-stride wide recovery and forced wide runs as controls across multiple slab spacings and paid gaps.
 
-[Record](claims/strip.toml#L199) · [Contract](../../docs/graph.md#read-the-result) · [Argument 1](../../docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table)
+[Record](claims/strip.toml#L206) · [Contract](../../docs/graph.md#read-the-result) · [Argument 1](../../docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table)
 
 * Source — [src/graph/strip.rs](../../src/graph/strip.rs), [src/graph/trace.rs](../../src/graph/trace.rs)
 * Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs), [src/graph/tests/adaptive.rs](../../src/graph/tests/adaptive.rs)
@@ -4904,13 +4904,13 @@ A speculative failure can only trigger another trial or the original wide comput
 
 **Partial** Route coverage is finite. Changing a forecast must leave every refusal path exact.
 
-**Comparison** Compare routes after a refusal with a forced wide placement at the original request.
+**Comparison** Compare both choices with a forced wide placement at the original cutoff. Include a shifted repeat that defeats the estimate and substitutions that disrupt every word.
 
-[Record](claims/strip.toml#L167) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#one-narrow-trial-after-a-wavefront) · [Argument 2](../../docs/proofs/graph-alignment.md#what-a-failed-trial-means)
+[Record](claims/strip.toml#L167) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#one-narrow-trial-after-a-wavefront) · [Argument 2](../../docs/proofs/graph-alignment.md#when-is-it-worth-trying-the-table) · [Argument 3](../../docs/proofs/graph-alignment.md#what-a-failed-trial-means)
 
 * Source — [src/graph/strip.rs](../../src/graph/strip.rs), [src/graph/adaptive.rs](../../src/graph/adaptive.rs)
 * Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs)
-* Regression — [src/graph/tests/adaptive.rs](../../src/graph/tests/adaptive.rs), [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs)
+* Regression — [src/graph/tests/adaptive.rs](../../src/graph/tests/adaptive.rs), [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Requires [strip-hit](#strip-hit), [strip-storage](#strip-storage), [graph-wide](#graph-wide)
 * Used by [wave-restart](#wave-restart)
 
@@ -4920,7 +4920,7 @@ Changing lane width or declining a packed reservation must leave the next exact 
 
 **Partial** Reservation failures are sampled. Platform allocation limits and third-party casts remain assumptions.
 
-[Record](claims/strip.toml#L234) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#how-much-space-does-a-score-need)
+[Record](claims/strip.toml#L241) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#how-much-space-does-a-score-need)
 
 * Source — [src/graph/strip.rs](../../src/graph/strip.rs), [src/graph/adaptive.rs](../../src/graph/adaptive.rs)
 * Regression — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
