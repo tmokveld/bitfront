@@ -421,6 +421,7 @@ code = [
   "cli/src/graph.rs#run",
   "cli/src/graph.rs#read",
   "cli/src/graph.rs#scoring",
+  "cli/src/graph.rs#prepare",
   "cli/src/graph.rs#codec_error",
   "cli/src/input.rs#bytes",
 ]
@@ -443,13 +444,16 @@ review = "Trace free ends, threshold sign, strand policy and format detection."
 
 [cli-graph-rows]
 claim = "Graph tabular rows retain the winning sign, original query interval, cuts and oriented walk."
-for_each = "Every successful graph query slot including misses and explicit forward requests."
+for_each = "Each ordinary graph score or alignment slot, including misses and explicit forward requests. Extended report fields have a separate check."
 boundary = "Legacy rows omit strand. Explicit policy adds actual sign only on a hit. Empty hits keep their score and empty path. GAF path output obeys replay and omission rules."
 assumes = "The ordinary placement remains in the solver frame. Use the strand wrapper for the original interval."
 case = "A zero-cost reverse overlap of ACGT on ACG with one free original prefix byte must report minus and query 1..4. A forward-only request misses."
 code = [
   "cli/src/graph/output.rs#header",
+  "cli/src/graph/output.rs#columns",
   "cli/src/graph/output.rs#row",
+  "cli/src/graph/output.rs#fields",
+  "cli/src/graph/output.rs#finish",
   "cli/src/graph.rs#deliver",
   "cli/src/line.rs#json_string",
 ]
@@ -483,6 +487,8 @@ assumes = "Indexed native slots and a single ordered writer. Boundaries are coun
 case = "A GAF miss before an invalid read still advances the index. A following malformed record must not mask the invalid read."
 code = [
   "cli/src/graph.rs#run",
+  "cli/src/graph.rs#records",
+  "cli/src/graph.rs#alignment_error",
   "cli/src/graph.rs#deliver",
   "cli/src/diagnostic.rs#record",
   "cli/src/main.rs#batch_stdout",

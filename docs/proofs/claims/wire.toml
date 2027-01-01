@@ -75,6 +75,8 @@ case = "A script with correct total length can jump between unrelated arms carry
 code = [
   "src/graph/io/gaf.rs#replay",
   "src/graph/io/gaf.rs#check_walk",
+  "src/graph/io/replay.rs#checked",
+  "src/graph/io/replay.rs#walk",
   "src/graph/io/gaf.rs#rank_after",
   "src/graph/io/gaf.rs#replay_stranded",
   "src/graph/strand.rs#checked_slice",

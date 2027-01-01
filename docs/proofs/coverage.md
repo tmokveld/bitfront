@@ -170,6 +170,30 @@ or [C](inventory.md#sdk-strand). An invalid unclipped or clipped DNA
 byte and a failure in a required solve have their own
 [error rules](inventory.md#strand-errors).
 
+### Two scripts, two strands or two walks?
+
+Return to global `A` against `AA`. The two tied deletion positions
+consume exactly the same IDs. Excluding the [entire walk](inventory.md#walk-identity)
+leaves no competitor. With infix ends the two exact single-byte
+matches consume different IDs and tie. Both cases can have a strict
+[strand winner](inventory.md#evidence-outcomes).
+
+On the [parallel graph](../../tests/fixtures/graph/parallel.gfa), both
+forward walks spell `ACT`. The second search must keep the other
+`C` through the join at `T`, even when it reaches the same terminal
+cell as the winner. Excluding tied strands still counts the read.
+Excluding tied walks leaves every count at zero except the read,
+exclusion and walk-tie totals.
+
+Follow [remaining prices](inventory.md#walk-offers) through
+[recovery](inventory.md#walk-recovery) and [orientation choice](inventory.md#walk-choice).
+Then check the [filter](inventory.md#support-filter) separately from
+[vertex and edge counts](inventory.md#support-counts).
+
+```sh
+python3 tools/proofs.py run walk-identity walk-recovery walk-choice support-filter support-counts
+```
+
 ### An endpoint across a chunk boundary
 
 A ten-byte pattern at distance one can match eleven target bytes. An
@@ -273,7 +297,7 @@ see detailed failure output. A filter can also match extra tests.
   from the same sources. Point `BITFRONT_CLI` at the matching executable
   for CLI comparisons and set `BITFRONT_EXPECT` to the actual build
   profile (`baseline` or `v3`) for the profile check. Resource refusal
-  cases `python-isolate` and `python-refusal` require Linux.
+  cases `python-isolate`, `python-refusal` and `report-refusal` require Linux.
 - For C and C++, [build the SDK and consumers](../c-api.md#building-and-testing-from-source)
   before running the selected CTest names. Refresh the build whenever
   the SDK changes. The runner cannot establish the provenance of an

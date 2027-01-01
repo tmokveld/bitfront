@@ -282,6 +282,7 @@ case = "One overlong query allowance can fail only the short read. A reserved fi
 code = [
   "bitfront-c/src/graph.rs#graph_worker",
   "bitfront-c/src/graph.rs#cutoff",
+  "bitfront-c/src/graph.rs#descriptors",
   "bitfront-c/src/graph.rs#requests",
   "bitfront-c/src/graph.rs#bitfront_graph_score",
   "bitfront-c/src/graph.rs#bitfront_graph_align",
@@ -308,6 +309,8 @@ code = [
   "bitfront-c/src/graph.rs#bitfront_graph_score_many",
   "bitfront-c/src/graph.rs#bitfront_graph_align_many",
   "bitfront-c/src/graph/results.rs#new",
+  "bitfront-c/src/graph/results.rs#with_capacity",
+  "bitfront-c/src/graph/results.rs#push",
   "bitfront-c/src/graph/results.rs#row",
   "bitfront-c/src/graph.rs#bitfront_graph_results_count",
   "bitfront-c/src/graph/results.rs#len",

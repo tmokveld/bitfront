@@ -1,0 +1,320 @@
+[walk-identity]
+claim = "The restricted field at a cut excludes exactly the charged prefix of the winner through that cut, or the empty list off the winner."
+for_each = "Every completed or paid field in the second search on a DAG with distinct stable IDs, including empty winners and off-walk starts."
+boundary = "Insertions preserve restriction. Pairs and deletions append one ID. At the first winning ID reject every empty predecessor. At later IDs restrict only the marked predecessor. At an end exclude the full winner."
+assumes = "The ordinary walk is a valid subsequence of the topological order. A nonempty list at a cut ends in that cut. An ID cannot recur."
+case = "Two left cuts before a common suffix can yield one walk. Two equal C vertices merging at T yield distinct ACT walks even in the same terminal cell."
+code = [
+  "src/graph/alternative.rs#new",
+  "src/graph/dag.rs#build",
+  "src/graph/alternative.rs#Choice",
+  "src/graph/alternative.rs#keep",
+  "src/graph/alternative.rs#index",
+  "src/graph/alternative.rs#row",
+  "src/graph/alternative.rs#terminal",
+  "src/graph/alternative.rs#scan",
+  "src/graph/batch/alternatives.rs#competitor",
+]
+contract = "docs/graph.md#is-there-an-equally-good-way-through-the-graph"
+argument = ["docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded"]
+compare = [
+  "src/graph/tests/walks.rs#complete_histories_are_not_walks",
+  "src/graph/tests/walks.rs#remove_the_whole_winning_group_and_rank_both_orientations_again",
+  "src/graph/tests/walks.rs#all_short_walk_groups",
+]
+control = "Enumerate complete scripts, group by the full sequence including deletions and remove the entire winning group before ranking again. No restriction bits are used."
+tests = [
+  "tests/graph_alternatives.rs#same_strand_exact_alternative_joins_the_same_cell",
+  "tests/graph_alternatives.rs#exponentially_many_equal_spellings_need_only_two_witnesses",
+]
+support = [
+  "src/graph/tests/scripts.rs",
+  "src/graph/tests/intervals.rs",
+  "fuzz/fuzz_targets/graph.rs",
+  "tests/fixtures/graph/parallel.gfa",
+]
+requires = ["graph-dag", "graph-canonical"]
+status = "partial"
+open = "Cyclic targets or repeated visits to a stable ID would require a different representation."
+review = "Group complete scripts by ID list. Check an empty winner, distinct starts, a proper prefix, an extension and reconvergence after a fork."
+
+[walk-prices]
+claim = "Temporary prices preserve every qualifying value and distinguish an unreachable field from a reachable cost above the machine limit."
+for_each = "All offers in both copies, including losing offers, either gap line, rewards and conversion for recovery."
+boundary = "Use 32 bits only when the greatest single charge or reward times max(1, query length plus real vertices) is strictly below the reserved maximum. Otherwise use wide fields. A bounded overflow misses and an unbounded optimum above the limit fails."
+assumes = "Each byte step advances row or rank. The first gap byte includes its extension. All legal local rewards fit the existing score bound. The wide cap exceeds every representable cost."
+case = "A one-byte deletion on the only nonempty walk can cost exactly 4294967295. Treating it as unreachable would certify false absence."
+code = [
+  "src/graph/alternative/price.rs#narrow",
+  "src/graph/scalar.rs#new",
+  "src/graph/dag.rs#width",
+  "src/graph/alternative.rs#row",
+  "src/graph/alternative/price.rs#fee",
+  "src/graph/alternative/price.rs#charge",
+  "src/graph/alternative/price.rs#wide",
+  "src/graph/alternative.rs#solve",
+  "src/graph/alternative.rs#with_stride",
+  "src/graph/alternative.rs#typed",
+  "src/graph/alternative.rs#pay",
+  "src/graph/alternative.rs#choose",
+]
+contract = "docs/graph.md#is-there-an-equally-good-way-through-the-graph"
+argument = [
+  "docs/proofs/graph-alignment.md#when-do-all-the-prices-fit-in-32-bits",
+  "docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded",
+]
+compare = ["src/graph/tests/walks.rs#extended_walk_groups"]
+control = "The complete-script oracle prices whole runs independently and checks optimum and witness. The extreme-width regressions separately force the fallback."
+tests = [
+  "src/graph/alternative/price.rs#strict_product_covers_both_lines_rewards_and_empty_inputs",
+  "tests/graph_alternatives.rs#a_real_score_at_the_temporary_sentinel_is_still_exact",
+  "tests/graph_alternatives.rs#unavailable_unrepresentable_and_maximum_word",
+]
+support = ["src/graph/tests/scripts.rs", "src/graph/tests/intervals.rs"]
+requires = ["graph-overflow", "graph-tariffs"]
+status = "partial"
+open = "The argument uses nonnegative costs and one charge per byte step. A new charge on closure would need a new guard."
+review = "Force exact equality at the sentinel and test a losing line, large opening, large reward, empty inputs and maximum word sizes."
+
+[walk-offers]
+claim = "After exclusion the best remaining price is attained by the completed and paid fields with the original boundary rules."
+for_each = "Global, prefix, infix, overlap and local searches with one or two affine gap lines on every legal query and graph axis."
+boundary = "Retain paid arrivals on free axes. Permit empty starts only in copies admitting them. Reset local completed fields at zero, discard nonpositive continuations and admit only positive local endpoints."
+assumes = "For each move the required predecessor copy is determined by the graph step. A better live predecessor cannot make a later positive prefix fail. Joining a split gap preserves the ID list."
+case = "With an empty query and free graph flanks, deleting a byte can be the best remaining walk after the empty one is excluded."
+code = [
+  "src/graph/alternative.rs#row",
+  "src/graph/alternative.rs#choose",
+  "src/graph/alternative.rs#gaps",
+  "src/graph/alternative.rs#pay",
+  "src/graph/alternative.rs#scan",
+  "src/graph/alternative.rs#terminal",
+  "src/graph/clipped.rs#distances",
+  "src/graph/alternative/price.rs#Entry",
+]
+contract = "docs/graph.md#is-there-an-equally-good-way-through-the-graph"
+argument = [
+  "docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded",
+  "docs/proofs/graph-alignment.md#which-overlaps-are-legal",
+  "docs/proofs/graph-alignment.md#where-can-local-alignment-restart",
+]
+compare = [
+  "src/graph/tests/walks.rs#empty_charged_walks_free_axes_and_positive_restarts",
+  "src/graph/tests/walks.rs#extended_walk_groups",
+  "src/graph/tests/walks.rs#whole_runs_on_long_sparse_branches_and_across_checkpoints",
+]
+control = "Group legal scripts on tiny spellings. For longer inputs solve complete runs on individual raw walks and compare remaining candidates. Both controls use the documented tie rules."
+tests = [
+  "tests/graph_alternatives.rs#empty_competitor_and_fully_clipped_primary_repeat_one_empty_walk",
+  "tests/graph_alternatives.rs#single_global_path_empty_and_positive_local_are_distinct",
+]
+support = [
+  "src/graph/tests/scripts.rs",
+  "src/graph/tests/intervals.rs",
+  "src/graph/tests/whole.rs",
+  "src/graph/tests/strands.rs",
+]
+requires = ["walk-identity", "walk-prices", "region-axes", "region-reset", "graph-wide"]
+status = "partial"
+open = "Exhaustion covers only small graphs. Changes to starts, restart conventions or whole-gap prices require a new dominance argument."
+review = "Compare a zero-only local case, an internal restart, both empty axes, asymmetric clips and a line crossover."
+
+[walk-recovery]
+claim = "The selected terminal and reverse steps recover the preferred remaining legal walk, script, cuts and oriented query range."
+for_each = "Both restriction copies, either price width, arbitrary positive checkpoint spacing and any number of tied gap families supported by the solver."
+boundary = "Use the ordinary terminal ordering. Recover each attaining reverse move with its prescribed predecessor copy. Carry every attaining family across a seam. Charge boundary deletions in the preceding slab."
+assumes = "Every saved border contains completed fields and both directions of every line. Recomputing a slab uses the same absolute row and prices. The restriction is not a tie key."
+case = "An early deviation followed by a shared suffix can survive to the same terminal and through multiple checkpoints."
+code = [
+  "src/graph/alternative.rs#scan",
+  "src/graph/alternative.rs#fill",
+  "src/graph/alternative.rs#place",
+  "src/graph/alternative.rs#at",
+  "src/graph/alternative/price.rs#history",
+  "src/graph/alternative/price.rs#wide",
+  "src/graph/trace.rs#spacing",
+  "src/graph/trace.rs#take",
+  "src/graph/trace.rs#step",
+  "src/graph/trace.rs#restart",
+  "src/graph/trace.rs#predecessor",
+]
+contract = "docs/graph.md#is-there-an-equally-good-way-through-the-graph"
+argument = ["docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded"]
+compare = [
+  "src/graph/tests/walks.rs#ranked_groups_agree_with_the_existing_primary_on_sparse_inputs",
+  "src/graph/tests/walks.rs#whole_runs_on_long_sparse_branches_and_across_checkpoints",
+  "src/graph/tests/walks.rs#compact_global_rows_match_full_history_at_both_edges_and_across_seams",
+]
+control = "Rank scripts from raw paths and compare both placements. Longer cases use an independent whole-run table on each spelling. Full-width runs share the cursor and check compact indexing only."
+tests = ["tests/graph_alternatives.rs#exponentially_many_equal_spellings_need_only_two_witnesses"]
+support = [
+  "src/graph/tests/scripts.rs",
+  "src/graph/tests/intervals.rs",
+  "src/graph/tests/whole.rs",
+  "src/graph/tests/oracle.rs",
+  "src/graph/tests/strands.rs",
+  "fuzz/fuzz_targets/graph.rs",
+]
+requires = ["walk-offers", "graph-end", "graph-trace", "graph-checkpoint"]
+status = "partial"
+open = "Complete script checks are finite and the long comparison uses global spellings. Repeat for new recovery schedules or tie keys."
+review = "Reverse incoming order, vary checkpoint spacing, force a crossing gap and compare every witness field, including both intervals."
+
+[walk-ranks]
+claim = "Every global history through an inclusive trial limit stays in the retained rank interval, including inside open gaps."
+for_each = "At each query row i on a DAG with n real vertices, query length m and at most r inserted bytes affordable on either line."
+boundary = "A cut v obeys i ≤ v + r and m − i ≤ n − v + r. Include equality at both ends. Outside the retained row, read unreachable. If size arithmetic fails, skip the trial."
+assumes = "Ranks strictly increase with each charged graph step. Global alignments have no free suffix or prefix. The whole-gap lower bound applies to total inserted length."
+case = "When i is below r the left edge clips to zero. Reusing the following row origin for the previous border can move an exact predecessor outside the band."
+code = [
+  "src/graph/alternative.rs#band",
+  "src/graph/scalar.rs#gaps",
+  "src/graph/dag.rs#build",
+  "src/graph/alternative.rs#first",
+  "src/graph/alternative.rs#ranks",
+  "src/graph/alternative.rs#read",
+  "src/graph/alternative.rs#row",
+  "src/graph/alternative.rs#fill",
+  "src/graph/alternative.rs#place",
+  "src/graph/batch/alternatives.rs#competitor",
+]
+contract = "docs/graph.md#is-there-an-equally-good-way-through-the-graph"
+argument = ["docs/proofs/graph-alignment.md#narrow-global-trials"]
+compare = [
+  "src/graph/tests/walks.rs#compact_global_rows_match_full_history_at_both_edges_and_across_seams",
+  "src/graph/tests/walks.rs#extended_walk_groups",
+]
+control = "Force compact recovery and compare against full history at varied strides. The two implementations share the cursor. On small cases compare against complete scripts too."
+tests = ["tests/graph_memory.rs#compact_alternative_and_full_retry_handle_refusals"]
+support = ["src/graph/tests/scripts.rs", "src/graph/tests/intervals.rs"]
+requires = ["graph-dag", "graph-tariffs", "walk-recovery"]
+status = "partial"
+open = "This argument gives no compact interval for free clips or local starts. Full rows remain necessary there."
+review = "Test zero radius, both edges, sparse ranks, long insertions, a predecessor across a join and a shifted checkpoint."
+
+[walk-trial]
+claim = "A compact trial either decides the original comparison exactly or yields to the original full search. An error never proves uniqueness."
+for_each = "All global requests, including two orientations, an explicit maximum, an unbounded request and a winner near the machine maximum."
+boundary = "Use a common trial cap on both strands. Accept a qualifying competitor. Accept a trial miss only at the caller limit. Disable artificial unbounded caps without a representable upper bound for each walk."
+assumes = "Each complete walk permits insertion of the entire query and deletion of its spelling. On a bounded call larger costs miss. Allocation failures propagate."
+case = "An exact 96-byte chain with a shortcut can have a competitor costing 73. A trial at eight misses even though the original bound of 73 admits it."
+code = [
+  "src/graph/alternative.rs#trial",
+  "src/graph/alternative.rs#solve",
+  "src/graph/batch/alternatives.rs#competitor",
+  "src/graph/strand.rs#select",
+]
+contract = "docs/graph.md#is-there-an-equally-good-way-through-the-graph"
+argument = ["docs/proofs/graph-alignment.md#narrow-global-trials"]
+tests = [
+  "tests/graph_alternatives.rs#global_trial_miss_retries_until_the_original_bound_is_decided",
+  "tests/graph_alternatives.rs#a_trial_must_not_mask_an_unbounded_error_on_the_other_strand",
+  "tests/graph_alternatives.rs#unavailable_unrepresentable_and_maximum_word",
+  "tests/graph_memory.rs#compact_alternative_and_full_retry_handle_refusals",
+  "tests/graph_memory.rs#competing_walk_refusal_is_never_reported_as_absence",
+]
+requires = ["walk-ranks", "strand-errors"]
+status = "partial"
+open = "The chosen prices and width determine whether a trial is useful. Their timing gives no additional certificate."
+review = "Force a retry and a refusal, then compare an unbounded reverse overflow with the same call at an explicit maximum."
+
+[walk-chain]
+claim = "On a global request, exactly one incoming edge per non-source rank rules out a different charged walk."
+for_each = "Prepared DAGs including the direct source-to-sink path, with either number of gap lines and any strand policy."
+boundary = "Compare the edge count to the number of real bytes plus one. Count edges into the sink. Restrict the shortcut to global placements."
+assumes = "Every non-source rank has positive indegree. Global alignment must consume every byte of a complete path, including deletions."
+case = "Globally A against AA has two optimal deletion positions on the same walk. Infix A can use either single-byte walk on that very graph."
+code = [
+  "src/graph/dag.rs#build",
+  "src/graph/dag.rs#edge_count",
+  "src/graph/dag.rs#width",
+  "src/graph/batch/alternatives.rs#competitor",
+]
+contract = "docs/graph.md#is-there-an-equally-good-way-through-the-graph"
+argument = ["docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded"]
+compare = ["src/graph/tests/walks.rs#complete_histories_are_not_walks"]
+control = "Compare global and clipped results with all charged lists obtained from complete scripts, without a structural shortcut."
+tests = ["tests/graph_alternatives.rs#single_global_path_empty_and_positive_local_are_distinct"]
+support = ["src/graph/tests/scripts.rs", "src/graph/tests/intervals.rs"]
+requires = ["graph-dag", "walk-identity"]
+status = "partial"
+open = "The test counts graph paths, independent of query bytes. It cannot rule out multiple histories or identify a unique pairing."
+review = "Check an empty chain, a terminal fork and two graph intervals of the same spelling after any change to endpoint or rank representation."
+
+[walk-choice]
+claim = "The ordinary primary is unchanged. The competitor is best among all qualifying different lists across every requested strand, including the winning strand."
+for_each = "Any valid scalar alternative request, alone or combined with the primary strand comparison."
+boundary = "Prefer forward on an objective tie. No primary, bounded miss and proven unbounded absence remain distinct. Local candidates must have positive similarity. Only two hits give an exact margin."
+assumes = "Every non-source vertex including the sink has an incoming edge. Equality of edge count and non-source count forces one complete global path. That shortcut does not extend to free ends."
+case = "Both strands tie on a single global ACGT walk with no competitor. An equal-label fork can instead tie on two forward walks while the reverse loses."
+code = [
+  "src/graph/batch/alternatives.rs#alternatives",
+  "src/graph/batch/alternatives.rs#align",
+  "src/graph/batch/alternatives.rs#walks",
+  "src/graph/batch/alternatives.rs#competitor",
+  "src/graph/walks.rs#new",
+  "src/graph/walks.rs#policy",
+  "src/graph/walks.rs#winner",
+  "src/graph/walks.rs#outcome",
+  "src/graph/walks.rs#tied",
+  "src/graph/walks.rs#margin",
+  "src/graph/walks.rs#alternative",
+  "src/graph/walks.rs#walks",
+  "src/graph/walks.rs#strands",
+  "src/graph/walks.rs#into_parts",
+  "src/graph/strand.rs#select",
+  "src/graph/batch/strands.rs#strand_align",
+]
+contract = "docs/graph.md#is-there-an-equally-good-way-through-the-graph"
+argument = [
+  "docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded",
+  "docs/proofs/graph-alignment.md#which-query-strand-wins",
+]
+compare = [
+  "src/graph/tests/walks.rs#remove_the_whole_winning_group_and_rank_both_orientations_again",
+  "src/graph/tests/walks.rs#extended_walk_groups",
+]
+control = "Combine both oriented sets of complete scripts before grouping, compare the canonical winner with the ordinary selector and check all fields of the next group."
+tests = [
+  "tests/graph_alternatives.rs#single_global_path_empty_and_positive_local_are_distinct",
+  "tests/graph_alternatives.rs#same_strand_exact_alternative_joins_the_same_cell",
+  "tests/graph_alternatives.rs#empty_competitor_and_fully_clipped_primary_repeat_one_empty_walk",
+]
+support = [
+  "tests/fixtures/graph/parallel.gfa",
+  "src/graph/tests/scripts.rs",
+  "src/graph/tests/intervals.rs",
+  "src/graph/tests/strands.rs",
+  "src/graph/tests/oracle.rs",
+  "fuzz/fuzz_targets/graph.rs",
+]
+requires = ["walk-chain", "walk-trial", "evidence-outcomes", "strand-choice", "strand-range"]
+status = "partial"
+open = "Equal charged IDs do not certify unique edits or base placement. An orientation-only change is never a new walk."
+review = "Check a same-strand tie, a reverse competitor, identical spellings, empty lists, a single path with free ends and no primary."
+
+[walk-window]
+claim = "Ordered streams bound undelivered witness storage while preserving the input limits, item bounds and error slots."
+for_each = "Every stream of alternative requests on one fixed graph, with P available workers and an effective window of W items. Slices return all requested results."
+boundary = "Allow at least one oversized item, cap the delivery group at 512 and budget two walks per slot. At most 2W + min(P, W) payloads are live, including an extra competing strand per active worker."
+assumes = "Each worker holds at most one extra placement while selecting a winner. Drain a group before computing the next. Multiply the count by the largest walk and run capacity per placement."
+case = "Stalling after the first result on 8192 vertices must not admit the next group. A graph larger than the per-worker ID budget still makes progress."
+code = [
+  "src/graph/batch/alternatives.rs#alternative_window",
+  "src/graph/batch/alternatives.rs#align_batch",
+  "src/graph/batch/alternatives.rs#alignments_against",
+  "src/graph/batch/alternatives.rs#walks",
+  "src/graph/batch.rs#compute",
+  "src/graph/batch.rs#stream",
+]
+contract = "docs/graph.md#predict-pending-walk-storage"
+argument = ["docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph"]
+tests = [
+  "tests/graph_alternatives.rs#a_stalled_consumer_admits_only_one_two_witness_window",
+  "tests/graph_alternatives.rs#batches_streams_errors_consumption_and_worker_reuse",
+  "tests/graph_memory.rs#checking_two_witnesses_is_allocation_free_and_failed_search_is_atomic",
+]
+requires = ["walk-choice", "batch-window"]
+status = "partial"
+open = "The payload bound excludes input storage, result headers, scratch, completed items held by callers and conversions at foreign interfaces."
+review = "Count pulls and live witnesses on either side of the window and at the oversized case. Exercise early drop and later reuse."

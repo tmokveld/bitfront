@@ -1,0 +1,414 @@
+[report-cli]
+claim = "Only requested comparisons extend graph TSV and JSONL. The CLI rejects combinations that would silently drop them."
+for_each = "Score and align under each strand policy, plus optional competitors on align. Existing commands keep their own rows."
+boundary = "Report primary fields in their ordinary order. Emit orientation outcomes, alternative status and applicable witness fields in schema order. Keep unavailable distinct from zero or false. Reject GAF with either report."
+assumes = "The formatter uses the selected Rust report. The option parser and schema describe the same commands and flags."
+case = "After cutoff zero GGAC has an unavailable strand margin. ACT can have two exact walks. An absent different walk has no alternative CIGAR."
+code = [
+  "cli/src/graph.rs#Command",
+  "cli/src/graph.rs#run",
+  "cli/src/graph/report.rs#Report",
+  "cli/src/graph/report.rs#Row",
+  "cli/src/graph/report.rs#report",
+  "cli/src/graph/report.rs#label",
+  "cli/src/graph/report.rs#orientation",
+  "cli/src/graph/report.rs#competitor",
+  "cli/src/graph/output.rs#fields",
+  "cli/src/args.rs",
+  "cli/src/schema.rs",
+]
+contract = "docs/cli.md#compare-strands-or-walks"
+compare = ["bitfront-py/tests/test_graph_evidence.py#test_all_cli_fields_and_aggregates"]
+control = "Compare decoded reports with the installed Python binding for the same requests. CLI and binding have separate conversions but share the Rust implementation."
+tests = [
+  "cli/tests/graph/reports.rs#scores_and_paths_have_the_same_cutoff_evidence",
+  "cli/tests/graph/reports.rs#only_requested_reports_and_no_silent_gaf_loss",
+  "cli/tests/schema.rs#nested_graph_commands_expose_modes_formats_and_limits",
+]
+support = [
+  "tests/fixtures/graph/branch.gfa",
+  "tests/fixtures/graph/evidence.fa",
+  "tests/fixtures/graph/parallel.gfa",
+]
+requires = ["cli-graph-rows", "cli-schema", "evidence-outcomes", "walk-choice"]
+status = "partial"
+open = "The CLI projects the same Rust results as other bindings. Formatting agreement cannot validate the optimizer."
+review = "Compare all fields, schema, headers and missing values on both formats. Recheck option failures, ordinary GAF and score-only validation."
+
+[report-delivery]
+claim = "The CLI preserves ordered per-read publication and the first actionable input, alignment or write failure across report windows."
+for_each = "Streams spanning compressed inputs, multiple files or standard input, with shared scoring, explicit worker count and record and byte limits."
+boundary = "Report the original input index and byte offset. An earlier failure outranks later work. Never write a support summary after an input or alignment failure."
+assumes = "The reader preserves the input descriptor through delivery. A failed sink can already have accepted a prefix of a row."
+case = "An invalid base in a later file after two alternative windows must have the global read index. A failed write before a later FASTQ error still wins."
+code = [
+  "cli/src/graph.rs#records",
+  "cli/src/graph.rs#deliver",
+  "cli/src/graph.rs#alignment_error",
+  "cli/src/graph/report.rs#report",
+  "cli/src/graph/support.rs#support",
+  "cli/src/graph/support.rs#write_report",
+]
+contract = "docs/cli.md#compare-strands-or-walks"
+tests = [
+  "cli/tests/graph/reports.rs#compressed_multi_file_prefix_and_error_order_across_windows",
+  "cli/tests/graph/reports.rs#failed_writes_are_reported_for_each_new_consumer",
+]
+support = ["tests/fixtures/graph/branch.gfa", "tests/fixtures/graph/parallel.gfa"]
+requires = [
+  "report-cli",
+  "cli-graph-errors",
+  "cli-publish",
+  "walk-window",
+  "evidence-order",
+  "support-prefix",
+]
+status = "partial"
+open = "The checks cover selected scheduling and I/O failures. They do not imply atomic output to a failed writer."
+review = "Test blocked or closed output, compression boundaries, malformed suffixes and an alignment error after a complete window."
+
+[report-counts]
+claim = "Graph support streams one summary followed by all sorted real vertices and directed byte edges after successful counting."
+for_each = "Both output formats and all supported strand and filter combinations, including zero counts and unmeasured reasons."
+boundary = "Reject strand filtering without both orientations. Preserve the policy, disjoint totals and optional overlapping diagnostics. Do not silently substitute an unfiltered report."
+assumes = "Export reads one complete table and maps stable IDs without using graph ranks as external IDs."
+case = "On the branch fixture at zero cost, excluding the strand tie reduces eleven visits to eight and eight traversals to six."
+code = [
+  "cli/src/graph/support.rs#FilterOption",
+  "cli/src/graph/support.rs#support",
+  "cli/src/graph/support.rs#write_report",
+  "cli/src/graph.rs#Command",
+  "cli/src/graph.rs#records",
+  "cli/src/schema.rs",
+]
+contract = "docs/cli.md#count-reads-on-the-fixed-graph"
+compare = ["bitfront-py/tests/test_graph_evidence.py#test_all_cli_fields_and_aggregates"]
+control = "Compare decoded rows to a separately exported Python table, with both interfaces using the same Rust counters."
+tests = [
+  "cli/tests/graph/reports.rs#every_support_report_is_sorted_and_rectangular",
+  "cli/tests/graph/reports.rs#failed_writes_are_reported_for_each_new_consumer",
+]
+support = [
+  "tests/fixtures/graph/evidence.fa",
+  "tests/fixtures/graph/branch.gfa",
+  "tests/fixtures/graph/parallel.gfa",
+]
+requires = ["report-delivery", "support-counts"]
+status = "partial"
+open = "These are observed traversal counts. Tied placements can bias the canonical table and untested reasons remain unknown."
+review = "Check empty input, zero rows, overlap of reasons, TSV field counts and a write failure during export."
+
+[report-python]
+claim = "A Python evidence view fixes one target, objective, strand policy and threshold. Each operation returns its typed report, including on a miss."
+for_each = "Cost and local aligners with an immutable DAG or a snapshot of a progressive graph, including byte queries and reverse coordinates."
+boundary = "Keep the original Python score and placement types for winners. Missing scores, comparisons and margins give None. Return the primary strand comparison with alternatives only on request. Replay accepts either path."
+assumes = "The view owns a shared reference to the immutable target. Conversion maps native values without reranking or solving a missing orientation."
+case = "A stored view must not start using later additions to a PoaGraph. A tie on one chain can have an absent walk competitor."
+code = [
+  "bitfront-py/src/graph.rs#evidence",
+  "bitfront-py/src/graph.rs#replay",
+  "bitfront-py/src/graph/evidence.rs#GraphEvidence",
+  "bitfront-py/src/graph/evidence.rs#scalar",
+  "bitfront-py/src/graph/evidence.rs#GraphStrandEvidence",
+  "bitfront-py/src/graph/evidence.rs#GraphScoreEvidence",
+  "bitfront-py/src/graph/evidence.rs#GraphAlignmentEvidence",
+  "bitfront-py/src/graph/evidence.rs#GraphWalkResult",
+  "bitfront-py/src/graph/evidence.rs#build",
+  "bitfront-py/src/graph/evidence.rs#path",
+  "bitfront-py/python/bitfront/__init__.py",
+  "bitfront-py/python/bitfront/_native.pyi#Dag.replay",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAligner.evidence",
+  "bitfront-py/python/bitfront/_native.pyi#GraphLocalAligner.evidence",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.target",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.bound",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.strand",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.score",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.align",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.alternatives",
+  "bitfront-py/python/bitfront/_native.pyi#GraphStrandEvidence.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphStrandEvidence.policy",
+  "bitfront-py/python/bitfront/_native.pyi#GraphStrandEvidence.forward_status",
+  "bitfront-py/python/bitfront/_native.pyi#GraphStrandEvidence.reverse_status",
+  "bitfront-py/python/bitfront/_native.pyi#GraphStrandEvidence.forward_score",
+  "bitfront-py/python/bitfront/_native.pyi#GraphStrandEvidence.reverse_score",
+  "bitfront-py/python/bitfront/_native.pyi#GraphStrandEvidence.tied",
+  "bitfront-py/python/bitfront/_native.pyi#GraphStrandEvidence.margin",
+  "bitfront-py/python/bitfront/_native.pyi#GraphScoreEvidence.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphScoreEvidence.winner",
+  "bitfront-py/python/bitfront/_native.pyi#GraphScoreEvidence.strands",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignmentEvidence.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignmentEvidence.winner",
+  "bitfront-py/python/bitfront/_native.pyi#GraphAlignmentEvidence.strands",
+  "bitfront-py/python/bitfront/_native.pyi#GraphWalkResult.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphWalkResult.policy",
+  "bitfront-py/python/bitfront/_native.pyi#GraphWalkResult.status",
+  "bitfront-py/python/bitfront/_native.pyi#GraphWalkResult.winner",
+  "bitfront-py/python/bitfront/_native.pyi#GraphWalkResult.alternative",
+  "bitfront-py/python/bitfront/_native.pyi#GraphWalkResult.tied",
+  "bitfront-py/python/bitfront/_native.pyi#GraphWalkResult.margin",
+  "bitfront-py/python/bitfront/_native.pyi#GraphWalkResult.strands",
+]
+contract = "docs/python.md#compare-strands-and-walks-on-a-fixed-target"
+compare = ["bitfront-py/tests/test_graph_evidence.py#test_scalar_list_and_iter_match_ordinary_calls"]
+control = "Compare the primary to ordinary Python calls and convert the same requests through scalar, list and streaming forms. Native selection is shared."
+tests = [
+  "bitfront-py/tests/test_graph_evidence.py#test_scores_retain_outcomes_and_placements",
+  "bitfront-py/tests/test_graph_evidence.py#test_walk_identity_and_inclusive_bounds",
+  "bitfront-py/tests/test_graph_evidence.py#test_reverse_edits_sparse_ids_arbitrary_bytes_and_zero",
+]
+support = ["tests/fixtures/graph/branch.gfa", "tests/fixtures/graph/parallel.gfa"]
+requires = [
+  "python-dag",
+  "python-strand",
+  "python-placement",
+  "evidence-outcomes",
+  "walk-choice",
+  "wire-replay",
+]
+status = "partial"
+open = "Stub and installed-extension consistency needs its own packaging and type checks for each supported profile."
+review = "Check exact values, absent comparisons, ordinary types, frozen targets, local margins and both witnesses after the creating aligner is gone."
+
+[report-iterator]
+claim = "Python report iterators preserve bounded lazy capture, input order, item indices, exception precedence and worker reuse."
+for_each = "Scalar views shared by threads and iterators with independent native workers, optional per-item bounds and positive batch limits."
+boundary = "Freeze mutable inputs before releasing the GIL. Use the two-witness limit only for alternatives. Release pending rows on cancellation or failure. Lists retain delivered results."
+assumes = "Python objects stay alive through conversion. Native computation uses owned or immutable input, separate from callbacks into the iterator."
+case = "A generator may fail after a valid prefix. Earlier invalid DNA must be reported at its own index, without losing the already delivered prefix."
+code = [
+  "bitfront-py/src/graph/evidence.rs#stream",
+  "bitfront-py/src/graph/evidence.rs#Reports",
+  "bitfront-py/src/graph/evidence.rs#limit",
+  "bitfront-py/src/graph/evidence.rs#compute",
+  "bitfront-py/src/graph/evidence.rs#pop",
+  "bitfront-py/src/graph/stream.rs#Stream",
+  "bitfront-py/src/graph/stream.rs#read",
+  "bitfront-py/src/graph/stream.rs#fill",
+  "bitfront-py/src/graph/stream.rs#next",
+  "bitfront-py/src/graph/stream.rs#__traverse__",
+  "bitfront-py/src/graph/stream.rs#__clear__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.score_iter",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.score_many",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.align_iter",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.align_many",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.alternatives_iter",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.alternatives_many",
+]
+contract = "docs/python.md#compare-strands-and-walks-on-a-fixed-target"
+compare = ["bitfront-py/tests/test_graph_evidence.py#test_scalar_list_and_iter_match_ordinary_calls"]
+control = "Compare the stream and collected list position by position with a scalar report on the same view. Kernels and wrappers for field conversion are shared."
+tests = [
+  "bitfront-py/tests/test_graph_evidence.py#test_errors_prefix_bounds_and_reuse",
+  "bitfront-py/tests/test_graph_evidence.py#test_pull_limits_freeze_cancellation_gc_and_threads",
+]
+support = ["tests/fixtures/graph/branch.gfa", "tests/fixtures/graph/parallel.gfa"]
+requires = ["report-python", "python-capture", "python-delivery", "evidence-order", "walk-window"]
+status = "partial"
+open = "Stress and collection tests sample schedules. Recheck GIL and object lifetimes under each supported interpreter."
+review = "Stall a two-witness stream, change a captured bytearray, throw from a generator and drop a reference cycle before reusing the view."
+
+[report-python-support]
+claim = "A Python support object preserves the configured policy and target, checks existing observations and exposes ordered copies of counts."
+for_each = "Scalar and iterable direct queries, checked pairs, disjoint compatible table merges and reuse after clear or failure."
+boundary = "Direct counting requests only required comparisons. Observation validates the original read and report. Keep the valid prefix on error. An unavailable diagnostic is None."
+assumes = "The underlying table outlives each operation. Native updates are synchronized and Python iteration stays outside the table lock."
+case = "A walk report without strand evidence cannot satisfy a combined filter, even for a miss. A different target cannot be merged."
+code = [
+  "bitfront-py/src/graph/support.rs#Owner",
+  "bitfront-py/src/graph/support.rs#GraphSupport",
+  "bitfront-py/src/graph/support.rs#GraphSupportTotals",
+  "bitfront-py/src/graph/support.rs#observe",
+  "bitfront-py/src/graph/support.rs#observe_many",
+  "bitfront-py/src/graph/support.rs#align",
+  "bitfront-py/src/graph/support.rs#align_many",
+  "bitfront-py/src/graph/support.rs#merge",
+  "bitfront-py/src/graph/support.rs#clear",
+  "bitfront-py/src/graph/evidence.rs#support",
+  "bitfront-py/python/bitfront/_native.pyi#GraphEvidence.support",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.target",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.strand",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.filter",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.totals",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.vertices",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.edges",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.observe",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.observe_many",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.align",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.align_many",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.merge",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupport.clear",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.__new__",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.reads",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.accepted",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.misses",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.unpaired",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.excluded",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.visits",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.traversals",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.strand_ties",
+  "bitfront-py/python/bitfront/_native.pyi#GraphSupportTotals.walk_ties",
+]
+contract = "docs/python.md#count-support-without-changing-the-target"
+compare = ["bitfront-py/tests/test_graph_evidence.py#test_support_direct_and_checked_by_policy"]
+control = "Compare direct counting, checked reports and a Python interpretation of returned runs and adjacent walk IDs. The Rust placements are shared."
+tests = [
+  "bitfront-py/tests/test_graph_evidence.py#test_checked_failure_never_changes_counters",
+  "bitfront-py/tests/test_graph_evidence.py#test_errors_prefix_bounds_and_reuse",
+  "bitfront-py/tests/test_graph_evidence.py#test_pull_limits_freeze_cancellation_gc_and_threads",
+]
+support = ["tests/fixtures/graph/branch.gfa", "tests/fixtures/graph/parallel.gfa"]
+requires = ["report-iterator", "support-prefix", "support-replay", "support-atomic"]
+status = "partial"
+open = "A table identifies neither duplicate reads nor the provenance of otherwise compatible observations. Separate property reads need not represent the same instant."
+review = "Compare copies before and after a failed update, clear, direct versus observed prefixes, sparse IDs and reuse with a second Python thread."
+
+[report-refusal]
+claim = "A Python competitor storage failure identifies its query and preserves the completed support prefix without publishing a false miss or absence."
+for_each = "Linux installed extensions under an address space limit where the primary fits but the second search cannot allocate its checkpoints."
+boundary = "An earlier miss is delivered normally. The failed item raises OverflowError with its zero-based index and cannot increment the table."
+assumes = "The child process can read its mapped size and restrict its own address space. The primary must still succeed after applying the limit."
+case = "After a cheap first miss, a 4096-byte exact read on a branching graph needs more than the allowed extra 64 MiB for the alternate search."
+code = [
+  "bitfront-py/src/graph/support.rs#align_many",
+  "bitfront-py/src/graph/evidence.rs#compute",
+  "bitfront-py/src/graph/evidence.rs#pop",
+  "bitfront-py/src/graph/stream.rs#fill",
+  "bitfront-py/src/graph/stream.rs#next",
+  "src/graph/alternative/price.rs#history",
+]
+contract = "docs/python.md#count-support-without-changing-the-target"
+tests = [
+  "bitfront-py/tests/test_graph_evidence.py#test_competitor_storage_failure_preserves_the_prefix",
+]
+requires = ["report-python-support", "walk-trial", "python-indices"]
+status = "partial"
+open = "The address space test is Linux-specific. In-process Rust failure injection covers other allocation sites."
+review = "Rerun on Linux with the installed extension after changing error mapping or checkpoint size. Verify the primary still fits under the selected limit."
+
+[report-sdk]
+claim = "Additive ABI 1 score and placement operations expose the selected comparisons without changing existing result layouts or array strides."
+for_each = "Scalar and batch C clients with valid descriptors, modes, policy, flags, options and writable outputs, including a completed miss."
+boundary = "Return success for a completed scalar miss with status in the row. Preserve failed batch slots and later indices. Test availability before reading scores and margins. Disabled report comparisons are invalid options."
+assumes = "The caller obeys pointer, size and lifetime requirements. Each comparison comes from the matching Rust row and uses the published constants."
+case = "A failed middle query must leave the final competitor at index two. A zero margin differs from the unavailable sentinel."
+code = [
+  "bitfront-c/src/graph/report.rs#StrandInfo",
+  "bitfront-c/src/graph/report.rs#WalkInfo",
+  "bitfront-c/src/graph/report.rs#orientation",
+  "bitfront-c/src/graph/report.rs#single",
+  "bitfront-c/src/graph/report.rs#many",
+  "bitfront-c/src/graph/report.rs#comparison",
+  "bitfront-c/src/graph/report.rs#walk",
+  "bitfront-c/include/bitfront.h",
+  "bitfront-c/src/graph/strands.rs",
+  "bitfront-c/src/ffi.rs",
+  "bitfront-c/src/graph/report.rs#bitfront_graph_score_evidence",
+  "bitfront-c/src/graph/report.rs#bitfront_graph_score_many_evidence",
+  "bitfront-c/src/graph/report.rs#bitfront_graph_align_report",
+  "bitfront-c/src/graph/report.rs#bitfront_graph_align_many_report",
+  "bitfront-c/src/graph/report.rs#bitfront_graph_report_strands",
+  "bitfront-c/src/graph/report.rs#bitfront_graph_report_walk",
+]
+contract = "docs/c-api.md#compare-strands-and-alternative-walks"
+compare = ["bitfront-c/src/graph/tests.rs#compare_reports_and_support_with_fixed_rust_requests"]
+control = "Call the ABI and Rust for the same requests. Compare statuses, summaries and both paths per index. The Rust alignment algorithm is shared."
+tests = [
+  "bitfront-c/src/graph/tests.rs#graph_layouts",
+  "bitfront-c/src/graph/tests.rs#failed_report_slots_do_not_move_and_support_keeps_a_prefix",
+  "bitfront-c/tests/evidence.c#evidence_c_shared",
+  "bitfront-c/tests/evidence.c#evidence_c_static",
+  "bitfront-c/tests/evidence.cpp#evidence_cxx_shared",
+  "bitfront-c/tests/evidence.cpp#evidence_cxx_static",
+]
+support = [
+  "bitfront-c/tests/check.h",
+  "tests/fixtures/graph/branch.gfa",
+  "tests/fixtures/graph/parallel.gfa",
+]
+requires = ["sdk-abi", "sdk-request", "sdk-strand", "sdk-slots", "evidence-outcomes", "walk-choice"]
+status = "partial"
+open = "Layout checks apply to the exercised targets and consumers. Verify symbol exports and replacement of the old shared library on each release platform."
+review = "Test bad flags, disabled outputs, failed middle slots, status on misses and the stride of adjacent old and new records."
+
+[report-views]
+claim = "A C report owns both sets of placements and CIGAR bytes. Clients borrow immutable views until freeing the report."
+for_each = "Every successfully returned report, with or without alternatives, including a miss or a failed batch item and concurrent read access."
+boundary = "The alternative view is null without its flag. Absent paths report a miss. Free the report once. A report can outlive the graph, unlike a support table."
+assumes = "No reader frees a borrowed result, races destruction or writes through immutable pointers. Ownership is published only after building the requested rows."
+case = "Inspect both paths after freeing the input graph. Releasing either borrowed results pointer would invalidate the owning report."
+code = [
+  "bitfront-c/src/graph/report.rs#Report",
+  "bitfront-c/src/graph/report.rs#slots",
+  "bitfront-c/src/graph/report.rs#single",
+  "bitfront-c/src/graph/report.rs#many",
+  "bitfront-c/src/graph/results.rs#with_capacity",
+  "bitfront-c/src/graph/results.rs#push",
+  "bitfront-c/src/graph/results.rs#placement",
+  "bitfront-c/src/graph/results.rs#get",
+  "bitfront-c/src/graph/results.rs#vertex",
+  "bitfront-c/src/graph/results.rs#run",
+  "bitfront-c/include/bitfront.h",
+  "bitfront-c/src/graph/report.rs#bitfront_graph_report_winners",
+  "bitfront-c/src/graph/report.rs#bitfront_graph_report_alternatives",
+  "bitfront-c/src/graph/report.rs#bitfront_graph_report_free",
+]
+contract = "docs/c-api.md#compare-strands-and-alternative-walks"
+tests = [
+  "bitfront-c/tests/evidence.c#evidence_c_shared",
+  "bitfront-c/tests/evidence.c#evidence_c_static",
+  "bitfront-c/tests/evidence.cpp#evidence_cxx_shared",
+  "bitfront-c/tests/evidence.cpp#evidence_cxx_static",
+  "bitfront-c/src/graph/tests.rs#failed_report_slots_do_not_move_and_support_keeps_a_prefix",
+]
+support = ["bitfront-c/tests/check.h"]
+requires = ["report-sdk", "sdk-views", "sdk-walk"]
+status = "partial"
+open = "The ABI cannot enforce borrowing rules in client code. Use installed static and shared consumers with lifetime instrumentation."
+review = "Read paths, edits and error slots after dropping the graph, then release the report only after concurrent readers finish."
+
+[report-sdk-support]
+claim = "An opaque C table owns sorted counts and borrows its fixed graph. Direct batches expose the processed prefix independently of call-level failures."
+for_each = "Direct scalar or bounded batch calls, existing result or report observations, count access, compatible merges and reuse."
+boundary = "Validate descriptors and options before updates. On a completed batch inspect progress for the first failed query. A miss counts as processed. Validate evidence and target compatibility before mutation."
+assumes = "The graph outlives the table. Writers have exclusive access. Readers share only immutable state. An ordinary result must come from the stated request."
+case = "A bad descriptor must leave the prefix empty. A failed second solve retains one processed read. A missing alternate comparison must never imply a unique walk."
+code = [
+  "bitfront-c/src/graph/support.rs#GraphRef",
+  "bitfront-c/src/graph/support.rs#Table",
+  "bitfront-c/src/graph/support.rs#Summary",
+  "bitfront-c/src/graph/support.rs#Progress",
+  "bitfront-c/include/bitfront.h",
+  "bitfront-c/src/graph/results.rs#placement",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_new",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_observe",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_observe_report",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_align",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_align_many",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_totals",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_vertex",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_edge",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_merge",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_clear",
+  "bitfront-c/src/graph/support.rs#bitfront_graph_support_free",
+]
+contract = "docs/c-api.md#count-independent-reads-on-the-same-graph"
+compare = ["bitfront-c/src/graph/tests.rs#compare_reports_and_support_with_fixed_rust_requests"]
+control = "Compare observed and direct ABI tables to Rust counts for the same graph, including every vertex, edge and total. Counter updates share the Rust reducer."
+tests = [
+  "bitfront-c/src/graph/tests.rs#failed_report_slots_do_not_move_and_support_keeps_a_prefix",
+  "bitfront-c/tests/evidence.c#evidence_c_shared",
+  "bitfront-c/tests/evidence.c#evidence_c_static",
+  "bitfront-c/tests/evidence.cpp#evidence_cxx_shared",
+  "bitfront-c/tests/evidence.cpp#evidence_cxx_static",
+]
+support = [
+  "bitfront-c/tests/check.h",
+  "tests/fixtures/graph/branch.gfa",
+  "tests/fixtures/graph/parallel.gfa",
+]
+requires = ["report-views", "sdk-pointers", "support-prefix", "support-replay", "support-atomic"]
+status = "partial"
+open = "Rust cannot enforce the lifetime of a raw graph pointer supplied by C or exclude overlapping read sets at merge."
+review = "Check first failure versus invalid batch, missing evidence, out-of-range access, distinct graph owners, disjoint concurrent tables and release order."

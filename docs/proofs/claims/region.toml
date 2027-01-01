@@ -35,7 +35,7 @@ review = "Recheck both distance passes and every start and stop predicate togeth
 claim = "The overlap minimum includes all legal starts and stops, even a row-zero finish, with no paid state at a free start."
 for_each = "Every legal one-line or two-line overlap, in wide and packed cost computations."
 boundary = "Seed only the two permitted axes with closed zero. Charge the next byte after an allowance. At the final row also include nonterminal cuts within the graph allowance."
-assumes = "Positive extension makes a paid approach to a free axis strictly worse than restarting. Never apply a whole-query reserve or mask."
+assumes = "Positive extension makes a paid approach to a free axis strictly worse than restarting when all walks are eligible. Excluding the winner can invalidate this replacement, as covered by walk-offers. Never apply a whole-query reserve or mask."
 case = "Freeing the whole query suffix permits a stop on row zero. Seeding only later rows can miss an empty zero-cost optimum."
 code = [
   "src/graph/clipped.rs#first",
@@ -72,7 +72,7 @@ review = "Exercise the last free source byte in a strip, its successor and every
 claim = "Local similarity keeps the maximum attainable score at each cut. Only a completed zero restarts a walk."
 for_each = "Every local call with a positive reward, positive mismatch penalty and positive extension on each line."
 boundary = "Floor every penalized offer at zero. Every rewarded pair may start at zero. A zero paid field cannot confer a free opening. Stop traceback on a completed zero before a tying move."
-assumes = "At most one reward per consumed query byte. Every consumed path extends to a full spelling. Separate incoming extrema for every paid deletion."
+assumes = "At most one reward per consumed query byte. Every consumed path extends to a full spelling. Separate incoming extrema for every paid deletion. In the second search walk-offers restricts which fields admit the empty restart."
 case = "AXBB versus AYBB at reward and mismatch two, gap 2n. The zero after AX and AY gives way to just BB."
 code = [
   "src/graph/local.rs#new",

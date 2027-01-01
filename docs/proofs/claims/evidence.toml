@@ -1,0 +1,130 @@
+[evidence-capture]
+claim = "Requesting strand outcomes observes exactly the ordinary comparison, retaining only the winner and two scalar outcomes."
+for_each = "Scalar scores and placements on any fixed DAG under forward, reverse or both, including asymmetric overlap requests."
+boundary = "A successful both request evaluates forward first. Reuse the first outcome, including a miss, only when the complete reverse request agrees. Fail if a required solve fails."
+assumes = "The ordinary selector owns validation, orientation order and ties. Score callbacks never request a path. Existing operations bypass the observing callback."
+case = "ACGT against ACG with one free original prefix and a zero cutoff needs two solves despite equal oriented bytes. Only reverse hits."
+code = [
+  "src/graph/evidence.rs#selection",
+  "src/graph/evidence.rs#Selection",
+  "src/graph/strand.rs#select",
+  "src/graph/strand.rs#reverse_mode",
+  "src/graph/batch/evidence.rs#evidence",
+  "src/graph/batch/evidence.rs#score_evidence",
+  "src/graph/batch/evidence.rs#align_evidence",
+  "src/graph/batch/evidence.rs#score",
+  "src/graph/batch/evidence.rs#align",
+  "src/graph/batch/strands.rs#strand_score",
+  "src/graph/batch/strands.rs#strand_align",
+]
+contract = "docs/graph.md#did-the-winning-strand-tie"
+argument = ["docs/proofs/graph-alignment.md#which-query-strand-wins"]
+compare = ["src/graph/tests/strands.rs#every_short_query_and_graph_through_two_vertices"]
+control = "Solve the two oriented problems from raw paths and compare the canonical winner and both outcomes with score and placement calls."
+tests = [
+  "src/graph/evidence.rs#observe_only_the_existing_calls",
+  "tests/graph_evidence.rs#literal_bytes_palindromes_and_reversed_overlap_allowances",
+  "tests/graph_memory.rs#warm_strand_scores_succeed_without_space_for_either_path",
+]
+support = ["src/graph/tests/scripts.rs", "src/graph/tests/intervals.rs", "fuzz/fuzz_targets/graph.rs"]
+requires = ["strand-allowances", "strand-choice", "strand-errors", "strand-range"]
+status = "partial"
+open = "Callback counts do not measure compiler inlining or live allocation sizes. Inspect generated release code after changing either callback."
+review = "Check callback counts with a reused palindrome, unequal requests and a reverse error after a forward hit."
+
+[evidence-outcomes]
+claim = "Each requested orientation has a qualifying score or an explicit miss. The comparison preserves missing scores even on a double miss."
+for_each = "Every successful selection, including empty queries, zero similarity, explicit maximum bounds and unrequested orientations."
+boundary = "A tie requires equal exact scores. Hit versus miss is strict. Without a winner or a second orientation there is no comparison. Only two exact scores have a margin."
+assumes = "The winner minimizes cost or maximizes local similarity and uses forward on equality, so absolute difference has the required sign."
+case = "Infix GGAC on the branch graph scores zero and four. Cutoff zero leaves the winner unchanged and removes the margin. ACT still ties at zero."
+code = [
+  "src/graph/evidence.rs#StrandOutcome",
+  "src/graph/evidence.rs#policy",
+  "src/graph/evidence.rs#forward",
+  "src/graph/evidence.rs#reverse",
+  "src/graph/evidence.rs#winner",
+  "src/graph/evidence.rs#tied",
+  "src/graph/evidence.rs#margin",
+  "src/graph/evidence.rs#evidence",
+  "src/graph/evidence.rs#into_parts",
+  "src/graph/batch/evidence.rs#score",
+  "src/graph/batch/evidence.rs#align",
+]
+contract = "docs/graph.md#did-the-winning-strand-tie"
+argument = ["docs/proofs/graph-alignment.md#which-query-strand-wins"]
+compare = [
+  "src/graph/tests/strands.rs#extended_strands",
+  "src/graph/tests/strands.rs#whole_gap_reference_across_strips_repeats_and_skewed_lengths",
+]
+control = "Compare with separately oriented inputs, independent complete-gap prices and endpoint ordering, including the direction of the objective."
+tests = [
+  "tests/graph_evidence.rs#compare_exact_scores_and_cutoff_outcomes",
+  "tests/graph_evidence.rs#indexed_overflow_and_mixed_overrides_do_not_hide_later_rows",
+]
+support = [
+  "tests/fixtures/graph/branch.gfa",
+  "src/graph/tests/scripts.rs",
+  "src/graph/tests/intervals.rs",
+]
+requires = ["evidence-capture"]
+status = "partial"
+open = "The comparison gives no probability of correctness or uniqueness within an orientation."
+review = "Recompute both scores independently through and just below the losing cost, then repeat for minimum local similarity."
+
+[evidence-order]
+claim = "Evidence batches and streams use the same query overrides and return the same ordered selections or errors as scalar calls."
+for_each = "Any finite slice or prefix of a stream, with a reused worker and any available pool size."
+boundary = "A failed slot does not shift later rows. Keep the ordinary score input limit and the one-witness placement window. Early drop releases undelivered outcomes."
+assumes = "Query bytes and per-item bounds are stable through evaluation. The caller owns completed results."
+case = "A representable hit after an unbounded overflow must keep its index and its own bound."
+code = [
+  "src/graph/batch/evidence.rs#score_batch",
+  "src/graph/batch/evidence.rs#align_batch",
+  "src/graph/batch/evidence.rs#scores_against",
+  "src/graph/batch/evidence.rs#alignments_against",
+  "src/graph/batch.rs#compute",
+  "src/graph/batch.rs#stream",
+  "src/graph/batch.rs#placement_window",
+]
+contract = "docs/graph.md#predict-pending-walk-storage"
+argument = ["docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph"]
+tests = [
+  "tests/graph_evidence.rs#bounded_pulls_and_early_drop",
+  "tests/graph_evidence.rs#indexed_overflow_and_mixed_overrides_do_not_hide_later_rows",
+  "tests/graph_evidence.rs#compare_exact_scores_and_cutoff_outcomes",
+]
+support = ["tests/fixtures/graph/branch.gfa"]
+requires = ["batch-window", "evidence-outcomes"]
+status = "partial"
+open = "Pull counts bound pending records. Input payloads and allocations held by callers are separate."
+review = "Check both score and placement with a stalled stream, mixed limits, a failed slot and reuse after drop."
+
+[evidence-separation]
+claim = "Existing graph operations bypass the evidence collector, second search and counters. Reading a strand comparison alone requires no walk or support search."
+for_each = "Ordinary calls and explicit forward, reverse and both requests, with or without a strand report, in builds with all graph operations available."
+boundary = "Select operations before solving. Keep the existing worker fields, orientation buffers and result slots. Score calls never construct a path. Direct support requests only the comparisons required by its filter."
+assumes = "The separate entry points and statically selected callbacks remain distinct. Scratch for exclusion is temporary. Only an explicit support object owns counters."
+case = "A warmed both-strand score must succeed even when storage for a placement is refused. Reporting an equal palindrome must still invoke only one score callback."
+code = [
+  "src/graph/batch.rs#Engine",
+  "src/graph/batch.rs#score",
+  "src/graph/batch.rs#align",
+  "src/graph/batch/strands.rs#strand_score",
+  "src/graph/batch/strands.rs#strand_align",
+  "src/graph/batch/evidence.rs#score_evidence",
+  "src/graph/batch/evidence.rs#align_evidence",
+  "src/graph/batch/alternatives.rs#walks",
+  "src/graph/support.rs#align",
+  "src/graph/support.rs#align_stream",
+]
+contract = "docs/graph.md#did-the-winning-strand-tie"
+tests = [
+  "src/graph/evidence.rs#observe_only_the_existing_calls",
+  "tests/graph_memory.rs#warm_strand_scores_succeed_without_space_for_either_path",
+  "tests/graph_memory.rs#support_build_is_fallible_and_checked_updates_need_no_storage",
+]
+requires = ["evidence-capture", "batch-request"]
+status = "partial"
+open = "These checks cover callbacks and selected storage failures. They cannot establish identical generated code, live bytes or timing on every build."
+review = "Compare solver and traceback counts, release assembly, sizes, allocations and like-for-like timings against the ordinary build, including explicit both."

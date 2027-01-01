@@ -464,6 +464,7 @@ assumes = "Each stream owns its worker. A bound of None explicitly selects no bo
 case = "An append from __iter__ must not affect the target. Two equal queries with bounds zero and None can differ."
 code = [
   "bitfront-py/src/graph/stream.rs#new",
+  "bitfront-py/src/graph/stream.rs#snapshot",
   "bitfront-py/src/graph/stream.rs#read",
   "bitfront-py/src/graph/stream.rs#collect",
   "bitfront-py/src/graph.rs#score_iter",
@@ -498,6 +499,10 @@ assumes = "Release the Python borrow before callbacks and detach. Traverse all r
 case = "An invalid read first in group two must report its own index even when the source has already read group three."
 code = [
   "bitfront-py/src/graph/stream.rs#fill",
+  "bitfront-py/src/graph/stream.rs#limit",
+  "bitfront-py/src/graph/stream.rs#compute",
+  "bitfront-py/src/graph/stream.rs#remaining",
+  "bitfront-py/src/graph/stream.rs#pop",
   "bitfront-py/src/graph/stream.rs#next",
   "bitfront-py/src/graph/stream.rs#__next__",
   "bitfront-py/src/graph/stream.rs#__clear__",

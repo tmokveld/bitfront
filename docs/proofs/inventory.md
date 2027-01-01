@@ -2,9 +2,9 @@
 
 [Scope, interpretation and review procedure](coverage.md)
 
-336 active obligations and 0 retired IDs. Evidence columns overlap. Each counts distinct active IDs. Each record links the decision to assumptions, boundary cases and review triggers. Use the command line for named functions and runnable checks.
+365 active obligations and 0 retired IDs. Evidence columns overlap. Each counts distinct active IDs. Each record links the decision to assumptions, boundary cases and review triggers. Use the command line for named functions and runnable checks.
 
-The scan covers 211 source and build files, 530 named operations, 127 check inputs and 14 proof articles.
+The scan covers 226 source and build files, 674 named operations, 137 check inputs and 14 proof articles.
 
 | Family | Active | Written | Differential | Regression | Partial | Gap | Limit | Unavailable |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -14,6 +14,7 @@ The scan covers 211 source and build files, 530 named operations, 127 check inpu
 | [consensus](#consensus) | 7 | 6 | 6 | 7 | 7 | 0 | 0 | 0 |
 | [cut](#cut) | 6 | 6 | 6 | 6 | 6 | 0 | 0 | 0 |
 | [ends](#ends) | 13 | 13 | 12 | 1 | 13 | 0 | 0 | 0 |
+| [evidence](#evidence) | 4 | 3 | 2 | 4 | 4 | 0 | 0 | 0 |
 | [flank](#flank) | 3 | 1 | 3 | 3 | 3 | 0 | 0 | 0 |
 | [front](#front) | 16 | 14 | 16 | 16 | 16 | 0 | 0 | 0 |
 | [graph](#graph) | 13 | 11 | 10 | 10 | 13 | 0 | 0 | 0 |
@@ -29,16 +30,19 @@ The scan covers 211 source and build files, 530 named operations, 127 check inpu
 | [poa](#poa) | 9 | 1 | 9 | 9 | 9 | 0 | 0 | 0 |
 | [python](#python) | 20 | 0 | 3 | 20 | 20 | 0 | 0 | 0 |
 | [region](#region) | 8 | 8 | 7 | 8 | 8 | 0 | 0 | 0 |
+| [report](#report) | 10 | 0 | 7 | 10 | 10 | 0 | 0 | 0 |
 | [robust](#robust) | 16 | 7 | 10 | 11 | 14 | 1 | 1 | 0 |
 | [sdk](#sdk) | 13 | 0 | 2 | 13 | 12 | 0 | 1 | 0 |
 | [search](#search) | 23 | 2 | 19 | 23 | 21 | 1 | 1 | 0 |
 | [shortcut](#shortcut) | 11 | 11 | 11 | 11 | 11 | 0 | 0 | 0 |
 | [strand](#strand) | 5 | 5 | 4 | 4 | 5 | 0 | 0 | 0 |
 | [strip](#strip) | 9 | 9 | 8 | 8 | 9 | 0 | 0 | 0 |
+| [support](#support) | 6 | 6 | 3 | 6 | 6 | 0 | 0 | 0 |
 | [unit](#unit) | 16 | 14 | 16 | 15 | 16 | 0 | 0 | 0 |
+| [walk](#walk) | 9 | 9 | 7 | 9 | 9 | 0 | 0 | 0 |
 | [wave](#wave) | 11 | 11 | 8 | 11 | 11 | 0 | 0 | 0 |
 | [wire](#wire) | 4 | 2 | 2 | 4 | 3 | 0 | 1 | 0 |
-| Total | 336 | 201 | 253 | 292 | 328 | 2 | 6 | 0 |
+| Total | 365 | 219 | 272 | 321 | 357 | 2 | 6 | 0 |
 
 ## affine
 
@@ -332,7 +336,7 @@ Each graph batch slot uses its own complete request, with identical semantics to
 * Compare — [src/graph/tests/batch.rs](../../src/graph/tests/batch.rs), [tests/graph_batch.rs](../../tests/graph_batch.rs)
 * Regression — [tests/graph_batch.rs](../../tests/graph_batch.rs), [src/graph/batch.rs](../../src/graph/batch.rs)
 * Requires [strand-errors](#strand-errors), [graph-optimal](#graph-optimal), [region-fallback](#region-fallback)
-* Used by [batch-order](#batch-order), [cli-graph](#cli-graph), [python-capture](#python-capture), [sdk-request](#sdk-request)
+* Used by [batch-order](#batch-order), [cli-graph](#cli-graph), [evidence-separation](#evidence-separation), [python-capture](#python-capture), [sdk-request](#sdk-request)
 
 ### batch-window
 
@@ -345,7 +349,7 @@ Dropping or pausing an ordered graph stream cannot start an additional result gr
 * Source — [src/graph/batch.rs](../../src/graph/batch.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs)
 * Regression — [tests/graph_batch.rs](../../tests/graph_batch.rs), [tests/graph_strands.rs](../../tests/graph_strands.rs)
 * Requires [batch-order](#batch-order)
-* Used by [cli-graph-errors](#cli-graph-errors), [python-delivery](#python-delivery)
+* Used by [cli-graph-errors](#cli-graph-errors), [evidence-order](#evidence-order), [python-delivery](#python-delivery), [walk-window](#walk-window)
 
 
 ## cli
@@ -409,12 +413,12 @@ Graph batches publish valid earlier rows in order and identify the first failing
 
 **Partial** The operating system determines which write first encounters a closed output.
 
-[Record](claims/cli.toml#L478) · [Contract](../../docs/cli.md#graph-output-and-errors)
+[Record](claims/cli.toml#L482) · [Contract](../../docs/cli.md#graph-output-and-errors)
 
 * Source — [cli/src/graph.rs](../../cli/src/graph.rs), [cli/src/diagnostic.rs](../../cli/src/diagnostic.rs), [cli/src/main.rs](../../cli/src/main.rs)
 * Regression — [cli/tests/graph.rs](../../cli/tests/graph.rs), [cli/tests/graph/strands.rs](../../cli/tests/graph/strands.rs)
 * Requires [cli-graph-rows](#cli-graph-rows), [batch-window](#batch-window), [strand-errors](#strand-errors)
-* Used by [cli-status](#cli-status)
+* Used by [cli-status](#cli-status), [report-delivery](#report-delivery)
 
 ### cli-graph-rows
 
@@ -424,13 +428,13 @@ Graph tabular rows retain the winning sign, original query interval, cuts and or
 
 **Comparison** Parse GAF independently and replay against the oriented query and underlying segment bytes, including clips and omissions.
 
-[Record](claims/cli.toml#L444) · [Contract](../../docs/cli.md#choose-a-query-strand)
+[Record](claims/cli.toml#L445) · [Contract](../../docs/cli.md#choose-a-query-strand)
 
 * Source — [cli/src/graph/output.rs](../../cli/src/graph/output.rs), [cli/src/graph.rs](../../cli/src/graph.rs), [cli/src/line.rs](../../cli/src/line.rs)
 * Compare — [cli/tests/graph/strands.rs](../../cli/tests/graph/strands.rs)
 * Regression — [cli/tests/graph/strands.rs](../../cli/tests/graph/strands.rs), [cli/tests/graph.rs](../../cli/tests/graph.rs)
 * Requires [cli-graph](#cli-graph), [strand-range](#strand-range), [wire-coordinates](#wire-coordinates)
-* Used by [cli-graph-errors](#cli-graph-errors), [cli-schema](#cli-schema)
+* Used by [cli-graph-errors](#cli-graph-errors), [cli-schema](#cli-schema), [report-cli](#report-cli)
 
 ### cli-hits
 
@@ -557,12 +561,12 @@ A completed side file never overwrites an existing destination.
 
 **Limit** There is no atomic operation across all output names. A crash or late conflict can leave a completed subset.
 
-[Record](claims/cli.toml#L553) · [Contract](../../docs/cli.md#building-a-consensus)
+[Record](claims/cli.toml#L559) · [Contract](../../docs/cli.md#building-a-consensus)
 
 * Source — [cli/src/consensus/side.rs](../../cli/src/consensus/side.rs), [cli/src/consensus.rs](../../cli/src/consensus.rs)
 * Regression — [cli/src/consensus/side.rs](../../cli/src/consensus/side.rs), [cli/tests/consensus.rs](../../cli/tests/consensus.rs)
 * Requires [cli-selection](#cli-selection)
-* Used by [cli-status](#cli-status)
+* Used by [cli-status](#cli-status), [report-delivery](#report-delivery)
 
 ### cli-reads
 
@@ -570,7 +574,7 @@ The graph and all read-indexed side data describe one ordered progression.
 
 **Partial** Read order can affect the alignment. No inference about an ideal order follows.
 
-[Record](claims/cli.toml#L507) · [Contract](../../docs/cli.md#building-a-consensus)
+[Record](claims/cli.toml#L513) · [Contract](../../docs/cli.md#building-a-consensus)
 
 * Source — [cli/src/consensus.rs](../../cli/src/consensus.rs)
 * Regression — [cli/tests/consensus.rs](../../cli/tests/consensus.rs)
@@ -583,11 +587,12 @@ Documented command discovery and executable examples agree with the parser.
 
 **Partial** Schema tests cannot establish every option interaction or the meaning of free prose.
 
-[Record](claims/cli.toml#L576) · [Contract](../../docs/cli.md#formats-and-command-discovery)
+[Record](claims/cli.toml#L582) · [Contract](../../docs/cli.md#formats-and-command-discovery)
 
 * Source — [cli/src/schema.rs](../../cli/src/schema.rs), [cli/src/args.rs](../../cli/src/args.rs), [cli/src/main.rs](../../cli/src/main.rs)
 * Regression — [cli/tests/schema.rs](../../cli/tests/schema.rs), [cli/tests/skill.rs](../../cli/tests/skill.rs), [cli/src/args.rs](../../cli/src/args.rs)
 * Requires [cli-graph-rows](#cli-graph-rows), [cli-selection](#cli-selection), [cli-pair](#cli-pair), [cli-patterns](#cli-patterns)
+* Used by [report-cli](#report-cli)
 
 ### cli-selection
 
@@ -595,7 +600,7 @@ Selector options affect the chosen walk on the final graph and preserve its repo
 
 **Partial** No selector guarantees biological accuracy. For a new method check graph immutability and reported counts separately.
 
-[Record](claims/cli.toml#L528) · [Contract](../../docs/cli.md#building-a-consensus)
+[Record](claims/cli.toml#L534) · [Contract](../../docs/cli.md#building-a-consensus)
 
 * Source — [cli/src/consensus.rs](../../cli/src/consensus.rs), [cli/src/line.rs](../../cli/src/line.rs)
 * Regression — [cli/tests/consensus.rs](../../cli/tests/consensus.rs)
@@ -621,7 +626,7 @@ Process status and structured diagnostics distinguish a miss, successful complet
 
 **Partial** No rollback of already written output. Subprocess checks cover selected environments.
 
-[Record](claims/cli.toml#L604) · [Contract](../../docs/cli.md#exit-status)
+[Record](claims/cli.toml#L610) · [Contract](../../docs/cli.md#exit-status)
 
 * Source — [cli/src/main.rs](../../cli/src/main.rs), [cli/src/diagnostic.rs](../../cli/src/diagnostic.rs), [cli/src/args.rs](../../cli/src/args.rs), [cli/src/render.rs](../../cli/src/render.rs)
 * Regression — [cli/tests/diagnostic.rs](../../cli/tests/diagnostic.rs), [cli/tests/cli.rs](../../cli/tests/cli.rs), [cli/tests/pairs.rs](../../cli/tests/pairs.rs), [cli/tests/pairs/startup.rs](../../cli/tests/pairs/startup.rs)
@@ -1066,6 +1071,68 @@ On a uniform target each end costs n minus the lesser of its position and the nu
 * Used by [ends-all](#ends-all)
 
 
+## evidence
+
+[Full records](claims/evidence.toml)
+
+### evidence-capture
+
+Requesting strand outcomes observes exactly the ordinary comparison, retaining only the winner and two scalar outcomes.
+
+**Partial** Callback counts do not measure compiler inlining or live allocation sizes. Inspect generated release code after changing either callback.
+
+**Comparison** Solve the two oriented problems from raw paths and compare the canonical winner and both outcomes with score and placement calls.
+
+[Record](claims/evidence.toml#L1) · [Contract](../../docs/graph.md#did-the-winning-strand-tie) · [Argument 1](../../docs/proofs/graph-alignment.md#which-query-strand-wins)
+
+* Source — [src/graph/evidence.rs](../../src/graph/evidence.rs), [src/graph/strand.rs](../../src/graph/strand.rs), [src/graph/batch/evidence.rs](../../src/graph/batch/evidence.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs)
+* Compare — [src/graph/tests/strands.rs](../../src/graph/tests/strands.rs)
+* Regression — [src/graph/evidence.rs](../../src/graph/evidence.rs), [tests/graph_evidence.rs](../../tests/graph_evidence.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [strand-allowances](#strand-allowances), [strand-choice](#strand-choice), [strand-errors](#strand-errors), [strand-range](#strand-range)
+* Used by [evidence-outcomes](#evidence-outcomes), [evidence-separation](#evidence-separation)
+
+### evidence-order
+
+Evidence batches and streams use the same query overrides and return the same ordered selections or errors as scalar calls.
+
+**Partial** Pull counts bound pending records. Input payloads and allocations held by callers are separate.
+
+[Record](claims/evidence.toml#L75) · [Contract](../../docs/graph.md#predict-pending-walk-storage) · [Argument 1](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph)
+
+* Source — [src/graph/batch/evidence.rs](../../src/graph/batch/evidence.rs), [src/graph/batch.rs](../../src/graph/batch.rs)
+* Regression — [tests/graph_evidence.rs](../../tests/graph_evidence.rs)
+* Requires [batch-window](#batch-window), [evidence-outcomes](#evidence-outcomes)
+* Used by [report-delivery](#report-delivery), [report-iterator](#report-iterator), [support-prefix](#support-prefix)
+
+### evidence-outcomes
+
+Each requested orientation has a qualifying score or an explicit miss. The comparison preserves missing scores even on a double miss.
+
+**Partial** The comparison gives no probability of correctness or uniqueness within an orientation.
+
+**Comparison** Compare with separately oriented inputs, independent complete-gap prices and endpoint ordering, including the direction of the objective.
+
+[Record](claims/evidence.toml#L35) · [Contract](../../docs/graph.md#did-the-winning-strand-tie) · [Argument 1](../../docs/proofs/graph-alignment.md#which-query-strand-wins)
+
+* Source — [src/graph/evidence.rs](../../src/graph/evidence.rs), [src/graph/batch/evidence.rs](../../src/graph/batch/evidence.rs)
+* Compare — [src/graph/tests/strands.rs](../../src/graph/tests/strands.rs)
+* Regression — [tests/graph_evidence.rs](../../tests/graph_evidence.rs)
+* Requires [evidence-capture](#evidence-capture)
+* Used by [evidence-order](#evidence-order), [report-cli](#report-cli), [report-python](#report-python), [report-sdk](#report-sdk), [support-filter](#support-filter), [support-replay](#support-replay), [walk-choice](#walk-choice)
+
+### evidence-separation
+
+Existing graph operations bypass the evidence collector, second search and counters. Reading a strand comparison alone requires no walk or support search.
+
+**Partial** These checks cover callbacks and selected storage failures. They cannot establish identical generated code, live bytes or timing on every build.
+
+[Record](claims/evidence.toml#L103) · [Contract](../../docs/graph.md#did-the-winning-strand-tie)
+
+* Source — [src/graph/batch.rs](../../src/graph/batch.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs), [src/graph/batch/evidence.rs](../../src/graph/batch/evidence.rs), [src/graph/batch/alternatives.rs](../../src/graph/batch/alternatives.rs), [src/graph/support.rs](../../src/graph/support.rs)
+* Regression — [src/graph/evidence.rs](../../src/graph/evidence.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [evidence-capture](#evidence-capture), [batch-request](#batch-request)
+
+
 ## flank
 
 [Full records](claims/flank.toml)
@@ -1426,7 +1493,7 @@ A successful bounded graph cost path equals the unbounded winner down to both cu
 * Compare — [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs), [src/graph/tests/whole.rs](../../src/graph/tests/whole.rs), [src/graph/tests/differential.rs](../../src/graph/tests/differential.rs)
 * Regression — [src/graph/tests/differential.rs](../../src/graph/tests/differential.rs)
 * Requires [graph-optimal](#graph-optimal), [graph-checkpoint](#graph-checkpoint), [wave-history](#wave-history), [strip-replay](#strip-replay)
-* Used by [poa-escape](#poa-escape), [python-placement](#python-placement), [strand-choice](#strand-choice)
+* Used by [poa-escape](#poa-escape), [python-placement](#python-placement), [strand-choice](#strand-choice), [walk-identity](#walk-identity)
 
 ### graph-checkpoint
 
@@ -1442,7 +1509,7 @@ Wide traceback reconstructs the same fields and backward choices as full history
 * Compare — [src/graph/tests/traceback.rs](../../src/graph/tests/traceback.rs), [src/graph/tests/pieces.rs](../../src/graph/tests/pieces.rs)
 * Regression — [src/graph/tests/placement.rs](../../src/graph/tests/placement.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Requires [graph-end](#graph-end), [graph-trace](#graph-trace)
-* Used by [graph-canonical](#graph-canonical)
+* Used by [graph-canonical](#graph-canonical), [walk-recovery](#walk-recovery)
 
 ### graph-cuts
 
@@ -1473,7 +1540,7 @@ Explicit construction accepts exactly well-formed finite byte DAGs with every ve
 * Source — [src/graph/dag.rs](../../src/graph/dag.rs), [src/graph/mod.rs](../../src/graph/mod.rs)
 * Compare — [src/graph/tests/exhaustive.rs](../../src/graph/tests/exhaustive.rs), [src/graph/tests/scoring.rs](../../src/graph/tests/scoring.rs), [src/graph/dag.rs](../../src/graph/dag.rs)
 * Regression — [tests/graph.rs](../../tests/graph.rs), [src/graph/dag.rs](../../src/graph/dag.rs), [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs)
-* Used by [graph-builder](#graph-builder), [graph-cuts](#graph-cuts), [graph-trace](#graph-trace), [poa-seed](#poa-seed), [poa-snapshot](#poa-snapshot), [python-dag](#python-dag), [region-axes](#region-axes), [region-reset](#region-reset), [sdk-target](#sdk-target), [strip-mask](#strip-mask), [wave-layout](#wave-layout), [wire-gfa](#wire-gfa), [wire-replay](#wire-replay), [wire-snapshot](#wire-snapshot)
+* Used by [graph-builder](#graph-builder), [graph-cuts](#graph-cuts), [graph-trace](#graph-trace), [poa-seed](#poa-seed), [poa-snapshot](#poa-snapshot), [python-dag](#python-dag), [region-axes](#region-axes), [region-reset](#region-reset), [sdk-target](#sdk-target), [strip-mask](#strip-mask), [support-target](#support-target), [walk-chain](#walk-chain), [walk-identity](#walk-identity), [walk-ranks](#walk-ranks), [wave-layout](#wave-layout), [wire-gfa](#wire-gfa), [wire-replay](#wire-replay), [wire-snapshot](#wire-snapshot)
 
 ### graph-end
 
@@ -1486,7 +1553,7 @@ The least stable ID wins among minimum-cost whole-query ends, independent of gra
 * Source — [src/graph/scalar.rs](../../src/graph/scalar.rs), [src/graph/dag.rs](../../src/graph/dag.rs), [src/graph/placement.rs](../../src/graph/placement.rs)
 * Regression — [src/graph/tests/placement.rs](../../src/graph/tests/placement.rs), [src/graph/tests/pieces.rs](../../src/graph/tests/pieces.rs)
 * Requires [graph-wide](#graph-wide), [graph-overflow](#graph-overflow)
-* Used by [graph-checkpoint](#graph-checkpoint), [strip-hit](#strip-hit)
+* Used by [graph-checkpoint](#graph-checkpoint), [strip-hit](#strip-hit), [walk-recovery](#walk-recovery)
 
 ### graph-feasible
 
@@ -1530,7 +1597,7 @@ A representable optimum survives wider losing offers. An unrepresentable minimum
 * Source — [src/graph/scalar.rs](../../src/graph/scalar.rs), [src/graph/mod.rs](../../src/graph/mod.rs), [src/graph/pieces.rs](../../src/graph/pieces.rs), [src/graph/placement.rs](../../src/graph/placement.rs), [src/graph/clipped.rs](../../src/graph/clipped.rs)
 * Regression — [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs), [src/graph/tests/placement.rs](../../src/graph/tests/placement.rs), [src/graph/tests/clipped.rs](../../src/graph/tests/clipped.rs), [src/graph/tests/scoring.rs](../../src/graph/tests/scoring.rs), [src/graph/tests/pieces.rs](../../src/graph/tests/pieces.rs), [tests/graph.rs](../../tests/graph.rs)
 * Requires [graph-tariffs](#graph-tariffs)
-* Used by [graph-end](#graph-end), [graph-optimal](#graph-optimal), [python-placement](#python-placement), [region-scale](#region-scale), [sdk-slots](#sdk-slots), [strand-errors](#strand-errors)
+* Used by [graph-end](#graph-end), [graph-optimal](#graph-optimal), [python-placement](#python-placement), [region-scale](#region-scale), [sdk-slots](#sdk-slots), [strand-errors](#strand-errors), [walk-prices](#walk-prices)
 
 ### graph-tariffs
 
@@ -1545,7 +1612,7 @@ Each maximal gap run pays the smaller whole-line price, including across joins. 
 * Source — [src/graph/scalar.rs](../../src/graph/scalar.rs), [src/graph/pieces.rs](../../src/graph/pieces.rs), [src/graph/mod.rs](../../src/graph/mod.rs), [src/affine/mod.rs](../../src/affine/mod.rs)
 * Compare — [src/graph/tests/pieces.rs](../../src/graph/tests/pieces.rs)
 * Regression — [src/graph/tests/scoring.rs](../../src/graph/tests/scoring.rs), [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs), [src/graph/tests/regions.rs](../../src/graph/tests/regions.rs)
-* Used by [graph-overflow](#graph-overflow), [graph-trace](#graph-trace), [graph-wide](#graph-wide), [region-overlap](#region-overlap), [region-reset](#region-reset), [region-scale](#region-scale), [strip-mask](#strip-mask), [strip-width](#strip-width), [wave-launch](#wave-launch), [wave-width](#wave-width)
+* Used by [graph-overflow](#graph-overflow), [graph-trace](#graph-trace), [graph-wide](#graph-wide), [region-overlap](#region-overlap), [region-reset](#region-reset), [region-scale](#region-scale), [strip-mask](#strip-mask), [strip-width](#strip-width), [walk-prices](#walk-prices), [walk-ranks](#walk-ranks), [wave-launch](#wave-launch), [wave-width](#wave-width)
 
 ### graph-trace
 
@@ -1560,7 +1627,7 @@ At each backward step, choose the first attaining operation and predecessor, ret
 * Source — [src/graph/trace.rs](../../src/graph/trace.rs)
 * Compare — [src/graph/tests/pieces.rs](../../src/graph/tests/pieces.rs), [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs)
 * Requires [graph-tariffs](#graph-tariffs), [graph-dag](#graph-dag)
-* Used by [graph-checkpoint](#graph-checkpoint), [graph-feasible](#graph-feasible), [wave-history](#wave-history)
+* Used by [graph-checkpoint](#graph-checkpoint), [graph-feasible](#graph-feasible), [walk-recovery](#walk-recovery), [wave-history](#wave-history)
 
 ### graph-wide
 
@@ -1575,7 +1642,7 @@ The wide recurrence computes the least prefix cost at every live field, taking s
 * Source — [src/graph/scalar.rs](../../src/graph/scalar.rs)
 * Compare — [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs)
 * Requires [graph-tariffs](#graph-tariffs), [graph-cuts](#graph-cuts)
-* Used by [graph-end](#graph-end), [graph-optimal](#graph-optimal), [poa-restriction](#poa-restriction), [strip-retry](#strip-retry), [wave-restart](#wave-restart)
+* Used by [graph-end](#graph-end), [graph-optimal](#graph-optimal), [poa-restriction](#poa-restriction), [strip-retry](#strip-retry), [walk-offers](#walk-offers), [wave-restart](#wave-restart)
 
 
 ## grid
@@ -3183,7 +3250,7 @@ Each successful Python addition appends one complete read and exposes both old a
 
 **Partial** Successful concurrency tests cannot establish allocation rollback. Exercise refusal separately.
 
-[Record](claims/python.toml#L581) · [Contract](../../docs/python.md#build-a-multiple-alignment)
+[Record](claims/python.toml#L586) · [Contract](../../docs/python.md#build-a-multiple-alignment)
 
 * Source — [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Regression — [bitfront-py/tests/test_graph.py](../../bitfront-py/tests/test_graph.py), [bitfront-py/tests/test_graph_cli.py](../../bitfront-py/tests/test_graph_cli.py)
@@ -3226,7 +3293,7 @@ A graph iterator uses one frozen target and exactly one effective bound per quer
 * Source — [bitfront-py/src/graph/stream.rs](../../bitfront-py/src/graph/stream.rs), [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs), [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Regression — [bitfront-py/tests/test_graph_batch.py](../../bitfront-py/tests/test_graph_batch.py), [bitfront-py/tests/test_graph_strands.py](../../bitfront-py/tests/test_graph_strands.py), [bitfront-py/tests/test_graph.py](../../bitfront-py/tests/test_graph.py)
 * Requires [python-pull](#python-pull), [python-strand](#python-strand), [poa-snapshot](#poa-snapshot), [batch-request](#batch-request)
-* Used by [python-delivery](#python-delivery)
+* Used by [python-delivery](#python-delivery), [report-iterator](#report-iterator)
 
 ### python-codec
 
@@ -3236,7 +3303,7 @@ Python graph codecs preserve bytes, record locations and user I/O failures.
 
 **Comparison** Build the little-endian snapshot directly with struct.pack and compare the decoded graph and round trip.
 
-[Record](claims/python.toml#L526) · [Contract](../../docs/python.md#exchange-graphs-and-write-gaf)
+[Record](claims/python.toml#L531) · [Contract](../../docs/python.md#exchange-graphs-and-write-gaf)
 
 * Source — [bitfront-py/src/graph/io.rs](../../bitfront-py/src/graph/io.rs), [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs), [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Compare — [bitfront-py/tests/test_graph_io.py](../../bitfront-py/tests/test_graph_io.py)
@@ -3254,7 +3321,7 @@ Python builds the intended immutable graph once or reports the preparation error
 * Source — [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Regression — [bitfront-py/tests/test_graph.py](../../bitfront-py/tests/test_graph.py), [bitfront-py/tests/test_graph_cli.py](../../bitfront-py/tests/test_graph_cli.py)
 * Requires [python-bytes](#python-bytes), [graph-builder](#graph-builder), [graph-dag](#graph-dag)
-* Used by [python-placement](#python-placement)
+* Used by [python-placement](#python-placement), [report-python](#report-python)
 
 ### python-delivery
 
@@ -3262,11 +3329,12 @@ Every delivered graph result or error refers to the correct global input positio
 
 **Partial** GC and user finalizer schedules are sampled, with no general deadlock argument.
 
-[Record](claims/python.toml#L493) · [Contract](../../docs/python.md#stream-queries-against-one-graph)
+[Record](claims/python.toml#L494) · [Contract](../../docs/python.md#stream-queries-against-one-graph)
 
 * Source — [bitfront-py/src/graph/stream.rs](../../bitfront-py/src/graph/stream.rs), [bitfront-py/src/stream.rs](../../bitfront-py/src/stream.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Regression — [bitfront-py/tests/test_graph_batch.py](../../bitfront-py/tests/test_graph_batch.py), [bitfront-py/tests/test_graph_strands.py](../../bitfront-py/tests/test_graph_strands.py)
 * Requires [python-capture](#python-capture), [batch-window](#batch-window)
+* Used by [report-iterator](#report-iterator)
 
 ### python-exceptions
 
@@ -3291,7 +3359,7 @@ Search streams use global record indices across hitless batches and duplicated l
 * Source — [bitfront-py/src/search.rs](../../bitfront-py/src/search.rs), [bitfront-py/src/stream.rs](../../bitfront-py/src/stream.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Regression — [bitfront-py/tests/test_streams.py](../../bitfront-py/tests/test_streams.py), [bitfront-py/src/search.rs](../../bitfront-py/src/search.rs), [bitfront-py/tests/test_search.py](../../bitfront-py/tests/test_search.py)
 * Requires [python-panel](#python-panel), [python-pull](#python-pull)
-* Used by [python-isolate](#python-isolate)
+* Used by [python-isolate](#python-isolate), [report-refusal](#report-refusal)
 
 ### python-isolate
 
@@ -3329,7 +3397,7 @@ Graph workers map each objective and exception to the Python contract.
 * Source — [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Regression — [bitfront-py/tests/test_graph.py](../../bitfront-py/tests/test_graph.py)
 * Requires [python-dag](#python-dag), [graph-canonical](#graph-canonical), [graph-overflow](#graph-overflow), [region-fallback](#region-fallback)
-* Used by [python-addition](#python-addition), [python-strand](#python-strand)
+* Used by [python-addition](#python-addition), [python-strand](#python-strand), [report-python](#report-python)
 
 ### python-pull
 
@@ -3350,7 +3418,7 @@ An allocation refusal while adding a read leaves the previous graph and outstand
 
 **Partial** Exercise the storage refusal in test\_graph.py on Linux with procfs and enforceable address-space limits. It cannot enumerate every allocation.
 
-[Record](claims/python.toml#L626) · [Contract](../../docs/python.md#build-a-multiple-alignment)
+[Record](claims/python.toml#L631) · [Contract](../../docs/python.md#build-a-multiple-alignment)
 
 * Source — [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs)
 * Regression — [bitfront-py/tests/test_graph.py](../../bitfront-py/tests/test_graph.py)
@@ -3364,7 +3432,7 @@ Named, callback and keyed selectors preserve signed scores, edge identity, exclu
 
 **Comparison** Price each path through a tiny graph in Python for every forbidden and signed table before comparing both interfaces.
 
-[Record](claims/python.toml#L676) · [Contract](../../docs/python.md#customize-consensus)
+[Record](claims/python.toml#L681) · [Contract](../../docs/python.md#customize-consensus)
 
 * Source — [bitfront-py/src/poa/selection.rs](../../bitfront-py/src/poa/selection.rs), [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Compare — [bitfront-py/tests/test_consensus.py](../../bitfront-py/tests/test_consensus.py)
@@ -3398,7 +3466,7 @@ Python strand queries return the winning orientation, original interval and a re
 * Compare — [bitfront-py/tests/test_graph_strands.py](../../bitfront-py/tests/test_graph_strands.py)
 * Regression — [bitfront-py/tests/test_graph_strands.py](../../bitfront-py/tests/test_graph_strands.py)
 * Requires [python-placement](#python-placement), [strand-allowances](#strand-allowances), [strand-choice](#strand-choice), [strand-errors](#strand-errors), [strand-range](#strand-range)
-* Used by [python-capture](#python-capture), [python-codec](#python-codec)
+* Used by [python-capture](#python-capture), [python-codec](#python-codec), [report-python](#report-python)
 
 ### python-unit
 
@@ -3419,7 +3487,7 @@ Python consensus never silently mixes evidence captured from a different graph v
 
 **Partial** A future in-place edit without an added path would invalidate this version scheme.
 
-[Record](claims/python.toml#L645) · [Contract](../../docs/python.md#customize-consensus)
+[Record](claims/python.toml#L650) · [Contract](../../docs/python.md#customize-consensus)
 
 * Source — [bitfront-py/src/poa/selection.rs](../../bitfront-py/src/poa/selection.rs), [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Regression — [bitfront-py/tests/test_consensus.py](../../bitfront-py/tests/test_consensus.py)
@@ -3458,7 +3526,7 @@ Each eligible overlap has one complete spelling with both free flanks and the ch
 * Compare — [src/graph/tests/clipped.rs](../../src/graph/tests/clipped.rs)
 * Regression — [src/graph/tests/clipped.rs](../../src/graph/tests/clipped.rs), [src/graph/tests/intervals.rs](../../src/graph/tests/intervals.rs)
 * Requires [graph-dag](#graph-dag)
-* Used by [region-overlap](#region-overlap), [strand-allowances](#strand-allowances)
+* Used by [region-overlap](#region-overlap), [strand-allowances](#strand-allowances), [walk-offers](#walk-offers)
 
 ### region-end
 
@@ -3551,7 +3619,7 @@ Local similarity keeps the maximum attainable score at each cut. Only a complete
 * Compare — [src/graph/tests/clipped.rs](../../src/graph/tests/clipped.rs)
 * Regression — [src/graph/tests/clipped.rs](../../src/graph/tests/clipped.rs)
 * Requires [graph-dag](#graph-dag), [graph-tariffs](#graph-tariffs)
-* Used by [region-lanes](#region-lanes)
+* Used by [region-lanes](#region-lanes), [walk-offers](#walk-offers)
 
 ### region-scale
 
@@ -3568,6 +3636,159 @@ Reducing graph prices by a common unit preserves both objectives and all attaini
 * Regression — [src/graph/tests/clipped.rs](../../src/graph/tests/clipped.rs)
 * Requires [graph-overflow](#graph-overflow), [graph-tariffs](#graph-tariffs)
 * Used by [region-end](#region-end), [region-lanes](#region-lanes)
+
+
+## report
+
+[Full records](claims/report.toml)
+
+### report-cli
+
+Only requested comparisons extend graph TSV and JSONL. The CLI rejects combinations that would silently drop them.
+
+**Partial** The CLI projects the same Rust results as other bindings. Formatting agreement cannot validate the optimizer.
+
+**Comparison** Compare decoded reports with the installed Python binding for the same requests. CLI and binding have separate conversions but share the Rust implementation.
+
+[Record](claims/report.toml#L1) · [Contract](../../docs/cli.md#compare-strands-or-walks)
+
+* Source — [cli/src/graph.rs](../../cli/src/graph.rs), [cli/src/graph/report.rs](../../cli/src/graph/report.rs), [cli/src/graph/output.rs](../../cli/src/graph/output.rs), [cli/src/args.rs](../../cli/src/args.rs), [cli/src/schema.rs](../../cli/src/schema.rs)
+* Compare — [bitfront-py/tests/test_graph_evidence.py](../../bitfront-py/tests/test_graph_evidence.py)
+* Regression — [cli/tests/graph/reports.rs](../../cli/tests/graph/reports.rs), [cli/tests/schema.rs](../../cli/tests/schema.rs)
+* Requires [cli-graph-rows](#cli-graph-rows), [cli-schema](#cli-schema), [evidence-outcomes](#evidence-outcomes), [walk-choice](#walk-choice)
+* Used by [report-delivery](#report-delivery)
+
+### report-counts
+
+Graph support streams one summary followed by all sorted real vertices and directed byte edges after successful counting.
+
+**Partial** These are observed traversal counts. Tied placements can bias the canonical table and untested reasons remain unknown.
+
+**Comparison** Compare decoded rows to a separately exported Python table, with both interfaces using the same Rust counters.
+
+[Record](claims/report.toml#L70) · [Contract](../../docs/cli.md#count-reads-on-the-fixed-graph)
+
+* Source — [cli/src/graph/support.rs](../../cli/src/graph/support.rs), [cli/src/graph.rs](../../cli/src/graph.rs), [cli/src/schema.rs](../../cli/src/schema.rs)
+* Compare — [bitfront-py/tests/test_graph_evidence.py](../../bitfront-py/tests/test_graph_evidence.py)
+* Regression — [cli/tests/graph/reports.rs](../../cli/tests/graph/reports.rs)
+* Requires [report-delivery](#report-delivery), [support-counts](#support-counts)
+
+### report-delivery
+
+The CLI preserves ordered per-read publication and the first actionable input, alignment or write failure across report windows.
+
+**Partial** The checks cover selected scheduling and I/O failures. They do not imply atomic output to a failed writer.
+
+[Record](claims/report.toml#L38) · [Contract](../../docs/cli.md#compare-strands-or-walks)
+
+* Source — [cli/src/graph.rs](../../cli/src/graph.rs), [cli/src/graph/report.rs](../../cli/src/graph/report.rs), [cli/src/graph/support.rs](../../cli/src/graph/support.rs)
+* Regression — [cli/tests/graph/reports.rs](../../cli/tests/graph/reports.rs)
+* Requires [report-cli](#report-cli), [cli-graph-errors](#cli-graph-errors), [cli-publish](#cli-publish), [walk-window](#walk-window), [evidence-order](#evidence-order), [support-prefix](#support-prefix)
+* Used by [report-counts](#report-counts)
+
+### report-iterator
+
+Python report iterators preserve bounded lazy capture, input order, item indices, exception precedence and worker reuse.
+
+**Partial** Stress and collection tests sample schedules. Recheck GIL and object lifetimes under each supported interpreter.
+
+**Comparison** Compare the stream and collected list position by position with a scalar report on the same view. Kernels and wrappers for field conversion are shared.
+
+[Record](claims/report.toml#L173) · [Contract](../../docs/python.md#compare-strands-and-walks-on-a-fixed-target)
+
+* Source — [bitfront-py/src/graph/evidence.rs](../../bitfront-py/src/graph/evidence.rs), [bitfront-py/src/graph/stream.rs](../../bitfront-py/src/graph/stream.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
+* Compare — [bitfront-py/tests/test_graph_evidence.py](../../bitfront-py/tests/test_graph_evidence.py)
+* Regression — [bitfront-py/tests/test_graph_evidence.py](../../bitfront-py/tests/test_graph_evidence.py)
+* Requires [report-python](#report-python), [python-capture](#python-capture), [python-delivery](#python-delivery), [evidence-order](#evidence-order), [walk-window](#walk-window)
+* Used by [report-python-support](#report-python-support)
+
+### report-python
+
+A Python evidence view fixes one target, objective, strand policy and threshold. Each operation returns its typed report, including on a miss.
+
+**Partial** Stub and installed-extension consistency needs its own packaging and type checks for each supported profile.
+
+**Comparison** Compare the primary to ordinary Python calls and convert the same requests through scalar, list and streaming forms. Native selection is shared.
+
+[Record](claims/report.toml#L101) · [Contract](../../docs/python.md#compare-strands-and-walks-on-a-fixed-target)
+
+* Source — [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs), [bitfront-py/src/graph/evidence.rs](../../bitfront-py/src/graph/evidence.rs), [bitfront-py/python/bitfront/__init__.py](../../bitfront-py/python/bitfront/__init__.py), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
+* Compare — [bitfront-py/tests/test_graph_evidence.py](../../bitfront-py/tests/test_graph_evidence.py)
+* Regression — [bitfront-py/tests/test_graph_evidence.py](../../bitfront-py/tests/test_graph_evidence.py)
+* Requires [python-dag](#python-dag), [python-strand](#python-strand), [python-placement](#python-placement), [evidence-outcomes](#evidence-outcomes), [walk-choice](#walk-choice), [wire-replay](#wire-replay)
+* Used by [report-iterator](#report-iterator)
+
+### report-python-support
+
+A Python support object preserves the configured policy and target, checks existing observations and exposes ordered copies of counts.
+
+**Partial** A table identifies neither duplicate reads nor the provenance of otherwise compatible observations. Separate property reads need not represent the same instant.
+
+**Comparison** Compare direct counting, checked reports and a Python interpretation of returned runs and adjacent walk IDs. The Rust placements are shared.
+
+[Record](claims/report.toml#L211) · [Contract](../../docs/python.md#count-support-without-changing-the-target)
+
+* Source — [bitfront-py/src/graph/support.rs](../../bitfront-py/src/graph/support.rs), [bitfront-py/src/graph/evidence.rs](../../bitfront-py/src/graph/evidence.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
+* Compare — [bitfront-py/tests/test_graph_evidence.py](../../bitfront-py/tests/test_graph_evidence.py)
+* Regression — [bitfront-py/tests/test_graph_evidence.py](../../bitfront-py/tests/test_graph_evidence.py)
+* Requires [report-iterator](#report-iterator), [support-prefix](#support-prefix), [support-replay](#support-replay), [support-atomic](#support-atomic)
+* Used by [report-refusal](#report-refusal)
+
+### report-refusal
+
+A Python competitor storage failure identifies its query and preserves the completed support prefix without publishing a false miss or absence.
+
+**Partial** The address space test is Linux-specific. In-process Rust failure injection covers other allocation sites.
+
+[Record](claims/report.toml#L267) · [Contract](../../docs/python.md#count-support-without-changing-the-target)
+
+* Source — [bitfront-py/src/graph/support.rs](../../bitfront-py/src/graph/support.rs), [bitfront-py/src/graph/evidence.rs](../../bitfront-py/src/graph/evidence.rs), [bitfront-py/src/graph/stream.rs](../../bitfront-py/src/graph/stream.rs), [src/graph/alternative/price.rs](../../src/graph/alternative/price.rs)
+* Regression — [bitfront-py/tests/test_graph_evidence.py](../../bitfront-py/tests/test_graph_evidence.py)
+* Requires [report-python-support](#report-python-support), [walk-trial](#walk-trial), [python-indices](#python-indices)
+
+### report-sdk
+
+Additive ABI 1 score and placement operations expose the selected comparisons without changing existing result layouts or array strides.
+
+**Partial** Layout checks apply to the exercised targets and consumers. Verify symbol exports and replacement of the old shared library on each release platform.
+
+**Comparison** Call the ABI and Rust for the same requests. Compare statuses, summaries and both paths per index. The Rust alignment algorithm is shared.
+
+[Record](claims/report.toml#L290) · [Contract](../../docs/c-api.md#compare-strands-and-alternative-walks)
+
+* Source — [bitfront-c/src/graph/report.rs](../../bitfront-c/src/graph/report.rs), [bitfront-c/include/bitfront.h](../../bitfront-c/include/bitfront.h), [bitfront-c/src/graph/strands.rs](../../bitfront-c/src/graph/strands.rs), [bitfront-c/src/ffi.rs](../../bitfront-c/src/ffi.rs)
+* Compare — [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs)
+* Regression — [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs), [bitfront-c/tests/evidence.c](../../bitfront-c/tests/evidence.c), [bitfront-c/tests/evidence.cpp](../../bitfront-c/tests/evidence.cpp)
+* Requires [sdk-abi](#sdk-abi), [sdk-request](#sdk-request), [sdk-strand](#sdk-strand), [sdk-slots](#sdk-slots), [evidence-outcomes](#evidence-outcomes), [walk-choice](#walk-choice)
+* Used by [report-views](#report-views)
+
+### report-sdk-support
+
+An opaque C table owns sorted counts and borrows its fixed graph. Direct batches expose the processed prefix independently of call-level failures.
+
+**Partial** Rust cannot enforce the lifetime of a raw graph pointer supplied by C or exclude overlapping read sets at merge.
+
+**Comparison** Compare observed and direct ABI tables to Rust counts for the same graph, including every vertex, edge and total. Counter updates share the Rust reducer.
+
+[Record](claims/report.toml#L371) · [Contract](../../docs/c-api.md#count-independent-reads-on-the-same-graph)
+
+* Source — [bitfront-c/src/graph/support.rs](../../bitfront-c/src/graph/support.rs), [bitfront-c/include/bitfront.h](../../bitfront-c/include/bitfront.h), [bitfront-c/src/graph/results.rs](../../bitfront-c/src/graph/results.rs)
+* Compare — [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs)
+* Regression — [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs), [bitfront-c/tests/evidence.c](../../bitfront-c/tests/evidence.c), [bitfront-c/tests/evidence.cpp](../../bitfront-c/tests/evidence.cpp)
+* Requires [report-views](#report-views), [sdk-pointers](#sdk-pointers), [support-prefix](#support-prefix), [support-replay](#support-replay), [support-atomic](#support-atomic)
+
+### report-views
+
+A C report owns both sets of placements and CIGAR bytes. Clients borrow immutable views until freeing the report.
+
+**Partial** The ABI cannot enforce borrowing rules in client code. Use installed static and shared consumers with lifetime instrumentation.
+
+[Record](claims/report.toml#L335) · [Contract](../../docs/c-api.md#compare-strands-and-alternative-walks)
+
+* Source — [bitfront-c/src/graph/report.rs](../../bitfront-c/src/graph/report.rs), [bitfront-c/src/graph/results.rs](../../bitfront-c/src/graph/results.rs), [bitfront-c/include/bitfront.h](../../bitfront-c/include/bitfront.h)
+* Regression — [bitfront-c/tests/evidence.c](../../bitfront-c/tests/evidence.c), [bitfront-c/tests/evidence.cpp](../../bitfront-c/tests/evidence.cpp), [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs)
+* Requires [report-sdk](#report-sdk), [sdk-views](#sdk-views), [sdk-walk](#sdk-walk)
+* Used by [report-sdk-support](#report-sdk-support)
 
 
 ## robust
@@ -3822,7 +4043,7 @@ The published ABI 1 layout, symbols, constants and loader identity remain compat
 
 * Source — [bitfront-c/include/bitfront.h](../../bitfront-c/include/bitfront.h), [bitfront-c/src/abi_v1.rs](../../bitfront-c/src/abi_v1.rs), [bitfront-c/src/lib.rs](../../bitfront-c/src/lib.rs), [bitfront-c/CMakeLists.txt](../../bitfront-c/CMakeLists.txt), [bitfront-c/sonames.txt](../../bitfront-c/sonames.txt), [bitfront-c/build.rs](../../bitfront-c/build.rs), [bitfront-c/Cargo.toml](../../bitfront-c/Cargo.toml), [bitfront-c/Cargo.lock](../../bitfront-c/Cargo.lock)
 * Regression — [bitfront-c/tests/v1.c](../../bitfront-c/tests/v1.c), [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs), [bitfront-c/tests/consumer.cpp](../../bitfront-c/tests/consumer.cpp), [bitfront-c/tests/graph.cpp](../../bitfront-c/tests/graph.cpp)
-* Used by [sdk-pointers](#sdk-pointers), [sdk-prefix](#sdk-prefix)
+* Used by [report-sdk](#report-sdk), [sdk-pointers](#sdk-pointers), [sdk-prefix](#sdk-prefix)
 
 ### sdk-batch
 
@@ -3864,7 +4085,7 @@ Detectable invalid buffer shapes are rejected before constructing a borrowed vie
 * Source — [bitfront-c/src/ffi.rs](../../bitfront-c/src/ffi.rs), [bitfront-c/include/bitfront.h](../../bitfront-c/include/bitfront.h)
 * Regression — [bitfront-c/src/tests.rs](../../bitfront-c/src/tests.rs), [bitfront-c/tests/consumer.c](../../bitfront-c/tests/consumer.c), [bitfront-c/tests/graph.c](../../bitfront-c/tests/graph.c)
 * Requires [sdk-abi](#sdk-abi)
-* Used by [sdk-publish](#sdk-publish)
+* Used by [report-sdk-support](#report-sdk-support), [sdk-publish](#sdk-publish)
 
 ### sdk-prefix
 
@@ -3903,7 +4124,7 @@ Graph option conversion preserves the objective and distinguishes invalid shared
 * Source — [bitfront-c/src/graph.rs](../../bitfront-c/src/graph.rs)
 * Regression — [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs), [bitfront-c/tests/graph.c](../../bitfront-c/tests/graph.c)
 * Requires [sdk-target](#sdk-target), [sdk-prefix](#sdk-prefix), [batch-request](#batch-request)
-* Used by [sdk-slots](#sdk-slots)
+* Used by [report-sdk](#report-sdk), [sdk-slots](#sdk-slots)
 
 ### sdk-search
 
@@ -3924,12 +4145,12 @@ Successful C graph batches preserve individual misses, failures and later hits.
 
 **Partial** A path array can retain every walk. Caller chunking controls the number of pending slots.
 
-[Record](claims/sdk.toml#L301) · [Contract](../../docs/c-api.md#prepare-a-graph-and-align-independent-queries)
+[Record](claims/sdk.toml#L302) · [Contract](../../docs/c-api.md#prepare-a-graph-and-align-independent-queries)
 
 * Source — [bitfront-c/src/graph.rs](../../bitfront-c/src/graph.rs), [bitfront-c/src/graph/results.rs](../../bitfront-c/src/graph/results.rs)
 * Regression — [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs), [bitfront-c/tests/graph.c](../../bitfront-c/tests/graph.c), [bitfront-c/tests/graph.cpp](../../bitfront-c/tests/graph.cpp)
 * Requires [sdk-request](#sdk-request), [batch-order](#batch-order), [graph-overflow](#graph-overflow)
-* Used by [sdk-strand](#sdk-strand)
+* Used by [report-sdk](#report-sdk), [sdk-strand](#sdk-strand)
 
 ### sdk-strand
 
@@ -3939,13 +4160,13 @@ C graph strand operations report the chosen sign and keep invalid queries distin
 
 **Comparison** Use ordinary solves to obtain per-orientation witnesses. The reduction is independent of the wrapper, with shared solvers.
 
-[Record](claims/sdk.toml#L328) · [Contract](../../docs/c-api.md#select-the-graph-query-strand)
+[Record](claims/sdk.toml#L331) · [Contract](../../docs/c-api.md#select-the-graph-query-strand)
 
 * Source — [bitfront-c/src/graph/strands.rs](../../bitfront-c/src/graph/strands.rs), [bitfront-c/src/graph/results.rs](../../bitfront-c/src/graph/results.rs)
 * Compare — [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs)
 * Regression — [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs), [bitfront-c/tests/graph.c](../../bitfront-c/tests/graph.c), [bitfront-c/tests/graph.cpp](../../bitfront-c/tests/graph.cpp)
 * Requires [sdk-slots](#sdk-slots), [strand-allowances](#strand-allowances), [strand-choice](#strand-choice), [strand-range](#strand-range), [strand-errors](#strand-errors)
-* Used by [sdk-walk](#sdk-walk)
+* Used by [report-sdk](#report-sdk), [sdk-walk](#sdk-walk)
 
 ### sdk-target
 
@@ -3971,6 +4192,7 @@ Pair and search result accessors expose the right interval, strand, row status a
 * Source — [bitfront-c/src/results.rs](../../bitfront-c/src/results.rs), [bitfront-c/src/lib.rs](../../bitfront-c/src/lib.rs)
 * Regression — [bitfront-c/src/tests.rs](../../bitfront-c/src/tests.rs), [bitfront-c/tests/consumer.c](../../bitfront-c/tests/consumer.c), [bitfront-c/tests/consumer.cpp](../../bitfront-c/tests/consumer.cpp)
 * Requires [sdk-search](#sdk-search), [sdk-batch](#sdk-batch), [path-cigar](#path-cigar)
+* Used by [report-views](#report-views)
 
 ### sdk-walk
 
@@ -3978,11 +4200,12 @@ Graph accessors expose one consistent owned path, with borrowed strings valid th
 
 **Partial** Memory safety still needs valid handle lifetimes and synchronization. Replay alone does not decide canonicality.
 
-[Record](claims/sdk.toml#L366) · [Contract](../../docs/c-api.md#prepare-a-graph-and-align-independent-queries)
+[Record](claims/sdk.toml#L369) · [Contract](../../docs/c-api.md#prepare-a-graph-and-align-independent-queries)
 
 * Source — [bitfront-c/src/graph/results.rs](../../bitfront-c/src/graph/results.rs), [bitfront-c/src/graph.rs](../../bitfront-c/src/graph.rs)
 * Regression — [bitfront-c/src/graph/tests.rs](../../bitfront-c/src/graph/tests.rs), [bitfront-c/tests/graph.c](../../bitfront-c/tests/graph.c), [bitfront-c/tests/graph.cpp](../../bitfront-c/tests/graph.cpp)
 * Requires [sdk-strand](#sdk-strand), [graph-feasible](#graph-feasible)
+* Used by [report-views](#report-views)
 
 
 ## search
@@ -4544,7 +4767,7 @@ Reverse overlap exchanges the two original query allowances. Equal bytes justify
 * Compare — [src/graph/tests/strands.rs](../../src/graph/tests/strands.rs)
 * Regression — [tests/graph_strands.rs](../../tests/graph_strands.rs)
 * Requires [strand-dna](#strand-dna), [region-axes](#region-axes)
-* Used by [python-strand](#python-strand), [sdk-strand](#sdk-strand), [strand-choice](#strand-choice), [strand-errors](#strand-errors)
+* Used by [evidence-capture](#evidence-capture), [python-strand](#python-strand), [sdk-strand](#sdk-strand), [strand-choice](#strand-choice), [strand-errors](#strand-errors)
 
 ### strand-choice
 
@@ -4560,7 +4783,7 @@ Score and path choose the same optimal orientation, with forward first on every 
 * Compare — [src/graph/tests/strands.rs](../../src/graph/tests/strands.rs)
 * Regression — [tests/graph_strands.rs](../../tests/graph_strands.rs)
 * Requires [strand-allowances](#strand-allowances), [graph-canonical](#graph-canonical), [region-replay](#region-replay), [region-fallback](#region-fallback)
-* Used by [batch-order](#batch-order), [python-strand](#python-strand), [sdk-strand](#sdk-strand), [strand-range](#strand-range)
+* Used by [batch-order](#batch-order), [evidence-capture](#evidence-capture), [python-strand](#python-strand), [sdk-strand](#sdk-strand), [strand-range](#strand-range), [walk-choice](#walk-choice)
 
 ### strand-dna
 
@@ -4587,7 +4810,7 @@ An error from either required solve cannot be hidden by a hit on the other stran
 * Source — [src/graph/strand.rs](../../src/graph/strand.rs), [src/graph/batch.rs](../../src/graph/batch.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs)
 * Regression — [tests/graph_strands.rs](../../tests/graph_strands.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Requires [strand-allowances](#strand-allowances), [graph-overflow](#graph-overflow)
-* Used by [batch-request](#batch-request), [cli-graph-errors](#cli-graph-errors), [python-strand](#python-strand), [sdk-strand](#sdk-strand), [strand-range](#strand-range)
+* Used by [batch-request](#batch-request), [cli-graph-errors](#cli-graph-errors), [evidence-capture](#evidence-capture), [python-strand](#python-strand), [sdk-strand](#sdk-strand), [strand-range](#strand-range), [walk-trial](#walk-trial)
 
 ### strand-range
 
@@ -4603,7 +4826,7 @@ A stranded placement preserves the oriented script and maps the charged query ra
 * Compare — [src/graph/tests/strands.rs](../../src/graph/tests/strands.rs)
 * Regression — [tests/graph_strands.rs](../../tests/graph_strands.rs)
 * Requires [strand-choice](#strand-choice), [strand-errors](#strand-errors)
-* Used by [cli-graph-rows](#cli-graph-rows), [python-strand](#python-strand), [sdk-strand](#sdk-strand), [wire-replay](#wire-replay)
+* Used by [cli-graph-rows](#cli-graph-rows), [evidence-capture](#evidence-capture), [python-strand](#python-strand), [sdk-strand](#sdk-strand), [walk-choice](#walk-choice), [wire-replay](#wire-replay)
 
 
 ## strip
@@ -4749,6 +4972,98 @@ Saturation cannot create an accepted cheap graph price after subtracting an inse
 * Regression — [src/graph/tests/differential.rs](../../src/graph/tests/differential.rs)
 * Requires [graph-tariffs](#graph-tariffs)
 * Used by [strip-renewal](#strip-renewal)
+
+
+## support
+
+[Full records](claims/support.toml)
+
+### support-atomic
+
+An observation or merge either commits all increments or leaves every counter unchanged.
+
+**Partial** This invariant depends on acyclicity and one winner per read. The table cannot detect duplicate submissions.
+
+[Record](claims/support.toml#L128) · [Contract](../../docs/graph.md#count-support-on-a-fixed-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#count-one-placement-per-read)
+
+* Source — [src/graph/support.rs](../../src/graph/support.rs), [src/graph/support/table.rs](../../src/graph/support/table.rs)
+* Regression — [src/graph/support/table.rs](../../src/graph/support/table.rs), [tests/graph_support.rs](../../tests/graph_support.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [support-counts](#support-counts)
+* Used by [report-python-support](#report-python-support), [report-sdk-support](#report-sdk-support), [support-prefix](#support-prefix)
+
+### support-counts
+
+An accepted read contributes one event per charged vertex and one traversal per consecutive pair of charged IDs.
+
+**Partial** The aggregate loses read identity and the correlation of separated choices. Summing marginal counts cannot reconstruct read paths.
+
+**Comparison** Expand columns independently, zip the non-insertions with IDs and count adjacent pairs from walk windows. The input placements are shared.
+
+[Record](claims/support.toml#L99) · [Contract](../../docs/graph.md#count-support-on-a-fixed-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#count-one-placement-per-read)
+
+* Source — [src/graph/support/table.rs](../../src/graph/support/table.rs), [src/graph/support.rs](../../src/graph/support.rs)
+* Compare — [tests/graph_support.rs](../../tests/graph_support.rs)
+* Regression — [tests/graph_support.rs](../../tests/graph_support.rs)
+* Requires [support-filter](#support-filter), [support-replay](#support-replay)
+* Used by [report-counts](#report-counts), [support-atomic](#support-atomic)
+
+### support-filter
+
+Each observation contributes once to reads and exactly one of misses, unpaired hits, exclusions or accepted placements.
+
+**Partial** Canonical votes can reflect deterministic tie choices. No filter measures a probability or resolves different histories on one walk.
+
+**Comparison** Independently partition selected placements and interpret the runs. Separate strand calls and a witness score comparison share the underlying Rust solvers.
+
+[Record](claims/support.toml#L35) · [Contract](../../docs/graph.md#count-support-on-a-fixed-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#count-one-placement-per-read)
+
+* Source — [src/graph/support.rs](../../src/graph/support.rs), [src/graph/support/table.rs](../../src/graph/support/table.rs)
+* Compare — [tests/graph_support.rs](../../tests/graph_support.rs)
+* Regression — [tests/graph_support.rs](../../tests/graph_support.rs)
+* Requires [support-target](#support-target), [evidence-outcomes](#evidence-outcomes), [walk-choice](#walk-choice)
+* Used by [support-counts](#support-counts)
+
+### support-prefix
+
+Integrated counting chooses only the requested evidence and commits the ordered valid prefix with the failure index relative to this call.
+
+**Partial** An input iterator can already have been pulled through the buffered group when an alignment fails. The prefix describes updates, not the input cursor.
+
+**Comparison** Compare integrated calls against checked scalar observations and a separate column interpreter. All call the same aligner.
+
+[Record](claims/support.toml#L154) · [Contract](../../docs/graph.md#count-support-on-a-fixed-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#count-one-placement-per-read) · [Argument 2](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph)
+
+* Source — [src/graph/support.rs](../../src/graph/support.rs), [src/graph/support/table.rs](../../src/graph/support/table.rs), [src/graph/batch/alternatives.rs](../../src/graph/batch/alternatives.rs), [src/graph/batch/evidence.rs](../../src/graph/batch/evidence.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs)
+* Compare — [tests/graph_support.rs](../../tests/graph_support.rs)
+* Regression — [tests/graph_support.rs](../../tests/graph_support.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [support-atomic](#support-atomic), [walk-window](#walk-window), [evidence-order](#evidence-order)
+* Used by [report-delivery](#report-delivery), [report-python-support](#report-python-support), [report-sdk-support](#report-sdk-support)
+
+### support-replay
+
+Caller-supplied placements and evidence must agree with the policy, query, graph, each other and the charged edits before any count changes.
+
+**Partial** Arbitrary evidence from another request may be structurally indistinguishable. Use direct alignment to bind the solve to the observation.
+
+[Record](claims/support.toml#L65) · [Contract](../../docs/graph.md#count-support-on-a-fixed-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#count-one-placement-per-read) · [Argument 2](../../docs/proofs/graph-alignment.md#validate-a-walk-before-formatting-it)
+
+* Source — [src/graph/support.rs](../../src/graph/support.rs), [src/graph/io/replay.rs](../../src/graph/io/replay.rs), [src/graph/support/table.rs](../../src/graph/support/table.rs), [src/graph/strand.rs](../../src/graph/strand.rs)
+* Regression — [tests/graph_support.rs](../../tests/graph_support.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [support-target](#support-target), [wire-replay](#wire-replay), [evidence-outcomes](#evidence-outcomes), [walk-choice](#walk-choice)
+* Used by [report-python-support](#report-python-support), [report-sdk-support](#report-sdk-support), [support-counts](#support-counts)
+
+### support-target
+
+One table on one immutable graph exports each real byte and directed byte edge exactly once in stable ID order, including zeros.
+
+**Partial** DAG identity is by instance. The caller must keep the handle stable and start a new table for a different target.
+
+[Record](claims/support.toml#L1) · [Contract](../../docs/graph.md#count-support-on-a-fixed-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#count-one-placement-per-read)
+
+* Source — [src/graph/support.rs](../../src/graph/support.rs), [src/graph/support/table.rs](../../src/graph/support/table.rs)
+* Regression — [tests/graph_support.rs](../../tests/graph_support.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [graph-dag](#graph-dag)
+* Used by [support-filter](#support-filter), [support-replay](#support-replay)
 
 
 ## unit
@@ -5010,6 +5325,149 @@ Undoing one paid unit edit at an exact-cost cell yields an exact predecessor and
 * Used by [unit-checkpoints](#unit-checkpoints)
 
 
+## walk
+
+[Full records](claims/walk.toml)
+
+### walk-chain
+
+On a global request, exactly one incoming edge per non-source rank rules out a different charged walk.
+
+**Partial** The test counts graph paths, independent of query bytes. It cannot rule out multiple histories or identify a unique pairing.
+
+**Comparison** Compare global and clipped results with all charged lists obtained from complete scripts, without a structural shortcut.
+
+[Record](claims/walk.toml#L221) · [Contract](../../docs/graph.md#is-there-an-equally-good-way-through-the-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded)
+
+* Source — [src/graph/dag.rs](../../src/graph/dag.rs), [src/graph/batch/alternatives.rs](../../src/graph/batch/alternatives.rs)
+* Compare — [src/graph/tests/walks.rs](../../src/graph/tests/walks.rs)
+* Regression — [tests/graph_alternatives.rs](../../tests/graph_alternatives.rs)
+* Requires [graph-dag](#graph-dag), [walk-identity](#walk-identity)
+* Used by [walk-choice](#walk-choice)
+
+### walk-choice
+
+The ordinary primary is unchanged. The competitor is best among all qualifying different lists across every requested strand, including the winning strand.
+
+**Partial** Equal charged IDs do not certify unique edits or base placement. An orientation-only change is never a new walk.
+
+**Comparison** Combine both oriented sets of complete scripts before grouping, compare the canonical winner with the ordinary selector and check all fields of the next group.
+
+[Record](claims/walk.toml#L244) · [Contract](../../docs/graph.md#is-there-an-equally-good-way-through-the-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded) · [Argument 2](../../docs/proofs/graph-alignment.md#which-query-strand-wins)
+
+* Source — [src/graph/batch/alternatives.rs](../../src/graph/batch/alternatives.rs), [src/graph/walks.rs](../../src/graph/walks.rs), [src/graph/strand.rs](../../src/graph/strand.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs)
+* Compare — [src/graph/tests/walks.rs](../../src/graph/tests/walks.rs)
+* Regression — [tests/graph_alternatives.rs](../../tests/graph_alternatives.rs)
+* Requires [walk-chain](#walk-chain), [walk-trial](#walk-trial), [evidence-outcomes](#evidence-outcomes), [strand-choice](#strand-choice), [strand-range](#strand-range)
+* Used by [report-cli](#report-cli), [report-python](#report-python), [report-sdk](#report-sdk), [support-filter](#support-filter), [support-replay](#support-replay), [walk-window](#walk-window)
+
+### walk-identity
+
+The restricted field at a cut excludes exactly the charged prefix of the winner through that cut, or the empty list off the winner.
+
+**Partial** Cyclic targets or repeated visits to a stable ID would require a different representation.
+
+**Comparison** Enumerate complete scripts, group by the full sequence including deletions and remove the entire winning group before ranking again. No restriction bits are used.
+
+[Record](claims/walk.toml#L1) · [Contract](../../docs/graph.md#is-there-an-equally-good-way-through-the-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded)
+
+* Source — [src/graph/alternative.rs](../../src/graph/alternative.rs), [src/graph/dag.rs](../../src/graph/dag.rs), [src/graph/batch/alternatives.rs](../../src/graph/batch/alternatives.rs)
+* Compare — [src/graph/tests/walks.rs](../../src/graph/tests/walks.rs)
+* Regression — [tests/graph_alternatives.rs](../../tests/graph_alternatives.rs)
+* Requires [graph-dag](#graph-dag), [graph-canonical](#graph-canonical)
+* Used by [walk-chain](#walk-chain), [walk-offers](#walk-offers)
+
+### walk-offers
+
+After exclusion the best remaining price is attained by the completed and paid fields with the original boundary rules.
+
+**Partial** Exhaustion covers only small graphs. Changes to starts, restart conventions or whole-gap prices require a new dominance argument.
+
+**Comparison** Group legal scripts on tiny spellings. For longer inputs solve complete runs on individual raw walks and compare remaining candidates. Both controls use the documented tie rules.
+
+[Record](claims/walk.toml#L79) · [Contract](../../docs/graph.md#is-there-an-equally-good-way-through-the-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded) · [Argument 2](../../docs/proofs/graph-alignment.md#which-overlaps-are-legal) · [Argument 3](../../docs/proofs/graph-alignment.md#where-can-local-alignment-restart)
+
+* Source — [src/graph/alternative.rs](../../src/graph/alternative.rs), [src/graph/clipped.rs](../../src/graph/clipped.rs), [src/graph/alternative/price.rs](../../src/graph/alternative/price.rs)
+* Compare — [src/graph/tests/walks.rs](../../src/graph/tests/walks.rs)
+* Regression — [tests/graph_alternatives.rs](../../tests/graph_alternatives.rs)
+* Requires [walk-identity](#walk-identity), [walk-prices](#walk-prices), [region-axes](#region-axes), [region-reset](#region-reset), [graph-wide](#graph-wide)
+* Used by [walk-recovery](#walk-recovery)
+
+### walk-prices
+
+Temporary prices preserve every qualifying value and distinguish an unreachable field from a reachable cost above the machine limit.
+
+**Partial** The argument uses nonnegative costs and one charge per byte step. A new charge on closure would need a new guard.
+
+**Comparison** The complete-script oracle prices whole runs independently and checks optimum and witness. The extreme-width regressions separately force the fallback.
+
+[Record](claims/walk.toml#L41) · [Contract](../../docs/graph.md#is-there-an-equally-good-way-through-the-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#when-do-all-the-prices-fit-in-32-bits) · [Argument 2](../../docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded)
+
+* Source — [src/graph/alternative/price.rs](../../src/graph/alternative/price.rs), [src/graph/scalar.rs](../../src/graph/scalar.rs), [src/graph/dag.rs](../../src/graph/dag.rs), [src/graph/alternative.rs](../../src/graph/alternative.rs)
+* Compare — [src/graph/tests/walks.rs](../../src/graph/tests/walks.rs)
+* Regression — [src/graph/alternative/price.rs](../../src/graph/alternative/price.rs), [tests/graph_alternatives.rs](../../tests/graph_alternatives.rs)
+* Requires [graph-overflow](#graph-overflow), [graph-tariffs](#graph-tariffs)
+* Used by [walk-offers](#walk-offers)
+
+### walk-ranks
+
+Every global history through an inclusive trial limit stays in the retained rank interval, including inside open gaps.
+
+**Partial** This argument gives no compact interval for free clips or local starts. Full rows remain necessary there.
+
+**Comparison** Force compact recovery and compare against full history at varied strides. The two implementations share the cursor. On small cases compare against complete scripts too.
+
+[Record](claims/walk.toml#L163) · [Contract](../../docs/graph.md#is-there-an-equally-good-way-through-the-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#narrow-global-trials)
+
+* Source — [src/graph/alternative.rs](../../src/graph/alternative.rs), [src/graph/scalar.rs](../../src/graph/scalar.rs), [src/graph/dag.rs](../../src/graph/dag.rs), [src/graph/batch/alternatives.rs](../../src/graph/batch/alternatives.rs)
+* Compare — [src/graph/tests/walks.rs](../../src/graph/tests/walks.rs)
+* Regression — [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [graph-dag](#graph-dag), [graph-tariffs](#graph-tariffs), [walk-recovery](#walk-recovery)
+* Used by [walk-trial](#walk-trial)
+
+### walk-recovery
+
+The selected terminal and reverse steps recover the preferred remaining legal walk, script, cuts and oriented query range.
+
+**Partial** Complete script checks are finite and the long comparison uses global spellings. Repeat for new recovery schedules or tie keys.
+
+**Comparison** Rank scripts from raw paths and compare both placements. Longer cases use an independent whole-run table on each spelling. Full-width runs share the cursor and check compact indexing only.
+
+[Record](claims/walk.toml#L122) · [Contract](../../docs/graph.md#is-there-an-equally-good-way-through-the-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#how-can-one-entire-walk-be-excluded)
+
+* Source — [src/graph/alternative.rs](../../src/graph/alternative.rs), [src/graph/alternative/price.rs](../../src/graph/alternative/price.rs), [src/graph/trace.rs](../../src/graph/trace.rs)
+* Compare — [src/graph/tests/walks.rs](../../src/graph/tests/walks.rs)
+* Regression — [tests/graph_alternatives.rs](../../tests/graph_alternatives.rs)
+* Requires [walk-offers](#walk-offers), [graph-end](#graph-end), [graph-trace](#graph-trace), [graph-checkpoint](#graph-checkpoint)
+* Used by [walk-ranks](#walk-ranks)
+
+### walk-trial
+
+A compact trial either decides the original comparison exactly or yields to the original full search. An error never proves uniqueness.
+
+**Partial** The chosen prices and width determine whether a trial is useful. Their timing gives no additional certificate.
+
+[Record](claims/walk.toml#L195) · [Contract](../../docs/graph.md#is-there-an-equally-good-way-through-the-graph) · [Argument 1](../../docs/proofs/graph-alignment.md#narrow-global-trials)
+
+* Source — [src/graph/alternative.rs](../../src/graph/alternative.rs), [src/graph/batch/alternatives.rs](../../src/graph/batch/alternatives.rs), [src/graph/strand.rs](../../src/graph/strand.rs)
+* Regression — [tests/graph_alternatives.rs](../../tests/graph_alternatives.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [walk-ranks](#walk-ranks), [strand-errors](#strand-errors)
+* Used by [report-refusal](#report-refusal), [walk-choice](#walk-choice)
+
+### walk-window
+
+Ordered streams bound undelivered witness storage while preserving the input limits, item bounds and error slots.
+
+**Partial** The payload bound excludes input storage, result headers, scratch, completed items held by callers and conversions at foreign interfaces.
+
+[Record](claims/walk.toml#L296) · [Contract](../../docs/graph.md#predict-pending-walk-storage) · [Argument 1](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph)
+
+* Source — [src/graph/batch/alternatives.rs](../../src/graph/batch/alternatives.rs), [src/graph/batch.rs](../../src/graph/batch.rs)
+* Regression — [tests/graph_alternatives.rs](../../tests/graph_alternatives.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [walk-choice](#walk-choice), [batch-window](#batch-window)
+* Used by [report-delivery](#report-delivery), [report-iterator](#report-iterator), [support-prefix](#support-prefix)
+
+
 ## wave
 
 [Full records](claims/wave.toml)
@@ -5194,7 +5652,7 @@ A GAF row reports the original read interval and the charged subinterval of the 
 
 **Comparison** Compute GAF columns from each raw partial interval, with an ambiguous off-walk name and a round trip through a snapshot.
 
-[Record](claims/wire.toml#L99) · [Contract](../../docs/graph-formats.md#gaf-placements) · [Argument 1](../../docs/proofs/graph-alignment.md#validate-a-walk-before-formatting-it)
+[Record](claims/wire.toml#L101) · [Contract](../../docs/graph-formats.md#gaf-placements) · [Argument 1](../../docs/proofs/graph-alignment.md#validate-a-walk-before-formatting-it)
 
 * Source — [src/graph/io/gaf.rs](../../src/graph/io/gaf.rs), [src/graph/io/mod.rs](../../src/graph/io/mod.rs), [src/search.rs](../../src/search.rs)
 * Compare — [tests/graph_io/gaf.rs](../../tests/graph_io/gaf.rs)
@@ -5223,10 +5681,10 @@ Replay checks structural feasibility of the supplied charged interval, walk and 
 
 [Record](claims/wire.toml#L69) · [Contract](../../docs/graph-formats.md#gaf-placements) · [Argument 1](../../docs/proofs/graph-alignment.md#validate-a-walk-before-formatting-it)
 
-* Source — [src/graph/io/gaf.rs](../../src/graph/io/gaf.rs), [src/graph/strand.rs](../../src/graph/strand.rs), [src/stats.rs](../../src/stats.rs)
+* Source — [src/graph/io/gaf.rs](../../src/graph/io/gaf.rs), [src/graph/io/replay.rs](../../src/graph/io/replay.rs), [src/graph/strand.rs](../../src/graph/strand.rs), [src/stats.rs](../../src/stats.rs)
 * Regression — [tests/graph_io/gaf.rs](../../tests/graph_io/gaf.rs), [tests/graph_strands.rs](../../tests/graph_strands.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs), [tests/graph_io.rs](../../tests/graph_io.rs)
 * Requires [strand-range](#strand-range), [graph-dag](#graph-dag)
-* Used by [python-codec](#python-codec), [wire-coordinates](#wire-coordinates)
+* Used by [python-codec](#python-codec), [report-python](#report-python), [support-replay](#support-replay), [wire-coordinates](#wire-coordinates)
 
 ### wire-snapshot
 

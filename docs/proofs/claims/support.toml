@@ -1,0 +1,188 @@
+[support-target]
+claim = "One table on one immutable graph exports each real byte and directed byte edge exactly once in stable ID order, including zeros."
+for_each = "A borrowed or shared fixed DAG and one policy pair, for sparse IDs, arbitrary rank order and empty graphs."
+boundary = "Never allocate by largest ID. Omit artificial endpoints and their edges. Clearing preserves target, policy and row order."
+assumes = "The owner always dereferences to the same DAG. Stored rank is the prepared topological rank, independent of the sorted counter position."
+case = "A byte numbered just below the sink ID is legal and can point to a smaller ID. Looking up its row by ID alone would fail."
+code = [
+  "src/graph/support.rs#Support",
+  "src/graph/support.rs#new",
+  "src/graph/support.rs#dag",
+  "src/graph/support.rs#strands",
+  "src/graph/support.rs#filter",
+  "src/graph/support.rs#vertices",
+  "src/graph/support.rs#edges",
+  "src/graph/support.rs#clear",
+  "src/graph/support/table.rs#new",
+  "src/graph/support/table.rs#clear",
+  "src/graph/support/table.rs#position",
+  "src/graph/support/table.rs#rank",
+  "src/graph/support/table.rs#edge",
+]
+contract = "docs/graph.md#count-support-on-a-fixed-graph"
+argument = ["docs/proofs/graph-alignment.md#count-one-placement-per-read"]
+tests = [
+  "tests/graph_support.rs#observations_across_reverse_gaps_and_sparse_ids",
+  "tests/graph_support.rs#branch_totals_checked_and_integrated_in_any_order",
+  "tests/graph_memory.rs#support_build_is_fallible_and_checked_updates_need_no_storage",
+]
+support = ["tests/fixtures/graph/branch.gfa"]
+requires = ["graph-dag"]
+status = "partial"
+open = "DAG identity is by instance. The caller must keep the handle stable and start a new table for a different target."
+review = "Reorder the input, check all zero rows, sparse predecessor cuts, disconnected IDs rejected at construction and allocation refusal."
+
+[support-filter]
+claim = "Each observation contributes once to reads and exactly one of misses, unpaired hits, exclusions or accepted placements."
+for_each = "Canonical, strand-only, walk-only and combined filters. The strand filter requires both orientations. The walk filter covers the requested policy."
+boundary = "Require the selected evidence even on misses. A hit without a paired column is unpaired before exclusion. Tie diagnostics cover hits and may overlap. Omitted diagnostics are unavailable."
+assumes = "All evidence belongs to the same request as the winner. Ties are inclusive, so an alternative missing the same threshold cannot tie."
+case = "A read tied across both strands and walks increments both enabled diagnostics but only one exclusion. A tied empty local hit stays unpaired."
+code = [
+  "src/graph/support.rs#Filter",
+  "src/graph/support.rs#needs_strands",
+  "src/graph/support.rs#needs_walks",
+  "src/graph/support.rs#totals",
+  "src/graph/support/table.rs#empty",
+  "src/graph/support/table.rs#new",
+  "src/graph/support/table.rs#record",
+]
+contract = "docs/graph.md#count-support-on-a-fixed-graph"
+argument = ["docs/proofs/graph-alignment.md#count-one-placement-per-read"]
+compare = ["tests/graph_support.rs#script_interpreter_on_branching_reads_and_mixed_bounds"]
+control = "Independently partition selected placements and interpret the runs. Separate strand calls and a witness score comparison share the underlying Rust solvers."
+tests = [
+  "tests/graph_support.rs#a_strand_tie_and_a_walk_tie_are_independent_reasons",
+  "tests/graph_support.rs#unpaired_before_filter_and_prefix_on_error",
+  "tests/graph_support.rs#missing_or_forged_alternative_cannot_update_even_diagnostics",
+]
+support = ["tests/fixtures/graph/branch.gfa", "tests/fixtures/graph/parallel.gfa"]
+requires = ["support-target", "evidence-outcomes", "walk-choice"]
+status = "partial"
+open = "Canonical votes can reflect deterministic tie choices. No filter measures a probability or resolves different histories on one walk."
+review = "Compare all four policies with and without paired columns and reject missing evidence without a partial diagnostic."
+
+[support-replay]
+claim = "Caller-supplied placements and evidence must agree with the policy, query, graph, each other and the charged edits before any count changes."
+for_each = "Ordinary forward hits, stranded hits, misses and complete or split walk reports on one fixed target. All input fragments must describe the same original request."
+boundary = "Use original and oriented intervals, check reverse DNA on the full input, reject empty or adjacent like runs, missing edges and wrong labels. Check the alternate too and require a different list. If given, its strand optimum must lie between the two scores."
+assumes = "Replay checks structure. It cannot authenticate the read, prove the original threshold, certify a miss or recompute optimality. The caller supplies each observation once."
+case = "A valid primary and malformed alternative must leave even the tie diagnostics untouched. An alternative hit on a strand reported as a miss is incompatible."
+code = [
+  "src/graph/support.rs#observe",
+  "src/graph/support.rs#observe_forward",
+  "src/graph/support.rs#observe_walks",
+  "src/graph/support.rs#observe_parts",
+  "src/graph/support.rs#validate",
+  "src/graph/support.rs#check",
+  "src/graph/io/replay.rs#checked",
+  "src/graph/io/replay.rs#walk",
+  "src/graph/support/table.rs#rank",
+  "src/graph/strand.rs#checked_slice",
+]
+contract = "docs/graph.md#count-support-on-a-fixed-graph"
+argument = [
+  "docs/proofs/graph-alignment.md#count-one-placement-per-read",
+  "docs/proofs/graph-alignment.md#validate-a-walk-before-formatting-it",
+]
+tests = [
+  "tests/graph_support.rs#forged_observations_missing_comparisons_and_failed_merges_are_atomic",
+  "tests/graph_support.rs#missing_or_forged_alternative_cannot_update_even_diagnostics",
+  "tests/graph_memory.rs#checking_two_witnesses_is_allocation_free_and_failed_search_is_atomic",
+]
+support = ["tests/fixtures/graph/branch.gfa", "fuzz/fuzz_targets/graph.rs"]
+requires = ["support-target", "wire-replay", "evidence-outcomes", "walk-choice"]
+status = "partial"
+open = "Arbitrary evidence from another request may be structurally indistinguishable. Use direct alignment to bind the solve to the observation."
+review = "Mutate each interval, the final edge, a reverse edit, an alternate score and the equality of the two walks. Compare the whole table after rejection."
+
+[support-counts]
+claim = "An accepted read contributes one event per charged vertex and one traversal per consecutive pair of charged IDs."
+for_each = "Coalesced forward-order runs from direct placements and checked observations, including reverse reads, insertions, deletions and free flanks."
+boundary = "A match or mismatch observes a base. A deletion visits without a base. An insertion keeps the previous vertex. Never count the start cut, artificial links, skipped flanks or a second witness."
+assumes = "Every accepted hit has a paired column and thus a nonempty walk. Each real step reaches a previously unvisited vertex."
+case = "The reverse edit 3=1D1= visits five vertices and four edges, with four base observations. A 3=1I1= still crosses the edge spanning the insertion."
+code = [
+  "src/graph/support/table.rs#record",
+  "src/graph/support/table.rs#position",
+  "src/graph/support/table.rs#edge",
+  "src/graph/support.rs#primary",
+  "src/graph/support.rs#totals",
+  "src/graph/support.rs#vertices",
+  "src/graph/support.rs#edges",
+]
+contract = "docs/graph.md#count-support-on-a-fixed-graph"
+argument = ["docs/proofs/graph-alignment.md#count-one-placement-per-read"]
+compare = ["tests/graph_support.rs#script_interpreter_on_branching_reads_and_mixed_bounds"]
+control = "Expand columns independently, zip the non-insertions with IDs and count adjacent pairs from walk windows. The input placements are shared."
+tests = [
+  "tests/graph_support.rs#branch_totals_checked_and_integrated_in_any_order",
+  "tests/graph_support.rs#observations_across_reverse_gaps_and_sparse_ids",
+]
+support = ["tests/fixtures/graph/branch.gfa"]
+requires = ["support-filter", "support-replay"]
+status = "partial"
+open = "The aggregate loses read identity and the correlation of separated choices. Summing marginal counts cannot reconstruct read paths."
+review = "Check the four-read branch panel in both orders, inspect counters on each side of a reverse gap and compare every zero row."
+
+[support-atomic]
+claim = "An observation or merge either commits all increments or leaves every counter unchanged."
+for_each = "All reachable table states with 64-bit counters, including a compatible disjoint partial table on the same DAG instance."
+boundary = "Check reads, visits and traversals before mutation. Each other increment is bounded by one per read. Reject target, strand or filter mismatches before merging. Check replay before recording."
+assumes = "No walk on a DAG visits a vertex or edge twice. Tables on the same immutable DAG have the same sorted rows. The caller partitions reads without overlap."
+case = "A read count can fit while the sum of visits would overflow. Incrementing the first vertex before checking that sum would leave a partial update."
+code = [
+  "src/graph/support.rs#merge",
+  "src/graph/support.rs#clear",
+  "src/graph/support/table.rs#record",
+  "src/graph/support/table.rs#merge",
+  "src/graph/support/table.rs#clear",
+]
+contract = "docs/graph.md#count-support-on-a-fixed-graph"
+argument = ["docs/proofs/graph-alignment.md#count-one-placement-per-read"]
+tests = [
+  "src/graph/support/table.rs#rejected_update_or_merge_is_atomic",
+  "tests/graph_support.rs#forged_observations_missing_comparisons_and_failed_merges_are_atomic",
+  "tests/graph_support.rs#branch_totals_checked_and_integrated_in_any_order",
+  "tests/graph_memory.rs#support_build_is_fallible_and_checked_updates_need_no_storage",
+]
+requires = ["support-counts"]
+status = "partial"
+open = "This invariant depends on acyclicity and one winner per read. The table cannot detect duplicate submissions."
+review = "Force each sum to overflow on update and merge. Compare totals, each vertex and each edge, then clear and reuse."
+
+[support-prefix]
+claim = "Integrated counting chooses only the requested evidence and commits the ordered valid prefix with the failure index relative to this call."
+for_each = "A reused worker, scalar calls, bounded slices and streams with mixed query overrides and any pool size."
+boundary = "Canonical needs only the primary. Each tie filter asks for its own comparisons. Use the smaller window for two witnesses. Do not replay internal results or retain the input after return."
+assumes = "The solver and table share the same immutable target. The reducer consumes trusted rows in input order even when computation finishes out of order."
+case = "A bad second read after a previous successful batch keeps the first read of this batch and reports index one. No later speculative slot is counted."
+code = [
+  "src/graph/support.rs#align",
+  "src/graph/support.rs#align_batch",
+  "src/graph/support.rs#align_stream",
+  "src/graph/support.rs#primary",
+  "src/graph/support/table.rs#consume",
+  "src/graph/batch/alternatives.rs#alignments_against",
+  "src/graph/batch/evidence.rs#alignments_against",
+  "src/graph/batch/strands.rs#alignments_against",
+]
+contract = "docs/graph.md#count-support-on-a-fixed-graph"
+argument = [
+  "docs/proofs/graph-alignment.md#count-one-placement-per-read",
+  "docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph",
+]
+compare = [
+  "tests/graph_support.rs#workers_and_batch_sizes_do_not_change_counts",
+  "tests/graph_support.rs#script_interpreter_on_branching_reads_and_mixed_bounds",
+]
+control = "Compare integrated calls against checked scalar observations and a separate column interpreter. All call the same aligner."
+tests = [
+  "tests/graph_support.rs#unpaired_before_filter_and_prefix_on_error",
+  "tests/graph_memory.rs#checking_two_witnesses_is_allocation_free_and_failed_search_is_atomic",
+]
+support = ["tests/fixtures/graph/branch.gfa"]
+requires = ["support-atomic", "walk-window", "evidence-order"]
+status = "partial"
+open = "An input iterator can already have been pulled through the buffered group when an alignment fails. The prefix describes updates, not the input cursor."
+review = "Change chunk size, pool and order. Check the first failure, committed counters, bounded read-ahead and subsequent reuse."
