@@ -344,8 +344,8 @@ class Arm:
             features = ["--no-default-features"]
             if tool == "accuracy":
                 shutil.copyfile(example / "accuracy.rs", example / "main.rs")
-            if tool in ("strands", "strands-heap"):
-                shutil.copyfile(example / "strands.rs", example / "main.rs")
+            if tool in ("strands", "strands-heap", "evidence", "evidence-heap"):
+                shutil.copyfile(example / (tool.removesuffix("-heap") + ".rs"), example / "main.rs")
             if tool in ("batch", "batch-heap"):
                 # Compile the real record reader and output routines alongside
                 # the benchmark. Use the current checkout's locked CLI feature.
@@ -355,6 +355,7 @@ class Arm:
                 shutil.copytree(tree / "cli/src/input", example / "input")
             flags = {"accuracy": [], "timed": [], "heap": ["--cfg", "heap"], "route": ["--cfg", "routes"],
                      "strands": [], "strands-heap": ["--cfg", "heap"],
+                     "evidence": [], "evidence-heap": ["--cfg", "heap"],
                      "batch": [], "batch-heap": ["--cfg", "heap"]}[tool]
             if tool in ("batch", "batch-heap"):
                 # The CLI header and answer enum changed separately from the library.
@@ -851,8 +852,8 @@ def accuracy(args):
             print(f"{order:8} {method:14} {exact:4}/{n} exact, {errors:5} edits, {excess:5} above floor")
 
 
-def strands(args):
-    """Compare warm two-call, score-first, scalar and streaming strand selection."""
+def strand_panel(args):
+    """Use separate time and allocation binaries on one fixed graph per workload."""
     if args.threads < 2 or args.rounds < 0 or not 1 <= args.ms * 1e6 < 2**64 or not 0 <= args.seed < 2**64:
         raise Failure("choose at least two threads, nonnegative rounds, positive ms and a u64 seed")
     out = args.out.resolve()
@@ -860,11 +861,11 @@ def strands(args):
         raise Failure(f"{out} already holds results")
     out.mkdir(parents=True, exist_ok=True)
     arm = Arm("work", (args.build or out / "build").resolve())
-    tools = ("strands-heap", "strands")
+    tools = (args.command + "-heap", args.command)
     build([arm], tools)
-    info = environment([arm], args, "strands")
+    info = environment([arm], args, args.command)
     info.update(threads=[1, args.threads], tree=tree_hash(),
-                heap_binary=hashlib.sha256(arm.binary("strands-heap").read_bytes()).hexdigest())
+                heap_binary=hashlib.sha256(arm.binary(tools[0]).read_bytes()).hexdigest())
     (out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
     data = defaultdict(list)
     for tool in tools:
@@ -875,14 +876,29 @@ def strands(args):
     key = ("case", "op", "arm", "threads")
     tsv(out / "heap.tsv", (*key, "first_peak", "first_live", "reuse_peak", "retained",
                           "traffic", "requests", "residual"), data["heap"])
-    tsv(out / "gaf.tsv", ("case", "arm", "rows", "bytes"), data["gaf"])
-    tsv(out / "buffers.tsv", ("read_bytes", "peak", "retained", "traffic"), data["buffer"])
+    if args.command == "strands":
+        tsv(out / "gaf.tsv", ("case", "arm", "rows", "bytes"), data["gaf"])
+        tsv(out / "buffers.tsv", ("read_bytes", "peak", "retained", "traffic"), data["buffer"])
     tsv(out / "samples.tsv", (*key, "phase", "round", "passes", "ns"), data["time"])
     sizes = {name: int(count) for name, count, *_ in data["case"]}
     print(f"Verified {sum(sizes.values()):,} scores and paths with 1 and {args.threads} workers")
     times = defaultdict(dict)
     for name, op, arm, threads, phase, r, passes, ns in data["time"]:
         times[name, op, arm, threads, phase][r] = int(ns) / int(passes)
+    if args.command == "evidence":
+        tsv(out / "cases.tsv", ("case", "reads", "query_bytes", "vertices", "edges", "misses",
+                                "strand_ties", "alternatives", "walk_ties"), data["case"])
+        rows = []
+        for (name, op, arm, threads, phase), samples in sorted(times.items()):
+            n = 1 if phase == "first" or op == "table" else sizes[name]
+            unit = "table" if op == "table" else "read"
+            values = [v / n for v in samples.values()]
+            dt = median(values)
+            rows.append((name, op, arm, threads, phase, unit, round(dt, 2),
+                         round(median(abs(v - dt) for v in values), 2),
+                         round(1e9 / dt, 1) if phase == "all" else ""))
+        tsv(out / "summary.tsv", (*key, "phase", "unit", "median_ns", "mad_ns", "units_s"), rows)
+        return
     rows = []
     for (name, op, arm, threads, phase), samples in sorted(times.items()):
         n = 1 if phase == "first" else sizes[name]
@@ -1040,14 +1056,18 @@ def main():
     p.add_argument("--replicates", type=int, default=8, help="templates per model, size and depth")
     p.add_argument("--seed", type=int, default=71, help="u32 seed for templates, noise and shuffles")
     p.set_defaults(run=accuracy, rounds=0, ms=0)
-    p = commands.add_parser("strands", help="compare two ordinary calls with graph strand selection")
-    p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--build", type=Path, help="reuse builds in this directory")
-    p.add_argument("--threads", type=int, default=4, help="parallel worker count (also runs one worker)")
-    p.add_argument("--rounds", type=int, default=7, help="timing rounds, zero for correctness and memory only")
-    p.add_argument("--ms", type=float, default=10, help="minimum time per sample")
-    p.add_argument("--seed", type=int, default=117, help="shuffle order within a round")
-    p.set_defaults(run=strands)
+    for name, text in [
+        ("strands", "compare two ordinary calls with graph strand selection"),
+        ("evidence", "measure strand comparison, alternative walks and support on fixed graphs"),
+    ]:
+        p = commands.add_parser(name, help=text)
+        p.add_argument("--out", type=Path, required=True)
+        p.add_argument("--build", type=Path, help="reuse builds in this directory")
+        p.add_argument("--threads", type=int, default=4, help="parallel worker count (also runs one worker)")
+        p.add_argument("--rounds", type=int, default=7, help="timing rounds, zero for correctness and memory only")
+        p.add_argument("--ms", type=float, default=10, help="minimum time per sample")
+        p.add_argument("--seed", type=int, default=117, help="shuffle order within a round")
+        p.set_defaults(run=strand_panel)
     p = commands.add_parser("batch", help="verify and compare reused scalar and batch graph workers")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--build", type=Path, help="reuse builds in this directory")

@@ -306,6 +306,44 @@ timing. `--seed` controls arm order in each round.
   graph, a zero cutoff and already warmed forward scratch. It includes
   a one-MiB outlier followed by a short read.
 
+### Strand evidence, different walks and read support
+
+Run the [evidence panel](graph/evidence.rs) under the same conditions as
+the strand panel. Use a fresh output directory for each trial.
+
+```sh
+python3 tools/align-bench/graph.py evidence --threads 4 --rounds 9 --ms 20 \
+    --out tools/align-bench/target/graph-evidence
+```
+
+The panel checks each stream against scalar calls before timing. It checks
+each orientation separately, replays the witnesses, rejects a second
+copy of the winning ID list and compares all support rows between
+checked replay and direct counting. The [script oracle](../../src/graph/tests/walks.rs)
+tests optimality separately. Use `--rounds 0` for just verification and heap
+accounting. The graphs include a single global chain, a growing SNP bubble,
+repeats, repeated merges and a tie case with 64 independent equal branches.
+
+* Compare `score` and `trace` with `both` (ordinary winner), `strands`
+  (orientation comparison), `walks` (different walk, trace only) and
+  `combined` (both comparisons). All consider both orientations. Inputs and
+  graph preparation are outside the timer. The `first` phase times delivery
+  of one result, excluding cancellation. The `all` phase drains the stream.
+* `observe` replays precomputed results on one thread. `support` includes
+  alignment with the selected worker count. The four arms accept canonical
+  hits or exclude strand ties, walk ties or either tie. Each pass starts
+  with a cleared table. The `table` rows measure building and dropping one
+  table, merging one populated table into an empty one, or reading all
+  counters in order, without formatting.
+* `cases.tsv` includes byte vertices, internal edges, primary misses,
+  orientation ties, qualifying alternatives and walk ties. `summary.tsv`
+  reports medians and median absolute deviations in ns per read or per
+  table, with throughput for full passes. See `samples.tsv` for raw totals
+  and `environment.json` for build and shuffle details. The separate
+  `heap.tsv` uses the same units and baseline as the strand panel. The
+  baseline includes the prepared results for checked replay. A worker
+  in the counting arms includes its own single table shared by the pool.
+
 ### Many queries on one DAG
 
 Run the [batch panel](graph/batch.rs) on a quiet machine in a fresh output
