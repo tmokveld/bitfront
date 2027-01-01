@@ -103,6 +103,74 @@ Run `cargo test --no-default-features --test consensus` for
 [small-stream oracle](../../src/poa/tests/choices.rs) enumerates
 complete alternatives independently.
 
+## Which read owns a path after reordering?
+
+The [diverse order](../graph.md#choose-a-batch-order) permutes indices.
+The key (length, bytes, index) gives a total order. In a batch of n > 0
+reads the seed occupies position `(n − 1) / 2` rounded down. Move that
+index to the front, then sort only the remaining indices by decreasing
+unit distance to that seed, breaking ties by increasing bytes and index.
+Even identical empty records occupy different positions. Permuting the
+input can change the index used to break a tie between equal words.
+It cannot change the resulting sequence of words fed to the aligner.
+
+Let p(j) be the input index at construction step j. Ordinary progressive
+construction stores exactly one path for each j. Moving that path to slot
+p(j) writes each slot once because p is a permutation. The move preserves
+the sequence of IDs in each path, so counting visits to any node or edge
+gives the same sum. A row still has the same bytes in the same columns.
+The next addition sees the same target graph and appends at index n.
+A selector that reads the restored paths in sequence can still depend
+on input order. These facts give no guarantee about the quality of a
+particular backbone or its alignments.
+
+## Which word does estimation return?
+
+Each [batch](../../src/poa/consensus/robust/template.rs) appends one
+owned copy after checking both the next count and the byte limits.
+An empty record consumes one slot. The incremental builder stores
+paths spelling those same words. Thus an input-order batch can pass
+its observations straight to the fit, while a graph call reconstructs
+them in path order. Both first check the graph dimensions and Incoming.
+
+There are two [draft states](../../src/poa/consensus/robust.rs).
+With complete agreement, keep Incoming. Outside the detailed domain,
+keep the supported baseline. In both cases its spelling is the estimate.
+In the remaining case a proposal holds a word and a supported answer.
+The estimate takes the word even when revision has stopped. Only walk
+selection goes on to the final decision. In particular the graph for
+`AA, AB, BC, CC` under the default prices can spell exactly the four
+observations. The estimate `AC` has no path to replay. Its bytes confer
+no traversal counts. The [executable example](../../tests/consensus.rs)
+enumerates the spellings and checks the separate supported result.
+
+## Which scores may be grouped?
+
+In a single [polishing pass](../../src/poa/consensus/robust/baseline/polish.rs)
+fix the draft, alphabet, band, weights and candidate edits. Every copy
+of a complete observation now makes the same decision. A declined pass
+discards all scores. Checking distinct observations in order of first
+occurrence finds the same first decline. A successful pass adds one
+rounded integer gain per applicable observation and candidate. For k
+copies this gives k times the **rounded** gain. Rounding a scaled
+logarithm instead could change a tie. The ratio clamp bounds a single
+gain in magnitude by 142,000. Every subtotal covers at most 512
+observations, so each product and sum fits a signed 64-bit integer.
+Disjoint groups start from zero and merging their sums once gives
+the same candidate scores. Fitting the weights still uses all reads.
+
+The [detailed fit](../../src/poa/consensus/robust/fit/observations.rs)
+can give two identical observations different scales. It processes
+each separately. Here the ratio clamp and multiplier bound each rounded
+gain by 472,000, again safe for every subtotal. Floating point addition
+can depend on grouping. For each observation save the count updates in
+the same reverse position order as the serial loop. Visit occupied slots
+in input order, adding one log likelihood and replaying each individual
+update before advancing. Induction on this sequence gives the serial
+accumulators for the same elementary arithmetic. This argument assumes
+successful storage and a fixed build. Parallel execution needs extra
+scratch space and does not provide an accuracy guarantee.
+
 ## What does a projection guarantee?
 
 [Robust](../graph.md#robust-consensus) forms a draft from read paths.

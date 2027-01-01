@@ -532,8 +532,10 @@ Use `estimator.estimate_batch(&batch, &mut aligner)` with a
 call `estimate_graph` or `robust` on the graph you built. Each pass uses
 at most eight workers and can use fewer for small inputs or large tables.
 Each worker may need its own temporary rows, edit scores and counts.
-Starting a pool can cost more than the work for a small batch. Use the
-serial calls on platforms without thread support. A failure to create
+Starting a pool can cost more than the work for a small batch. If other
+tasks already occupy the cores, waiting for workers can slow even a large
+fit. Start with serial calls when processing several batches concurrently.
+Use serial calls on platforms without thread support. A failure to create
 a requested pool returns an I/O error.
 
 ## Choose a consensus

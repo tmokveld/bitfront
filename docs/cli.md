@@ -216,7 +216,9 @@ estimate exits with status 2.
 Use `bitfront estimate -j 4 reads.txt` or
 `bitfront consensus -j 4 --method robust reads.txt` to fit observations
 with up to four workers. Both default to one and use at most eight.
-Workers require extra temporary memory. `-j` has no effect on graph
+Workers require extra temporary memory. Starting them can slow small
+jobs. If you run several commands concurrently, start with one worker per
+command to avoid competing for CPU time. `-j` has no effect on graph
 construction or other consensus methods.
 
 ## Building a consensus

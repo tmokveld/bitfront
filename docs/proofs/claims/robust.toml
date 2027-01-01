@@ -1,11 +1,14 @@
 [robust-limits]
-claim = "Robust checks its resource limits independently of other selectors and propagates hard failures."
+claim = "Robust and template estimation check their graph and draft limits independently of other selectors and propagate hard failures."
 for_each = "All progressive graphs, including an all-identical path set, an empty path and oversized requests."
 boundary = "At most 512 reads, 131072 input bytes, 18432 bytes per read or main draft, 32 million alignment cells and 300 million vertex-row pairs. Reserve four extra rows at the final draft. Edit batches have their own limit."
 assumes = "Every node and column is visited, so their counts are bounded by input bytes. Check products before allocating. A model declining a proposal is distinct from storage failure."
 case = "A 513th empty observation violates the read count even at zero bytes. Incoming still works."
 code = [
   "src/poa/consensus/robust.rs#select",
+  "src/poa/consensus/robust.rs#checked",
+  "src/poa/consensus/robust.rs#draft",
+  "src/poa/consensus/robust/template.rs#draft",
   "src/poa/consensus/robust.rs#limit",
   "src/poa/consensus/robust.rs#product",
   "src/poa/consensus/robust.rs#buffer",
@@ -19,6 +22,8 @@ tests = [
   "tests/consensus.rs#robust_dimension_limits_are_inclusive_and_local_to_that_method",
   "tests/consensus.rs#robust_handles_empty_and_literal_bytes_and_refuses_excess_work",
   "tests/graph_memory.rs#robust_storage_refusals_do_not_select_a_fallback",
+  "tests/graph_memory.rs#template_storage_failures_are_explicit_and_retryable",
+  "tests/consensus.rs#unanimous_reads_still_pay_the_final_row_budget",
 ]
 requires = ["poa-transaction", "graph-allocation"]
 status = "partial"
@@ -33,6 +38,9 @@ assumes = "At least one path is present. IDs refer to immutable labels on this g
 case = "One empty read has a single sink count. Two empty reads must double it. A ninth distinct byte may select a different route."
 code = [
   "src/poa/consensus/robust.rs#select",
+  "src/poa/consensus/robust.rs#from_graph",
+  "src/poa/consensus/robust.rs#draft",
+  "src/poa/consensus/robust/template.rs#draft",
   "src/poa/consensus/robust.rs#alphabet",
   "src/poa/consensus/robust.rs#duplicate",
   "src/poa/mod.rs#paths",
@@ -42,6 +50,7 @@ contract = "docs/graph.md#robust-consensus"
 tests = [
   "tests/consensus.rs#robust_handles_empty_and_literal_bytes_and_refuses_excess_work",
   "src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk",
+  "tests/consensus.rs#estimates_observe_bytes_multiplicity_and_order",
 ]
 support = ["src/poa/tests/choices.rs", "src/poa/tests/reference.rs"]
 requires = ["robust-limits", "consensus-incoming"]
@@ -95,7 +104,7 @@ review = "Revisit the unit prices, membership of a reused prior and actual walk 
 [robust-secondary]
 claim = "On a positive projection price within budget the secondary table maximizes the support criterion among nearest walks."
 for_each = "Each such draft and every edge, using one low-noise decision for the entire table."
-boundary = "Require at most 24 million cells. Use 2c−N, replacing N by destination support and zero at sink when twelve times baseline errors is at most N times baseline length. Then prefer pair, graph only, draft only and smaller predecessor ID."
+boundary = "Require at most 24 million dense cells before cropping. Use 2c−N, replacing N by destination support and zero at sink when twelve times baseline errors is at most N times baseline length. Then prefer pair, graph only, draft only and smaller predecessor ID."
 assumes = "Source row i starts at (i,0). A graph step alone charges its edge. Every parent on the same row is settled. The final edge contributes support once. Bounds fit i32 sums and u32 move codes."
 case = "Tied empty and AA for the word A require a real direct edge and different terminal contributions under the two penalties."
 code = [
@@ -108,7 +117,7 @@ contract = "docs/graph.md#work-and-limits"
 argument = ["docs/proofs/consensus.md#what-does-a-projection-guarantee"]
 compare = ["src/poa/consensus/robust/project/tests.rs#signed_support_and_projection_match_enumeration"]
 control = "Compare both tie objectives against scores accumulated on enumerated walks at minimum distance."
-requires = ["robust-projection", "poa-votes"]
+requires = ["robust-prefix", "poa-votes"]
 status = "partial"
 open = "At zero price or over budget the secondary tie order need not apply. The debug cost assertion is absent in release."
 review = "Compare whole scripts, draft-only prefix, direct endpoint and support tied at the exact budget."
@@ -133,7 +142,7 @@ tests = [
   "tests/consensus.rs#equal_lengths_can_hide_shifted_deletions",
   "tests/consensus.rs#robust_can_change_repeat_length_with_original_edge_counts",
 ]
-requires = ["robust-vote", "robust-projection", "unit-distance"]
+requires = ["robust-vote", "robust-projection", "robust-copies", "unit-distance"]
 status = "partial"
 open = "No optimality result joins the length thresholds, context choices and banded polishing into one objective."
 review = "Retest exact threshold ties and shifts before changing draft generation."
@@ -166,9 +175,9 @@ tests = [
   "tests/consensus.rs#robust_can_recombine_or_reject_a_long_insertion",
   "tests/consensus.rs#robust_handles_empty_and_literal_bytes_and_refuses_excess_work",
 ]
-requires = ["robust-baseline", "unit-trace"]
+requires = ["robust-baseline", "robust-ordered", "unit-trace"]
 status = "gap"
-open = "Branch-specific selection and decline decisions lack a complete independent oracle. Existing checks observe the eventual answer."
+open = "Branch-specific selection and decline decisions lack a complete independent oracle. The word and the supported answer expose outcomes, without certifying the internal choices."
 review = "Trace each new proposal through its origin, refusal, projection and final decision."
 
 [robust-emission]
@@ -198,7 +207,7 @@ code = [
 contract = "docs/graph.md#robust-consensus"
 compare = ["src/poa/consensus/robust/emission/tests.rs#whole_word_probabilities_and_rescored_edits"]
 control = "Compute small whole-word probabilities directly and recompute the effects of offered edits."
-requires = ["robust-observations"]
+requires = ["robust-window"]
 status = "partial"
 open = "Small full-word probabilities check the recurrence in limited cases. Band losses, rate fitting and floating point decisions lack a global error bound."
 review = "Compare raw and rescored probabilities, narrow endpoints and multiple edits near one cut."
@@ -305,7 +314,7 @@ compare = [
 ]
 control = "Compute independent flank distances for each cut and sum explicit silent turns in both directions."
 tests = ["tests/consensus.rs#robust_can_change_repeat_length_with_original_edge_counts"]
-requires = ["robust-emission"]
+requires = ["robust-ordered"]
 status = "partial"
 open = "The tests compare cuts and phase sums. They provide no confidence guarantee for choosing the motif, copy count or flanks."
 review = "Retest repeated stretches with missing boundaries, partial units and transitions between adjacent runs."
@@ -376,6 +385,8 @@ assumes = "Any overlap splice rejoins at a common stable ID. A new word is proje
 case = "AAA, AA and AAAA can return AAA on IDs [1,2,3] with counts [1,2,3,3]. The same graph still answers AAAA under incoming."
 code = [
   "src/poa/consensus/robust.rs#select",
+  "src/poa/consensus/robust/template.rs#robust",
+  "src/poa/consensus/robust.rs#into_consensus",
   "src/poa/consensus/robust/choose.rs#finish",
   "src/poa/consensus/robust/choose.rs#compare",
   "src/poa/consensus/robust/choose.rs#compromise",
@@ -391,14 +402,14 @@ tests = [
   "tests/consensus.rs#robust_can_recombine_or_reject_a_long_insertion",
 ]
 support = ["src/poa/tests/choices.rs", "src/poa/tests/reference.rs", "fuzz/fuzz_targets/poa.rs"]
-requires = ["robust-secondary", "robust-displacement", "robust-signals", "robust-regional", "robust-splice"]
+requires = ["robust-secondary", "robust-displacement", "robust-signals", "robust-regional", "robust-splice", "robust-workers"]
 status = "partial"
 open = "The small-stream oracle checks membership, counts and repeated calls. It does not independently choose the winning proposal for every route."
 review = "Compare complete outputs before and after updates, including every branch returning an earlier answer."
 
 [robust-accuracy]
-claim = "Support and exact projection give no general guarantee of the generating template or minimum total distance to the observations."
-for_each = "Any selector, read order, multiplicity, scoring scheme or putative original."
+claim = "Neither a standalone draft nor support and exact projection give a general guarantee of recovering the generating template or minimizing total distance to the observations."
+for_each = "Any draft, selector, construction order, multiplicity, scoring scheme or putative original."
 boundary = "Identical observations can have different origins. A recombination can be legal without ever having been observed. Floating point decisions can be build sensitive."
 assumes = "Any accuracy comparison requires external truth and a stated observation model. Counts are raw votes, with no calibration."
 case = "For AA,AAB,BAA the robust answer can be AAA even though AA has a smaller total distance. A correct original may also be absent from the DAG."
@@ -417,8 +428,202 @@ tests = [
   "tests/consensus.rs#robust_can_recombine_or_reject_a_long_insertion",
   "tests/consensus.rs#an_extra_copy_can_outweigh_a_majority",
   "tests/consensus.rs#equal_lengths_can_hide_shifted_deletions",
+  "tests/consensus.rs#template_can_leave_the_graph_even_when_revision_stops",
+  "tests/consensus.rs#estimates_observe_bytes_multiplicity_and_order",
 ]
-requires = ["robust-choice", "consensus-incoming"]
+requires = ["robust-draft", "robust-choice", "consensus-incoming"]
 status = "limit"
 open = "These counterexamples bound the public claim. A change on an evaluation panel needs a separate study before generalizing."
 review = "Revisit examples and scope whenever a selector changes or a new accuracy claim is proposed."
+
+[robust-collection]
+claim = "A template batch owns one complete observation per successful push and keeps the original order through a failed push or build."
+for_each = "Every iterator or sequence of pushes, including duplicates, empty words, all byte values and an untrusted size hint."
+boundary = "Check count at most 512, length at most 18432 and total at most 131072 before copying. Stop on the first excessive item. Reject a missing first item. An empty observation is valid."
+assumes = "The iterator supplies one valid byte slice at a time. Reserve a slot and copy the word before advancing the byte total. Propagate construction errors."
+case = "Eight 16384-byte observations consume the byte budget. A further empty observation fits even after a nonempty one was refused."
+code = [
+  "src/poa/consensus/robust/template.rs#TemplateReads",
+  "src/poa/consensus/robust/template.rs#push",
+  "src/poa/consensus/robust/template.rs#construction_error",
+  "src/poa/consensus/robust/template.rs#estimate_template",
+  "src/poa/consensus/robust/template.rs#estimate",
+  "src/poa/consensus/robust/template.rs#estimate_batch",
+  "src/poa/consensus/robust.rs#copy",
+  "src/poa/consensus/error.rs#ConsensusError",
+]
+contract = "docs/graph.md#estimate-a-template"
+argument = ["docs/proofs/consensus.md#which-word-does-estimation-return"]
+tests = [
+  "tests/consensus.rs#bound_estimation_before_copy_or_construction",
+  "tests/consensus.rs#diverse_batch_errors_do_not_consume_the_input",
+  "tests/graph_memory.rs#template_storage_failures_are_explicit_and_retryable",
+]
+requires = ["poa-seed", "graph-allocation"]
+status = "partial"
+open = "The limits cover bytes copied into the batch. Producing an item or building the graph can require separate storage."
+review = "Inspect the first pull, every reserve before a copy and the retained inputs after an error."
+
+[robust-draft]
+claim = "Standalone estimation returns the owned draft word at the branch shared with Robust. It does not add evidence or run final walk selection."
+for_each = "All successful batch and graph estimates, including unanimous, baseline-only, held and stopped proposals."
+boundary = "On complete agreement keep Incoming. Outside the detailed domain keep the supported baseline. With a proposal take its word even if its retained answer differs. Check the final row budget before either exit."
+assumes = "The same construction prices and observations give the same initial graph. The input batch and reconstructed paths supply the same ordered bytes. Intermediate projections can still fail."
+case = "AA, AB, BC, CC under the default prices yield AC. Enumerating the four supported spellings excludes AC. Walk selection can still retain AA."
+code = [
+  "src/poa/consensus/robust/template.rs#estimate_graph",
+  "src/poa/consensus/robust/template.rs#estimate_batch",
+  "src/poa/consensus/robust/template.rs#estimate_template",
+  "src/poa/consensus/robust/template.rs#draft",
+  "src/poa/consensus/robust.rs#draft",
+  "src/poa/consensus/robust.rs#into_word",
+  "src/poa/consensus/robust.rs#into_consensus",
+]
+contract = "docs/graph.md#estimate-a-template"
+argument = ["docs/proofs/consensus.md#which-word-does-estimation-return"]
+compare = [
+  "tests/consensus.rs#template_can_leave_the_graph_even_when_revision_stops",
+  "tests/consensus.rs#estimate_short_streams_match_incremental_graphs_and_preserve_evidence",
+]
+control = "Enumerate spellings and replay the selected walk on a stopped revision. Compare direct calls with graph calls on short incremental streams. Both routes share the estimator."
+tests = [
+  "tests/consensus.rs#estimates_observe_bytes_multiplicity_and_order",
+  "tests/consensus.rs#unanimous_reads_still_pay_the_final_row_budget",
+  "tests/graph_memory.rs#template_storage_failures_are_explicit_and_retryable",
+]
+support = ["fuzz/fuzz_targets/poa.rs"]
+requires = ["robust-collection", "robust-estimation", "robust-workers", "poa-snapshot"]
+status = "partial"
+open = "A spelling outside the graph has no supporting path. Neither reachability nor a stopped estimate establishes the generating word."
+review = "Trace every exit to the word it owns and separately to the walk retained for selection."
+
+[robust-prefix]
+claim = "The secondary projection keeps every prefix of every minimum-price route, including routes tied on price with different support."
+for_each = "Every admitted secondary table with ordinary unit optimum d and a topological ordering of all byte vertices."
+boundary = "Keep equality on both sides. A rank may be dropped at the leading end only when its longest prefix plus d is below i, or at the trailing end when its shortest prefix exceeds i plus d. The dense dimensions decide eligibility."
+assumes = "Lengths include the current vertex. Source length is zero. Each unit edit changes the length difference by at most one. A discarded rank can have a long edge to a later retained rank. Clear the previous row after its last use."
+case = "A direct empty walk and a long chain can share endpoints. A jump skips many ranks without incurring any edit cost for skipped nodes."
+code = [
+  "src/poa/consensus/robust/project.rs#resolve",
+  "src/poa/consensus/robust/project.rs#band",
+  "src/poa/consensus/robust/project.rs#nodes",
+  "src/poa/consensus/robust/project.rs#index",
+  "src/poa/consensus/robust/project.rs#tied",
+]
+contract = "docs/graph.md#work-and-limits"
+argument = ["docs/proofs/consensus.md#what-does-a-projection-guarantee"]
+compare = [
+  "src/poa/consensus/robust/project/tests.rs#signed_support_and_projection_match_enumeration",
+  "src/poa/consensus/robust/project/tests.rs#narrow_projection_keeps_long_jumps_and_endpoints",
+]
+control = "Check each eligible prefix on every enumerated walk against the stored ranges. Compare both support rules with enumeration and with the same recurrence forced to retain all ranks."
+requires = ["robust-projection", "poa-votes"]
+status = "partial"
+open = "The prefix argument permits surplus ranks. The dense comparison shares indexing and recovery. Only the small cases enumerate every competing script."
+review = "Check the equalities, row offsets, stale scores, endpoint edges and tie replay on a nonmonotone merge."
+
+[robust-copies]
+claim = "Polishing can count identical complete observations and merge disjoint groups without changing any rounded letter or repeat score or the first declined observation."
+for_each = "Each pass with fixed word, weights, band and edit candidates, at most 512 observations and successful storage."
+boundary = "Count by full byte equality. Use first-occurrence order and weight after rounding. Bound each magnitude by 142000 before multiplication. A declined pass discards all votes."
+assumes = "The model fits its weights on all reads. Each group starts from zero and adds each copy once. The per-read calculation ignores accumulated scores. Scratch reuse leaves no live scores from the previous observation."
+case = "X, Y, X supplies two votes for X and one for Y. Rounding two equal gains of 0.4 before summing gives zero, while summing before rounding gives one."
+code = [
+  "src/poa/consensus/robust/baseline/polish.rs#counted",
+  "src/poa/consensus/robust/baseline/polish.rs#observe",
+  "src/poa/consensus/robust/baseline/polish.rs#gain",
+  "src/poa/consensus/robust/baseline/polish.rs#refine",
+  "src/poa/consensus/robust/baseline/polish/groups.rs#all",
+  "src/poa/consensus/robust/baseline/polish/groups.rs#prepare",
+  "src/poa/consensus/robust/baseline/polish/groups.rs#merge",
+  "src/poa/consensus/robust/baseline/polish/groups.rs#observe",
+]
+contract = "docs/graph.md#fit-with-several-workers"
+argument = ["docs/proofs/consensus.md#which-scores-may-be-grouped"]
+compare = [
+  "src/poa/consensus/robust/baseline/polish/tests.rs#full_width_letter_scores_agree_with_all_scripts",
+  "src/poa/consensus/robust/baseline/polish/tests.rs#partitioned_observations_preserve_repeat_and_letter_scores",
+]
+control = "Enumerate all short full-width scripts and rescore each letter edit. Compare grouped letter and repeat scores to a serial pass expanded to one item per read using the same pass kernel."
+tests = ["src/poa/consensus/robust/baseline/polish/tests.rs#counts_keep_the_first_position_and_every_copy"]
+requires = ["robust-observations"]
+status = "partial"
+open = "The counting argument assumes identical votes for identical reads. It cannot justify grouping another fit with per-read parameters or floating point accumulation."
+review = "Check first occurrence, complete equality, rounding order, integer bounds, candidate initialization and declined passes."
+
+[robust-window]
+claim = "Emission windows preserve the scalar boundary terms and likelihood-only evaluation retains each predecessor until its last use."
+for_each = "All forward and backward windows in the channel emitting zero, one or two observed bytes, including empty suffixes and alternating band widths."
+boundary = "Decline n greater than twice m before building rows. Otherwise the center advances by at most two. Pad the previous row by two zeros on each side. Only likelihood may alternate two rows. Edits retain all prefixes."
+assumes = "The full width is the smaller of n + 1 and twice the radius plus one. Overwrite every active cell before normalization. Preserve the arithmetic order within each lane."
+case = "With a one-byte suffix a two-byte term is absent. Reusing a previous wider row must not supply a fictitious second byte."
+code = [
+  "src/poa/consensus/robust/emission.rs#advance",
+  "src/poa/consensus/robust/emission.rs#retreat",
+  "src/poa/consensus/robust/emission.rs#forward",
+  "src/poa/consensus/robust/emission.rs#likelihood",
+  "src/poa/consensus/robust/emission.rs#emit",
+]
+contract = "docs/graph.md#robust-consensus"
+compare = [
+  "src/poa/consensus/robust/emission/tests.rs#incomplete_windows_match_scalar_cells",
+  "src/poa/consensus/robust/emission/tests.rs#likelihood_reuses_two_rows_through_changes_of_band_and_length",
+]
+control = "Evaluate scalar terms for each boundary cut and compare likelihood bits across reuse with the retained-prefix recurrence. The latter shares row arithmetic."
+requires = ["robust-observations"]
+status = "partial"
+open = "The comparisons exercise finite windows. They do not bound the probability lost by limiting the band or guarantee identical arithmetic on different machines."
+review = "Revisit the maximum shift, clipped endpoints, padding, parity of the final row and order of additions."
+
+[robust-ordered]
+claim = "The detailed fit preserves observation-specific parameters and replays floating point updates in serial order even when workers finish out of order."
+for_each = "Successful passes in one build with fixed inputs, including repeated reads, a partial last group and a changed band or worker count."
+boundary = "Process each read with its own scale. Keep one log term per observation and one count update per active position in reverse order. Add at most 512 rounded gains of magnitude at most 472000 to an entry."
+assumes = "Use one slot per active observation and clear deferred events after replay. Only rounded integer changes and copy gains are merged as subtotals. A declined read ends the pass in input order."
+case = "With thirteen observations and five workers, the final three slots contribute once. Replaying the other two would include previous observations twice."
+code = [
+  "src/poa/consensus/robust/fit/observations.rs#observe",
+  "src/poa/consensus/robust/fit/observations.rs#prepare",
+  "src/poa/consensus/robust/fit/observations.rs#merge",
+  "src/poa/consensus/robust/emission.rs#defer",
+  "src/poa/consensus/robust/emission.rs#replay",
+  "src/poa/consensus/robust/emission.rs#plus",
+  "src/poa/consensus/robust/emission.rs#gain",
+  "src/poa/consensus/robust/period.rs#likelihood",
+  "src/poa/consensus/robust/runs.rs#revise",
+]
+contract = "docs/graph.md#fit-with-several-workers"
+argument = ["docs/proofs/consensus.md#which-scores-may-be-grouped"]
+compare = ["src/poa/consensus/robust/fit/observations.rs#ordered_updates_preserve_every_bit"]
+control = "Compare raw count and log bits plus every integer score with one direct call of the shared scoring kernel per observation. Include an impossible final observation."
+tests = ["tests/consensus.rs#template_workers_reuse_a_pool_without_changing_the_answer"]
+requires = ["robust-emission"]
+status = "partial"
+open = "The direct check shares per-read arithmetic. It cannot certify a particular model or every compiler and target."
+review = "Trace per-read scales, slot clearing, chunk order, copy gains and declines through the serial and pooled paths."
+
+[robust-workers]
+claim = "An explicit fit pool changes scheduling while retaining the same successful word and supported walk as serial selection on the same build."
+for_each = "Every nonzero thread request, including one, requests above eight and repeated estimates with a shared pool."
+boundary = "One stays serial. Cap requested threads at eight. Use serial execution for agreement and small work. Reduce concurrency when temporary rows are large. Report a pool creation failure."
+assumes = "Use the same graph, observations and build. A worker owns its temporary scores. Construction and final selection stay ordered. Enough space is available for all scheduled tasks."
+case = "A large unanimous input may skip fitting but must still check its final row budget. A reused pool can run a smaller second batch with fewer active slots."
+code = [
+  "src/poa/consensus/robust/template.rs#with_threads",
+  "src/poa/consensus/robust/template.rs#draft",
+  "src/poa/consensus/robust/template.rs#robust",
+  "src/poa/consensus/robust.rs#worthwhile",
+  "src/poa/consensus/robust.rs#count",
+  "src/poa/consensus/robust.rs#from_graph",
+]
+contract = "docs/graph.md#fit-with-several-workers"
+compare = ["tests/consensus.rs#template_workers_reuse_a_pool_without_changing_the_answer"]
+control = "Compare serial batch, direct, graph and Robust calls with reused worker pools. The computations share an estimator and check execution policy."
+tests = [
+  "src/poa/consensus/robust/fit/observations.rs#scheduling_limits_only_the_extra_tables",
+  "tests/consensus.rs#unanimous_reads_still_pay_the_final_row_budget",
+]
+requires = ["robust-copies", "robust-ordered", "robust-limits"]
+status = "partial"
+open = "The scratch estimate omits stacks and other storage. Additional memory, thread availability and contention can affect feasibility and latency."
+review = "Compare both returned forms at each scheduling boundary, under repeated use and on a target without thread support."

@@ -387,7 +387,9 @@ The default is serial. For larger calls, `bf.estimate_template(reads, threads=4)
 can share fitting work across observations. Pass a positive integer.
 Each such call can start a private pool of up to eight workers, which
 uses extra scratch space. A pool creation failure raises `OSError`.
-Graph construction stays sequential. Calls on one graph still take turns.
+Starting workers for each call can slow small batches. If other jobs
+already use the available cores, leave `threads` unset even for larger
+batches. Graph construction stays sequential. Calls on one graph still take turns.
 Other consensus methods do not accept a worker count.
 
 ## Customize consensus

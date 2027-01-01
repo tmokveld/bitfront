@@ -505,12 +505,12 @@ open = "The operating system determines which write first encounters a closed ou
 review = "Check index increments, flush failures and diagnostic precedence on the last slot of a group."
 
 [cli-reads]
-claim = "The graph and all read-indexed side data describe one ordered progression."
+claim = "The graph includes each observation once and read-indexed exports keep the original input order under either construction order."
 for_each = "Every nonempty stream of reads including duplicates, empty spellings and binary labels."
-boundary = "Seed once, add every later read once and keep names in input order for path and row exports. Quality values do not contribute to support. A file without records fails."
+boundary = "Seed once and add every remaining read once. In diverse mode restore the paths to input order before associating names. Quality values do not contribute to support. A file without records fails."
 assumes = "One mutable graph through construction. Export from the completed version. JSON can distinguish null gaps from all byte values."
 case = "An empty record adds a path. An empty file adds none. Duplicate reads with equal names retain distinct indices."
-code = ["cli/src/consensus.rs#build", "cli/src/consensus.rs#paths", "cli/src/consensus.rs#msa"]
+code = ["cli/src/consensus.rs#build", "cli/src/consensus.rs#read_batch", "cli/src/consensus.rs#paths", "cli/src/consensus.rs#msa"]
 contract = "docs/cli.md#building-a-consensus"
 tests = [
   "cli/tests/consensus.rs#ordered_build_preserves_duplicate_reads_and_distinguishes_both_walks",
@@ -518,9 +518,10 @@ tests = [
   "cli/tests/consensus.rs#gzip_fastq_quality_values_do_not_change_support_or_graph_exports",
   "cli/tests/consensus.rs#consensus_input_errors_give_a_read_index_and_file",
   "cli/tests/consensus.rs#invalid_paths_and_options_fail_before_decoding_the_first_read",
+  "cli/tests/consensus.rs#diverse_order_retains_ids_alignment_paths_and_exports",
 ]
 support = ["tests/fixtures/graph/frozen.fa", "tests/fixtures/graph/reads.fq", "tests/fixtures/graph/reads.bfg"]
-requires = ["cli-fastq", "cli-fasta", "poa-embedding", "poa-rows", "poa-snapshot"]
+requires = ["cli-fastq", "cli-fasta", "cli-bounded", "poa-embedding", "poa-rows", "poa-snapshot", "poa-restore"]
 status = "partial"
 open = "Read order can affect the alignment. No inference about an ideal order follows."
 review = "Check addition count, read identity and graph version for every export."
@@ -537,6 +538,8 @@ tests = [
   "cli/tests/consensus.rs#choose_method_without_changing_the_graph_or_output_fields",
   "cli/tests/consensus.rs#validate_method_settings_before_input",
   "cli/tests/consensus.rs#robust_is_explicit_and_limits_leave_no_exports",
+  "cli/tests/consensus.rs#construction_order_is_explicit_and_separate_from_walk_selection",
+  "cli/tests/consensus.rs#fitting_workers_preserve_estimates_and_supported_output",
 ]
 requires = [
   "cli-reads",
@@ -596,7 +599,7 @@ tests = [
   "cli/tests/schema.rs#discovery_includes_commands_and_ordered_positional_inputs",
 ]
 support = ["skills/bitfront/SKILL.md"]
-requires = ["cli-graph-rows", "cli-selection", "cli-pair", "cli-patterns"]
+requires = ["cli-graph-rows", "cli-selection", "cli-estimate", "cli-pair", "cli-patterns"]
 status = "partial"
 open = "Schema tests cannot establish every option interaction or the meaning of free prose."
 review = "Check parser, schema, examples and output field choices together."
@@ -626,7 +629,54 @@ tests = [
   "cli/tests/diagnostic.rs#usage_errors_include_rejected_values_and_choices",
   "cli/tests/pairs.rs#invalid_combinations_are_not_silently_ignored",
 ]
-requires = ["cli-prefix", "cli-graph-errors", "cli-publish", "cli-preview"]
+requires = ["cli-prefix", "cli-graph-errors", "cli-publish", "cli-preview", "cli-estimate"]
 status = "partial"
 open = "No rollback of already written output. Subprocess checks cover selected environments."
 review = "Review status conversions and the channel and index of each diagnostic."
+
+[cli-bounded]
+claim = "Template input and diverse construction count decoded stream bytes as well as complete observations, stopping on the first excess or decoding error."
+for_each = "Every text, FASTA or FASTQ batch, compressed or plain, including a record with no final line ending."
+boundary = "Allow 4194304 decoded bytes, counting headers, wrapping, quality and separators. At equality probe for EOF, excess or a decoder failure. Apply the observation limits separately before copying to the batch."
+assumes = "Detection retains the bytes it inspects. All record reads pass through the bounded reader. Batch construction needs the complete stream."
+case = "A single short read with a very long FASTA header can exhaust the stream budget even when the compressed file fits."
+code = [
+  "cli/src/input.rs#bounded",
+  "cli/src/input.rs#next",
+  "cli/src/consensus.rs#read_batch",
+]
+contract = "docs/cli.md#estimating-a-template"
+tests = [
+  "cli/tests/consensus.rs#estimate_rejects_walk_flags_and_oversized_input_before_output",
+  "cli/tests/consensus.rs#diverse_order_retains_ids_alignment_paths_and_exports",
+]
+requires = ["cli-decode", "cli-fasta", "cli-fastq", "robust-collection"]
+status = "partial"
+open = "The decoded size cap bounds batch parsing. The decoder and allocator may use extra memory. Ordinary progressive consensus retains its streaming behavior."
+review = "Check EOF at the limit and an extra decoded byte for both compressed and uncompressed records."
+
+[cli-estimate]
+claim = "The estimate command emits only a spelling in FASTA or an observation count and lossless spelling in JSON. It supplies no walk metadata or side files."
+for_each = "Every estimate command with a permitted construction order, single-gap prices, positive worker request or serial default."
+boundary = "Reject selector and walk export flags. Forward the prices and construction order independently. Reject a leading greater-than sign, CR or LF before the FASTA header. Use sequence_hex for invalid UTF-8."
+assumes = "Text and record framing can remove line endings. Serialization preserves the resulting byte string. No output is attempted until estimation succeeds."
+case = "AA, AB, BC, CC can give AC. A sequence containing byte 255 requires the JSON hex field. A leading greater-than sign could introduce a second FASTA header."
+code = [
+  "cli/src/args.rs#Command",
+  "cli/src/consensus.rs#Estimate",
+  "cli/src/consensus.rs#run",
+  "cli/src/consensus.rs#fasta",
+  "cli/src/line.rs#sequence",
+  "cli/src/main.rs#run",
+]
+contract = "docs/cli.md#estimating-a-template"
+tests = [
+  "cli/tests/consensus.rs#estimate_only_returns_bytes_and_read_count",
+  "cli/tests/consensus.rs#estimate_rejects_walk_flags_and_oversized_input_before_output",
+  "cli/tests/consensus.rs#construction_order_is_explicit_and_separate_from_walk_selection",
+  "cli/tests/consensus.rs#fitting_workers_preserve_estimates_and_supported_output",
+]
+requires = ["cli-bounded", "poa-restore", "robust-draft"]
+status = "partial"
+open = "An embedded LF cannot survive as a literal byte within one line. Use the library for arbitrary byte streams. Output device failures can interrupt serialization."
+review = "Check the flag surface, worker default, record count, binary encoding and ambiguous FASTA case against calls on the same decoded reads."
