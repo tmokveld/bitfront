@@ -58,28 +58,55 @@ impl Results {
         answers: impl IntoIterator<Item = Result<Option<P>, E>, IntoIter: ExactSizeIterator>,
     ) -> Result<Self> {
         let answers = answers.into_iter();
-        let mut cigars = Cigars::default();
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(answers.len())
-            .map_err(|_| Error::Overflow)?;
+        let mut results = Self::with_capacity(answers.len())?;
         for answer in answers {
-            let row = match answer {
-                Ok(None) => Err(Error::Miss),
-                Err(e) => Err(e.into()),
-                Ok(Some(placement)) => {
-                    let placement = placement.into();
-                    let start = cigars.0.len();
-                    write!(cigars, "{}\0", placement.cigar(CigarFormat::Extended))
-                        .map_err(|_| Error::Overflow)?;
-                    Ok(Row {
-                        placement,
-                        cigar: start..cigars.0.len() - 1,
-                    })
-                }
-            };
-            rows.push(row);
+            results.push(answer)?;
         }
-        Ok(Self { rows, cigars })
+        Ok(results)
+    }
+
+    #[inline]
+    pub fn with_capacity(count: usize) -> Result<Self> {
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(count).map_err(|_| Error::Overflow)?;
+        Ok(Self {
+            rows,
+            cigars: Cigars::default(),
+        })
+    }
+
+    // Reserve the entire output array before the first row. Reports
+    // drain bounded native groups directly into one or two such arrays.
+    #[inline]
+    pub fn push<P: Into<StrandPlacement>, E: Into<Error>>(
+        &mut self,
+        answer: Result<Option<P>, E>,
+    ) -> Result<()> {
+        let cigars = &mut self.cigars;
+        let row = match answer {
+            Ok(None) => Err(Error::Miss),
+            Err(e) => Err(e.into()),
+            Ok(Some(placement)) => {
+                let placement = placement.into();
+                let start = cigars.0.len();
+                write!(cigars, "{}\0", placement.cigar(CigarFormat::Extended))
+                    .map_err(|_| Error::Overflow)?;
+                Ok(Row {
+                    placement,
+                    cigar: start..cigars.0.len() - 1,
+                })
+            }
+        };
+        self.rows.push(row);
+        Ok(())
+    }
+
+    pub fn placement(&self, index: usize) -> Result<Option<&StrandPlacement>> {
+        match self.row(index) {
+            Ok(row) => Ok(Some(&row.placement)),
+            Err(Error::Miss) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn len(&self) -> usize {

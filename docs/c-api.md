@@ -136,7 +136,7 @@ symbols needs a library exporting them.
   [explicit endpoints](graph.md#supply-explicit-ids-and-endpoints).
 - A successful call owns its prepared graph and copies all input it needs.
   Share the immutable handle across calls and threads. After the last call
-  use `bitfront_graph_free`. Each batch reuses workers within that call.
+  and after freeing all dependent support tables, use `bitfront_graph_free`. Each batch reuses workers within that call.
   The public handle holds no mutable alignment scratch.
 
 `bitfront_graph_score` skips traceback and writes a `uint64_t`.
@@ -228,6 +228,105 @@ ownership rules are unchanged. Release the path handle once with
 [C score batch](../bitfront-c/examples/graph_strands.c) and
 [C++ local alignment](../bitfront-c/examples/graph_strands.cpp).
 
+### Compare strands and alternative walks
+
+The [installed C example](../bitfront-c/examples/graph_evidence.c) scores
+without a path. The [C++ example](../bitfront-c/examples/graph_evidence.cpp)
+finds a different exact walk on the winning strand. Both use new ABI 1
+symbols and the existing options and policy values. Use a build of this
+checkout if the header lacks `bitfront_graph_report`.
+
+For the cheapest orientation comparison, call
+`bitfront_graph_score_evidence` or `bitfront_graph_score_many_evidence`.
+Supply one `bitfront_graph_strand_evidence` per input. Each has a
+`winner` with the same fields as a stranded score, plus independent
+`forward_status`, `forward_score`, `reverse_status` and `reverse_score`.
+Only `BITFRONT_GRAPH_HIT` supplies an exact score. The other possibilities
+are `BITFRONT_GRAPH_MISS` and `BITFRONT_GRAPH_NOT_REQUESTED`.
+
+For placements, call `bitfront_graph_align_report` or
+`bitfront_graph_align_many_report`. Pass a nonempty combination of flags.
+
+| Flag | Read with | Work |
+| --- | --- | --- |
+| `BITFRONT_GRAPH_STRAND_EVIDENCE` | `bitfront_graph_report_strands` | Save the ordinary strand outcomes |
+| `BITFRONT_GRAPH_ALTERNATIVE` | `bitfront_graph_report_walk` | An extra exact search across all requested strands for a different charged ID list |
+
+The flags work independently. Combine them with bitwise OR to keep both.
+The walk comparison has its own `winner`, `alternative_status`,
+`alternative_score` and `alternative_strand`. A `BITFRONT_GRAPH_HIT`
+can be on the winning strand. `BITFRONT_GRAPH_NO_HIT` means no primary
+qualified. `BITFRONT_GRAPH_MISS` rules out a competitor within the bound.
+`BITFRONT_GRAPH_ABSENT` means an unbounded search proved that no other
+legal walk exists. A unique walk may admit several optimal scripts.
+See [walk identity and local competitors](graph.md#is-there-an-equally-good-way-through-the-graph).
+
+Both comparisons use `tied` (1, 0 or `BITFRONT_TIE_UNAVAILABLE`).
+A strand comparison requires two requested strands and a winner.
+A walk comparison requires a winner. A hit beating a miss wins outright.
+Only read `margin` when `has_margin` is 1. It gives extra cost or lost
+similarity for two exact scores. No field estimates a probability.
+
+**Check the function result, then the row.** Scalar evidence calls return
+`BITFRONT_OK` even on a completed miss, so read `winner.status` before
+using its score or strand. Errors fail a scalar call. Batches preserve
+the usual per-index errors and later slots. A negative score slot status
+invalidates the rest of that slot. Report accessors return the query
+error directly, or `BITFRONT_INVALID_OPTIONS` for a disabled comparison.
+
+Use `bitfront_graph_report_winners` and
+`bitfront_graph_report_alternatives` for the two **borrowed** results
+views. The second is null without the alternative flag. Use the normal
+`bitfront_graph_results_*` read accessors on either view. A missing path
+reports `BITFRONT_MISS`. The report owns the paths and CIGARs even
+after the graph is freed. Release only the report, once, with
+`bitfront_graph_report_free`. Never free either view. Stream by submitting
+bounded slices and releasing each report after use. Budget for every
+returned path in the slice, plus the [delivery window](graph.md#predict-pending-walk-storage)
+and worker scratch.
+
+### Count independent reads on the same graph
+
+Create `bitfront_graph_support` with `bitfront_graph_support_new`.
+**Free the table before the graph.** Use `bitfront_graph_support_free`.
+The table borrows the exact graph instance and owns one set of counters.
+Give a writer exclusive access to the table. Parallel readers may share
+a table while no writer is active. Separate tables may share a graph.
+
+| Filter | Evidence required for an existing placement |
+| --- | --- |
+| `BITFRONT_SUPPORT_CANONICAL` | Ordinary result or report |
+| `BITFRONT_SUPPORT_EXCLUDE_STRAND_TIES` | Strand evidence and both strands |
+| `BITFRONT_SUPPORT_EXCLUDE_WALK_TIES` | Alternative search on the requested strands |
+| `BITFRONT_SUPPORT_EXCLUDE_TIES` | Both flags and both strands |
+
+- For direct counting, use `bitfront_graph_support_align` or
+  `bitfront_graph_support_align_many`. Only the filter's comparisons
+  are computed. A miss counts as a processed read. Invalid options or
+  descriptors fail the whole batch before any update. After a successful
+  batch call, inspect `bitfront_graph_progress.status`. A negative value
+  identifies a query failure at index `processed`. Earlier counts remain
+  available. On full success `processed` equals the submitted count.
+- To reuse placements without solving again, use
+  `bitfront_graph_support_observe` with the original query, result and
+  slot. Pass a null result and index 0 for a scalar miss. For a report,
+  use `bitfront_graph_support_observe_report`, including on misses.
+  Missing comparisons, incompatible policies and failed structural replay
+  give `BITFRONT_INVALID_EVIDENCE`. Each update checks the supplied paths
+  before writing any counter. Replay cannot prove optimality or that an
+  ordinary result came from the stated policy. Keep the inputs paired.
+- `bitfront_graph_support_totals` copies the disjoint counts of
+  misses, unpaired hits, excluded paired hits and accepted reads, plus
+  visit and traversal totals. The optional tie diagnostics can overlap.
+  Iterate `bitfront_graph_support_vertex` up to `vertex_count` and
+  `bitfront_graph_support_edge` up to `edge_count`, starting at zero.
+  These are sorted indices, independent of the stable IDs in the output.
+  See [counting and tie bias](graph.md#count-support-on-a-fixed-graph).
+- Use `bitfront_graph_support_merge` to add a disjoint set counted on
+  the same graph handle with the same policies. Overflow or incompatibility
+  leaves the destination unchanged. `bitfront_graph_support_clear`
+  resets all counters and reuses storage.
+
 ### Compile and reuse a panel
 
 Call `bitfront_search_options_init(&o, sizeof o)` on a `bitfront_search_options` or pass `NULL` for defaults. `bitfront_searcher_new` compiles one or more patterns, preserving duplicates and indices. `max_distance` must be smaller than every pattern length. The defaults are exact matching with case-insensitive IUPAC ambiguity, both strands and a maximum `N` fraction of 0.2 per matched target span. For arbitrary binary patterns set `alphabet = BITFRONT_LITERAL`; automatic strand selection then uses only the forward pattern. `BITFRONT_DNA` requires A/C/G/T patterns.
@@ -236,10 +335,10 @@ Reuse the searcher with `bitfront_contains`, `bitfront_search` or `bitfront_sear
 
 ## Errors, memory and threads
 
-`bitfront_status` is a signed 32-bit integer. `BITFRONT_OK` (0) means success. `BITFRONT_MISS` (1) means the optimum was excluded. For batches, check the call first, then each score's `status` or the return from `bitfront_results_get`. A miss does not shift later indices. Negative values indicate errors: invalid arguments (−1), invalid options (−2), overflow or storage limits (−3), invalid panel or cutoff (−4), bad index (−5), a caught panic (−6), invalid graph data or topology (−7), or invalid graph query DNA (−8). Use `bitfront_status_message(s)` for display, never for control flow. No thread-local last-error state is needed.
+`bitfront_status` is a signed 32-bit integer. `BITFRONT_OK` (0) means success. `BITFRONT_MISS` (1) means the optimum was excluded. For batches, check the call first, then each score's `status` or the return from `bitfront_results_get`. A miss does not shift later indices. Negative values indicate errors: invalid arguments (−1), invalid options (−2), overflow or storage limits (−3), invalid panel or cutoff (−4), bad index (−5), a caught panic (−6), invalid graph data or topology (−7), invalid graph query DNA (−8), or incompatible evidence (−9). Use `bitfront_status_message(s)` for display, never for control flow. No thread-local last-error state is needed.
 
 - Keep each input and array readable, contiguous, initialized and unchanged through return. Counts are elements; lengths are bytes. `NULL` is valid for zero-length buffers and zero-count arrays. Positive lengths must fit `PTRDIFF_MAX` in bytes. Even valid sizes can exceed algorithm limits; for example, local alignment requires a combined length below `INT32_MAX`.
-- Output pointers must be writable, naturally aligned and disjoint from inputs and each other. Handle outputs require fresh slots and become `NULL` on miss or error. Do not read other outputs unless the call succeeded. Discard the entire batch on error.
+- Output pointers must be writable, naturally aligned and disjoint from inputs and each other. Handle outputs require fresh slots and become `NULL` when the function returns `BITFRONT_MISS` or an error. Do not read other outputs unless the call succeeded. Discard the entire batch on error.
 - The library checks nulls, alignment, size arithmetic and configuration values. It cannot detect forged or expired pointers, incorrect allocation sizes, races, or double frees. These violate the interface. Panics are caught at the boundary; fatal process failures such as allocator aborts are not recoverable statuses.
 - You may release the original patterns immediately after compilation. Results survive input changes and destruction of the searcher. Use `bitfront_results_count`, then `bitfront_results_get` for zero-based indices. Each copied `bitfront_hit` borrows its immutable NUL-terminated `cigar` **only until `bitfront_results_free`**. Its `cigar_len` excludes the terminator. Copy the bytes before freeing if needed later.
 - Free each owned handle exactly once with its matching destructor from the same loaded library. All accept `NULL`. Never call `free` on handles, CIGARs, status messages or version strings. Status and version strings remain valid while the library is loaded.

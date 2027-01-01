@@ -12,8 +12,10 @@ use bitfront::{
 };
 use results::{Hit, Results, Run};
 
+mod report;
 mod results;
 mod strands;
+mod support;
 
 struct Graph(Dag);
 
@@ -148,6 +150,27 @@ unsafe fn requests<'a>(
     options: Options,
     bounds: *const Bound,
 ) -> Result<Vec<Request<&'a [u8]>>> {
+    // SAFETY: arrays and all nested buffers remain immutable until return.
+    let queries = unsafe { descriptors(queries, count, options, bounds)? };
+    let mut items = Vec::new();
+    items
+        .try_reserve_exact(count)
+        .map_err(|_| Error::Overflow)?;
+    for query in queries {
+        items.push(query?);
+    }
+    Ok(items)
+}
+
+// Lazy decoding lets a counter preflight the entire array before the
+// first update, then borrow only a delivery window of converted requests.
+#[inline]
+unsafe fn descriptors<'a>(
+    queries: *const Bytes,
+    count: usize,
+    options: Options,
+    bounds: *const Bound,
+) -> Result<impl ExactSizeIterator<Item = Result<Request<&'a [u8]>>> + Clone> {
     // SAFETY: the descriptor array and optional bounds live for this call.
     let queries = unsafe { ffi::array(queries, count)? };
     let bounds = if bounds.is_null() {
@@ -160,11 +183,7 @@ unsafe fn requests<'a>(
         Some(unsafe { ffi::array(bounds, count)? })
     };
     let shared = cutoff(options.has_cutoff, options.cutoff)?;
-    let mut items = Vec::new();
-    items
-        .try_reserve_exact(count)
-        .map_err(|_| Error::Overflow)?;
-    for (i, query) in queries.iter().enumerate() {
+    Ok(queries.iter().enumerate().map(move |(i, query)| {
         let bound = if let Some(all) = bounds {
             let b = &all[i];
             if b.reserved != 0 {
@@ -175,9 +194,8 @@ unsafe fn requests<'a>(
             shared
         };
         // SAFETY: each caller-owned sequence remains immutable through return.
-        items.push(Request::new(unsafe { query.view()? }, bound));
-    }
-    Ok(items)
+        Ok(Request::new(unsafe { query.view()? }, bound))
+    }))
 }
 
 #[unsafe(no_mangle)]

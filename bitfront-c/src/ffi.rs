@@ -46,6 +46,13 @@ pub(crate) unsafe fn borrow<'a, T>(p: *const T) -> Result<&'a T> {
     Ok(unsafe { &*p })
 }
 
+// Mutable handles require exclusive access for the whole call.
+pub(crate) unsafe fn exclusive<'a, T>(p: *mut T) -> Result<&'a mut T> {
+    check(p, 1)?;
+    // SAFETY: checked shape, caller supplies one live, exclusively held object.
+    Ok(unsafe { &mut *p })
+}
+
 pub(crate) unsafe fn array<'a, T>(p: *const T, len: usize) -> Result<&'a [T]> {
     if len == 0 {
         return Ok(&[]);

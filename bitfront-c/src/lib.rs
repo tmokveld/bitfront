@@ -55,6 +55,7 @@ errors! {
     Panic = -6 => c"internal panic",
     Graph = -7 => c"invalid graph data, topology or vertex ID",
     Dna = -8 => c"invalid graph query byte for reverse complement (expected IUPAC DNA, no U)",
+    Evidence = -9 => c"missing or incompatible graph evidence, policy or placement",
 }
 
 fn flag(value: u32) -> Result<bool> {

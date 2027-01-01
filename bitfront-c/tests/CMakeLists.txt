@@ -53,13 +53,22 @@ set_property(TARGET graph_c_shared graph_c_static APPEND PROPERTY COMPILE_DEFINI
 consume(graph_cxx_shared graph.cpp bitfront::bitfront Threads::Threads)
 consume(graph_cxx_static graph.cpp bitfront::bitfront_static Threads::Threads)
 
+consume(evidence_c_shared evidence.c bitfront::bitfront)
+consume(evidence_c_static evidence.c bitfront::bitfront_static)
+set_property(TARGET evidence_c_shared evidence_c_static APPEND PROPERTY COMPILE_DEFINITIONS
+    "GRAPH_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/graph\"")
+consume(evidence_cxx_shared evidence.cpp bitfront::bitfront Threads::Threads)
+consume(evidence_cxx_static evidence.cpp bitfront::bitfront_static Threads::Threads)
+
 # Use only sources shipped in the installed SDK, including after relocation.
 get_filename_component(sdk "${bitfront_DIR}/../../.." ABSOLUTE)
-foreach(example IN ITEMS distance alignment search graph graph_strands)
+foreach(example IN ITEMS distance alignment search graph graph_strands graph_evidence)
     consume(example_${example} "${sdk}/share/bitfront/examples/${example}.c" bitfront::bitfront)
 endforeach()
 
 consume(example_graph_strands_cpp "${sdk}/share/bitfront/examples/graph_strands.cpp" bitfront::bitfront)
+
+consume(example_graph_evidence_cpp "${sdk}/share/bitfront/examples/graph_evidence.cpp" bitfront::bitfront)
 
 # Link the frozen caller once. Never embed the SDK path: the loader must use
 # the copy beside the executable, not silently fall back to the old SDK.

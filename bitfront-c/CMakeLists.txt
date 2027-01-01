@@ -118,6 +118,6 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bitfront.pc" "${CMAKE_CURRENT_BINARY_
     DESTINATION lib/pkgconfig)
 install(FILES include/bitfront.h DESTINATION include)
 install(FILES examples/distance.c examples/alignment.c examples/search.c examples/graph.c examples/graph_strands.c
-    examples/graph_strands.cpp examples/distance.go
+    examples/graph_strands.cpp examples/graph_evidence.c examples/graph_evidence.cpp examples/distance.go
     DESTINATION share/bitfront/examples)
 install(FILES ../LICENSE DESTINATION share/licenses/bitfront)

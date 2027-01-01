@@ -35,6 +35,16 @@ fn graph_layouts() {
     fields!(Hit,72,score:0,query_start:8,query_end:16,start_cut:24,end_cut:32,
         walk_len:40,run_count:48,cigar:56,cigar_len:64);
     fields!(Run,16,len:0,op:8,reserved:12);
+    fields!(report::StrandInfo,64,winner:0,forward_score:16,reverse_score:24,margin:32,
+        strands:40,forward_status:44,reverse_status:48,tied:52,has_margin:56,reserved:60);
+    fields!(report::WalkInfo,56,winner:0,alternative_score:16,margin:24,strands:32,
+        alternative_status:36,alternative_strand:40,tied:44,has_margin:48,reserved:52);
+    fields!(support::Summary,104,reads:0,accepted:8,misses:16,unpaired:24,excluded:32,
+        visits:40,traversals:48,strand_ties:56,walk_ties:64,vertex_count:72,edge_count:80,
+        strands:88,filter:92,has_strand_ties:96,has_walk_ties:100);
+    fields!(support::Vertex,32,id:0,matches:8,mismatches:16,deletions:24);
+    fields!(support::Edge,24,from:0,to:8,traversals:16);
+    fields!(support::Progress,16,processed:0,status:8,reserved:12);
 }
 
 fn options(mode: u32, scoring: u32) -> Options {
@@ -345,6 +355,270 @@ fn stranded_entry_points_preserve_ordinary_winners() {
                 }
             }
         }
+        bitfront_graph_free(g);
+    }
+}
+
+#[test]
+fn compare_reports_and_support_with_fixed_rust_requests() {
+    use report::*;
+    use support::*;
+    let data = include_bytes!("../../../tests/fixtures/graph/branch.gfa");
+    let target = Target::read_gfa(&data[..]).unwrap();
+    let dag = target.dag();
+    let queries: [&[u8]; 8] = [
+        b"",
+        b"ACT",
+        b"TTTGTCCA",
+        b"A",
+        b"GN",
+        b"GGAC",
+        b"ac",
+        b"GATCC",
+    ];
+    let input = queries.map(bytes);
+    let limits = [
+        Some(0),
+        None,
+        Some(1),
+        Some(3),
+        Some(usize::MAX),
+        None,
+        Some(6),
+        None,
+    ];
+    let bounds = limits.map(|k| Bound {
+        cutoff: k.unwrap_or(0) as u64,
+        has_cutoff: u32::from(k.is_some()),
+        reserved: 0,
+    });
+    let n = queries.len();
+    let mut g = ptr::null_mut();
+    // SAFETY: arrays remain immutable, outputs are disjoint. All views
+    // expire before report_free, and no table survives its target.
+    unsafe {
+        assert_eq!(bitfront_graph_read(bytes(data), &mut g), OK);
+        for mode in [0, 1, 3, 4, 5] {
+            for scoring in 0..=2 {
+                if mode == 5 && scoring == 0 {
+                    continue;
+                }
+                let o = options(mode, scoring);
+                for policy in 1..=3 {
+                    let mut worker = o.graph_worker().unwrap();
+                    let strands = strands::policy(policy).unwrap();
+                    let mut expected = graph::support::Support::new(
+                        dag,
+                        strands,
+                        graph::support::Filter::ExcludeWalkTies,
+                    )
+                    .unwrap();
+                    let mut r = ptr::null_mut();
+                    let mut t = ptr::null_mut();
+                    assert_eq!(
+                        bitfront_graph_align_many_report(
+                            g,
+                            input.as_ptr(),
+                            n,
+                            &o,
+                            bounds.as_ptr(),
+                            policy,
+                            3,
+                            &mut r
+                        ),
+                        OK
+                    );
+                    assert_eq!(bitfront_graph_support_new(g, policy, 2, &mut t), OK);
+                    let winners = bitfront_graph_report_winners(r);
+                    let others = bitfront_graph_report_alternatives(r);
+                    assert_eq!(bitfront_graph_results_count(winners), n);
+                    for (i, &q) in queries.iter().enumerate() {
+                        let row = worker
+                            .strands(strands)
+                            .evidence()
+                            .alternatives()
+                            .align(Request::new(q, limits[i]), dag)
+                            .unwrap();
+                        assert_eq!((*r).walk(i).unwrap(), row.walks());
+                        assert_eq!((*r).comparison(i).unwrap(), row.strands().unwrap());
+                        assert_eq!((*winners).placement(i).unwrap(), row.winner());
+                        assert_eq!((*others).placement(i).unwrap(), row.alternative());
+                        expected.observe_walks(q, &row).unwrap();
+                        assert_eq!(bitfront_graph_support_observe_report(t, input[i], r, i), OK);
+                    }
+                    bitfront_graph_report_free(r);
+                    for integrated in [false, true] {
+                        if integrated {
+                            assert_eq!(bitfront_graph_support_clear(t), OK);
+                            let mut progress = MaybeUninit::uninit();
+                            assert_eq!(
+                                bitfront_graph_support_align_many(
+                                    t,
+                                    input.as_ptr(),
+                                    n,
+                                    &o,
+                                    bounds.as_ptr(),
+                                    progress.as_mut_ptr()
+                                ),
+                                OK
+                            );
+                            let progress = progress.assume_init();
+                            assert_eq!((progress.status, progress.processed), (OK, n));
+                        }
+                        let mut out = MaybeUninit::uninit();
+                        assert_eq!(bitfront_graph_support_totals(t, out.as_mut_ptr()), OK);
+                        let actual = out.assume_init();
+                        let want = expected.totals();
+                        assert_eq!(
+                            (
+                                actual.reads,
+                                actual.accepted,
+                                actual.misses,
+                                actual.unpaired,
+                                actual.excluded,
+                                actual.visits,
+                                actual.traversals,
+                                actual.walk_ties
+                            ),
+                            (
+                                want.reads,
+                                want.accepted,
+                                want.misses,
+                                want.unpaired,
+                                want.excluded,
+                                want.visits,
+                                want.traversals,
+                                want.walk_ties.unwrap()
+                            )
+                        );
+                        assert_eq!(actual.vertex_count, expected.vertices().len());
+                        assert_eq!(actual.edge_count, expected.edges().len());
+                        for (index, v) in expected.vertices().enumerate() {
+                            let mut slot = MaybeUninit::uninit();
+                            assert_eq!(
+                                bitfront_graph_support_vertex(t, index, slot.as_mut_ptr()),
+                                OK
+                            );
+                            let r = slot.assume_init();
+                            assert_eq!(
+                                (r.id, r.matches, r.mismatches, r.deletions),
+                                (v.id, v.matches, v.mismatches, v.deletions)
+                            );
+                        }
+                        for (index, e) in expected.edges().enumerate() {
+                            let mut slot = MaybeUninit::uninit();
+                            assert_eq!(
+                                bitfront_graph_support_edge(t, index, slot.as_mut_ptr()),
+                                OK
+                            );
+                            let r = slot.assume_init();
+                            assert_eq!((r.from, r.to, r.traversals), (e.from, e.to, e.traversals));
+                        }
+                    }
+                    bitfront_graph_support_free(t);
+                }
+            }
+        }
+        bitfront_graph_free(g);
+    }
+}
+
+#[test]
+fn failed_report_slots_do_not_move_and_support_keeps_a_prefix() {
+    use report::*;
+    use support::*;
+    let mut o = options(5, 1);
+    o.query_prefix = 1;
+    let qs = [bytes(b"GTCC"), bytes(b""), bytes(b"UU"), bytes(b"GGAC")];
+    let mut g = ptr::null_mut();
+    let mut r = ptr::null_mut();
+    let mut table = ptr::null_mut();
+    // SAFETY: the only malformed inputs are nulls and invalid flags.
+    // All live handles are freed after the last read of their outputs.
+    unsafe {
+        assert_eq!(bitfront_graph_read(bytes(b"S\tx\tGGAC\n"), &mut g), OK);
+        assert_eq!(bitfront_graph_support_new(g, 2, 3, &mut table), OK);
+        let mut status = MaybeUninit::uninit();
+        let mut summary = MaybeUninit::uninit();
+        for flags in 1..=3 {
+            assert_eq!(
+                bitfront_graph_align_many_report(
+                    g,
+                    qs.as_ptr(),
+                    qs.len(),
+                    &o,
+                    ptr::null(),
+                    2,
+                    flags,
+                    &mut r
+                ),
+                OK
+            );
+            let mut out = MaybeUninit::uninit();
+            for (i, code) in [0, -2, -8, 0].into_iter().enumerate() {
+                assert_eq!(
+                    bitfront_graph_results_get(
+                        bitfront_graph_report_winners(r),
+                        i,
+                        out.as_mut_ptr()
+                    ),
+                    code
+                );
+                if code < 0 {
+                    assert_eq!(
+                        bitfront_graph_support_observe_report(table, qs[i], r, i),
+                        code
+                    );
+                }
+            }
+            if flags != 3 {
+                assert_eq!(
+                    bitfront_graph_support_observe_report(table, qs[0], r, 0),
+                    -9
+                );
+            }
+            bitfront_graph_report_free(r);
+        }
+        assert_eq!(
+            bitfront_graph_support_align_many(
+                table,
+                qs.as_ptr(),
+                4,
+                &o,
+                ptr::null(),
+                status.as_mut_ptr()
+            ),
+            OK
+        );
+        let prefix = status.assume_init_read();
+        assert_eq!((prefix.processed, prefix.status), (1, -2));
+        assert_eq!(
+            bitfront_graph_support_totals(table, summary.as_mut_ptr()),
+            OK
+        );
+        assert_eq!(summary.assume_init_read().reads, 1);
+        let bad_bounds = [0, 0, 2, 0].map(|v| Bound {
+            cutoff: 0,
+            has_cutoff: v,
+            reserved: 0,
+        });
+        assert_eq!(
+            bitfront_graph_support_align_many(
+                table,
+                qs.as_ptr(),
+                4,
+                &o,
+                bad_bounds.as_ptr(),
+                status.as_mut_ptr()
+            ),
+            -2
+        );
+        assert_eq!(
+            bitfront_graph_support_totals(table, summary.as_mut_ptr()),
+            OK
+        );
+        assert_eq!(summary.assume_init_read().reads, 1);
+        bitfront_graph_support_free(table);
         bitfront_graph_free(g);
     }
 }

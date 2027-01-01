@@ -14,7 +14,7 @@ impl From<StrandError> for Error {
     }
 }
 
-fn policy(value: u32) -> Result<StrandPolicy> {
+pub(super) fn policy(value: u32) -> Result<StrandPolicy> {
     match value {
         1 => Ok(StrandPolicy::Forward),
         2 => Ok(StrandPolicy::Both),
@@ -23,7 +23,7 @@ fn policy(value: u32) -> Result<StrandPolicy> {
     }
 }
 
-fn sign(strand: Strand) -> i32 {
+pub(super) fn sign(strand: Strand) -> i32 {
     match strand {
         Strand::Forward => 1,
         Strand::Reverse => -1,

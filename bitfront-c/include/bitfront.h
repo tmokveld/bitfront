@@ -31,6 +31,7 @@ typedef int32_t bitfront_status;
 #define BITFRONT_PANIC            (-6) /* internal failure */
 #define BITFRONT_INVALID_GRAPH    (-7) /* graph data, topology or ID */
 #define BITFRONT_INVALID_DNA      (-8) /* query byte outside DNA IUPAC */
+#define BITFRONT_INVALID_EVIDENCE (-9) /* missing or incompatible graph evidence or placement */
 
 /* The ABI major is independent of the package version. Existing ABI 1
  * binaries can load newer ABI 1 libraries on the same platform. Version and
@@ -47,7 +48,8 @@ const char *bitfront_status_message(bitfront_status status);
  * inputs. Out handles are set to NULL on error or MISS; other outputs are
  * valid only on OK. Pass a fresh slot, not a still-owned handle.
  *
- * All functions are thread-safe. Handles are immutable and shareable; free
+ * All functions are thread-safe under the access rules below. Handles
+ * other than graph support tables are immutable and shareable. Free
  * each owned handle exactly once, after all users (including readers of
  * borrowed CIGARs) finish. All free functions accept NULL. Never mix handles
  * or deallocators from different copies of the library.
@@ -213,7 +215,8 @@ bitfront_status bitfront_results_get(const bitfront_results *results, size_t ind
 void bitfront_results_free(bitfront_results *results);
 
 /* Immutable graph alignment. All input and output rules above also apply.
- * Prepare once, call concurrently, then free after the last call. Neither
+ * Prepare once, call concurrently, then free after the last call and
+ * after releasing any dependent support tables. Neither
  * construction method borrows any memory beyond its return. */
 typedef struct bitfront_graph bitfront_graph;
 typedef struct bitfront_graph_results bitfront_graph_results;
@@ -348,6 +351,193 @@ bitfront_status bitfront_graph_results_vertex(const bitfront_graph_results *resu
 bitfront_status bitfront_graph_results_run(const bitfront_graph_results *results,
                                            size_t index, size_t position, bitfront_graph_run *out);
 void bitfront_graph_results_free(bitfront_graph_results *results);
+
+/* Explicit graph evidence. Each requested orientation gives GRAPH_HIT
+ * (an exact score) or GRAPH_MISS (outside the bound). An unrequested
+ * orientation gives GRAPH_NOT_REQUESTED. For a different walk, NO_HIT
+ * means the primary missed, MISS means the bound excluded every other
+ * walk, and ABSENT proves there is no other legal walk without a bound.
+ * These are field values, NOT function statuses. */
+#define BITFRONT_GRAPH_NOT_REQUESTED 0u
+#define BITFRONT_GRAPH_HIT           1u
+#define BITFRONT_GRAPH_MISS          2u
+#define BITFRONT_GRAPH_NO_HIT        3u
+#define BITFRONT_GRAPH_ABSENT        4u
+
+/* tied is 1 for a tie, 0 for an outright win, -1 without a comparison.
+ * A hit beats a cutoff miss. Only two exact scores give has_margin=1.
+ * The margin is the extra cost or lost local similarity. A numeric field
+ * without its availability flag or hit status is zero. No probability
+ * is implied. strands gives the requested orientation policy. */
+#define BITFRONT_TIE_UNAVAILABLE (-1)
+
+typedef struct bitfront_graph_strand_evidence {
+    bitfront_graph_score_result winner;
+    uint64_t forward_score;
+    uint64_t reverse_score;
+    uint64_t margin;
+    uint32_t strands;
+    uint32_t forward_status;
+    uint32_t reverse_status;
+    int32_t tied;
+    uint32_t has_margin;
+    uint32_t reserved; /* 0 */
+} bitfront_graph_strand_evidence;
+
+typedef struct bitfront_graph_walk_evidence {
+    bitfront_graph_score_result winner;
+    uint64_t alternative_score;
+    uint64_t margin;
+    uint32_t strands;
+    uint32_t alternative_status;
+    int32_t alternative_strand; /* FORWARD or REVERSE on GRAPH_HIT */
+    int32_t tied;
+    uint32_t has_margin;
+    uint32_t reserved; /* 0 */
+} bitfront_graph_walk_evidence;
+
+/* Score only, no traceback. On a completed query the function returns
+ * OK, including a double miss. Inspect winner.status for OK or MISS.
+ * A single query error fails the function. Batches use the common graph
+ * descriptor rules. On call success, check winner.status in EACH slot.
+ * On a negative slot status only that status is meaningful. */
+bitfront_status bitfront_graph_score_evidence(
+    const bitfront_graph *graph, bitfront_bytes query, const bitfront_options *options,
+    uint32_t strands, bitfront_graph_strand_evidence *out);
+bitfront_status bitfront_graph_score_many_evidence(
+    const bitfront_graph *graph, const bitfront_bytes *queries, size_t count,
+    const bitfront_options *options, const bitfront_graph_bound *bounds,
+    uint32_t strands, bitfront_graph_strand_evidence *out);
+
+/* Request either or both flags. STRAND_EVIDENCE keeps the existing
+ * comparison. ALTERNATIVE runs an additional exact search for a different
+ * ordered list of charged vertex IDs on any requested strand. Deletions
+ * count. A change of strand, edits or flanks alone leaves the walk equal.
+ * All empty walks are equal. Local competitors require positive similarity.
+ * A single miss returns OK and a report. A single error fails the call.
+ * After a successful batch every query keeps its own slot, even on error. */
+#define BITFRONT_GRAPH_STRAND_EVIDENCE 1u
+#define BITFRONT_GRAPH_ALTERNATIVE     2u
+typedef struct bitfront_graph_report bitfront_graph_report;
+
+bitfront_status bitfront_graph_align_report(
+    const bitfront_graph *graph, bitfront_bytes query, const bitfront_options *options,
+    uint32_t strands, uint32_t flags, bitfront_graph_report **out);
+bitfront_status bitfront_graph_align_many_report(
+    const bitfront_graph *graph, const bitfront_bytes *queries, size_t count,
+    const bitfront_options *options, const bitfront_graph_bound *bounds,
+    uint32_t strands, uint32_t flags, bitfront_graph_report **out);
+
+/* Borrow immutable results, including their CIGARs, until report_free.
+ * NEVER pass these views to graph_results_free. The report owns both and
+ * is independent of the graph. NULL report gives NULL. alternatives also
+ * returns NULL without the flag. Use graph_results_count/get/strand/vertex/run.
+ * A missing witness returns MISS. The walk evidence distinguishes reasons.
+ * Negative query errors propagate through all requested accessors. */
+const bitfront_graph_results *bitfront_graph_report_winners(const bitfront_graph_report *report);
+const bitfront_graph_results *bitfront_graph_report_alternatives(const bitfront_graph_report *report);
+
+/* INVALID_OPTIONS if the comparison was not requested, OUT_OF_RANGE for
+ * a bad index, or the query error. On OK read winner.status even for MISS. */
+bitfront_status bitfront_graph_report_strands(const bitfront_graph_report *report, size_t index,
+                                              bitfront_graph_strand_evidence *out);
+bitfront_status bitfront_graph_report_walk(const bitfront_graph_report *report, size_t index,
+                                           bitfront_graph_walk_evidence *out);
+void bitfront_graph_report_free(bitfront_graph_report *report);
+
+/* A support table borrows the immutable graph. Free the table before
+ * graph_free. Only the table is mutable. Provide exclusive access for
+ * each update, merge destination, clear and free. Concurrent read-only
+ * access is safe while there is no writer. Independent tables can share
+ * one graph. Canonical tie-breaking can bias counts. Both filters testing
+ * strand ties require STRANDS_BOTH. Only walk filters need a second search. */
+typedef struct bitfront_graph_support bitfront_graph_support;
+#define BITFRONT_SUPPORT_CANONICAL           0u
+#define BITFRONT_SUPPORT_EXCLUDE_STRAND_TIES 1u
+#define BITFRONT_SUPPORT_EXCLUDE_WALK_TIES   2u
+#define BITFRONT_SUPPORT_EXCLUDE_TIES        3u
+
+typedef struct bitfront_graph_support_summary {
+    uint64_t reads; /* accepted + misses + unpaired + excluded */
+    uint64_t accepted;
+    uint64_t misses;
+    uint64_t unpaired; /* no match or mismatch, before filtering */
+    uint64_t excluded; /* each excluded paired hit counts once */
+    uint64_t visits;
+    uint64_t traversals;
+    uint64_t strand_ties; /* diagnostics can overlap and include unpaired */
+    uint64_t walk_ties;
+    size_t vertex_count;
+    size_t edge_count;
+    uint32_t strands;
+    uint32_t filter;
+    uint32_t has_strand_ties; /* 1 when the filter tests strand ties */
+    uint32_t has_walk_ties;   /* 1 when the filter tests walk ties */
+} bitfront_graph_support_summary;
+
+typedef struct bitfront_graph_vertex_counts {
+    size_t id;
+    uint64_t matches;
+    uint64_t mismatches;
+    uint64_t deletions;
+} bitfront_graph_vertex_counts;
+
+typedef struct bitfront_graph_edge_counts {
+    size_t from;
+    size_t to;
+    uint64_t traversals;
+} bitfront_graph_edge_counts;
+
+typedef struct bitfront_graph_progress {
+    size_t processed;
+    bitfront_status status;
+    uint32_t reserved; /* 0 */
+} bitfront_graph_progress;
+
+bitfront_status bitfront_graph_support_new(const bitfront_graph *graph, uint32_t strands,
+                                           uint32_t filter, bitfront_graph_support **out);
+
+/* Supply each original query and its placement exactly once. Checked
+ * replay validates structure and labels, not optimality or provenance.
+ * Ordinary results require the canonical filter and the caller must use
+ * the same policy. For an ordinary scalar MISS use NULL and index 0.
+ * Filters require matching report evidence, including for misses.
+ * Missing or incompatible evidence gives INVALID_EVIDENCE. A failed
+ * update never changes the table. No result or query is retained. */
+bitfront_status bitfront_graph_support_observe(
+    bitfront_graph_support *table, bitfront_bytes query,
+    const bitfront_graph_results *results, size_t index);
+bitfront_status bitfront_graph_support_observe_report(
+    bitfront_graph_support *table, bitfront_bytes query,
+    const bitfront_graph_report *report, size_t index);
+
+/* Align directly without replay or saved output. A counted miss returns
+ * OK. Stream by passing successive bounded batches. Common option or
+ * descriptor failures reject the entire batch. On OK inspect out->status:
+ * OK means all count inputs processed. Otherwise processed is the index
+ * of the first failed query. Only its predecessors updated the table. */
+bitfront_status bitfront_graph_support_align(
+    bitfront_graph_support *table, bitfront_bytes query, const bitfront_options *options);
+bitfront_status bitfront_graph_support_align_many(
+    bitfront_graph_support *table, const bitfront_bytes *queries, size_t count,
+    const bitfront_options *options, const bitfront_graph_bound *bounds,
+    bitfront_graph_progress *out);
+
+/* Stable ID and (from,to) order, including zeros, excluding SOURCE and
+ * SINK. Consecutive charged IDs count an edge even across an insertion.
+ * A deletion traverses a vertex without observing a query byte. */
+bitfront_status bitfront_graph_support_totals(const bitfront_graph_support *table,
+                                              bitfront_graph_support_summary *out);
+bitfront_status bitfront_graph_support_vertex(const bitfront_graph_support *table, size_t index,
+                                              bitfront_graph_vertex_counts *out);
+bitfront_status bitfront_graph_support_edge(const bitfront_graph_support *table, size_t index,
+                                            bitfront_graph_edge_counts *out);
+/* Merge disjoint reads only, on the same graph object and policies.
+ * Identical table pointers, incompatibility or overflow leave both intact. */
+bitfront_status bitfront_graph_support_merge(bitfront_graph_support *table,
+                                             const bitfront_graph_support *other);
+bitfront_status bitfront_graph_support_clear(bitfront_graph_support *table);
+void bitfront_graph_support_free(bitfront_graph_support *table);
 
 #ifdef __cplusplus
 } /* extern "C" */
