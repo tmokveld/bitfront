@@ -168,10 +168,11 @@ review = "Inspect every early return and its interpretation in both callers."
 claim = "A speculative failure can only trigger another trial or the original wide computation, without narrowing the caller's request."
 for_each = "Each accepted graph, any prior wavefront outcome and either worker entry point."
 boundary = "At most one initial narrow attempt before unrestricted halfwords. Empty geometry, unsafe lanes, excessive price or refused workspace never certify a miss."
-assumes = "Trials draw their budgets from lengths and fees. Keep the original DAG, ends, prices and cutoff. A full halfword trial can also decline."
+assumes = "Lengths and fees set the trial budget. A word estimate can decline the attempt, but cannot rule out a walk. Keep the original DAG, ends, prices and cutoff. A full halfword trial can also decline."
 case = "With unit slope a true score of 65,528 requires wide rows even after the unrestricted halfword retry."
 code = [
   "src/graph/strip.rs#retry",
+  "src/graph/strip.rs#estimate",
   "src/graph/strip.rs#eligible",
   "src/graph/strip.rs#solve",
   "src/graph/adaptive.rs#fast",
@@ -181,14 +182,20 @@ code = [
 contract = "docs/graph.md#reuse-a-worker"
 argument = [
   "docs/proofs/graph-alignment.md#one-narrow-trial-after-a-wavefront",
+  "docs/proofs/graph-alignment.md#when-is-it-worth-trying-the-table",
   "docs/proofs/graph-alignment.md#what-a-failed-trial-means",
 ]
-compare = ["src/graph/strip/tests.rs#one_narrow_trial_follows_a_refused_front"]
-control = "Compare routes after a refusal with a forced wide placement at the original request."
+compare = [
+  "src/graph/strip/tests.rs#one_narrow_trial_follows_a_refused_front",
+  "src/graph/strip/tests.rs#an_expensive_estimate_can_hide_a_cheap_shifted_walk",
+  "src/graph/strip/tests.rs#cheap_substitutions_can_disrupt_every_word",
+]
+control = "Compare both choices with a forced wide placement at the original cutoff. Include a shifted repeat that defeats the estimate and substitutions that disrupt every word."
 tests = [
   "src/graph/tests/adaptive.rs#fees_fit_but_the_winning_price_needs_wide_rows",
   "src/graph/tests/adaptive.rs#wavefront_then_strips_then_wide_in_one_call",
   "src/graph/strip/tests.rs#abrupt_score_changes_on_one_worker",
+  "tests/graph_memory.rs#declining_a_retry_is_optional_even_under_memory_pressure",
 ]
 support = ["src/graph/tests/whole.rs"]
 requires = ["strip-hit", "strip-storage", "graph-wide"]
