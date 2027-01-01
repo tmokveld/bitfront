@@ -223,8 +223,30 @@ A `Dag` is shared. For a `PoaGraph` the call takes one independent
 snapshot before opening the iterators. Even if the generator adds reads
 between yields, every query sees the starting graph. Reuse a snapshot
 across calls to avoid that copy. Each stream has its own native workers.
-Only query bytes count toward `batch_bytes`. See [pull limits and
-errors](#pull-limits-workers-and-errors) for scheduling and cancellation.
+The caller pulls up to `batch_size=1024` reads, stopping once it has
+at least `batch_bytes=1048576` query bytes. It includes the whole read
+that crosses the target. Empty reads still count. Set `batch_size=1`
+to minimize generator read-ahead. Set `RAYON_NUM_THREADS` before starting
+Python to limit native workers. One worker runs serially. The native
+operation can also run small batches serially.
+
+Choose `score_iter` to skip traceback. With `align_iter` a short read
+can have a long walk, including every deleted graph byte. The iterator
+keeps the input batch but computes paths in [bounded groups](graph.md#predict-pending-walk-storage).
+For 8,192 vertices on a 64-bit host this allows up to 32 pending paths
+on one worker or 128 on four. A larger single path can exceed the
+estimate. Dropping the iterator cancels uncomputed groups. Keep memory
+low by using each result immediately. Both `align_many` and
+`list(align_iter(...))` retain every returned walk and edit script.
+
+```python
+for i, hit in enumerate(a.align_iter((b"AC", b"AGC"), target, batch_size=32)):
+    if hit is not None:
+        print(i, hit.score, hit.cigar)
+```
+
+See [pull limits and errors](#pull-limits-workers-and-errors) for the
+GIL boundary, error indices and cancellation.
 
 ## Build a multiple alignment
 

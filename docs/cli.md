@@ -338,16 +338,27 @@ An empty script has an empty CIGAR. `--output-format gaf` requires
 See [GAF placements](graph-formats.md#gaf-placements) for coordinate,
 escaping and edit count rules.
 
-Use `-j N` for independent query workers. One caller reads whole records
-until `--batch-size` (1,024) or `--batch-bytes` (1,048,576) is reached,
-then flushes results before the next batch. Count allocated ID and
-sequence buffers, including reused capacity. The last record can exceed
-the target. The prepared graph, parser buffers, worker scratch and results
-are separate. A late failure retains preceding rows and reports the
-query index. With `--error-format json`, query failures include `file` and
-`query_index`. Malformed graph diagnostics include `file` and, when
-available, `line` and `field` or `section` and `record`. A complete
-all-miss batch succeeds.
+Use `-j N` for independent query workers. The default uses available
+parallelism. `-j 1` runs serially. Small jobs can use fewer workers.
+The caller reads whole records until `--batch-size` (1,024) or
+`--batch-bytes` (1,048,576) is reached. The byte target counts allocated
+ID and sequence buffers, including reused capacity. The last record can
+exceed it. Use `--batch-size 1` for the least read-ahead on a pipe.
+
+A short read can produce a long walk when most graph bytes are deleted.
+`graph align` drains [bounded groups of placements](graph.md#predict-pending-walk-storage)
+within the input batch. With 8,192 graph bytes on a 64-bit host, expect
+at most 32 pending paths at `-j 1` or 128 at `-j 4`. The graph, input
+buffers, worker scratch and buffered output also need memory. Choose
+`graph score` to avoid walks and edit runs altogether.
+
+The CLI writes rows in order and flushes before reading the next input
+batch. A late malformed record leaves the valid prefix available.
+An earlier query or output error takes precedence. With
+`--error-format json`, query failures include `file` and `query_index`.
+A failed flush can report an output error without a query index.
+Malformed graph diagnostics include `file` and, when available, `line`
+and `field` or `section` and `record`. A complete all-miss batch succeeds.
 
 ## Choosing a search command
 

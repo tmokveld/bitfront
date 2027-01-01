@@ -215,19 +215,54 @@ A hit always returns a `Placement` for a path request. A global hit starts
 at the source. Each slot can independently be `Ok(None)` or an error,
 including a query too short for the overlap allowances.
 
-`scores_against` and `alignments_against` accept owned or borrowed byte
-strings. The caller pulls one chunk, stopping after 1,024 queries or
-reaching 1 MiB of query bytes. One whole query can exceed this target.
-Use `set_batch_limits` to change both limits. Drop the iterator to cancel
-after the current chunk. Already bounded slices can go directly to
-`score_batch` and `align_batch`, which process the entire slice.
+Use `scores_against` when you only need costs, similarities or threshold
+decisions. It skips traceback. Choose `alignments_against` for cuts, walks
+and edits. Both accept owned or borrowed byte strings. The calling thread
+pulls one input batch at a time. It stops after 1,024 records or reaching
+1 MiB of query bytes. The record that reaches or crosses the byte target
+stays in the batch. Empty queries count as records. Use `set_batch_limits`
+to change both limits.
 
 Use `RAYON_NUM_THREADS` or consume the iterator inside
-`rayon::ThreadPool::install`. A single worker runs serially. Worker
-scratch is reused by thread index up to the largest pool used by the
-aligner, with the [same retention limit](#reuse-a-worker) for each worker.
-Budget separately for the shared graph, input allocations, temporary
-storage and all returned walks in the chunk. Score calls skip traceback.
+`rayon::ThreadPool::install`. A single worker runs serially. Small batches
+can run on one worker even in a larger pool. The decision takes query
+lengths and graph edges into account so a pair of expensive reads can
+still run in parallel. Scratch is reused by thread index up to the
+largest pool used by the aligner, with the [same retention limit](#reuse-a-worker)
+for each worker.
+
+### Predict pending walk storage
+
+A 32-byte query can delete 8,160 bytes on an 8,192-byte path. Its global
+walk still holds **8,192 IDs**. The path iterator therefore works in
+groups within an input batch. It finishes one group, yields its results
+in input order, then starts the next only when asked. Dropping it releases
+the remaining inputs and pending placements. Returned placements are yours.
+
+`graph::batch::placement_window(dag)` gives the maximum group size in
+the pool that computes the group. For `V` byte vertices and `P` workers,
+budget 2 MiB of full-length walk IDs per worker, with at least one path
+per worker before applying the overall cap.
+
+```text
+ids_per_worker = floor(2 MiB / size_of::<usize>())
+paths_per_worker = max(1, floor(ids_per_worker / max(1, V)))
+group = min(remaining inputs, 1024, P × paths_per_worker)
+```
+
+This estimates a **count**. It reserves no walks. A single larger walk
+still makes progress. On a 64-bit machine with 8,192 vertices the group
+holds at most 32 paths on one worker or 128 on four. For the actual
+payload, count each walk's allocated capacity times `size_of::<usize>()`
+plus its edit capacity times `size_of::<bitfront::Run>()`. Multiply the
+largest such sum by the group size for an upper bound, including paths
+in progress. Budget separately for slot headers, graph and indexes,
+input buffers, worker scratch, output and any results you keep.
+
+`score_batch` and `align_batch` return every slot of a supplied slice
+at once, regardless of iterator limits. For long streams, consume and
+release one placement at a time as in the [GAF example](../examples/graph_batch.rs).
+See [why the order and bound hold](proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph).
 
 ## Grow the graph
 

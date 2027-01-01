@@ -132,7 +132,7 @@ The cutoff is inclusive. A distance above the limit returns `Ok(None)`. Use [`in
 
 #### Align reads to a graph
 
-Choose a path through a byte-labelled DAG with [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md). Build the alternatives with `DagBuilder`, supply IDs and edges with `Dag::new`, or borrow a progressive graph with `g.dag()`. Load GFA1 or a snapshot with `graph::io::Target::read`. Use [`graph::batch::Aligner`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#align-independent-reads-in-order) to share one prepared target across an ordered stream.
+Choose a path through a byte-labelled DAG with [`bitfront::graph`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md). Build the alternatives with `DagBuilder`, supply IDs and edges with `Dag::new`, or borrow a progressive graph with `g.dag()`. Load GFA1 or a snapshot with `graph::io::Target::read`. Use [`graph::batch::Aligner`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#align-independent-reads-in-order) to share one prepared target across an ordered stream. Use `scores_against` to skip traceback or [consume placements in bounded groups](https://github.com/tmokveld/bitfront/blob/main/examples/graph_batch.rs) with `alignments_against`.
 
 | What should match? | Rust | Python | Score |
 | --- | --- | --- | --- |

@@ -172,7 +172,14 @@ can identify a query with excessive free ends. `BITFRONT_OVERFLOW` can
 identify an unrepresentable cost or similarity. Later entries remain
 accessible. A zero count succeeds and permits null arrays.
 
-The result handle owns all paths independently of the graph and queries.
+The score operation fills your result array without traceback. For
+paths, budget for **every** hit in the submitted slice. The handle owns
+all walks, edit runs and CIGAR strings independently of the graph and
+queries. A global walk includes every deleted byte and can be much
+longer than the query. To bound this storage, submit smaller slices and
+free each completed handle before the next call. See [pending walk
+storage](graph.md#predict-pending-walk-storage) for an example.
+
 `bitfront_graph_results_count` counts slots. A successful
 `bitfront_graph_results_get` gives the charged query interval, stable
 `start_cut` and `end_cut` IDs, score, walk length, run count and a borrowed

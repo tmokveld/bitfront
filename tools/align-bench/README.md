@@ -296,7 +296,9 @@ Before timing, compare all scores, misses and complete paths with scalar
 calls, replay hits and solve selected inputs with the independent table.
 `probes.tsv` gives work per Rayon index on a separate slice call and
 maximum read-ahead on the iterators. Check the whole distribution. Very
-small batches may finish before another worker gets a job.
+small batches can run serially even in a multi-worker pool. The
+`parallel` label describes the available pool. Larger jobs can finish
+before every worker picks up a query.
 
 - `cases.tsv` lists sizes and misses. `samples.tsv` records elapsed
   nanoseconds and complete passes. `summary.tsv` reports median time per
@@ -315,7 +317,7 @@ small batches may finish before another worker gets a job.
   counting sink. Each pass covers one graph or all reads. GFA and GAF
   use the native one-segment-per-byte representation. Longer imported
   segments can produce much shorter paths. Output timing excludes disk
-  writes and uses the warmed coordinate index.
+  writes and uses a warmed target, including any replay index it needs.
 - `environment.json` records the compiler, platform, source and binary
   hashes and run settings. Reuse a build directory with `--build DIR`.
 
@@ -342,6 +344,11 @@ Numbered directories correspond to the command-line revisions.
 paired time ratios (candidate / baseline), with median absolute deviation
 of the ratios and the full range. A ratio above one means slower. Examine
 individual rows and repeat apparent regressions before drawing conclusions.
+For a worker sweep, repeat with `--threads 2`, `4`, `8` and the machine's
+available worker count. Each invocation also runs a one-worker pool.
+Keep the scalar control and compare both new and reused workers.
+For very short cases check the absolute difference per batch as well
+as the ratio.
 
 - `main` uses the original workloads above. `extra` adds expensive pairs
   (`pair`, `wide`, `tall`), 4,096 short misses and a dominant unrestricted

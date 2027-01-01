@@ -139,10 +139,19 @@ It has three vertices (`1 A`, `2 C`, `3 G`), five edges (`0 → 1`, `1 → 2`,
 
 `Target::write_gaf` writes one [GAF](https://github.com/lh3/gfatools/blob/master/doc/rGFA.md#the-graph-alignment-format-gaf)
 line for an alignment with at least one paired column. Pass the full
-query and the placement from this target. The writer checks the runs,
-query bytes and graph transitions. The first placement builds a reusable
-ID index. A miss, empty walk or alignment with no match or mismatch writes
-nothing and returns `false`. Select TSV or JSON Lines to retain every slot.
+query and the placement from this target. Before emitting any bytes,
+the writer checks the query range, edit lengths, cuts, graph transitions
+and literal pair labels, even for a placement assembled by hand. A miss,
+empty walk or alignment with no match or mismatch writes nothing and
+returns `false`. Select TSV or JSON Lines to retain every slot.
+
+The writer checks stable IDs directly against the prepared graph when
+possible. A lookup that needs the general ID index builds it once and
+shares it across calls. It uses two machine words per vertex, independent
+of the largest ID. Import checks segment names once. If any are
+ambiguous, each write checks which names its walk actually uses.
+Reuse a `Target` and pass a buffered writer for many rows. The writer
+emits one path at a time and leaves flushing to the caller.
 
 The first five fields are the query name, full length, half-open start
 and end, and `+` for the supplied orientation. As in PAF, non-graphic

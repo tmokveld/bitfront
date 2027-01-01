@@ -388,6 +388,65 @@ For example, take a score with one gap line on a chain of 999 bytes. The two wid
 
 Overlap also needs two machine-word distances per cut, released on return. A worker keeps at most 2 MiB of requested cell storage between calls. A new wavefront can run while the worker still holds that storage. Its temporary tables are released before a retry. The retention limit excludes the graph, temporary allocations and the returned answer.
 
+## Ordered queries on a fixed graph
+
+Every query is solved against the same immutable DAG. The [batch
+worker](../../src/graph/batch.rs) chooses a serial loop or an indexed
+parallel collection. Query length and edge count estimate the cost of
+splitting a group. They cannot select a path, omit a query or change a
+threshold. For either route the scalar worker receives the same bytes,
+prices, objective and inclusive bound. It starts a fresh solve even after
+an error, reusing only storage. The canonical backward decisions therefore
+give the same walks, cuts and runs on any worker.
+
+The caller takes whole inputs up to the count or byte target. For
+traceback it admits a contiguous prefix of at most
+[`placement_window`](../graph.md#predict-pending-walk-storage) records.
+Each admitted input has exactly one slot. During the join, unfinished and
+finished slots together cannot exceed that prefix length, even if the
+first input finishes last. The indexed collection places slot `i` at
+offset `i`. All workers finish before the first result leaves the group.
+Admission of the next group requires the consumer to drain this one.
+Thus a stalled reader cannot grow the queue. Even if one path alone
+exceeds the estimate, every nonempty prefix admits at least one input.
+
+Rust returns errors in their slots. Python drains earlier slots before
+raising a saved input exception. The CLI writes the valid prefix in
+order, flushes the output for the batch and then reports an earlier
+row error ahead of a later parse error. A failed flush can itself
+prevent publication of the valid prefix.
+
+### Validate a walk before formatting it
+
+A public placement may come from another graph. [GAF replay](../../src/graph/io/gaf.rs)
+checks the query range and end cut, rejects empty or overflowing runs
+and checks both consumed lengths. The start cut must be the source or
+a known byte. A guessed topological rank is usable only if its stored
+ID equals the supplied ID. Each step must have the previous rank as
+a predecessor. Paired steps must agree with the indicated match or
+mismatch. This checks the path's structure, without claiming optimality
+or recomputing its score.
+
+An imported segment contains consecutive IDs and has no internal
+branch, entry or exit. GFA construction and snapshot validation enforce
+this. After checking all steps, the writer can advance to the end of
+each segment or the end of the walk. Only the first segment can have
+an uncharged prefix. Only the last can have an uncharged suffix. The
+path interval starts at the first offset and extends by exactly the
+walk length, including deletions. Adding the last suffix gives the full
+path length, including when both cuts fall inside one segment. The DAG
+cannot revisit a segment, so this sum fits in the vertex count.
+
+Segment ranges partition the vertices. With one nonempty segment per
+vertex and maximum ID equal to the vertex count, ID order is exactly
+`1..=V`. Otherwise the writer checks a predicted segment's range and
+falls back to binary search on a miss. Import records whether any name
+can be misread as an orientation or a stable interval. If so, check
+every name on the charged walk before emitting a byte. Ambiguity off
+the walk does not suppress a valid row. No temporary path string is
+needed. Missing placements and valid scripts without a paired column
+have no GAF row.
+
 ## Check the examples and boundaries
 
 Run these from the Bitfront repository. [Small cases](../../src/graph/tests/intervals.rs) enumerate complete paths, legal intervals and every edit script. They price maximal gap runs directly and compare the keys of whole reversed scripts. The [larger reference](../../src/graph/tests/whole.rs) tries whole runs in a full matrix. Neither calls a production transition. The tests compare ranges, cuts, walks, runs, CIGAR and thresholds across routes. They also inspect losing fields, partial strips, memory refusals and the progressive state after each read.
@@ -395,6 +454,8 @@ Run these from the Bitfront repository. [Small cases](../../src/graph/tests/inte
 ```sh
 cargo +1.91.1 test --locked --release --lib -- graph:: poa:: --include-ignored
 cargo +1.91.1 test --locked --no-default-features --test graph --test poa
+cargo +1.91.1 test --locked --no-default-features --test graph_batch --test graph_io
+RAYON_NUM_THREADS=1 cargo +1.91.1 run --locked --release --no-default-features --example graph_batch
 cargo +1.91.1 run --locked --no-default-features --example graph_modes
 cargo +1.91.1 run --locked --no-default-features --example poa
 ```
