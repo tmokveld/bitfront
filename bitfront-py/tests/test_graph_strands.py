@@ -226,6 +226,23 @@ class GraphStrands(unittest.TestCase):
         with self.assertRaises(OverflowError):
             bf.GraphLocalAligner(top).score("TT", graph, min_score=top, strand="both")
 
+    def test_late_dna_error_counts_misses_in_a_large_input_batch(self):
+        def reads():
+            for _ in range(342):
+                yield from ("GTCC", "NN", "GGAC")
+            yield "GUCC"
+            raise AssertionError("later generator failure")
+
+        for method in (self.cost.score_iter, self.cost.align_iter):
+            stream = method(reads(), self.dag, strand="both", max_score=0, batch_size=2048)
+            for _ in range(342):
+                self.assertEqual(next(stream).strand, "-")
+                self.assertIsNone(next(stream))
+                self.assertEqual(next(stream).strand, "+")
+            with self.assertRaisesRegex(ValueError, "item 1026: invalid DNA byte 0x55 at query offset 1"):
+                next(stream)
+            self.assertEqual(list(stream), [])
+
     def test_limited_pulls_cancellation_snapshot_and_concurrent_calls(self):
         g = bf.PoaGraph("GGAC")
         calls = []

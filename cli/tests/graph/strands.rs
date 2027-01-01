@@ -327,6 +327,43 @@ fn gzip_stdin_and_multiple_files_preserve_order_and_global_indices() {
 }
 
 #[test]
+fn long_gaf_prefix_keeps_strand_order_and_indexes_even_omitted_reads() {
+    // One input batch crosses 1,024 and 2,048. Every fifth query misses.
+    let mut input = include_bytes!("../../../tests/fixtures/graph/strands.fa").repeat(411);
+    input.extend_from_slice(b">bad\nGUCC\n>later\nGGAC\n");
+    let input = gzip(&input);
+    for workers in ["-j1", "-j4"] {
+        let out = invoke(
+            &[
+                "graph",
+                "align",
+                GRAPH,
+                "-",
+                "--strand",
+                "both",
+                "--mode",
+                "infix",
+                "-k0",
+                "--batch-size",
+                "4096",
+                "--error-format",
+                "json",
+                "--output-format",
+                "gaf",
+                workers,
+            ],
+            &input,
+            2,
+        );
+        assert_eq!(out.stdout, GAF.repeat(411));
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["query_index"], 2055);
+        assert_eq!(err["query_offset"], 1);
+        assert_eq!(err["byte"], b'U');
+    }
+}
+
+#[test]
 fn strand_errors_are_structured_and_earlier_than_later_parse_errors() {
     for action in ["score", "align"] {
         let args = [
