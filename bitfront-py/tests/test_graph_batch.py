@@ -244,6 +244,20 @@ class GraphBatchTests(unittest.TestCase):
                 next(stream)
             self.assertEqual(list(stream), [])
 
+    def test_error_index_excludes_the_uncomputed_tail_of_the_batch(self):
+        # Fail within the first group, on a boundary and inside a later group.
+        # The input batch was already read when the first result was yielded.
+        for bad in (1, 1024, 1025):
+            reads = ["AC"] * 2051
+            reads[bad] = ""
+            stream = self.cost.align_iter(reads, self.dag, batch_size=4096,
+                                          free_ends=(1, 0, 0, 0))
+            for _ in range(bad):
+                self.assertEqual(next(stream).score, 0)
+            with self.assertRaisesRegex(ValueError, f"item {bad}:"):
+                next(stream)
+            self.assertEqual(list(stream), [])
+
     def test_unprocessed_sequence_owners_are_visible_to_gc(self):
         class Marker:
             pass
