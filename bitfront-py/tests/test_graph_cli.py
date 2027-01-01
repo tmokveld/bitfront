@@ -65,6 +65,30 @@ class InstalledInteropTests(unittest.TestCase):
                 if not flags:
                     self.assertEqual(word, bf.estimate_template(reads))
 
+    def test_batch_order_and_input_identity(self):
+        reads = [b"QAACZ", b"QABCCZ", b"QCABCZ", b"QAACZ", b"QCABZ"]
+        names = ["dup", "two", "three", "another", "dup"]
+        data = b"".join(b">" + k.encode() + b"\n" + r + b"\n" for k, r in zip(names, reads))
+        g = bf.PoaGraph.from_reads(iter(reads), bf.GraphAligner(2, 2, 1), order="diverse")
+        flags = ("--order", "diverse", "--affine", "2,2,1", "--output-format", "json")
+        with tempfile.TemporaryDirectory() as tmp:
+            msa, paths, graph = (Path(tmp) / p for p in ("msa", "paths", "out.gfa"))
+            c = g.consensus(method="robust")
+            row = json.loads(run("consensus", *flags, "--method", "robust",
+                                 "--paths-out", paths, "--msa-out", msa, "--msa-format", "jsonl",
+                                 "--graph-format", "gfa", "--graph-out", graph, data=data))
+            self.assertEqual(row["sequence"].encode(), c.sequence)
+            self.assertEqual(row["walk"], c.walk)
+            self.assertEqual(row["edge_support"], c.edge_support)
+            self.assertEqual(row["total_support"], c.total_support)
+            for field, records, file in [("row", g.msa(), msa), ("path", g.paths(), paths)]:
+                output = [json.loads(line) for line in file.read_text().splitlines()]
+                self.assertEqual(output, [{"read_index": i, "read_id": names[i], field: result}
+                                          for i, result in enumerate(records)])
+            self.assertEqual(graph.read_text(), g.to_gfa())
+        word = json.loads(run("estimate", *flags, data=data))
+        self.assertEqual(word, {"reads": len(reads), "sequence": g.estimate_template().decode()})
+
     def test_selection_on_the_same_order(self):
         for reads in [[b"A"] * 3 + [b"BCD"] * 2, [b"AC", b"AGC", b"AC"], [b"AAA", b"AA", b"AAAA"],
                       [b"AXXC"] * 2 + [b"AXXE"] * 2 + [b"BXXD"] * 3,

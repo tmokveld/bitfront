@@ -26,6 +26,11 @@ fn discovery_includes_commands_and_ordered_positional_inputs() {
     assert_eq!(estimate["options"]["--affine"]["default"], "2,5,1");
     assert_eq!(estimate["options"]["--output-format"]["choices"], json!(["fasta", "json"]));
     assert!(estimate["options"].get("--method").is_none());
+    for name in ["consensus", "estimate"] {
+        let order = &commands[name]["options"]["--order"];
+        assert_eq!(order["choices"], json!(["input", "diverse"]));
+        assert_eq!(order["default"], "input");
+    }
     let export = &commands["consensus"]["options"];
     assert_eq!(export["--graph-out"]["kind"], "path");
     assert_eq!(export["--paths-out"]["kind"], "path");

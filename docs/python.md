@@ -296,7 +296,7 @@ GIL boundary, error indices and cancellation.
 
 ## Build a multiple alignment
 
-`PoaGraph.from_reads(reads, aligner)` consumes a nonempty iterable once, in order. Empty reads are valid. To grow a graph incrementally, seed it with `PoaGraph(read)`. Each addition aligns one whole read globally with a single gap penalty. Pass a `PoaGraph` directly to `score` or `align`, or keep an independent frozen target with `snapshot()`.
+`PoaGraph.from_reads(reads, aligner)` consumes a nonempty iterable once. The default `order="input"` adds reads as they arrive. Empty reads are valid. To grow a graph incrementally, seed it with `PoaGraph(read)`. Each addition aligns one whole read globally with a single gap penalty. Pass a `PoaGraph` directly to `score` or `align`, or keep an independent frozen target with `snapshot()`.
 
 ```python
 import bitfront as bf
@@ -329,6 +329,26 @@ The graph stores all read paths. Calling `paths()` copies those paths again. Str
 
 Graph computations release the GIL. Scalar calls on the same `GraphAligner` or `GraphLocalAligner` serialize access to each scratch space. Calls with an explicit `strand` reuse a separate worker for the current objective. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
 
+For a complete batch, use `order="diverse"` to seed the graph at the
+lower median length and add reads farthest from that seed first.
+[Construction order](graph.md#choose-a-batch-order) changes node IDs
+and can introduce misleading branches if there are outliers. Paths
+and MSA rows keep their original input indices. This option collects
+the reads within the same input limits as `estimate_template` and
+raises `OverflowError` if they are exceeded. Subsequent additions
+append as usual.
+
+```python
+import bitfront as bf
+
+reads = ["AAC", "ABCC", "CABC"]
+a = bf.GraphAligner(2, 2, 1)
+g = bf.PoaGraph.from_reads(reads, a, order="diverse")
+assert g.consensus(method="robust").sequence == b"ABC"
+assert [len(p) for p in g.paths()] == [3, 4, 4]
+assert g.estimate_template() == bf.estimate_template(reads, aligner=a, order="diverse")
+```
+
 ## Estimate a template
 
 ```python
@@ -349,7 +369,8 @@ conflicting copies. Use `g.consensus(method="robust")` when you need a
 supported walk. Neither operation changes the graph.
 
 Supply an iterable of `bytes` or ASCII `str`. Each empty read or duplicate
-counts. Order matters. The function copies reads once in order, then
+counts. Order matters. Choose `order="input"` (the default) or
+`order="diverse"` for construction. The function copies reads once, then
 releases the GIL to build a temporary graph and estimate the sequence.
 Use `bf.estimate_template(reads, aligner=bf.GraphAligner(3, 2, 1))` to
 change the default construction penalties `(2, 5, 1)`. Only a single

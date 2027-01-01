@@ -196,6 +196,8 @@ Use `consensus` for a walk, alignment rows, paths or a saved graph.
 Input defaults to stdin, with the same record formats, gzip detection
 and `--affine M,O,E` construction prices as `consensus`. M is the mismatch
 cost and a gap of length n costs O + n times E. The default is `2,5,1`.
+Both commands accept `--order input` (default) or `--order diverse`
+for [graph construction](graph.md#choose-a-batch-order).
 Use `--input-format text` for literal lines starting with `>` or `@`.
 A line cannot carry a literal LF. End lines with CRLF to preserve a
 preceding CR. Gzip the input if the first bytes resemble a gzip header.
@@ -216,12 +218,23 @@ estimate exits with status 2.
 `bitfront consensus` reads one file in order. Omit it or use `-` for
 stdin. Use [record formats](#formats-and-command-discovery) including
 gzip. An empty file is an error. An empty record is a valid read.
-The first read seeds the graph. Each later read aligns globally with
+By default the first read seeds the graph. Each later read aligns globally with
 `--affine M,O,E` (default `2,5,1`) and updates the graph once. The read
 order can affect the outcome. `-j` has no effect on additions. FASTQ
 quality lengths are checked but quality values do not affect scoring.
-With `--error-format json`, a failed read or addition reports `file` and
-zero-based `read_index`.
+With `--error-format json`, a failed read or input-order addition
+reports `file` and zero-based `read_index`. Errors after collecting
+a batch apply to the file.
+
+```sh
+printf 'AAC\nABCC\nCABC\n' | bitfront consensus --order diverse --affine 2,2,1 --method robust
+```
+
+`--order diverse` collects a batch with the same read and decoded
+input limits as `estimate`. It seeds the graph at the lower median
+length and adds the most distant reads first. An outlier can steer the
+graph away from the intended sequence. Read IDs, MSA rows and paths
+stay in input order. You can choose `--affine` and `--method` separately.
 
 Use `--method` to change only the final [selection](graph.md#choose-a-consensus).
 The default `incoming` prefers the largest incoming count at each

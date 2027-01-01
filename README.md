@@ -68,7 +68,7 @@ printf '>minus\nGTCC\n' |
 The consensus is `AC` and the rows are `A-C`, `AGC` and `A-C`.
 The first two new reads match exactly. `TT` misses the zero cost limit.
 [Consensus](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#building-a-consensus)
-adds each read once in order. A saved graph supports independent parallel
+adds each read once, in input order by default. A saved graph supports parallel
 queries. To use original segment coordinates, pass a forward GFA1 file to
 `graph align --mode infix --output-format gaf`. The last command picks
 the reverse complement `GGAC` and reports `-` on `>left>c`. See
@@ -77,7 +77,11 @@ the reverse complement `GGAC` and reports `-` on `>left>c`. See
 To recover **one byte string** from noisy copies, run
 `printf 'AA\nAB\nBC\nCC\n' | bitfront estimate --output-format json`.
 The estimate `AC` can leave the graph. Use `consensus` when you need a
-supported path and its traversal counts. Both depend on read order.
+supported path and its traversal counts. To build from a bounded batch
+in a [deterministic order](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#choose-a-batch-order),
+try `bitfront consensus reads.fq --order diverse --affine 2,2,1 --method robust`.
+This starts near the median length and introduces distant reads early.
+Outliers can distort the graph.
 [Estimation limits](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#work-and-limits)
 apply even if you only need the bytes.
 

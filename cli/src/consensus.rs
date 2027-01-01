@@ -1,5 +1,5 @@
-//! Reads modify the same graph exactly once in input order. After the
-//! last addition, derive every output from that one version.
+//! Each read modifies the graph once. Derive all outputs from that one
+//! version, keeping paths, MSA rows and external IDs in caller order.
 
 use crate::{
     args::{at, numbers},
@@ -54,6 +54,46 @@ enum Method {
     Robust,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum Order {
+    /// Start with the first read and add the rest in input order.
+    Input,
+    /// Seed by lower median length, then add the other reads in decreasing
+    /// order of unit edit distance from the seed.
+    /// Ties use bytes then input index. Uses at most 512 reads, 18432 bytes
+    /// per read and 131072 total. The decoded input limit is 4 MiB.
+    Diverse,
+}
+
+fn read_batch(
+    path: &Path,
+    format: Format,
+    mut ids: Option<&mut Vec<String>>,
+) -> io::Result<(TemplateReads, u64)> {
+    let mut reader = Records::bounded(path, format, 4 * 1024 * 1024)
+        .map_err(|e| diagnostic::record(path, "read", 0, e))?;
+    let mut record = Record::default();
+    let mut batch = TemplateReads::default();
+    let mut count = 0;
+    loop {
+        let indexed = |e| diagnostic::record(path, "read", count, e);
+        if !reader.next(&mut record, false).map_err(indexed)? {
+            break;
+        }
+        batch
+            .push(&record.data)
+            .map_err(|e| indexed(io::Error::other(e)))?;
+        if let Some(names) = ids.as_deref_mut() {
+            names
+                .try_reserve(1)
+                .map_err(|e| indexed(io::Error::other(e)))?;
+            names.push(std::mem::take(&mut record.id));
+        }
+        count += 1;
+    }
+    Ok((batch, count))
+}
+
 #[derive(Args)]
 pub struct Estimate {
     /// Ordered FASTA, FASTQ or text input, optionally gzipped. Quality is ignored.
@@ -62,6 +102,9 @@ pub struct Estimate {
     /// Use text for literal lines starting with > or @.
     #[arg(long, value_enum, default_value_t = Format::Auto)]
     input_format: Format,
+    /// Order for constructing the temporary graph. Penalties are independent.
+    #[arg(long, value_enum, default_value_t = Order::Input)]
+    order: Order,
     /// Temporary graph penalties. A gap of length n costs OPEN + n times EXTEND.
     #[arg(long, value_name = "MISMATCH,OPEN,EXTEND", value_parser = numbers::<3>, default_value = "2,5,1")]
     affine: [usize; 3],
@@ -75,24 +118,14 @@ impl Estimate {
         let [mismatch, open, extend] = self.affine;
         let mut aligner = Aligner::new(mismatch, open, extend)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let mut reader = Records::bounded(&self.reads, self.input_format, 4 * 1024 * 1024)
-            .map_err(|e| diagnostic::record(&self.reads, "read", 0, e))?;
-        let mut record = Record::default();
-        let mut batch = TemplateReads::default();
-        let mut count = 0;
-        loop {
-            let indexed = |e| diagnostic::record(&self.reads, "read", count, e);
-            if !reader.next(&mut record, false).map_err(indexed)? {
-                break;
-            }
-            batch
-                .push(&record.data)
-                .map_err(|e| indexed(io::Error::other(e)))?;
-            count += 1;
-        }
-        let word = batch
-            .estimate(&mut aligner)
-            .map_err(|e| at(&self.reads, io::Error::other(e)))?;
+        let (batch, count) = read_batch(&self.reads, self.input_format, None)?;
+        let result = match self.order {
+            Order::Input => batch.estimate(&mut aligner),
+            Order::Diverse => batch
+                .build_diverse(&mut aligner)
+                .and_then(|g| g.estimate_template()),
+        };
+        let word = result.map_err(|e| at(&self.reads, io::Error::other(e)))?;
         let mut out = crate::batch_stdout()?;
         match self.output_format {
             ResultFormat::Fasta => fasta(&mut out, "estimate", &word)?,
@@ -127,6 +160,9 @@ pub struct Consensus {
     /// Input record format. Use text for literal lines starting with > or @.
     #[arg(long, value_enum, default_value_t = Format::Auto)]
     input_format: Format,
+    /// Graph construction order. Read IDs, paths and MSA rows stay in input order.
+    #[arg(long, value_enum, default_value_t = Order::Input)]
+    order: Order,
     /// Global mismatch and gap penalties for each addition. Default 2,5,1.
     #[arg(long, value_name = "MISMATCH,OPEN,EXTEND", value_parser = numbers::<3>)]
     affine: Option<[usize; 3]>,
@@ -242,10 +278,18 @@ impl Consensus {
     }
 
     fn build(&self, aligner: &mut Aligner) -> io::Result<(Graph, Vec<String>)> {
-        let mut reader = Records::open(&self.reads, self.input_format)
-            .map_err(|e| diagnostic::record(&self.reads, "read", 0, e))?;
         let keep_ids = self.msa_out.is_some() || self.paths_out.is_some();
         let mut ids = Vec::new();
+        if matches!(self.order, Order::Diverse) {
+            let (batch, _) =
+                read_batch(&self.reads, self.input_format, keep_ids.then_some(&mut ids))?;
+            let graph = batch
+                .build_diverse(aligner)
+                .map_err(|e| at(&self.reads, io::Error::other(e)))?;
+            return Ok((graph, ids));
+        }
+        let mut reader = Records::open(&self.reads, self.input_format)
+            .map_err(|e| diagnostic::record(&self.reads, "read", 0, e))?;
         let mut graph: Option<Graph> = None;
         let mut record = Record::default();
         loop {

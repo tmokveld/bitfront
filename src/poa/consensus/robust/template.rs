@@ -41,8 +41,9 @@ where
     batch.estimate(&mut Aligner::new(2, 5, 1).map_err(ConsensusError::Construction)?)
 }
 
-/// A bounded collection for [`estimate_template`]. Use this when reading
-/// fallible records one at a time or setting construction penalties.
+/// A bounded collection for [`estimate_template`]. Use this for fallible
+/// input streams, custom penalties or [`Self::build_diverse`]. Collect
+/// at most 512 reads, 18,432 bytes per read and 131,072 bytes in total.
 ///
 /// ```
 /// use bitfront::{graph::Aligner, poa::TemplateReads};
@@ -56,6 +57,13 @@ where
 pub struct TemplateReads {
     reads: Vec<Vec<u8>>,
     bytes: usize,
+}
+
+fn construction_error(error: Error) -> ConsensusError {
+    match error {
+        Error::InputTooLong => InputTooLong,
+        other => ConsensusError::Construction(other),
+    }
 }
 
 impl TemplateReads {
@@ -91,12 +99,78 @@ impl TemplateReads {
         if self.reads.is_empty() {
             return Err(ConsensusError::NoReads);
         }
-        let g = Graph::from_reads(&self.reads, aligner).map_err(|error| match error {
-            Error::InputTooLong => InputTooLong,
-            other => ConsensusError::Construction(other),
-        })?;
+        let g = Graph::from_reads(&self.reads, aligner).map_err(construction_error)?;
         let (incoming, longest) = super::checked(&g)?;
         Ok(super::draft(&g, incoming, longest, &self.reads)?.into_word())
+    }
+
+    /// Build a graph in a deterministic order derived from the observations.
+    ///
+    /// Rank reads by length, then bytes, then input index. Seed the graph
+    /// with the lower median. Add remaining reads in order of decreasing
+    /// unit edit distance to the seed, breaking ties by bytes and then
+    /// index. The supplied aligner prices the additions.
+    ///
+    /// Paths and multiple alignment rows retain **input** order, including
+    /// duplicate and empty reads. Node IDs reflect construction order.
+    /// Subsequent additions append normally. No selector changes the graph.
+    /// A selector that consults the observations in their original order
+    /// can still be sensitive to permutations.
+    ///
+    /// This requires a complete bounded batch. An outlier added early can
+    /// introduce misleading alternatives or make the desired path impossible.
+    /// The ordering uses one distance per read plus two sorts. The graph
+    /// itself retains each read once. The batch can be used again.
+    ///
+    /// ```
+    /// use bitfront::{graph::Aligner, poa::{ConsensusMethod, TemplateReads}};
+    /// let mut batch = TemplateReads::default();
+    /// for read in [b"AAC".as_slice(), b"ABCC", b"CABC"] {
+    ///     batch.push(read)?;
+    /// }
+    /// let mut a = Aligner::new(2, 2, 1)?;
+    /// let mut g = batch.build_diverse(&mut a)?;
+    /// let c = g.consensus_with(ConsensusMethod::Robust)?;
+    /// assert_eq!(g.consensus_from_walk(&c.walk)?, c);
+    /// assert_eq!(c.sequence, b"ABC");
+    /// g.add(&mut a, b"ABC")?;
+    /// assert_eq!(g.paths().len(), 4);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ConsensusError::NoReads`] for an empty batch,
+    /// [`ConsensusError::InputTooLong`] for storage failures
+    /// and [`ConsensusError::Construction`] for other alignment
+    /// errors. No graph is returned on failure.
+    pub fn build_diverse(&self, aligner: &mut Aligner) -> Result<Graph> {
+        let reads = &self.reads;
+        if reads.is_empty() {
+            return Err(ConsensusError::NoReads);
+        }
+        let n = reads.len();
+        let mut order = super::buffer(n)?;
+        order.extend(0..n);
+        order.sort_unstable_by_key(|&i| (reads[i].len(), &reads[i], i));
+        order.swap(0, (n - 1) / 2);
+        let first = &reads[order[0]];
+        let mut distances = super::buffer(n)?;
+        for read in reads {
+            distances.push(super::distance(first, read)?);
+        }
+        order[1..].sort_unstable_by_key(|&i| (std::cmp::Reverse(distances[i]), &reads[i], i));
+
+        // Restore only the row descriptors before exposing the graph.
+        // Every path retains its node IDs, edges and support.
+        let mut paths = super::buffer(n)?;
+        paths.resize_with(n, Vec::new);
+        let mut g = Graph::from_reads(order.iter().map(|&i| &reads[i]), aligner)
+            .map_err(construction_error)?;
+        for (i, path) in order.into_iter().zip(g.paths) {
+            paths[i] = path;
+        }
+        g.paths = paths;
+        Ok(g)
     }
 }
 

@@ -514,3 +514,80 @@ class EstimateTests(unittest.TestCase):
 
         with ThreadPoolExecutor(4) as pool:
             self.assertEqual(list(pool.map(run, range(32))), [b"AC"] * 32)
+
+
+class BatchOrderTests(unittest.TestCase):
+    def test_graph_shape_and_read_identity(self):
+        a = bf.GraphAligner(2, 2, 1)
+        data = [b"AAC", b"ABCC", b"CABC", b"", b"AAC", b"\0-\xff"]
+        topology = None
+        for indexes in itertools.permutations(range(len(data)), 2):
+            p = [*indexes, *(i for i in range(len(data)) if i not in indexes)]
+            reads = [data[i] for i in p]
+            g = bf.PoaGraph.from_reads(iter(reads), a, order="diverse")
+            self.assertEqual([bytes(x for x in row if x is not None) for row in g.msa()], reads)
+            paths = g.paths()
+            self.assertEqual([bytes(g.node(i).byte for i in path) for path in paths], reads)
+            current = (g.columns(), g.edges(), [paths[p.index(i)] for i in range(len(p))])
+            if topology is None:
+                topology = current
+            self.assertEqual(current, topology)
+            chosen = g.consensus(method="robust")
+            self.assertEqual(fields(g.consensus_from_walk(chosen.walk)), fields(chosen))
+            self.assertEqual(g.estimate_template(), bf.estimate_template(reads, aligner=a, order="diverse"))
+            self.assertEqual(g.paths(), paths)
+            evidence = g.consensus_evidence()
+            new = g.add(a, b"\xffX")
+            self.assertEqual(g.paths(), paths + [new.read_path])
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                g.consensus_from_walk(chosen.walk, evidence=evidence)
+
+    def test_observation_order_is_not_rewritten_by_selection(self):
+        a = bf.GraphAligner(2, 2, 1)
+        reads = ["AAC", "ABCC", "CABC"]
+        g = bf.PoaGraph.from_reads(reads, a, order="diverse")
+        self.assertEqual(g.consensus().sequence, b"ABCC")
+        self.assertEqual(fields(g.consensus(method="robust")), (b"ABC", [1, 7, 4], [2, 1, 1, 3], 7))
+        self.assertEqual(g.estimate_template(), b"ABC")
+        self.assertEqual(bf.PoaGraph.from_reads(reads, a, order="input").paths(),
+                         bf.PoaGraph.from_reads(reads, a).paths())
+        self.assertEqual(bf.estimate_template(reads, order="diverse"),
+                         bf.PoaGraph.from_reads(reads, bf.GraphAligner(2, 5, 1),
+                                                order="diverse").estimate_template())
+
+    def test_batch_is_bounded_and_does_not_lock_the_iterator(self):
+        a = bf.GraphAligner(2, 2, 1)
+        bad = bf.GraphAligner(1, sys.maxsize * 2 + 1, 1)
+        error = RuntimeError("from iterator")
+
+        def source():
+            yield b"AB"
+            self.assertEqual(bf.estimate_template([b"CD"], aligner=a, order="diverse"), b"CD")
+            raise error
+
+        def stop():
+            yield from itertools.repeat(b"", 513)
+            raise AssertionError("over-read")
+
+        for build in (lambda r, x, order: bf.PoaGraph.from_reads(r, x, order=order),
+                      lambda r, x, order: bf.estimate_template(r, aligner=x, order=order)):
+            it = source()
+            with self.assertRaisesRegex(ValueError, "order"):
+                build(it, a, "unknown")
+            self.assertEqual(next(it), b"AB")
+            with self.assertRaises(RuntimeError) as caught:
+                build(source(), a, "diverse")
+            self.assertIs(caught.exception, error)
+            with self.assertRaises(ValueError):
+                build([], a, "diverse")
+            with self.assertRaisesRegex(OverflowError, "512"):
+                build(stop(), a, "diverse")
+            with self.assertRaisesRegex(OverflowError, "18432"):
+                build(["x" * 18433], a, "diverse")
+            with self.assertRaisesRegex(OverflowError, "131072"):
+                build([b"y" * 16384] * 8 + [b"x"], a, "diverse")
+            with self.assertRaises(OverflowError):
+                build(["AA", ""], bad, "diverse")
+        with self.assertRaises(TypeError):
+            bf.PoaGraph.from_reads(["AB"], a, "diverse")
+        self.assertEqual(len(bf.PoaGraph.from_reads([b""] * 513, a).paths()), 513)

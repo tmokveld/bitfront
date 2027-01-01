@@ -586,3 +586,130 @@ fn bound_estimation_before_copy_or_construction() {
     assert!(matches!(g.estimate_template(), Err(RobustLimit { limit: 512, .. })));
     assert_eq!(estimate_template([""; 512]).unwrap(), b"");
 }
+
+#[test]
+fn construction_prices_and_batch_order_are_independent_of_selection() {
+    use bitfront::poa::TemplateReads;
+
+    let reads: [&[u8]; 3] = [b"AAC", b"ABCC", b"CABC"];
+    let first = graph(&reads);
+    let draft = first.estimate_template().unwrap();
+    assert_eq!(draft, b"ABC");
+    assert!(!spellings(&first).contains(&draft));
+    let mut batch = TemplateReads::default();
+    for read in reads {
+        batch.push(read).unwrap();
+    }
+    for (m, open, extend) in [(2, 2, 1), (2, 1, 2)] {
+        let mut a = Aligner::new(m, open, extend).unwrap();
+        for k in [1, 2, 4, 64, 65] {
+            let gap = vec![b'X'; k];
+            let expected = open + k * extend;
+            assert_eq!(a.score(&gap, Graph::from_read(b"").unwrap().dag()).unwrap(), expected);
+            assert_eq!(a.score(b"", Graph::from_read(&gap).unwrap().dag()).unwrap(), expected);
+        }
+        let input = Graph::from_reads(reads, &mut a).unwrap();
+        let reordered = batch.build_diverse(&mut a).unwrap();
+        for g in [&input, &reordered] {
+            assert!(spellings(g).contains(&draft));
+            let selected = g.consensus_with(ConsensusMethod::Robust).unwrap();
+            assert_eq!(selected.sequence, draft);
+            assert_eq!(g.consensus().unwrap().sequence, b"ABCC");
+            replay(g, &selected);
+        }
+        assert!(first.paths().eq(graph(&reads).paths()));
+    }
+}
+
+fn independent_distance(x: &[u8], y: &[u8]) -> usize {
+    let mut row: Vec<_> = (0..=y.len()).collect();
+    for &a in x {
+        let old = row.clone();
+        row[0] += 1;
+        for (j, &b) in y.iter().enumerate() {
+            row[j + 1] = (old[j] + usize::from(a != b)).min(1 + old[j + 1].min(row[j]));
+        }
+    }
+    row[y.len()]
+}
+
+fn compare_batch(reads: &[&[u8]], a: &mut Aligner) {
+    use std::cmp::Reverse;
+    // Stable sort on ties. Construct one read at a time with no batch API.
+    let mut order: Vec<_> = reads.iter().copied().enumerate().collect();
+    order.sort_by_key(|&(_, x)| (x.len(), x));
+    let seed = order.remove((reads.len() - 1) / 2);
+    order.sort_by_key(|&(i, x)| (Reverse(independent_distance(seed.1, x)), x, i));
+    let mut simple = Graph::from_read(seed.1).unwrap();
+    for &(_, x) in &order {
+        simple.add(a, x).unwrap();
+    }
+    let mut batch = bitfront::poa::TemplateReads::default();
+    for read in reads {
+        batch.push(read).unwrap();
+    }
+    let mut g = batch.build_diverse(a).unwrap();
+    assert_eq!(g.columns(), simple.columns());
+    assert_eq!(g.edges(), simple.edges());
+    assert!(g.dag().nodes().eq(simple.dag().nodes()));
+    let mut paths = vec![Vec::new(); reads.len()];
+    for (j, (i, x)) in std::iter::once(seed).chain(order).enumerate() {
+        let path = simple.paths().nth(j).unwrap();
+        assert_eq!(g.paths().nth(i).unwrap(), path);
+        assert!(path.iter().map(|&v| g.node(v).unwrap().byte).eq(x.iter().copied()));
+        assert!(g.msa().nth(i).unwrap().eq(simple.msa().nth(j).unwrap()));
+        paths[i] = path.to_vec();
+    }
+    assert_eq!(g.consensus().unwrap(), simple.consensus().unwrap());
+    replay(&g, &g.consensus_with(ConsensusMethod::Robust).unwrap());
+    let _ = g.estimate_template().unwrap();
+    assert!(g.paths().eq(paths.iter().map(Vec::as_slice)));
+    let extra = b"\0-\xff";
+    assert_eq!(g.add(a, extra).unwrap(), simple.add(a, extra).unwrap());
+    assert_eq!(g.edges(), simple.edges());
+    assert_eq!(g.paths().last(), simple.paths().last());
+    assert!(g.paths().take(reads.len()).eq(paths.iter().map(Vec::as_slice)));
+}
+
+#[test]
+fn diverse_batch_preserves_caller_rows_and_incremental_additions() {
+    let words: [&[u8]; 7] = [b"", b"X", b"\xff", b"XX", b"X\xff", b"\xffX", b"\xff\xff"];
+    for (m, o, e) in [(2, 5, 1), (1, 0, 1), (2, 2, 1)] {
+        let mut a = Aligner::new(m, o, e).unwrap();
+        for depth in 1..=if cfg!(debug_assertions) { 3 } else { 4 } {
+            for mut n in 0..words.len().pow(depth) {
+                let reads: Vec<_> = (0..depth).map(|_| {
+                    let r = words[n % words.len()];
+                    n /= words.len();
+                    r
+                }).collect();
+                compare_batch(&reads, &mut a);
+            }
+        }
+        compare_batch(&[b"abc", b"X", b"", b"X", b"bc", b"\0-\xff", b"\xff"], &mut a);
+    }
+}
+
+#[test]
+fn diverse_batch_errors_do_not_consume_the_input() {
+    use bitfront::poa::{ConsensusError::*, TemplateReads};
+    let mut batch = TemplateReads::default();
+    let mut a = Aligner::new(2, 2, 1).unwrap();
+    assert_eq!(batch.build_diverse(&mut a).unwrap_err(), NoReads);
+    batch.push(b"AA").unwrap();
+    batch.push(b"").unwrap();
+    let mut high = Aligner::new(1, usize::MAX, 1).unwrap();
+    assert_eq!(batch.build_diverse(&mut high).unwrap_err(),
+               Construction(bitfront::graph::Error::ScoreOverflow));
+    let g = batch.build_diverse(&mut a).unwrap();
+    assert_eq!(g.paths().next().unwrap().len(), 2);
+    assert!(g.paths().last().unwrap().is_empty());
+    assert_eq!(g.paths().len(), 2);
+    for _ in 2..512 {
+        batch.push(b"").unwrap();
+    }
+    assert!(matches!(batch.push(b"x"), Err(RobustLimit { limit: 512, .. })));
+    let g = batch.build_diverse(&mut a).unwrap();
+    assert_eq!(g.paths().len(), 512);
+    assert!(g.edges().iter().any(|e| e.from == SOURCE && e.to == SINK && e.support == 511));
+}

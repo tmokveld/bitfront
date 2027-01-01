@@ -1,7 +1,7 @@
 //! Run with `cargo run --example consensus --no-default-features`.
 use bitfront::{
     graph::{Aligner, SOURCE},
-    poa::{ConsensusMethod, ConsensusWeights, Graph},
+    poa::{ConsensusMethod, ConsensusWeights, Graph, TemplateReads},
 };
 use std::collections::BTreeMap;
 
@@ -71,5 +71,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Two conflicting singleton observations cannot identify a unique truth.
     assert_eq!(bitfront::estimate_template(["A", "B"])?, b"A");
     assert_eq!(bitfront::estimate_template(["B", "A"])?, b"B");
+
+    // Choose the graph order before selecting a walk. Row zero stays AAC.
+    let mut batch = TemplateReads::default();
+    for read in ["AAC", "ABCC", "CABC"] {
+        batch.push(read.as_bytes())?;
+    }
+    let mut a = Aligner::new(2, 2, 1)?;
+    let mut g = batch.build_diverse(&mut a)?;
+    let c = g.consensus_with(ConsensusMethod::Robust)?;
+    assert_eq!(c.sequence, b"ABC");
+    assert_eq!(g.consensus_from_walk(&c.walk)?, c);
+    assert_eq!(g.estimate_template()?, b"ABC");
+    let first: Vec<_> = g.msa().next().unwrap().flatten().collect();
+    assert_eq!(first, b"AAC");
+    g.add(&mut a, b"ABC")?;
+    assert_eq!(g.paths().len(), 4);
     Ok(())
 }

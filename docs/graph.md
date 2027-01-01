@@ -397,6 +397,56 @@ fn main() -> Result<(), bitfront::graph::Error> {
 
 Each read is aligned exactly to the graph it encounters. Read order can affect the multiple alignment. An MSA gap is `None`, so a literal dash remains `Some(b'-')`. The [consensus](../src/poa/consensus.rs) chooses incoming edges by traversal count and uses accumulated support and stable IDs to break ties. It can combine pieces of different reads. Its counts carry no confidence calibration. Run `cargo run --example poa` for [paths, snapshots and support](../examples/poa.rs).
 
+## Choose a batch order
+
+If the first read is arbitrary, you can choose the backbone and the
+order of additions from the full batch. This can change which byte
+strings the graph can spell. Make this choice when you build the
+graph. Choosing a consensus later leaves its structure unchanged.
+
+```rust
+use bitfront::{graph::Aligner, poa::{ConsensusMethod, TemplateReads}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut reads = TemplateReads::default();
+    for read in ["AAC", "ABCC", "CABC"] {
+        reads.push(read.as_bytes())?;
+    }
+    let mut a = Aligner::new(2, 2, 1)?;
+    let mut g = reads.build_diverse(&mut a)?;
+    let c = g.consensus_with(ConsensusMethod::Robust)?;
+    assert_eq!(c.sequence, b"ABC");
+    assert_eq!(g.consensus_from_walk(&c.walk)?, c);
+    assert_eq!(g.paths().next().unwrap().len(), 3);
+    g.add(&mut a, b"ABC")?;
+    assert_eq!(g.paths().len(), 4);
+    Ok(())
+}
+```
+
+`build_diverse` sorts by length, bytes and input index, taking the
+lower median as the seed. It adds the other reads in decreasing order
+of unit edit distance from the seed. Equal distances use ascending
+bytes and then input index. This fixes the construction order of the
+byte strings for a given multiset. A distant outlier added early can
+create misleading branches. Call `Graph::from_reads` to control the
+order yourself.
+
+The aligner sets the prices for each addition. You can change them
+independently of the order. With `(2, 2, 1)` a gap of length k costs
+`2 + k`, so opening a gap is cheaper than with `(2, 5, 1)`. Short gaps
+can separate shifted copies. Too many gaps can split a shared stretch.
+If you expect isolated changes, `(2, 1, 2)` charges `1 + 2k` and can
+distort long gaps.
+
+The batch holds 1 to 512 reads, at most 18,432 bytes each and 131,072
+bytes in total. It takes a copy of each read. Ordering costs two sorts
+and one unit distance per read. The graph stores each path once.
+Node IDs reflect construction order. Paths and MSA rows retain **input
+order**, including empty and duplicate reads. A selector or estimate
+that consults those paths in order can still depend on the input order.
+Further calls to `add` append normally.
+
 ## Estimate a template
 
 Use `bitfront::estimate_template` when the goal is to recover one byte

@@ -2,10 +2,12 @@
 //!
 //! [`Graph`] retains the input paths and counts traversals. Each [addition](Graph::add)
 //! aligns one read exactly to the current DAG. The multiple alignment depends
-//! on input order and has no global optimality guarantee. Supply reads in the
-//! intended order and orientation. Every byte is literal, including a dash.
-//! Use [`Graph::from_reads`] for a batch or [`Graph::add_with_path`] to
-//! see how the new path differs from the alignment to the old graph.
+//! on construction order and has no global optimality guarantee. Supply
+//! oriented reads. Every byte is literal, including a dash. Use
+//! [`Graph::from_reads`] to build in input order or [`TemplateReads::build_diverse`]
+//! for a bounded batch ordered by distance from a median-length seed.
+//! Use [`Graph::add_with_path`] to see how the new path differs from the
+//! alignment to the old graph.
 //! [Consensus](Graph::consensus) selects a supported path separately.
 //! It can combine parts of different reads. Use [named rules](Graph::consensus_with),
 //! [custom edge scores](Graph::consensus_by) or [a walk you choose](Graph::consensus_from_walk)
@@ -77,7 +79,7 @@ pub struct Addition<'a> {
     pub read_path: &'a [usize],
 }
 
-/// One or more reads in insertion order, with a prepared alignment target.
+/// One or more reads in caller order, with a prepared alignment target.
 ///
 /// With V byte nodes and E edges, storage is O(V + E) plus the input
 /// paths (one ID per input byte and one descriptor per read). No dense

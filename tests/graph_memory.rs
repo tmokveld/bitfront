@@ -501,3 +501,32 @@ fn template_storage_failures_are_explicit_and_retryable() {
         assert_eq!(batch.estimate(&mut one()).unwrap(), b"A");
     }
 }
+
+#[test]
+fn diverse_construction_is_fallible_and_repeatable() {
+    use bitfront::poa::{ConsensusError::InputTooLong, TemplateReads};
+    let mut batch = TemplateReads::default();
+    for read in ["AAC", "ABCC", "CABC", "", "ABCC"] {
+        batch.push(read.as_bytes()).unwrap();
+    }
+    let call = || batch.build_diverse(&mut one());
+    let (expected, allocations) = under(Rule::Never, call);
+    let expected = expected.unwrap();
+    let mut errors = 0;
+    for k in 0..allocations {
+        for rule in [Rule::Only(k), Rule::From(k)] {
+            match under(rule, call).0 {
+                Err(InputTooLong) => errors += 1,
+                Ok(g) => {
+                    assert_eq!(g.edges(), expected.edges());
+                    assert!(g.paths().eq(expected.paths()));
+                }
+                other => panic!("allocation {k} of {allocations}: {other:?}"),
+            }
+        }
+    }
+    assert!(errors >= allocations && errors > 0);
+    let retry = call().unwrap();
+    assert_eq!(retry.columns(), expected.columns());
+    assert!(retry.paths().eq(expected.paths()));
+}

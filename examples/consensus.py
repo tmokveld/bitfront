@@ -66,3 +66,14 @@ assert g.consensus_from_walk(supported.walk).sequence == supported.sequence == b
 # Two conflicting singleton observations cannot identify a unique truth.
 assert bf.estimate_template(["A", "B"]) == b"A"
 assert bf.estimate_template(["B", "A"]) == b"B"
+
+# Choose the graph order before selecting a walk. Row zero stays AAC.
+reads = ["AAC", "ABCC", "CABC"]
+a = bf.GraphAligner(2, 2, 1)
+g = bf.PoaGraph.from_reads(reads, a, order="diverse")
+c = g.consensus(method="robust")
+assert g.consensus_from_walk(c.walk).sequence == c.sequence == b"ABC"
+assert g.estimate_template() == bf.estimate_template(reads, aligner=a, order="diverse")
+assert bytes(x for x in next(iter(g.msa())) if x is not None) == b"AAC"
+g.add(a, "ABC")
+assert len(g.paths()) == 4

@@ -25,22 +25,18 @@ fn result_bytes<'py>(py: Python<'py>, word: &[u8]) -> PyResult<Bound<'py, PyByte
     })
 }
 
-/// Estimate one unknown byte string from an ordered iterable of bytes or ASCII strings.
-///
-/// Returns bytes that can leave the graph. Empty reads and duplicates count.
-/// A temporary graph uses mismatch 2 and gap cost 5 + length by default.
-/// Pass a single-gap GraphAligner to set the construction penalties.
-/// No reads raises ValueError. More than 512 reads, 18,432 bytes per read,
-/// 131,072 input bytes or excessive graph work raises OverflowError.
-#[pyfunction(signature = (reads, *, aligner=None))]
-pub(super) fn estimate_template<'py>(
-    reads: &Bound<'py, PyAny>,
-    aligner: Option<&GraphAligner>,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let py = reads.py();
-    if let Some(a) = aligner {
-        py.detach(|| a.single(|_| Ok(())))?;
+fn diverse(order: &str) -> PyResult<bool> {
+    match order {
+        "input" => Ok(false),
+        "diverse" => Ok(true),
+        _ => Err(PyValueError::new_err("order must be 'input' or 'diverse'")),
     }
+}
+
+// Neither the graph nor the aligner is locked while the caller's
+// iterator is running. Do not trust a user-supplied length hint.
+fn collect_batch(reads: &Bound<'_, PyAny>) -> PyResult<poa::TemplateReads> {
+    let py = reads.py();
     let mut batch = poa::TemplateReads::default();
     for item in iterable(reads)? {
         let item = item?;
@@ -63,10 +59,41 @@ pub(super) fn estimate_template<'py>(
             .push(sequence(&item)?)
             .map_err(selection::selection_error)?;
     }
+    Ok(batch)
+}
+
+/// Estimate one unknown byte string from an ordered iterable of bytes or ASCII strings.
+///
+/// Returns bytes that can leave the graph. Empty reads and duplicates count.
+/// A temporary graph uses mismatch 2 and gap cost 5 + length by default.
+/// Pass a single-gap GraphAligner to set the construction penalties.
+/// The default order is 'input'. Choose 'diverse' for the bounded
+/// construction order described by PoaGraph.from_reads.
+/// No reads raises ValueError. More than 512 reads, 18,432 bytes per read,
+/// 131,072 input bytes or excessive graph work raises OverflowError.
+#[pyfunction(signature = (reads, *, aligner=None, order="input"))]
+pub(super) fn estimate_template<'py>(
+    reads: &Bound<'py, PyAny>,
+    aligner: Option<&GraphAligner>,
+    order: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let py = reads.py();
+    let reorder = diverse(order)?;
+    if let Some(a) = aligner {
+        py.detach(|| a.single(|_| Ok(())))?;
+    }
+    let batch = collect_batch(reads)?;
     let word = py.detach(|| {
+        let estimate = |a: &mut bitfront::graph::Aligner| {
+            if reorder {
+                batch.build_diverse(a)?.estimate_template()
+            } else {
+                batch.estimate(a)
+            }
+        };
         let result = match aligner {
-            Some(a) => a.single(|a| Ok(batch.estimate(a)))?,
-            None => batch.estimate(&mut bitfront::graph::Aligner::new(2, 5, 1).map_err(failure)?),
+            Some(a) => a.single(|a| Ok(estimate(a)))?,
+            None => estimate(&mut bitfront::graph::Aligner::new(2, 5, 1).map_err(failure)?),
         };
         result.map_err(selection::selection_error)
     })?;
@@ -156,11 +183,25 @@ impl PoaGraph {
         Ok(Self(Mutex::new(g)))
     }
 
-    /// Consume a nonempty iterable once, in order. Individual reads may be empty.
+    /// Consume a nonempty iterable once. Individual reads may be empty.
+    /// 'input' adds each read as it arrives. 'diverse' collects at most
+    /// 512 reads, 18,432 bytes each and 131,072 total. Start at the lower
+    /// median by length and add the rest by decreasing edit distance to it.
+    /// Break ties by bytes then input index. Paths and alignment rows retain
+    /// input order. An outlier introduced early can distort the graph.
     #[staticmethod]
-    fn from_reads(reads: &Bound<'_, PyAny>, aligner: &GraphAligner) -> PyResult<Self> {
+    #[pyo3(signature = (reads, aligner, *, order="input"))]
+    fn from_reads(reads: &Bound<'_, PyAny>, aligner: &GraphAligner, order: &str) -> PyResult<Self> {
         let py = reads.py();
+        let reorder = diverse(order)?;
         py.detach(|| aligner.single(|_| Ok(())))?;
+        if reorder {
+            let batch = collect_batch(reads)?;
+            let g = py
+                .detach(|| aligner.single(|a| Ok(batch.build_diverse(a))))?
+                .map_err(selection::selection_error)?;
+            return Ok(Self(Mutex::new(g)));
+        }
         let mut it = iterable(reads)?;
         let first = it
             .next()
