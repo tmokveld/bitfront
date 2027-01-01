@@ -4,7 +4,7 @@
 
 336 active obligations and 0 retired IDs. Evidence columns overlap. Each counts distinct active IDs. Each record links the decision to assumptions, boundary cases and review triggers. Use the command line for named functions and runnable checks.
 
-The scan covers 211 source and build files, 530 named operations, 128 check inputs and 14 proof articles.
+The scan covers 211 source and build files, 530 named operations, 129 check inputs and 14 proof articles.
 
 | Family | Active | Written | Differential | Regression | Partial | Gap | Limit | Unavailable |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -31,14 +31,14 @@ The scan covers 211 source and build files, 530 named operations, 128 check inpu
 | [region](#region) | 8 | 8 | 7 | 8 | 8 | 0 | 0 | 0 |
 | [robust](#robust) | 16 | 7 | 10 | 11 | 14 | 1 | 1 | 0 |
 | [sdk](#sdk) | 13 | 0 | 2 | 13 | 12 | 0 | 1 | 0 |
-| [search](#search) | 23 | 2 | 19 | 23 | 21 | 1 | 1 | 0 |
+| [search](#search) | 23 | 19 | 22 | 23 | 22 | 0 | 1 | 0 |
 | [shortcut](#shortcut) | 11 | 11 | 11 | 11 | 11 | 0 | 0 | 0 |
 | [strand](#strand) | 5 | 5 | 4 | 5 | 5 | 0 | 0 | 0 |
 | [strip](#strip) | 9 | 9 | 8 | 9 | 9 | 0 | 0 | 0 |
 | [unit](#unit) | 16 | 14 | 16 | 15 | 16 | 0 | 0 | 0 |
 | [wave](#wave) | 11 | 11 | 8 | 11 | 11 | 0 | 0 | 0 |
 | [wire](#wire) | 4 | 2 | 2 | 4 | 3 | 0 | 1 | 0 |
-| Total | 336 | 201 | 253 | 296 | 328 | 2 | 6 | 0 |
+| Total | 336 | 218 | 256 | 296 | 329 | 1 | 6 | 0 |
 
 ## affine
 
@@ -3997,12 +3997,12 @@ All reports one minimum-price result for every qualifying end after span filteri
 
 **Partial** All refers to optimal endpoints. Alternative alignments have a different multiplicity and filtering rule.
 
-**Comparison** Enumerate affordable columns of every scalar row separately, preserving duplicate query IDs and both orientations.
+**Comparison** Compare scalar rows and affordable forward scripts per end. Retain record order, duplicate query IDs and the configured strand policy.
 
-[Record](claims/search.toml#L336) · [Contract](../../docs/search.md#choosing-which-hits-to-report) · [Argument 1](../../docs/proofs/lossless-search.md#what-must-survive-a-filter)
+[Record](claims/search.toml#L363) · [Contract](../../docs/search.md#choosing-which-hits-to-report) · [Argument 1](../../docs/proofs/lossless-search.md#what-must-survive-a-filter) · [Argument 2](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam)
 
 * Source — [src/search/hits.rs](../../src/search/hits.rs), [src/search/batch.rs](../../src/search/batch.rs), [src/search.rs](../../src/search.rs)
-* Compare — [tests/search.rs](../../tests/search.rs)
+* Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-clip-ends](#search-clip-ends), [search-delay](#search-delay)
 * Used by [python-panel](#python-panel), [search-leaves](#search-leaves), [search-minima](#search-minima)
@@ -4013,12 +4013,12 @@ Best chooses the least (score, strand, end) per pattern in each record.
 
 **Partial** Ordinary pairwise location may choose another tied end. A tie across filtered spans requires the owning context.
 
-**Comparison** Take a stable minimum by price over scalar candidates already ordered by strand and increasing end.
+**Comparison** Minimize over complete scalar rows and independent forward words by price, strand and virtual end, after span admission.
 
-[Record](claims/search.toml#L403) · [Contract](../../docs/search.md#choosing-which-hits-to-report)
+[Record](claims/search.toml#L436) · [Contract](../../docs/search.md#choosing-which-hits-to-report) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam)
 
 * Source — [src/search/hits.rs](../../src/search/hits.rs), [src/search/batch.rs](../../src/search/batch.rs), [src/infix.rs](../../src/infix.rs)
-* Compare — [tests/search.rs](../../tests/search.rs)
+* Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/hits.rs](../../src/search/hits.rs), [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-clip-ends](#search-clip-ends), [ends-best](#ends-best), [infix-end](#infix-end)
 * Used by [search-restart](#search-restart)
@@ -4031,7 +4031,7 @@ Alternative traceback discards a branch on price only if its spent cost plus a l
 
 **Comparison** Brute-force prefix costs on small examples establish a ceiling for each proposed lower bound.
 
-[Record](claims/search.toml#L555) · [Contract](../../docs/search.md#exploring-alternative-paths)
+[Record](claims/search.toml#L595) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search/overhang.rs](../../src/search/overhang.rs), [src/search/alternatives.rs](../../src/search/alternatives.rs), [src/search.rs](../../src/search.rs)
 * Compare — [src/search/overhang.rs](../../src/search/overhang.rs)
@@ -4047,7 +4047,7 @@ Chunked individual and panel scans own each eligible exclusive end exactly once 
 
 **Comparison** Score whole records in scalar rows around the 128 KiB boundary and compare the ordered event stream from both small and larger panels.
 
-[Record](claims/search.toml#L222) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs) · [Argument 1](../../docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends)
+[Record](claims/search.toml#L233) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs) · [Argument 1](../../docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends) · [Argument 2](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam)
 
 * Source — [src/search/hits.rs](../../src/search/hits.rs), [src/search/batch.rs](../../src/search/batch.rs), [src/search/dna.rs](../../src/search/dna.rs)
 * Compare — [tests/search.rs](../../tests/search.rs)
@@ -4059,14 +4059,14 @@ Chunked individual and panel scans own each eligible exclusive end exactly once 
 
 Discounted left and right edge calculations and the ordinary interior form one ordered end stream per orientation.
 
-**Partial** Brute force covers short binary strings. Grouped edge execution relies on a dependency with matching rounding and endpoint semantics.
+**Partial** Short products include ambiguous bases, both orientations and mixed clips. Large grouped windows still depend on matching rounding and ownership.
 
-**Comparison** Enumerate small clipped spans and compare each eligible real or virtual end with its brute-force price.
+**Comparison** Enumerate clipped spans and forward words. Compare the price and order of every real and virtual end, including true record seams.
 
-[Record](claims/search.toml#L276) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs)
+[Record](claims/search.toml#L294) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs) · [Argument 1](../../docs/proofs/lossless-search.md#which-span-pays-for-an-end)
 
 * Source — [src/search/overhang.rs](../../src/search/overhang.rs), [src/search/hits.rs](../../src/search/hits.rs), [src/search/dna.rs](../../src/search/dna.rs), [src/search.rs](../../src/search.rs)
-* Compare — [src/search/overhang.rs](../../src/search/overhang.rs)
+* Compare — [src/search/overhang.rs](../../src/search/overhang.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-clip-price](#search-clip-price), [search-chunks](#search-chunks)
 * Used by [search-all](#search-all), [search-best](#search-best), [search-bounds](#search-bounds), [search-clip-trace](#search-clip-trace)
@@ -4077,12 +4077,12 @@ Clipping charges each record side separately and preserves individual byte count
 
 **Partial** A floor of an exact rational decimal need not match the documented floating-point input and implemented product convention.
 
-**Comparison** Price every admissible clipped span on tiny strings and compare with the optimized row and recovered paths.
+**Comparison** Enumerate each valid query and target interval and compare all affordable words using separate small binary32 clip products.
 
-[Record](claims/search.toml#L254) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs)
+[Record](claims/search.toml#L268) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs) · [Argument 1](../../docs/proofs/lossless-search.md#which-span-pays-for-an-end)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/overhang.rs](../../src/search/overhang.rs)
-* Compare — [src/search/overhang.rs](../../src/search/overhang.rs)
+* Compare — [src/search/overhang.rs](../../src/search/overhang.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-compile](#search-compile)
 * Used by [search-clip-ends](#search-clip-ends)
@@ -4091,14 +4091,14 @@ Clipping charges each record side separately and preserves individual byte count
 
 Clipped traceback reproduces the scored span, cost and original oriented ranges without emitting clipped bytes as runs.
 
-**Partial** Exhaustive short tests bound prices and replay. Tie-specific start selection still depends on scalar versus packed agreement.
+**Partial** The short products include origin and operation ties. Long grouped scans still require the same virtual endpoint and rounded clip prices as recovery.
 
-**Comparison** Replay returned clipped scripts on their actual slices and compare the price with an enumerated minimum.
+**Comparison** Replay independently priced scripts and compare the winning origin and backward edit priority at the discounted edges.
 
-[Record](claims/search.toml#L308) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs)
+[Record](claims/search.toml#L330) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs) · [Argument 1](../../docs/proofs/lossless-search.md#which-span-pays-for-an-end)
 
 * Source — [src/search/overhang.rs](../../src/search/overhang.rs), [src/search.rs](../../src/search.rs)
-* Compare — [src/search/overhang.rs](../../src/search/overhang.rs)
+* Compare — [src/search/overhang.rs](../../src/search/overhang.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/overhang.rs](../../src/search/overhang.rs), [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-clip-ends](#search-clip-ends), [search-orientation](#search-orientation), [path-ops](#path-ops)
 * Used by [cli-hits](#cli-hits), [search-recover](#search-recover)
@@ -4123,7 +4123,7 @@ A shared two-strand scan delivers all forward hits first and a complete reverse 
 
 **Comparison** Compare a paired scan with separately collected orientations and compute expected scores directly on regularly separated repeats.
 
-[Record](claims/search.toml#L435) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs)
+[Record](claims/search.toml#L470) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam)
 
 * Source — [src/search/hits.rs](../../src/search/hits.rs)
 * Compare — [src/search/hits.rs](../../src/search/hits.rs)
@@ -4135,12 +4135,15 @@ A shared two-strand scan delivers all forward hits first and a complete reverse 
 
 Alternative enumeration suppresses only the excluded terminal gaps, opposing gaps and detours breaking an admissible exact run.
 
-**Gap** No complete independent enumerator here for the combined detour, clipping and span-admission rules. Keep a gap for that comparison.
+**Partial** Complete products cover short words at small edit budgets. The stack, restored diagonal entries and pending span checks still need inspection for longer paths.
 
-[Record](claims/search.toml#L581) · [Contract](../../docs/search.md#exploring-alternative-paths)
+**Comparison** Enumerate forward scripts from every legal start without filling a matrix. Inspect the complete geometry for crossings, exact replacements and gap exclusions. Compare the full multiset at each end, preserving order between ends.
+
+[Record](claims/search.toml#L622) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search/alternatives.rs](../../src/search/alternatives.rs)
-* Regression — [src/search/alternatives.rs](../../src/search/alternatives.rs), [src/search/tests.rs](../../src/search/tests.rs)
+* Compare — [tests/search_paths.rs](../../tests/search_paths.rs)
+* Regression — [src/search/alternatives.rs](../../src/search/alternatives.rs), [src/search/tests.rs](../../src/search/tests.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Requires [search-bounds](#search-bounds)
 * Used by [cli-totals](#cli-totals), [python-panel](#python-panel), [search-leaves](#search-leaves)
 
@@ -4150,12 +4153,12 @@ Every scoring, filtering and replay path uses the configured pairwise symbol rel
 
 **Partial** The scalar test uses a subset of ambiguity codes. It does not exhaust the external equality table or word widths.
 
-**Comparison** Use literal base sets for the sampled ambiguity codes in the scalar recurrence and in a separate run replay.
+**Comparison** Use literal base sets for the sampled ambiguity codes in the scalar recurrence and in a separate run replay. Compare whole edit words with independent base sets including all ambiguity codes, U and an incompatible target byte.
 
-[Record](claims/search.toml#L27) · [Contract](../../docs/search.md#searching-records-in-rust)
+[Record](claims/search.toml#L27) · [Contract](../../docs/search.md#searching-records-in-rust) · [Argument 1](../../docs/proofs/lossless-search.md#which-span-pays-for-an-end)
 
 * Source — [src/search/dna.rs](../../src/search/dna.rs), [src/search.rs](../../src/search.rs)
-* Compare — [tests/search.rs](../../tests/search.rs)
+* Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/hits.rs](../../src/search/hits.rs), [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-compile](#search-compile)
 * Used by [python-panel](#python-panel), [search-orientation](#search-orientation)
@@ -4164,11 +4167,14 @@ Every scoring, filtering and replay path uses the configured pairwise symbol rel
 
 Alignment enumeration tests N acceptance on each complete path even when the optimal span at that end fails.
 
-**Partial** Path count can be exponential. Small fixtures establish selected cases only.
+**Partial** The complete short-word oracle is exponential. Long rejected runs and large branching factors still need separate bounds.
 
-[Record](claims/search.toml#L608) · [Contract](../../docs/search.md#exploring-alternative-paths)
+**Comparison** Compare independent leaf words and admissible spans at each end with collection and partial traversal. Include a positive-price tie whose chosen ordinary span fails.
+
+[Record](claims/search.toml#L657) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-ties-pass-the-n-limit) · [Argument 2](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/alternatives.rs](../../src/search/alternatives.rs), [src/search/dna.rs](../../src/search/dna.rs)
+* Compare — [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/alternatives.rs](../../src/search/alternatives.rs), [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-distinct](#search-distinct), [search-all](#search-all)
 * Used by [search-presence](#search-presence), [search-prune](#search-prune)
@@ -4179,12 +4185,12 @@ Minima reports the rightmost end of every descending minimum plateau, separately
 
 **Partial** Single-lane state relies on strictly positive owned ends. Testing a window in isolation cannot check delayed emission.
 
-**Comparison** Inspect both neighboring prices of each entire plateau in the scalar row after applying the exact-span filter.
+**Comparison** Inspect both neighbors of maximal flat intervals after removing rejected ends, including virtual and real ends in the same stream.
 
-[Record](claims/search.toml#L369) · [Contract](../../docs/search.md#choosing-which-hits-to-report)
+[Record](claims/search.toml#L400) · [Contract](../../docs/search.md#choosing-which-hits-to-report) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam)
 
 * Source — [src/search/hits.rs](../../src/search/hits.rs), [src/search/batch.rs](../../src/search/batch.rs)
-* Compare — [tests/search.rs](../../tests/search.rs)
+* Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/hits.rs](../../src/search/hits.rs), [src/search/tests.rs](../../src/search/tests.rs), [src/search/batch.rs](../../src/search/batch.rs)
 * Requires [search-all](#search-all)
 * Used by [cli-windows](#cli-windows), [search-restart](#search-restart)
@@ -4195,12 +4201,12 @@ Each pattern contributes its forward lane and exactly the requested distinct rev
 
 **Partial** The graph strand contract differs for asymmetric end permissions. U and T have equal masks but distinct bytes.
 
-**Comparison** Build reverse complements using a test table and derive expected lane multiplicity from normalized byte equality.
+**Comparison** Build reverse complements using a test table and derive expected lane multiplicity from normalized byte equality. Compare modes with independently folded and reverse-complemented queries including an identical orientation and clipped spans.
 
-[Record](claims/search.toml#L60) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs)
+[Record](claims/search.toml#L62) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs) · [Argument 1](../../docs/proofs/lossless-search.md#which-span-pays-for-an-end)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/dna.rs](../../src/search/dna.rs), [src/search/batch.rs](../../src/search/batch.rs)
-* Compare — [tests/search.rs](../../tests/search.rs)
+* Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-equality](#search-equality)
 * Used by [cli-patterns](#cli-patterns), [search-clip-trace](#search-clip-trace), [search-routes](#search-routes)
@@ -4213,7 +4219,7 @@ Raw preparation and valid prepared records give the same normalized bytes, recor
 
 **Comparison** Compare raw and independently folded, certified records with one scalar calculation per record, including uncertified N.
 
-[Record](claims/search.toml#L89) · [Contract](../../docs/search.md#streaming-and-prepared-records)
+[Record](claims/search.toml#L95) · [Contract](../../docs/search.md#streaming-and-prepared-records)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/prepare.rs](../../src/search/prepare.rs), [src/search/dna.rs](../../src/search/dna.rs), [src/search/batch.rs](../../src/search/batch.rs)
 * Compare — [tests/search.rs](../../tests/search.rs)
@@ -4227,12 +4233,12 @@ Presence succeeds exactly when the requested selection admits a result in this r
 
 **Partial** Early exit commits only existence. The order of work and errors among unvisited records is not a result guarantee.
 
-**Comparison** Compare the boolean with nonemptiness of independently selected scalar results, including an all-rejected record.
+**Comparison** Compare contains and each record flag against nonemptiness of independently selected endpoints or admissible complete words.
 
-[Record](claims/search.toml#L523) · [Contract](../../docs/search.md#streaming-and-prepared-records)
+[Record](claims/search.toml#L561) · [Contract](../../docs/search.md#streaming-and-prepared-records) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/hits.rs](../../src/search/hits.rs), [src/search/batch.rs](../../src/search/batch.rs)
-* Compare — [tests/search.rs](../../tests/search.rs)
+* Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-restart](#search-restart), [search-leaves](#search-leaves)
 * Used by [cli-totals](#cli-totals), [sdk-search](#sdk-search), [search-visitors](#search-visitors)
@@ -4243,9 +4249,12 @@ Prune suppresses descendants of just the visited suffix. Break terminates the en
 
 **Partial** Pruning deliberately changes the enumeration. There is no guarantee that unvisited siblings are cheaper or more expensive.
 
-[Record](claims/search.toml#L636) · [Contract](../../docs/search.md#exploring-alternative-paths)
+**Comparison** Check the full leaves with forward scripts. For every callback remove just longer words with that suffix from the uninterrupted traversal. Compare every break with the corresponding prefix.
+
+[Record](claims/search.toml#L694) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/alternatives.rs](../../src/search/alternatives.rs)
+* Compare — [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/alternatives.rs](../../src/search/alternatives.rs), [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-leaves](#search-leaves)
 * Used by [search-visitors](#search-visitors)
@@ -4258,7 +4267,7 @@ Ordinary path delivery realizes the selected end, score and pattern interval in 
 
 **Comparison** Rescore every edit on oriented literal base sets, checking consumption, coalescing and the independently selected endpoint price.
 
-[Record](claims/search.toml#L492) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs)
+[Record](claims/search.toml#L529) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs) · [Argument 1](../../docs/proofs/lossless-search.md#which-span-pays-for-an-end)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/dna.rs](../../src/search/dna.rs), [src/path.rs](../../src/path.rs)
 * Compare — [tests/search.rs](../../tests/search.rs)
@@ -4274,7 +4283,7 @@ Parallel collection and full-record restart preserve order, multiplicity and sel
 
 **Comparison** Replay and compare the full ordered output with scalar rows, including dense results beyond the collection threshold and buffer reuse with fewer lanes.
 
-[Record](claims/search.toml#L460) · [Contract](../../docs/search.md#streaming-and-prepared-records)
+[Record](claims/search.toml#L496) · [Contract](../../docs/search.md#streaming-and-prepared-records) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam)
 
 * Source — [src/search/batch.rs](../../src/search/batch.rs)
 * Compare — [tests/search.rs](../../tests/search.rs)
@@ -4290,7 +4299,7 @@ Scheduling by width and orientation neither drops nor duplicates a lane when gro
 
 **Comparison** Build expected rows one pattern at a time, then compare all original pattern indices after panel and single-query searches.
 
-[Record](claims/search.toml#L126) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs)
+[Record](claims/search.toml#L132) · [Contract](../../docs/search.md#searching-multiple-records-and-allowing-overhangs)
 
 * Source — [src/search/batch.rs](../../src/search/batch.rs), [src/search/dna.rs](../../src/search/dna.rs)
 * Compare — [tests/search.rs](../../tests/search.rs)
@@ -4306,7 +4315,7 @@ Only ends with entirely clean read history can bypass ambiguity-aware scoring. S
 
 **Comparison** Compare with complete scalar rows across clean, ambiguous and long N runs. Only the exact case restricts the N fraction.
 
-[Record](claims/search.toml#L160) · [Contract](../../docs/search.md#choosing-which-hits-to-report)
+[Record](claims/search.toml#L166) · [Contract](../../docs/search.md#choosing-which-hits-to-report)
 
 * Source — [src/search/dna.rs](../../src/search/dna.rs), [src/endpoints.rs](../../src/endpoints.rs)
 * Compare — [tests/search.rs](../../tests/search.rs)
@@ -4318,14 +4327,14 @@ Only ends with entirely clean read history can bypass ambiguity-aware scoring. S
 
 Ordinary IUPAC modes test the chosen optimal span against the N fraction before selecting hits.
 
-**Partial** The scalar check fixes the span at zero edits. Different optimal positive-cost starts need separate policy tests. The general fuzz comparison uses a permissive fraction.
+**Partial** Short tied starts and one binary32 neighbor are exercised. Long ambiguous windows still need consistent span choices between scanner and traceback.
 
-**Comparison** For zero edits the start is fixed. Scan those exact bytes for N and remove rejected ends before selecting the winner.
+**Comparison** For exact hits inspect the fixed span. For positive ties enumerate legal words first, rank the origins and only then test the chosen target fraction. Check both directions of disagreement.
 
-[Record](claims/search.toml#L193) · [Contract](../../docs/search.md#choosing-which-hits-to-report)
+[Record](claims/search.toml#L199) · [Contract](../../docs/search.md#choosing-which-hits-to-report) · [Argument 1](../../docs/proofs/lossless-search.md#which-ties-pass-the-n-limit)
 
 * Source — [src/search/dna.rs](../../src/search/dna.rs), [src/search/overhang.rs](../../src/search/overhang.rs), [src/search.rs](../../src/search.rs)
-* Compare — [tests/search.rs](../../tests/search.rs)
+* Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/tests.rs](../../src/search/tests.rs), [src/search/overhang.rs](../../src/search/overhang.rs)
 * Requires [search-runs](#search-runs)
 * Used by [cli-patterns](#cli-patterns), [search-chunks](#search-chunks)
@@ -4336,12 +4345,12 @@ Public visitors observe record order on the calling thread with one End per succ
 
 **Partial** Parallel preparation can fail before any delivery. No promise to roll back previously emitted successful events.
 
-**Comparison** Compare success events with scalar endpoint lists and nonempty flags per record in order. Visitor errors have separate regression cases.
+**Comparison** Compare each success event with independently selected scripts and record flags. Interrupt at every callback and check the entire prefix, error identity and next successful use.
 
-[Record](claims/search.toml#L660) · [Contract](../../docs/search.md#handling-errors)
+[Record](claims/search.toml#L721) · [Contract](../../docs/search.md#handling-errors) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam) · [Argument 2](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/error.rs](../../src/search/error.rs), [src/search/hits.rs](../../src/search/hits.rs)
-* Compare — [tests/search.rs](../../tests/search.rs)
+* Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
 * Regression — [src/search/tests.rs](../../src/search/tests.rs), [src/search/hits.rs](../../src/search/hits.rs)
 * Requires [search-presence](#search-presence), [search-recover](#search-recover), [search-prune](#search-prune)
 * Used by [cli-totals](#cli-totals), [sdk-search](#sdk-search)

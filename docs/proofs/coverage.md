@@ -97,7 +97,7 @@ file hashes cannot provide those conclusions.
 
 - **Partial** means a repeatable check covers some part of the obligation.
 - **Gap** names a missing argument or comparison. A regression can still
-  demonstrate a boundary. See [alternative paths](inventory.md#search-distinct).
+  demonstrate a boundary. Record the missing implication and a check that would supply it.
 - **Limit** records an intentional restriction or a conclusion the API
   cannot support. See [consensus accuracy](inventory.md#robust-accuracy).
 - **Unavailable** is for relevant evidence that cannot currently be

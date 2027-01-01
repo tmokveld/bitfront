@@ -42,11 +42,13 @@ code = [
   "src/search.rs#normalize",
 ]
 contract = "docs/search.md#searching-records-in-rust"
+argument = ["docs/proofs/lossless-search.md#which-span-pays-for-an-end"]
 compare = [
   "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
   "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+  "tests/search_paths.rs#ambiguity_unequal_spans_and_two_t_positions",
 ]
-control = "Use literal base sets for the sampled ambiguity codes in the scalar recurrence and in a separate run replay."
+control = "Use literal base sets for the sampled ambiguity codes in the scalar recurrence and in a separate run replay. Compare whole edit words with independent base sets including all ambiguity codes, U and an incompatible target byte."
 tests = [
   "src/search/hits.rs#clean_target_does_not_make_ambiguous_patterns_literal",
   "src/search/tests.rs#rejected_ends_split_plateaus_before_strand_and_best_selection",
@@ -73,8 +75,12 @@ code = [
   "src/search/batch.rs#split",
 ]
 contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
-compare = ["tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks"]
-control = "Build reverse complements using a test table and derive expected lane multiplicity from normalized byte equality."
+argument = ["docs/proofs/lossless-search.md#which-span-pays-for-an-end"]
+compare = [
+  "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
+  "tests/search_paths.rs#ambiguity_unequal_spans_and_two_t_positions",
+]
+control = "Build reverse complements using a test table and derive expected lane multiplicity from normalized byte equality. Compare modes with independently folded and reverse-complemented queries including an identical orientation and clipped spans."
 tests = [
   "src/search/tests.rs#panel_preserves_indices_orientation_and_order_across_records",
   "src/search/tests.rs#exact_panel_paths_use_the_verified_end_on_both_strands",
@@ -206,8 +212,13 @@ code = [
   "src/search.rs#plan",
 ]
 contract = "docs/search.md#choosing-which-hits-to-report"
-compare = ["tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection"]
-control = "For zero edits the start is fixed. Scan those exact bytes for N and remove rejected ends before selecting the winner."
+argument = ["docs/proofs/lossless-search.md#which-ties-pass-the-n-limit"]
+compare = [
+  "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+  "tests/search_paths.rs#tied_positive_spans_disagree_before_selection",
+  "tests/search_paths.rs#ambiguity_unequal_spans_and_two_t_positions",
+]
+control = "For exact hits inspect the fixed span. For positive ties enumerate legal words first, rank the origins and only then test the chosen target fraction. Check both directions of disagreement."
 tests = [
   "src/search/tests.rs#rejected_ends_split_plateaus_before_strand_and_best_selection",
   "src/search/overhang.rs#iupac_filter_uses_the_traced_span_at_both_edges",
@@ -216,7 +227,7 @@ tests = [
 support = ["fuzz/fuzz_targets/search.rs"]
 requires = ["search-runs"]
 status = "partial"
-open = "The scalar check fixes the span at zero edits. Different optimal positive-cost starts need separate policy tests. The general fuzz comparison uses a permissive fraction."
+open = "Short tied starts and one binary32 neighbor are exercised. Long ambiguous windows still need consistent span choices between scanner and traceback."
 review = "Recheck equal fractions, tied suffix lengths, clipped spans and all-N text before changing any selection order."
 
 [search-chunks]
@@ -236,7 +247,10 @@ code = [
   "src/search/dna.rs#interior",
 ]
 contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
-argument = ["docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends"]
+argument = [
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+  "docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam",
+]
 compare = ["tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates"]
 control = "Score whole records in scalar rows around the 128 KiB boundary and compare the ordered event stream from both small and larger panels."
 tests = [
@@ -265,8 +279,12 @@ code = [
   "src/search/overhang.rs#boundary",
 ]
 contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
-compare = ["src/search/overhang.rs#clipped_ends_and_paths_match_exhaustive_spans"]
-control = "Price every admissible clipped span on tiny strings and compare with the optimized row and recovered paths."
+argument = ["docs/proofs/lossless-search.md#which-span-pays-for-an-end"]
+compare = [
+  "src/search/overhang.rs#clipped_ends_and_paths_match_exhaustive_spans",
+  "tests/search_paths.rs#complete_script_products",
+]
+control = "Enumerate each valid query and target interval and compare all affordable words using separate small binary32 clip products."
 tests = ["src/search/tests.rs#large_clip_penalties_count_individual_bytes"]
 requires = ["search-compile"]
 status = "partial"
@@ -292,8 +310,12 @@ code = [
   "src/search.rs#endpoint",
 ]
 contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
-compare = ["src/search/overhang.rs#clipped_ends_and_paths_match_exhaustive_spans"]
-control = "Enumerate small clipped spans and compare each eligible real or virtual end with its brute-force price."
+argument = ["docs/proofs/lossless-search.md#which-span-pays-for-an-end"]
+compare = [
+  "src/search/overhang.rs#clipped_ends_and_paths_match_exhaustive_spans",
+  "tests/search_paths.rs#complete_script_products",
+]
+control = "Enumerate clipped spans and forward words. Compare the price and order of every real and virtual end, including true record seams."
 tests = [
   "src/search/tests.rs#clipped_modes_merge_plateaus_and_preserve_real_coordinates",
   "src/search/tests.rs#real_and_virtual_ends_belong_to_exactly_one_chunk",
@@ -302,7 +324,7 @@ tests = [
 support = ["fuzz/fuzz_targets/search.rs"]
 requires = ["search-clip-price", "search-chunks"]
 status = "partial"
-open = "Brute force covers short binary strings. Grouped edge execution relies on a dependency with matching rounding and endpoint semantics."
+open = "Short products include ambiguous bases, both orientations and mixed clips. Large grouped windows still depend on matching rounding and ownership."
 review = "Test overlapping edge windows, a single target byte and a plateau crossing the last real end."
 
 [search-clip-trace]
@@ -320,8 +342,13 @@ code = [
   "src/search.rs#endpoint",
 ]
 contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
-compare = ["src/search/overhang.rs#clipped_ends_and_paths_match_exhaustive_spans"]
-control = "Replay returned clipped scripts on their actual slices and compare the price with an enumerated minimum."
+argument = ["docs/proofs/lossless-search.md#which-span-pays-for-an-end"]
+compare = [
+  "src/search/overhang.rs#clipped_ends_and_paths_match_exhaustive_spans",
+  "tests/search_paths.rs#complete_script_products",
+  "tests/search_paths.rs#ambiguity_unequal_spans_and_two_t_positions",
+]
+control = "Replay independently priced scripts and compare the winning origin and backward edit priority at the discounted edges."
 tests = [
   "src/search/overhang.rs#iupac_filter_uses_the_traced_span_at_both_edges",
   "src/search/tests.rs#clipped_modes_merge_plateaus_and_preserve_real_coordinates",
@@ -330,7 +357,7 @@ tests = [
 support = ["fuzz/fuzz_targets/search.rs"]
 requires = ["search-clip-ends", "search-orientation", "path-ops"]
 status = "partial"
-open = "Exhaustive short tests bound prices and replay. Tie-specific start selection still depends on scalar versus packed agreement."
+open = "The short products include origin and operation ties. Long grouped scans still require the same virtual endpoint and rounded clip prices as recovery."
 review = "Check right clip plus a left discount, reversed original offsets, a filtered tie and a failed reserve."
 
 [search-all]
@@ -349,12 +376,16 @@ code = [
   "src/search.rs#search_prepared",
 ]
 contract = "docs/search.md#choosing-which-hits-to-report"
-argument = ["docs/proofs/lossless-search.md#what-must-survive-a-filter"]
+argument = [
+  "docs/proofs/lossless-search.md#what-must-survive-a-filter",
+  "docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam",
+]
 compare = [
   "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
   "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+  "tests/search_paths.rs#complete_script_products",
 ]
-control = "Enumerate affordable columns of every scalar row separately, preserving duplicate query IDs and both orientations."
+control = "Compare scalar rows and affordable forward scripts per end. Retain record order, duplicate query IDs and the configured strand policy."
 tests = [
   "src/search/tests.rs#rejected_ends_split_plateaus_before_strand_and_best_selection",
   "src/search/tests.rs#real_and_virtual_ends_belong_to_exactly_one_chunk",
@@ -383,11 +414,13 @@ code = [
   "src/search/batch.rs#collect",
 ]
 contract = "docs/search.md#choosing-which-hits-to-report"
+argument = ["docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam"]
 compare = [
   "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
   "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+  "tests/search_paths.rs#complete_script_products",
 ]
-control = "Inspect both neighboring prices of each entire plateau in the scalar row after applying the exact-span filter."
+control = "Inspect both neighbors of maximal flat intervals after removing rejected ends, including virtual and real ends in the same stream."
 tests = [
   "src/search/hits.rs#plateau_direction_survives_multiple_batches",
   "src/search/tests.rs#rejected_ends_split_plateaus_before_strand_and_best_selection",
@@ -415,11 +448,13 @@ code = [
   "src/infix.rs#best_endpoint",
 ]
 contract = "docs/search.md#choosing-which-hits-to-report"
+argument = ["docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam"]
 compare = [
   "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
   "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+  "tests/search_paths.rs#complete_script_products",
 ]
-control = "Take a stable minimum by price over scalar candidates already ordered by strand and increasing end."
+control = "Minimize over complete scalar rows and independent forward words by price, strand and virtual end, after span admission."
 tests = [
   "src/search/hits.rs#paired_chunks_preserve_strand_order_and_forward_ties",
   "src/search/hits.rs#paired_best_keeps_searching_after_a_forward_near_match",
@@ -445,6 +480,7 @@ code = [
   "src/search/hits.rs#visit",
 ]
 contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+argument = ["docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam"]
 compare = [
   "src/search/hits.rs#dense_reverse_fallback_never_replays_a_prefix_twice",
   "src/search/hits.rs#dense_reverse_runs_preserve_every_score_and_minimum",
@@ -475,6 +511,7 @@ code = [
   "src/search/batch.rs#individual",
 ]
 contract = "docs/search.md#streaming-and-prepared-records"
+argument = ["docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam"]
 compare = ["tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates"]
 control = "Replay and compare the full ordered output with scalar rows, including dense results beyond the collection threshold and buffer reuse with fewer lanes."
 tests = [
@@ -504,6 +541,7 @@ code = [
   "src/path.rs#from_edlib",
 ]
 contract = "docs/search.md#searching-multiple-records-and-allowing-overhangs"
+argument = ["docs/proofs/lossless-search.md#which-span-pays-for-an-end"]
 compare = [
   "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
   "tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates",
@@ -536,11 +574,13 @@ code = [
   "src/search/batch.rs#individual",
 ]
 contract = "docs/search.md#streaming-and-prepared-records"
+argument = ["docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam"]
 compare = [
   "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
   "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
+  "tests/search_paths.rs#each_detail_stops_on_the_exact_visitor_error_and_reuses_storage",
 ]
-control = "Compare the boolean with nonemptiness of independently selected scalar results, including an all-rejected record."
+control = "Compare contains and each record flag against nonemptiness of independently selected endpoints or admissible complete words."
 tests = [
   "src/search/tests.rs#alternative_spans_are_filtered_individually_in_both_entry_points",
   "src/search/tests.rs#clipped_modes_merge_plateaus_and_preserve_real_coordinates",
@@ -569,6 +609,7 @@ code = [
   "src/search.rs#walk",
 ]
 contract = "docs/search.md#exploring-alternative-paths"
+argument = ["docs/proofs/lossless-search.md#which-alternative-words-survive"]
 compare = ["src/search/overhang.rs#alternative_bounds_discount_only_the_original_left_edge"]
 control = "Brute-force prefix costs on small examples establish a ceiling for each proposed lower bound."
 tests = ["src/search/alternatives.rs#clips_both_ends_once_and_charges_excess_as_insertions"]
@@ -583,7 +624,7 @@ claim = "Alternative enumeration suppresses only the excluded terminal gaps, opp
 for_each = "All affordable distinct tracebacks, including tied placements of a gap or a more expensive eligible substitution."
 boundary = "A match resets gap direction, a mismatch does not. A shortcut at a different end can suppress a branch only when that span passes the filter. Revisit deferred ends at a known start."
 assumes = "Backtracking restores the previous departure for each diagonal and any pending endpoint check. Exact runs use configured symbol compatibility."
-case = "GATTC against GATC can delete either copy of T at the same price. Both placements must survive."
+case = "GATTC against GATC can insert either query T at the same price. Both placements must survive."
 code = [
   "src/search/alternatives.rs#Position",
   "src/search/alternatives.rs#step",
@@ -594,15 +635,23 @@ code = [
   "src/search/alternatives.rs#Frame",
 ]
 contract = "docs/search.md#exploring-alternative-paths"
+argument = ["docs/proofs/lossless-search.md#which-alternative-words-survive"]
+compare = [
+  "tests/search_paths.rs#complete_script_products",
+  "tests/search_paths.rs#ambiguity_unequal_spans_and_two_t_positions",
+  "tests/search_paths.rs#longer_script_products",
+]
+control = "Enumerate forward scripts from every legal start without filling a matrix. Inspect the complete geometry for crossings, exact replacements and gap exclusions. Compare the full multiset at each end, preserving order between ends."
 tests = [
   "src/search/alternatives.rs#keeps_tied_gap_placements_and_more_expensive_substitutions",
   "src/search/alternatives.rs#spare_budget_does_not_break_up_an_exact_run",
   "src/search/tests.rs#only_admissible_exact_runs_suppress_alternatives_at_other_ends",
+  "tests/search_paths.rs#the_comparison_detects_missing_duplicate_reordered_and_filtered_paths",
 ]
 support = ["fuzz/fuzz_targets/search.rs"]
 requires = ["search-bounds"]
-status = "gap"
-open = "No complete independent enumerator here for the combined detour, clipping and span-admission rules. Keep a gap for that comparison."
+status = "partial"
+open = "Complete products cover short words at small edit budgets. The stack, restored diagonal entries and pending span checks still need inspection for longer paths."
 review = "Enumerate short scripts allowing tied gaps, an intervening mismatch and a filtered exact run at another end."
 
 [search-leaves]
@@ -621,6 +670,15 @@ code = [
   "src/search/dna.rs#permits",
 ]
 contract = "docs/search.md#exploring-alternative-paths"
+argument = [
+  "docs/proofs/lossless-search.md#which-ties-pass-the-n-limit",
+  "docs/proofs/lossless-search.md#which-alternative-words-survive",
+]
+compare = [
+  "tests/search_paths.rs#tied_positive_spans_disagree_before_selection",
+  "tests/search_paths.rs#pruning_a_suffix_preserves_siblings_and_later_lanes",
+]
+control = "Compare independent leaf words and admissible spans at each end with collection and partial traversal. Include a positive-price tie whose chosen ordinary span fails."
 tests = [
   "src/search/alternatives.rs#rejected_wildcard_match_does_not_hide_a_shorter_path",
   "src/search/tests.rs#alternative_spans_are_filtered_individually_in_both_entry_points",
@@ -630,7 +688,7 @@ tests = [
 support = ["fuzz/fuzz_targets/search.rs"]
 requires = ["search-distinct", "search-all"]
 status = "partial"
-open = "Path count can be exponential. Small fixtures establish selected cases only."
+open = "The complete short-word oracle is exponential. Long rejected runs and large branching factors still need separate bounds."
 review = "Check complete-only shortcuts, partial output and tied paths with distinct starts separately."
 
 [search-prune]
@@ -648,6 +706,9 @@ code = [
   "src/search/alternatives.rs#Choice",
 ]
 contract = "docs/search.md#exploring-alternative-paths"
+argument = ["docs/proofs/lossless-search.md#which-alternative-words-survive"]
+compare = ["tests/search_paths.rs#pruning_a_suffix_preserves_siblings_and_later_lanes"]
+control = "Check the full leaves with forward scripts. For every callback remove just longer words with that suffix from the uninterrupted traversal. Compare every break with the corresponding prefix."
 tests = [
   "src/search/alternatives.rs#pruning_one_suffix_preserves_its_siblings_and_break_stops_the_walk",
   "src/search/tests.rs#scoped_pruning_and_global_stop_survive_record_and_strand_dispatch",
@@ -676,8 +737,15 @@ code = [
   "src/search/hits.rs#scan_ordered",
 ]
 contract = "docs/search.md#handling-errors"
-compare = ["tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates"]
-control = "Compare success events with scalar endpoint lists and nonempty flags per record in order. Visitor errors have separate regression cases."
+argument = [
+  "docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam",
+  "docs/proofs/lossless-search.md#which-alternative-words-survive",
+]
+compare = [
+  "tests/search.rs#prepared_records_keep_boundary_hits_and_restart_without_duplicates",
+  "tests/search_paths.rs#each_detail_stops_on_the_exact_visitor_error_and_reuses_storage",
+]
+control = "Compare each success event with independently selected scripts and record flags. Interrupt at every callback and check the entire prefix, error identity and next successful use."
 tests = [
   "src/search/tests.rs#visitor_failure_keeps_its_origin_across_streamed_and_buffered_records",
   "src/search/tests.rs#search_errors_keep_the_alignment_cause_when_converted_to_io",
