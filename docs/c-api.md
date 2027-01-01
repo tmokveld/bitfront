@@ -186,6 +186,41 @@ no path. The result and CIGAR can be shared for reading until
 only some rows succeeded. Both graph destructors accept `NULL`. As with
 pair batches, keep the shared library loaded for the process lifetime.
 
+### Select the graph query strand
+
+The four `_stranded` functions take a `uint32_t` policy immediately
+before the output pointer. The other arguments match the corresponding
+graph calls above. Use `BITFRONT_STRANDS_FORWARD` for arbitrary supplied
+bytes, `BITFRONT_STRANDS_REVERSE` for the DNA reverse complement, or
+`BITFRONT_STRANDS_BOTH` for the best of the two. `BITFRONT_STRANDS_AUTO`
+is invalid here. The graph stays forward. Forward wins a tie on minimum
+cost or maximum local similarity. Reverse and both require DNA IUPAC
+letters throughout the query, excluding U. Comparisons remain literal
+and case sensitive. Query allowances apply in original read order.
+
+| Operation | Reading the result |
+| --- | --- |
+| `bitfront_graph_score_stranded` | Check the returned status before reading the `bitfront_graph_score_result`. |
+| `bitfront_graph_score_many_stranded` | Provide one such record per query. Check each `status` after a successful call. A missing or failed slot has zero `score` and `strand`. |
+| `bitfront_graph_align_stranded` | On success, use index 0 in the owned graph results. |
+| `bitfront_graph_align_many_stranded` | Use the original query index for every accessor, including after a failed row. |
+
+A successful score record gives `score` and `strand`. For paths,
+`bitfront_graph_results_strand(results, i, &strand)` writes an `int32_t`
+and returns the same row status as `bitfront_graph_results_get`.
+Winners are `BITFRONT_FORWARD` (+1) or `BITFRONT_REVERSE` (−1).
+Legacy path results always report forward. On reverse, complement and
+reverse the original `[query_start, query_end)` slice for replay. Keep
+the walk and runs in stored order, including `I` for query insertions.
+
+`BITFRONT_INVALID_DNA` identifies a bad query. A failure on either
+requested strand fails the query. The new score array has its own
+element type. The old options, score and hit layouts, ABI major and
+ownership rules are unchanged. Release the path handle once with
+`bitfront_graph_results_free`. See the installed
+[C score batch](../bitfront-c/examples/graph_strands.c) and
+[C++ local alignment](../bitfront-c/examples/graph_strands.cpp).
+
 ### Compile and reuse a panel
 
 Call `bitfront_search_options_init(&o, sizeof o)` on a `bitfront_search_options` or pass `NULL` for defaults. `bitfront_searcher_new` compiles one or more patterns, preserving duplicates and indices. `max_distance` must be smaller than every pattern length. The defaults are exact matching with case-insensitive IUPAC ambiguity, both strands and a maximum `N` fraction of 0.2 per matched target span. For arbitrary binary patterns set `alphabet = BITFRONT_LITERAL`; automatic strand selection then uses only the forward pattern. `BITFRONT_DNA` requires A/C/G/T patterns.
@@ -194,7 +229,7 @@ Reuse the searcher with `bitfront_contains`, `bitfront_search` or `bitfront_sear
 
 ## Errors, memory and threads
 
-`bitfront_status` is a signed 32-bit integer. `BITFRONT_OK` (0) means success. `BITFRONT_MISS` (1) means the optimum was excluded. For batches, check the call first, then each score's `status` or the return from `bitfront_results_get`. A miss does not shift later indices. Negative values indicate errors: invalid arguments (−1), invalid options (−2), overflow or storage limits (−3), invalid panel or cutoff (−4), bad index (−5), a caught panic (−6), or invalid graph data or topology (−7). Use `bitfront_status_message(s)` for display, never for control flow. No thread-local last-error state is needed.
+`bitfront_status` is a signed 32-bit integer. `BITFRONT_OK` (0) means success. `BITFRONT_MISS` (1) means the optimum was excluded. For batches, check the call first, then each score's `status` or the return from `bitfront_results_get`. A miss does not shift later indices. Negative values indicate errors: invalid arguments (−1), invalid options (−2), overflow or storage limits (−3), invalid panel or cutoff (−4), bad index (−5), a caught panic (−6), invalid graph data or topology (−7), or invalid graph query DNA (−8). Use `bitfront_status_message(s)` for display, never for control flow. No thread-local last-error state is needed.
 
 - Keep each input and array readable, contiguous, initialized and unchanged through return. Counts are elements; lengths are bytes. `NULL` is valid for zero-length buffers and zero-count arrays. Positive lengths must fit `PTRDIFF_MAX` in bytes. Even valid sizes can exceed algorithm limits; for example, local alignment requires a combined length below `INT32_MAX`.
 - Output pointers must be writable, naturally aligned and disjoint from inputs and each other. Handle outputs require fresh slots and become `NULL` on miss or error. Do not read other outputs unless the call succeeded. Discard the entire batch on error.

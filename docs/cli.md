@@ -300,8 +300,8 @@ resume a progressive alignment.
 Give one or more query files after the graph, with `--input-format auto`
 (default per file), `fasta`, `fastq` or `text`. Use `-` once, for the graph
 or queries. All inputs accept gzip, including concatenated members on stdin.
-The graph must reach EOF before queries begin. Comparisons use the literal
-bytes as supplied. FASTQ quality lengths are checked and scores ignore
+The graph must reach EOF before queries begin. Comparisons use literal
+bytes in the selected orientation. FASTQ quality lengths are checked and scores ignore
 quality values.
 
 - `--mode global` (default), `prefix` and `infix` align the whole query
@@ -319,6 +319,38 @@ quality values.
   Each mismatch costs `M`. A gap of length `n` costs `O + n * E`,
   taking the cheaper price for that entire gap with two lines. Only
   opening penalties may be zero.
+
+### Choose a query strand
+
+Omitting `--strand` keeps forward byte comparison and the original output
+columns. An explicit `--strand forward` accepts the same bytes and adds
+a `strand` field immediately after `score` in TSV and JSONL. The same
+field appears for `--strand reverse` and `--strand both`, for scores
+as well as paths. A hit has `+` or `-` for the actual winner. A miss
+has `.` in TSV or `null` in JSON.
+
+```sh
+printf '>minus\nGTCC\n' |
+  bitfront graph align tests/fixtures/graph/branch.gfa - \
+    --mode infix --strand both -k 0 --output-format gaf
+bitfront graph score tests/fixtures/graph/reads.bfg tests/fixtures/graph/strands.fa \
+  --mode local --min-score 4 --strand both --output-format jsonl
+printf '>clipped\nGTCCAA\n' |
+  bitfront graph align tests/fixtures/graph/ggac.gfa - \
+    --strand reverse --free-ends 0,2,0,0 -k 0
+```
+
+`reverse` uses the reverse complement of the original query. `both`
+minimizes cost or maximizes local similarity. Forward wins equal scores
+even across different paths. Either option requires DNA IUPAC letters
+in the whole query, excluding U. Complementation preserves case. Even
+in FASTA and FASTQ, `N` matches only `N`. The graph stays forward.
+Query allowances and output coordinates always refer to the original
+read. Replay a `-` hit against the reverse complement of the reported
+query slice. A strand gives no confidence estimate. See the
+[worked GAF row](graph-formats.md#gaf-placements).
+
+### Graph output and errors
 
 `--output-format tsv` (default, with header) and `jsonl` preserve one row
 per query in input order. `query_index` starts at zero across files.
@@ -345,7 +377,9 @@ sequence buffers, including reused capacity. The last record can exceed
 the target. The prepared graph, parser buffers, worker scratch and results
 are separate. A late failure retains preceding rows and reports the
 query index. With `--error-format json`, query failures include `file` and
-`query_index`. Malformed graph diagnostics include `file` and, when
+`query_index`. An invalid DNA byte has code `invalid_data` and includes the
+original zero-based `query_offset` and numeric `byte`. Malformed graph
+diagnostics include `file` and, when
 available, `line` and `field` or `section` and `record`. A complete
 all-miss batch succeeds.
 

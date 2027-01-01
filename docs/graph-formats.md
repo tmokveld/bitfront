@@ -144,8 +144,34 @@ query bytes and graph transitions. The first placement builds a reusable
 ID index. A miss, empty walk or alignment with no match or mismatch writes
 nothing and returns `false`. Select TSV or JSON Lines to retain every slot.
 
+For a `StrandPlacement` use `Target::write_stranded_gaf` with the full
+original read. The writer validates both ranges, the reverse alphabet,
+cut IDs, consecutive edges, edit lengths and literal equalities before
+writing any bytes. Use `Target::replay_stranded` to check these without
+formatting. Replay verifies the script and returns counts. It cannot
+establish optimality or recompute a weighted score without the prices.
+A reverse hit consumes the reverse complement of the reported interval.
+Segments always run forward, including in the `-` row.
+
+Run this from the repository root after `cargo build --release --locked`.
+The read `GTCC` becomes `GGAC` on the reverse strand.
+
+```sh
+printf '>minus\nGTCC\n' |
+  target/release/bitfront graph align tests/fixtures/graph/branch.gfa - \
+    --mode infix -k 0 --strand both --output-format gaf
+```
+
+```text
+minus	4	0	4	-	>left>c	4	0	4	4	4	255	cg:Z:4=	NM:i:0
+```
+
+The [Rust](../examples/graph_strands.rs) and [Python](../examples/graph_strands.py)
+examples assert this exact row, including the final line feed.
+
 The first five fields are the query name, full length, half-open start
-and end, and `+` for the supplied orientation. As in PAF, non-graphic
+and end in the original input, and `+` for the supplied orientation or
+`-` for a reverse-complemented query. As in PAF, non-graphic
 UTF-8 bytes, `%` and `*` in query names become uppercase `%HH` escapes.
 Empty query names are rejected. The next four fields are the oriented
 segment path, full path length and its half-open interval. A native graph

@@ -7,6 +7,11 @@
 //! The binary snapshot preserves all bytes, IDs and endpoint edges. Neither
 //! format resumes progressive construction.
 //!
+//! Export ordinary placements with [`Target::write_gaf`]. Pass the full
+//! original query and a [`super::StrandPlacement`] to [`Target::replay_stranded`]
+//! or [`Target::write_stranded_gaf`] for either query strand. Segment paths
+//! always run forward.
+//!
 //! ```
 //! use bitfront::graph::{Aligner, io::Target};
 //! let target = Target::read_gfa(&b"S\tleft\tGGA\nS\tright\tCT\nL\tleft\t+\tright\t+\t0M\n"[..])?;
