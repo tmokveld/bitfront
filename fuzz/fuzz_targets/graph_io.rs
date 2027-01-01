@@ -1,6 +1,10 @@
 #![no_main]
 
-use bitfront::graph::{Aligner, Dag, io::Target};
+use bitfront::graph::{
+    Aligner, Dag, LocalAligner, Strand, StrandPolicy,
+    batch::{self, Mode, Scoring},
+    io::Target,
+};
 use libfuzzer_sys::fuzz_target;
 use std::io::BufReader;
 
@@ -25,11 +29,59 @@ fn same(a: &Dag, b: &Dag) {
     assert_eq!(edges(a), edges(b));
 }
 
+// Give every successful decode a legal original query. Use the ordinary
+// local solver twice, then demand the same winning walk on the snapshot.
+// Reverse-only also exercises empty and clipped reverse intervals on ties.
+fn strands(t: &Target, loaded: &Target, raw: &[u8]) {
+    let alphabet = b"ACGTNRYacgtnry";
+    let other = b"TGCANYRtgcanyr";
+    let index = |b: &u8| usize::from(*b) % alphabet.len();
+    let q: Vec<_> = raw.iter().map(|b| alphabet[index(b)]).collect();
+    let rc: Vec<_> = raw.iter().rev().map(|b| other[index(b)]).collect();
+    let mut scalar = LocalAligner::new(3, 2, 5, 1).unwrap();
+    let f = scalar.align(&q, t.dag()).unwrap();
+    let r = scalar.align(&rc, t.dag()).unwrap();
+    let mut a = batch::Aligner::new(Scoring {
+        mode: Mode::Local { reward: 3 },
+        ..Scoring::default()
+    }).unwrap();
+    for policy in [StrandPolicy::Both, StrandPolicy::Reverse] {
+        let mut worker = a.strands(policy);
+        let score = worker.score(&q, t.dag()).unwrap().unwrap();
+        let mut hit = worker.align(&q, loaded.dag()).unwrap().unwrap();
+        let minus = policy == StrandPolicy::Reverse || r.alignment.score > f.alignment.score;
+        let (want, strand) = if minus { (&r, Strand::Reverse) } else { (&f, Strand::Forward) };
+        let span = &want.alignment.query;
+        let original = if minus { q.len() - span.end..q.len() - span.start } else { span.clone() };
+        assert_eq!((score.strand, score.score), (strand, want.alignment.score));
+        assert_eq!((&hit.oriented, hit.strand, &hit.query), (want, strand, &original));
+        t.replay_stranded(&q, &hit).unwrap();
+        let mut out = vec![];
+        let mut ordinary = vec![];
+        let expected = t.write_gaf(&mut ordinary, "q", if minus { &rc } else { &q }, Some(want));
+        let actual = loaded.write_stranded_gaf(&mut out, "q", &q, Some(&hit));
+        assert_eq!(actual.ok(), expected.ok());
+        if minus && !ordinary.is_empty() {
+            let suffix = ordinary.splitn(6, |b| *b == b'\t').nth(5).unwrap();
+            let mut row = format!("q\t{}\t{}\t{}\t-\t", q.len(), original.start, original.end).into_bytes();
+            row.extend(suffix);
+            assert_eq!(out, row);
+        } else {
+            assert_eq!(out, ordinary);
+        }
+        out.clear();
+        hit.query.end = usize::MAX;
+        assert!(loaded.write_stranded_gaf(&mut out, "q", &q, Some(&hit)).is_err());
+        assert!(out.is_empty());
+    }
+}
+
 fn exercise(t: Target, query: &[u8]) {
     let bytes = save(&t);
     let loaded = Target::read_snapshot(bytes.as_slice()).unwrap();
     assert_eq!(bytes, save(&loaded));
     same(t.dag(), loaded.dag());
+    strands(&t, &loaded, query);
     for (id, _) in t.dag().nodes() {
         assert_eq!(t.coordinate(id), loaded.coordinate(id));
         if let Some((name, offset)) = t.coordinate(id) {
