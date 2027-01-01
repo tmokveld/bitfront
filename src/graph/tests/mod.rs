@@ -17,6 +17,7 @@ pub(crate) mod scripts;
 mod scoring;
 mod strands;
 mod traceback;
+mod walks;
 mod whole;
 
 const STANDARD: Model = (2, 5, 1);

@@ -20,7 +20,7 @@ use crate::{
 };
 
 // Independent table, with no search helpers or production strand mapping.
-fn rc(q: &[u8]) -> Vec<u8> {
+pub(super) fn rc(q: &[u8]) -> Vec<u8> {
     let codes = b"ACGTRYSWKMBDHVNacgtryswkmbdhvn";
     let other = b"TGCAYRSWMKVHDBNtgcayrswmkvhdbn";
     q.iter()

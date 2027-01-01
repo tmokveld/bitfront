@@ -22,7 +22,7 @@ impl Objective {
         if let Self::Local(r) = self { r } else { 0 }
     }
 
-    fn allows(self, m: usize, n: usize, i: usize, j: usize, a: usize, b: usize) -> bool {
+    pub(super) fn allows(self, m: usize, n: usize, i: usize, j: usize, a: usize, b: usize) -> bool {
         match self {
             Self::Prefix => i == 0 && j == m && a == 0,
             Self::Infix => i == 0 && j == m,

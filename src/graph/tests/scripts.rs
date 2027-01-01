@@ -45,30 +45,16 @@ pub(super) fn compare(a: Candidate<'_>, b: Candidate<'_>) -> Ordering {
     end(a).cmp(&end(b)).then_with(|| keys(a).cmp(keys(b)))
 }
 
-fn enumerate(
-    q: &[u8], t: &[u8], costs: Costs<'_>, reward: u128, steps: &mut Vec<Op>, best: &mut Script,
+pub(super) fn enumerate(
+    q: &[u8], t: &[u8], steps: &mut Vec<Op>, visit: &mut impl FnMut(&[Op]),
 ) {
     if q.is_empty() && t.is_empty() {
-        best.examined += 1;
-        let price = steps.chunk_by(|a, b| a == b).map(|run| {
-            let n = run.len() as u128;
-            match run[0] {
-                Op::Match => 0,
-                Op::Mismatch => n * (costs.mismatch as u128 + reward),
-                Op::Insert | Op::Delete => costs.gaps.iter()
-                    .map(|&(o, e)| o as u128 + n * e as u128).min().unwrap()
-                    + if run[0] == Op::Insert { n * reward } else { 0 },
-            }
-        }).sum();
-        if price < best.price || (price == best.price && compare((S, &[], steps), (S, &[], &best.steps)).is_lt()) {
-            best.price = price;
-            best.steps.clone_from(steps);
-        }
+        visit(steps);
         return;
     }
     let mut take = |op, di, dj| {
         steps.push(op);
-        enumerate(&q[di..], &t[dj..], costs, reward, steps, best);
+        enumerate(&q[di..], &t[dj..], steps, visit);
         steps.pop();
     };
     if !q.is_empty() { take(Op::Insert, 1, 0); }
@@ -93,7 +79,25 @@ pub(super) fn priced(q: &[u8], t: &[u8], costs: Costs<'_>) -> Script {
 // all-match reward minus its similarity. No resets or gap states.
 pub(super) fn scored(q: &[u8], t: &[u8], costs: Costs<'_>, reward: usize) -> Script {
     let mut best = Script { price: u128::MAX, steps: Vec::new(), examined: 0 };
-    enumerate(q, t, costs, reward as u128, &mut Vec::new(), &mut best);
+    let reward = reward as u128;
+    enumerate(q, t, &mut Vec::new(), &mut |steps| {
+        best.examined += 1;
+        let price = steps.chunk_by(|a, b| a == b).map(|run| {
+            let n = run.len() as u128;
+            match run[0] {
+                Op::Match => 0,
+                Op::Mismatch => n * (costs.mismatch as u128 + reward),
+                Op::Insert | Op::Delete => costs.gaps.iter()
+                    .map(|&(o, e)| o as u128 + n * e as u128).min().unwrap()
+                    + if run[0] == Op::Insert { n * reward } else { 0 },
+            }
+        }).sum();
+        if price < best.price || (price == best.price && compare((S, &[], steps), (S, &[], &best.steps)).is_lt()) {
+            best.price = price;
+            best.steps.clear();
+            best.steps.extend_from_slice(steps);
+        }
+    });
     best
 }
 
