@@ -19,6 +19,7 @@ compare = [
 ]
 control = "Enumerate every raw suffix and every affordable insertion length at small prices, independently of the compact layout."
 tests = [
+  "tests/graph_limits.rs#paid_launch_and_fresh_reopening_in_either_order",
   "src/graph/tests/adaptive.rs#both_lines_launch_and_finish_with_free_graph_ends",
   "src/graph/tests/adaptive.rs#mutually_exclusive_arms_do_not_count_as_room_for_an_infix",
 ]
@@ -53,7 +54,7 @@ open = "Check the borrowed-chain shortcut separately from the stored inverse on 
 review = "Audit degree counts, segment creation order, inverse and whole-suffix totals together."
 
 [wave-reserve]
-claim = "After a move, discarding an arrival by its insertion deficit cannot eliminate a completion within budget."
+claim = "After a move, the paid price plus the insertion reserve bounds every completion of that arrival from below. A strict excess excludes only that price and field."
 for_each = "Each checked destination of every active field, including zero-price jumps and gap closes."
 boundary = "At price w retain reserve at most B−w. A jump has already spent offset one. A zero deficit needs no opening."
 assumes = "Remaining capacity decreases at least one per byte. Only the active insertion tariff has paid its opening. All other lines can still open."
@@ -61,6 +62,7 @@ case = "XAYYY against A with mismatch 13 and gaps 3n and 4+n costs 10. After X, 
 code = ["src/graph/wave.rs#affordable", "src/graph/wave.rs#interior", "src/graph/wave.rs#expand"]
 contract = "docs/graph.md#choose-a-gap-penalty"
 argument = [
+  "docs/proofs/graph-alignment.md#what-does-discarding-an-arrival-say",
   "docs/proofs/graph-alignment.md#how-much-can-an-open-insertion-save",
   "docs/proofs/graph-alignment.md#can-a-free-match-lead-to-an-unaffordable-jump",
 ]
@@ -70,6 +72,7 @@ compare = [
 ]
 control = "Compute tails by reversed edges and affordable wide fields by scalar rows. Compare fresh and already-paid reserves separately."
 tests = [
+  "tests/graph_limits.rs#paid_launch_and_fresh_reopening_in_either_order",
   "src/graph/wave/tests.rs#paying_an_opening_neither_loses_credit_nor_forces_that_line",
   "src/graph/tests/adaptive.rs#an_unaffordable_shortcut_cannot_claim_the_window_at_a_join",
   "src/graph/wave/tests.rs#a_cheap_but_unusable_deletion_can_disappear",
@@ -119,6 +122,7 @@ code = [
 ]
 contract = "docs/graph.md#read-the-result"
 argument = [
+  "docs/proofs/graph-alignment.md#what-does-discarding-an-arrival-say",
   "docs/proofs/graph-alignment.md#how-a-wavefront-covers-earlier-positions",
   "docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive",
 ]
@@ -172,15 +176,19 @@ assumes = "Charges are nonnegative. Each send and pop updates the same count exa
 case = "At zero cost a new free exit can reach a smaller stable end ID after a first terminal."
 code = ["src/graph/wave.rs#Queue", "src/graph/wave.rs#send", "src/graph/wave.rs#pop", "src/graph/wave.rs#expand"]
 contract = "docs/graph.md#read-the-result"
-argument = ["docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive"]
+argument = [
+  "docs/proofs/graph-alignment.md#draining-one-price-and-reading-its-history",
+  "docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive",
+]
 tests = [
+  "tests/graph_limits.rs#a_late_end_beats_an_earlier_perfect_placement",
   "src/graph/wave/tests.rs#exit_and_terminal_order_on_unequal_arms",
   "src/graph/wave/tests.rs#only_good_anchored_progress_can_extend_the_queue_once",
   "src/graph/wave/tests.rs#refusals_are_distinct_from_a_drained_miss",
 ]
 requires = ["wave-width"]
 status = "partial"
-open = "The tests exercise selected wire sizes and drains. Audit ring aliasing and count updates for all accepted fees."
+open = "The price interval excludes aliases if the ring exceeds every effective fee. Recheck the count at each early return and every successful push and pop."
 review = "Check empty prices, same-price work, enqueue limits and all early returns."
 
 [wave-finish]
@@ -191,10 +199,14 @@ assumes = "Every required offer through the winning price is supplied and no cov
 case = "On arms AB and A, both A cuts win the prefix at zero. The smaller ID can be visited last."
 code = ["src/graph/wave.rs#collect", "src/graph/wave.rs#expand", "src/graph/wave.rs#attempt"]
 contract = "docs/graph.md#read-the-result"
-argument = ["docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive"]
+argument = [
+  "docs/proofs/graph-alignment.md#draining-one-price-and-reading-its-history",
+  "docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive",
+]
 compare = ["src/graph/wave/tests.rs#every_live_line_before_and_after_a_join"]
 control = "The wide terminal reduction on the last scalar row supplies the expected end and price, including no eligible end."
 tests = [
+  "tests/graph_limits.rs#a_late_end_beats_an_earlier_perfect_placement",
   "src/graph/wave/tests.rs#exit_and_terminal_order_on_unequal_arms",
   "src/graph/tests/adaptive.rs#paid_branch_completes_global_score_and_canonical_walk",
 ]
@@ -218,13 +230,17 @@ code = [
   "src/graph/wave/reach.rs#row",
 ]
 contract = "docs/graph.md#read-the-result"
-argument = ["docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive"]
+argument = [
+  "docs/proofs/graph-alignment.md#draining-one-price-and-reading-its-history",
+  "docs/proofs/graph-alignment.md#which-clips-and-ties-must-survive",
+]
 compare = [
   "src/graph/tests/adaptive.rs#a_wave_must_recover_prices_instead_of_the_first_greedy_parent",
   "src/graph/wave/tests.rs#filtered_advances_cover_affordable_suffixes",
 ]
 control = "Compare a forced reconstruction with a wide path and compare historical reach prices with the affordable scalar fields."
 tests = [
+  "tests/graph_limits.rs#history_pressure_preserves_the_original_threshold",
   "src/graph/wave/tests.rs#a_paid_deletion_from_a_free_start_can_reach_the_last_diagonal",
   "src/graph/tests/adaptive.rs#two_distant_arrivals_can_both_win_at_zero_cost",
 ]
@@ -243,6 +259,7 @@ code = ["src/graph/wave.rs#attempt", "src/graph/wave.rs#expand", "src/graph/adap
 contract = "docs/graph.md#choose-what-to-align"
 argument = ["docs/proofs/graph-alignment.md#what-a-failed-trial-means"]
 tests = [
+  "tests/graph_limits.rs#history_pressure_preserves_the_original_threshold",
   "src/graph/wave/tests.rs#no_start_can_certify_only_the_actual_cutoff",
   "src/graph/wave/tests.rs#refusals_are_distinct_from_a_drained_miss",
 ]
@@ -266,6 +283,7 @@ code = [
 ]
 contract = "docs/graph.md#reuse-a-worker"
 argument = [
+  "docs/proofs/graph-alignment.md#what-a-failed-trial-means",
   "docs/proofs/graph-alignment.md#an-exact-restart-on-a-fork",
   "docs/proofs/graph-alignment.md#how-much-work-can-a-trial-add",
 ]
@@ -275,6 +293,7 @@ compare = [
 ]
 control = "Use an unrestricted wide solve at fixed stride, then filter that result at the caller limit and compare both retried interfaces."
 tests = [
+  "tests/graph_limits.rs#history_pressure_preserves_the_original_threshold",
   "src/graph/wave/tests.rs#a_missing_word_can_be_an_exact_match_across_a_bubble",
   "src/graph/tests/adaptive.rs#wavefront_then_strips_then_wide_in_one_call",
   "src/graph/tests/adaptive.rs#an_unpromising_infix_restarts_with_the_original_cutoff",

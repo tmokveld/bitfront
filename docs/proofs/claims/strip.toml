@@ -17,7 +17,10 @@ compare = [
   "src/graph/strip/tests.rs#hidden_fields_and_partial_strips",
 ]
 control = "Scatter u128 prices through outgoing edges and compare each live field below the strict ceiling. The mask is shared."
-tests = ["src/graph/tests/differential.rs#dense_joins_past_byte_degree_and_alternating_outliers"]
+tests = [
+  "src/graph/tests/differential.rs#dense_joins_past_byte_degree_and_alternating_outliers",
+  "tests/graph_limits.rs#inclusive_price_survives_both_lane_limits",
+]
 support = ["src/graph/tests/whole.rs"]
 requires = ["graph-tariffs"]
 status = "partial"
@@ -40,11 +43,14 @@ contract = "docs/graph.md#choose-a-gap-penalty"
 argument = ["docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table"]
 compare = ["src/graph/strip/tests.rs#paid_fields_across_crossovers_saturation_and_free_borders"]
 control = "Compare all five fields with query-major scatter over raw outgoing arcs, including the losing insertion line."
-tests = ["src/graph/strip/tests.rs#losing_insertion_can_reopen_from_the_other_line"]
+tests = [
+  "src/graph/strip/tests.rs#losing_insertion_can_reopen_from_the_other_line",
+  "tests/graph_limits.rs#a_line_losing_at_the_border_can_win_the_run",
+]
 support = ["src/graph/tests/whole.rs"]
 requires = ["strip-width"]
 status = "partial"
-open = "Finite field comparisons leave other seam lengths, saturating intermediate values and line crossings open."
+open = "A four-byte crossover at a register or slab boundary tests both orders. Inspect lowered shifts and every carry after changing vector code."
 review = "Inspect H, I and D separately after every change to scan, seam, source or line order."
 
 [strip-border]
@@ -68,7 +74,10 @@ compare = [
   "src/graph/strip/tests.rs#hidden_fields_and_partial_strips",
 ]
 control = "Compare shifted tiles with a scalar scatter using the same mask and compare final walks with wide recovery."
-tests = ["src/graph/tests/mod.rs#the_best_prefix_and_open_deletion_come_from_different_predecessors"]
+tests = [
+  "src/graph/tests/mod.rs#the_best_prefix_and_open_deletion_come_from_different_predecessors",
+  "tests/graph_limits.rs#a_shortcut_and_a_late_source_edge_survive_reuse",
+]
 support = ["src/graph/tests/whole.rs"]
 requires = ["graph-cuts", "strip-renewal"]
 status = "partial"
@@ -96,11 +105,14 @@ contract = "docs/graph.md#choose-what-to-align"
 argument = ["docs/proofs/graph-alignment.md#which-cells-can-a-narrow-trial-skip"]
 compare = ["src/graph/strip/tests.rs#mask_covers_every_affordable_walk_cut"]
 control = "Enumerate raw paths and charge unavoidable length differences on either side of each possible cut."
-tests = ["src/graph/strip/tests.rs#a_topological_order_can_still_require_unmasked_strips"]
+tests = [
+  "src/graph/strip/tests.rs#a_topological_order_can_still_require_unmasked_strips",
+  "tests/graph_limits.rs#a_shortcut_and_a_late_source_edge_survive_reuse",
+]
 support = ["src/graph/tests/oracle.rs"]
 requires = ["graph-tariffs", "graph-dag"]
 status = "partial"
-open = "The enumeration checks small paths. Long spans, integer limits and new free-end policies need separate checks."
+open = "Check rounding and machine bounds over long spans. Cheap fields with no qualifying continuation may disappear."
 review = "Re-derive the inequalities before changing either quotient, the end modes or suffix ordering."
 
 [strip-retire]
@@ -127,6 +139,7 @@ compare = [
 ]
 control = "Compare circular storage with retained whole strips, including the last consumer of an old rank. Both use the same lane kernel."
 tests = [
+  "tests/graph_limits.rs#a_shortcut_and_a_late_source_edge_survive_reuse",
   "src/graph/strip/score.rs#ring_sizes",
   "src/graph/tests/scoring.rs#two_score_rows_even_for_long_queries_and_no_retained_outlier",
 ]
@@ -152,12 +165,16 @@ code = [
   "src/graph/strip/score.rs#new",
 ]
 contract = "docs/graph.md#read-the-result"
-argument = ["docs/proofs/graph-alignment.md#what-a-failed-trial-means"]
+argument = [
+  "docs/proofs/graph-alignment.md#what-a-failed-trial-means",
+  "docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk",
+]
 compare = [
   "src/graph/strip/tests.rs#inclusive_cutoff_survives_width_changes",
   "src/graph/strip/tests.rs#ceilings_are_exclusive_and_retries_are_exact",
 ]
 control = "Filter the wide optimum at the public cutoff and compare both score and path through lane-width changes."
+tests = ["tests/graph_limits.rs#inclusive_price_survives_both_lane_limits"]
 support = ["src/graph/tests/whole.rs"]
 requires = ["strip-retire", "strip-border", "graph-end"]
 status = "partial"
@@ -192,6 +209,7 @@ compare = [
 ]
 control = "Compare both choices with a forced wide placement at the original cutoff. Include a shifted repeat that defeats the estimate and substitutions that disrupt every word."
 tests = [
+  "tests/graph_limits.rs#inclusive_price_survives_both_lane_limits",
   "src/graph/tests/adaptive.rs#fees_fit_but_the_winning_price_needs_wide_rows",
   "src/graph/tests/adaptive.rs#wavefront_then_strips_then_wide_in_one_call",
   "src/graph/strip/tests.rs#abrupt_score_changes_on_one_worker",
@@ -220,7 +238,10 @@ code = [
   "src/graph/trace.rs#placement",
 ]
 contract = "docs/graph.md#read-the-result"
-argument = ["docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table"]
+argument = [
+  "docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table",
+  "docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk",
+]
 compare = [
   "src/graph/strip/tests.rs#shifted_rows_and_uneven_refills",
   "src/graph/strip/tests.rs#joins_and_gaps_across_checkpoints",
@@ -228,6 +249,7 @@ compare = [
 ]
 control = "Use fixed-stride wide recovery and forced wide runs as controls across multiple slab spacings and paid gaps."
 tests = [
+  "tests/graph_limits.rs#a_line_losing_at_the_border_can_win_the_run",
   "src/graph/strip/tests.rs#reverse_matches_stop_at_joins_and_open_gaps",
   "src/graph/tests/differential.rs#nested_bubbles_and_long_gaps_at_joins",
   "src/graph/tests/differential.rs#maximum_price_with_insertion_and_deletion_at_slab_boundaries",
@@ -235,7 +257,7 @@ tests = [
 support = ["src/graph/tests/whole.rs"]
 requires = ["strip-hit", "graph-feasible"]
 status = "partial"
-open = "The scan argument does not prove slab indexing or the reversal of the recovered run list. Compare full reports across refills."
+open = "Check the actual saved and scratch offsets, row handed off at each seam and reversal of the run list when the layout changes."
 review = "Check span offsets against the previous border, tied parents, cursor state and coalescing after any storage or traversal change."
 
 [strip-storage]
@@ -252,8 +274,12 @@ code = [
   "src/graph/adaptive.rs#packed",
 ]
 contract = "docs/graph.md#reuse-a-worker"
-argument = ["docs/proofs/graph-alignment.md#how-much-space-does-a-score-need"]
+argument = [
+  "docs/proofs/graph-alignment.md#how-much-space-does-a-score-need",
+  "docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk",
+]
 tests = [
+  "tests/graph_limits.rs#inclusive_price_survives_both_lane_limits",
   "src/graph/strip/tests.rs#packed_reservation_limit_and_refusal",
   "src/graph/strip/tests.rs#a_failed_trial_leaves_no_storage_beside_a_larger_table",
   "tests/graph_memory.rs#a_score_can_finish_with_only_two_wide_rows",

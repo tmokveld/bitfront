@@ -17,6 +17,9 @@ compare = [
   "src/graph/tests/strands.rs#seeded_sparse_branches_and_unrestricted_target_labels",
 ]
 control = "Compare with an independent complement table, then check both orientations on sparse graphs. The byte sweep includes invalid values."
+tests = [
+  "tests/graph_limits.rs#reverse_local_charges_the_whole_deletion_in_graph_order",
+]
 support = ["src/graph/tests/intervals.rs", "tests/fixtures/graph/branch.gfa"]
 status = "partial"
 open = "Cross-check non-ASCII bytes and first-error offsets in every binding after changes to the shared complement table."
@@ -71,7 +74,11 @@ compare = [
   "src/graph/tests/strands.rs#whole_gap_reference_across_strips_repeats_and_skewed_lengths",
 ]
 control = "Solve both orientations independently using exhaustive scripts or a whole-gap matrix, then reduce using the requested objective."
-tests = ["tests/graph_strands.rs#empty_ranges_zero_ties_and_fully_clipped_overlaps"]
+tests = [
+  "tests/graph_limits.rs#reverse_local_charges_the_whole_deletion_in_graph_order",
+  "tests/graph_limits.rs#the_same_two_pairs_have_different_endpoint_priorities",
+  "tests/graph_strands.rs#empty_ranges_zero_ties_and_fully_clipped_overlaps",
+]
 support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs", "src/graph/tests/whole.rs"]
 requires = ["strand-allowances", "graph-canonical", "region-replay", "region-fallback"]
 status = "partial"
@@ -121,6 +128,7 @@ argument = ["docs/proofs/graph-alignment.md#which-query-strand-wins"]
 compare = ["src/graph/tests/strands.rs#every_short_query_and_graph_through_two_vertices"]
 control = "Recover on oriented bytes and compute the original half-open interval using the input length in the test."
 tests = [
+  "tests/graph_limits.rs#reverse_local_charges_the_whole_deletion_in_graph_order",
   "tests/graph_strands.rs#reverse_runs_follow_the_walk_including_deletions_and_gap_crossovers",
   "tests/graph_strands.rs#forged_hits_fail_before_any_output_including_omitted_hits",
 ]
