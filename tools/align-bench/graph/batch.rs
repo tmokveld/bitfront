@@ -451,6 +451,9 @@ fn writers(plan: &Plan, name: &str, target: &Target, records: &[Record], expecte
         rows::check(target, records, results, format);
         let emit = || {
             let mut out = BufWriter::new(Sink::default());
+            #[cfg(graph_strand_output)]
+            format.header(&mut out, trace, false).unwrap();
+            #[cfg(not(graph_strand_output))]
             format.header(&mut out, trace).unwrap();
             for (i, (r, answer)) in records.iter().zip(results).enumerate() {
                 format.row(&mut out, batch::Mode::Global, target, i as u64, r, answer).unwrap();

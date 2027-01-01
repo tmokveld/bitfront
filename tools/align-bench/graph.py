@@ -353,6 +353,11 @@ class Arm:
                 shutil.copytree(tree / "cli/src/input", example / "input")
             flags = {"accuracy": [], "timed": [], "heap": ["--cfg", "heap"], "route": ["--cfg", "routes"],
                      "batch": [], "batch-heap": ["--cfg", "heap"]}[tool]
+            if tool in ("batch", "batch-heap"):
+                # The CLI header and answer enum changed separately from the library.
+                writer = tree / "cli/src/graph/output.rs"
+                if "StrandPath(" in writer.read_text():
+                    flags += ["--cfg", "graph_strand_output"]
             if (tree / "src" / "graph" / "clipped.rs").exists():
                 flags += ["--cfg", "graph_modes"]
             command = ["cargo", TOOLCHAIN, "rustc", "--release", "--locked", *features,

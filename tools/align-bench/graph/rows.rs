@@ -57,6 +57,8 @@ pub fn check(target: &Target, records: &[Record], answers: &[Answer], format: Ou
             .row(&mut row, batch::Mode::Global, target, i as u64, record, answer)
             .unwrap();
         let (score, hit) = match answer {
+            #[cfg(graph_strand_output)]
+            Answer::StrandScore(_) | Answer::StrandPath(_) => unreachable!("unstranded fixture"),
             Answer::Score(score) => (*score, None),
             Answer::Path(hit) => (hit.as_ref().map(|p| p.alignment.score), hit.as_ref()),
         };
