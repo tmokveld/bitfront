@@ -87,3 +87,64 @@ fn whole_word_probabilities_and_rescored_edits() {
         }
     }
 }
+
+// Check every possible boundary cut of a small row against individual
+// emissions. Use distinct neighbors so a one-cell shift cannot cancel.
+#[test]
+fn incomplete_windows_match_scalar_cells() {
+    let bytes = [0, 255, 255, 45, 0, 45];
+    let values: Vec<f64> = (1..=bytes.len() + 4).map(|i| i as f64 / 11.).collect();
+    let p = Rates { drop: 0.11, add: 0.23, sub: 0.07, copy: 0.61, first: 0.37 }.kernel(4);
+    for n in 0..=bytes.len() {
+        let read = &bytes[..n];
+        for byte in [0, 255, 45, 77] {
+            for lo in 0..=n {
+                for hi in lo + 1..=n + 1 {
+                    let mut forward = vec![f64::NAN; hi - lo];
+                    let mut backward = forward.clone();
+                    p.advance(byte, read, lo, &values[lo..], &mut forward);
+                    p.retreat(byte, read, lo, &values, &mut backward);
+                    for j in lo..hi {
+                        let mut a = values[j + 2] * p.drop;
+                        if j > 0 {
+                            a += values[j + 1] * p.single(byte, read[j - 1]);
+                        }
+                        if j > 1 {
+                            a += values[j] * p.pair(byte, read[j - 2], read[j - 1]);
+                        }
+                        let mut b = p.drop * values[j];
+                        if j < n {
+                            b += p.single(byte, read[j]) * values[j + 1];
+                        }
+                        if j + 1 < n {
+                            b += p.pair(byte, read[j], read[j + 1]) * values[j + 2];
+                        }
+                        assert_eq!(forward[j - lo].to_bits(), a.to_bits());
+                        assert_eq!(backward[j - lo].to_bits(), b.to_bits());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn likelihood_reuses_two_rows_through_changes_of_band_and_length() {
+    let mut work = Workspace::default();
+    let ch = Rates::balanced(0.17).kernel(4);
+    let w: Vec<_> = (0..41).map(|i| (i * 5 % 4) as u8).collect();
+    let r: Vec<_> = (0..83).map(|i| (i * 3 % 4) as u8).collect();
+    for radius in [0, 4, 1, 17, 6] {
+        for m in [0, 1, 7, 30, 41, 20, 2] {
+            for n in [2 * m + 1, 2 * m, m + 1, m, m / 2, 1, 0] {
+                let want = work.forward::<true>(&w[..m], &r[..n], radius, ch).unwrap();
+                let got = work.likelihood(&w[..m], &r[..n], radius, ch).unwrap();
+                assert_eq!(got.map(f64::to_bits), want.map(f64::to_bits));
+                if n <= 2 * m {
+                    assert_eq!(work.rows.len(), 2 * (work.width + 4));
+                }
+            }
+        }
+    }
+    assert_eq!(work.defer(usize::MAX), Err(super::super::InputTooLong));
+}

@@ -33,28 +33,107 @@ pub(super) fn resolve(
     if edits == 0 || width.saturating_mul(word.len() + 1) > 24_000_000 {
         return Ok((best, edits));
     }
-    let (walk, cost) = tied(g, word, low_noise)?;
+    let (walk, cost) = tied(g, word, low_noise, edits)?;
     debug_assert_eq!(edits, cost);
     Ok((walk, cost))
+}
+
+// One contiguous interval of zero-based byte indices in DAG order per draft
+// prefix. Active cells are packed by row for traceback. Rolling scores
+// remain indexed by the graph's stable IDs, including the source.
+#[derive(Clone, Copy, Default)]
+struct Row {
+    first: usize,
+    end: usize,
+    offset: usize,
+}
+
+impl Row {
+    fn nodes(self, g: &Graph) -> impl Iterator<Item = (usize, u8)> + '_ {
+        g.dag().nodes().skip(self.first).take(self.end - self.first)
+    }
+
+    fn index(self, k: usize) -> usize {
+        debug_assert!((self.first..self.end).contains(&k));
+        self.offset + (k - self.first)
+    }
+}
+
+struct Band {
+    rows: Vec<Row>,
+    // Source is zero. Bytes have ranks 1..=V in DAG order.
+    rank: Vec<usize>,
+    cells: usize,
+}
+
+fn band(g: &Graph, m: usize, edits: usize, head: &[usize], next: &[usize]) -> Result<Band> {
+    let n = g.dag().nodes().len();
+    let mut rank = filled(n + 1, 0)?;
+    let mut lengths = buffer(n + 1)?;
+    // Rank zero is the source. Entry k + 1 is the range of walk
+    // lengths reaching and including the byte at node index k.
+    lengths.push((0usize, 0usize));
+    for (v, _) in g.dag().nodes() {
+        let mut arc = head[v];
+        let (mut shortest, mut longest) = (usize::MAX, 0);
+        while arc != g.edges().len() {
+            let u = g.edges()[arc].from;
+            let (lo, hi) = lengths[rank[u]];
+            shortest = shortest.min(lo + 1);
+            longest = longest.max(hi + 1);
+            arc = next[arc];
+        }
+        rank[v] = lengths.len();
+        lengths.push((shortest, longest));
+    }
+
+    // A prefix consuming i draft bytes and j graph bytes costs at
+    // least |i - j|. Keep equality with the known optimum for all ties.
+    // Lengths can jump at a join. Scan from each end only until the first
+    // possible rank. As i decreases the right test can only get stricter,
+    // and as i increases the left test can only get stricter.
+    // The dense eligibility check in resolve bounds the sum of all
+    // row lengths by 24 million, even on a 32-bit target.
+    let mut rows = filled(m + 1, Row::default())?;
+    let mut end = n;
+    for (i, row) in rows.iter_mut().enumerate().rev() {
+        while end > 0 && i + edits < lengths[end].0 {
+            end -= 1;
+        }
+        row.end = end;
+    }
+    let (mut first, mut cells) = (0, 0);
+    for (i, row) in rows.iter_mut().enumerate() {
+        while first < n && lengths[first + 1].1 + edits < i {
+            first += 1;
+        }
+        row.first = first.min(row.end);
+        row.offset = cells;
+        cells += row.end - row.first;
+    }
+    Ok(Band { rows, rank, cells })
 }
 
 // Each row consumes one more draft byte. The only predecessors on the
 // current row are earlier in DAG order. Equal prices prefer more signed
 // support, then a pair, a graph-only step, a draft-only step and lower ID.
-fn tied(g: &Graph, word: &[u8], low_noise: bool) -> Result<(Consensus, usize)> {
+fn tied(g: &Graph, word: &[u8], low_noise: bool, edits: usize) -> Result<(Consensus, usize)> {
     let width = g.dag().nodes().len() + 1;
-    let cells = width.checked_mul(word.len() + 1).ok_or(InputTooLong)?;
     let (head, next) = super::super::incoming(g).map_err(|_| InputTooLong)?;
     let end = g.edges().len();
     let depth = g.paths().len() as i32;
+    let Band { rows, rank, cells } = band(g, word.len(), edits, &head, &next)?;
     let mut back = filled(cells, 0u32)?;
-    let mut last = filled(width, (0u32, 0i32))?;
-    let mut here = filled(width, (0u32, 0i32))?;
+    // Even an unreachable prefix can add at most V + word.len() to
+    // this marker. It cannot overflow or win against a valid route.
+    let absent = (u32::MAX / 2, 0i32);
+    let mut last = filled(width, absent)?;
+    let mut here = filled(width, absent)?;
     // Each visited edge contributes at most 2 × depth in magnitude
     // and no edge repeats. The limits give at most 134,218,752 in i32.
-    for row in 0..=word.len() {
+    for (row, span) in rows.iter().enumerate() {
         here[SOURCE] = (row as u32, 0);
-        for (v, byte) in g.dag().nodes() {
+        for (k, (v, byte)) in span.nodes(g).enumerate() {
             let penalty = if low_noise { g.node(v).unwrap().support as i32 } else { depth };
             let mut best = (u32::MAX, Reverse(0), 3u32, usize::MAX);
             if row != 0 {
@@ -76,7 +155,14 @@ fn tied(g: &Graph, word: &[u8], low_noise: bool) -> Result<(Consensus, usize)> {
             }
             let (cost, Reverse(score), step, u) = best;
             here[v] = (cost, score);
-            back[row * width + v] = 3 * u as u32 + step;
+            back[span.offset + k] = 3 * u as u32 + step;
+        }
+        // Clear the old row after its last use. An incoming edge may
+        // reach back across the entire band to a now absent parent.
+        if row != 0 {
+            for (v, _) in rows[row - 1].nodes(g) {
+                last[v] = absent;
+            }
         }
         std::mem::swap(&mut last, &mut here);
     }
@@ -94,7 +180,7 @@ fn tied(g: &Graph, word: &[u8], low_noise: bool) -> Result<(Consensus, usize)> {
     let mut row = word.len();
     let mut ids = buffer(width - 1)?;
     while v != SOURCE {
-        let code = back[row * width + v];
+        let code = back[rows[row].index(rank[v] - 1)];
         let step = code % 3;
         if step != 2 {
             ids.push(v);

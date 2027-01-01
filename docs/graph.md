@@ -397,6 +397,147 @@ fn main() -> Result<(), bitfront::graph::Error> {
 
 Each read is aligned exactly to the graph it encounters. Read order can affect the multiple alignment. An MSA gap is `None`, so a literal dash remains `Some(b'-')`. The [consensus](../src/poa/consensus.rs) chooses incoming edges by traversal count and uses accumulated support and stable IDs to break ties. It can combine pieces of different reads. Its counts carry no confidence calibration. Run `cargo run --example poa` for [paths, snapshots and support](../examples/poa.rs).
 
+## Choose a batch order
+
+If the first read is arbitrary, you can choose the backbone and the
+order of additions from the full batch. This can change which byte
+strings the graph can spell. Make this choice when you build the
+graph. Choosing a consensus later leaves its structure unchanged.
+
+```rust
+use bitfront::{graph::Aligner, poa::{ConsensusMethod, TemplateReads}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut reads = TemplateReads::default();
+    for read in ["AAC", "ABCC", "CABC"] {
+        reads.push(read.as_bytes())?;
+    }
+    let mut a = Aligner::new(2, 2, 1)?;
+    let mut g = reads.build_diverse(&mut a)?;
+    let c = g.consensus_with(ConsensusMethod::Robust)?;
+    assert_eq!(c.sequence, b"ABC");
+    assert_eq!(g.consensus_from_walk(&c.walk)?, c);
+    assert_eq!(g.paths().next().unwrap().len(), 3);
+    g.add(&mut a, b"ABC")?;
+    assert_eq!(g.paths().len(), 4);
+    Ok(())
+}
+```
+
+`build_diverse` sorts by length, bytes and input index, taking the
+lower median as the seed. It adds the other reads in decreasing order
+of unit edit distance from the seed. Equal distances use ascending
+bytes and then input index. This fixes the construction order of the
+byte strings for a given multiset. A distant outlier added early can
+create misleading branches. Call `Graph::from_reads` to control the
+order yourself.
+
+The aligner sets the prices for each addition. You can change them
+independently of the order. With `(2, 2, 1)` a gap of length k costs
+`2 + k`, so opening a gap is cheaper than with `(2, 5, 1)`. Short gaps
+can separate shifted copies. Too many gaps can split a shared stretch.
+If you expect isolated changes, `(2, 1, 2)` charges `1 + 2k` and can
+distort long gaps.
+
+The batch holds 1 to 512 reads, at most 18,432 bytes each and 131,072
+bytes in total. It takes a copy of each read. Ordering costs two sorts
+and one unit distance per read. The graph stores each path once.
+Node IDs reflect construction order. Paths and MSA rows retain **input
+order**, including empty and duplicate reads. A selector or estimate
+that consults those paths in order can still depend on the input order.
+Further calls to `add` append normally.
+
+## Estimate a template
+
+Use `bitfront::estimate_template` when the goal is to recover one byte
+string and a supported path would be too restrictive. The returned
+`Vec<u8>` has no walk, support or confidence score. For a path you
+can replay, [select a consensus](#choose-a-consensus).
+
+```rust
+use bitfront::{estimate_template, graph::Aligner, poa::{ConsensusMethod, Graph}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let reads = ["AA", "AB", "BC", "CC"];
+    let word = estimate_template(reads)?;
+    assert_eq!(word, b"AC");
+
+    let g = Graph::from_reads(reads, &mut Aligner::new(2, 5, 1)?)?;
+    assert_eq!(g.estimate_template()?, word);
+    assert_eq!(Aligner::new(1, 0, 1)?.score(&word, g.dag())?, 1);
+    let c = g.consensus_with(ConsensusMethod::Robust)?;
+    assert_eq!(g.consensus_from_walk(&c.walk)?, c);
+    Ok(())
+}
+```
+
+The graph cannot spell `AC` here. Its closest complete path is one
+edit away. Neither call adds the estimate to the evidence. For the
+two reads `A` and `B`, the estimate is `A` in that order and `B` in
+reverse order. Neither observation can resolve the ambiguity alone.
+
+Supply at least one read, in a common orientation. Every byte is
+literal, including a dash and zero. Empty reads and duplicates count.
+The function collects observations up to the [limits](#work-and-limits)
+and builds a temporary progressive graph. The first read seeds the
+graph. Later reads align with mismatch 2 and gap cost 5 + length.
+For other construction prices or a fallible input stream, start with
+`bitfront::poa::TemplateReads::default()`, `push` each byte slice and
+call `estimate(&mut aligner)`. For an existing graph,
+`Graph::estimate_template` uses its paths in recorded order.
+
+The result is the draft from steps 1 and 2 of [Robust](#robust-consensus).
+It still uses columns, the incoming walk, a supported baseline and
+sometimes intermediate projections. It skips the final projection and
+choice of walk. Unanimous reads retain their shared spelling. If the
+model forms no new word, the current spelling stands. Outside the
+detailed model's domain the supported baseline stands. If a revision
+stops with a draft and a different retained walk, the estimate gives
+the draft. Shared errors, repeats and multiple underlying strings can
+make it unreliable.
+
+An empty stream returns `ConsensusError::NoReads`. Graph errors other
+than storage failure return `ConsensusError::Construction`. The same
+hard limits and storage errors apply to the draft and robust selection.
+Collecting the reads takes O(N + B) extra space and building the
+temporary graph charges every addition. Reusing an existing graph
+avoids rebuilding it.
+
+### Fit with several workers
+
+The default calls use one thread. For longer inputs with many reads,
+`poa::TemplateEstimator` can share the fitting work across observations.
+Create the pool once for a series of calls. Construction, projection and
+final selection stay ordered. The estimator retains no graph or previous
+answer. It preserves the order of floating-point sums and the supported
+walk's ties.
+
+```rust
+use bitfront::{graph::Aligner, poa::{Graph, TemplateEstimator}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let estimator = TemplateEstimator::with_threads(4.try_into()?)?;
+    let reads = ["AA", "AB", "BC", "CC"];
+    let bytes = estimator.estimate_template(reads)?;
+    let graph = Graph::from_reads(reads, &mut Aligner::new(2, 5, 1)?)?;
+    assert_eq!(bytes, estimator.estimate_graph(&graph)?);
+    let supported = estimator.robust(&graph)?;
+    assert_eq!(graph.consensus_from_walk(&supported.walk)?, supported);
+    Ok(())
+}
+```
+
+Use `estimator.estimate_batch(&batch, &mut aligner)` with a
+`TemplateReads` collection and custom prices. For a diverse build,
+call `estimate_graph` or `robust` on the graph you built. Each pass uses
+at most eight workers and can use fewer for small inputs or large tables.
+Each worker may need its own temporary rows, edit scores and counts.
+Starting a pool can cost more than the work for a small batch. If other
+tasks already occupy the cores, waiting for workers can slow even a large
+fit. Start with serial calls when processing several batches concurrently.
+Use serial calls on platforms without thread support. A failure to create
+a requested pool returns an I/O error.
+
 ## Choose a consensus
 
 A progressive graph retains more than the frozen alignment target.
@@ -510,8 +651,11 @@ observations costs O(N + B). A draft of length D can take
 O((D + 1)(B + N)) time for a pass of pairwise comparisons and
 O((D + 1)(V + E)) for a projection. There can be many passes.
 The basic fit uses up to ten iterations. A band of width W stores
-O((D + 1)W) forward values for one read. The secondary projection
-can store (D + 1)(V + 1) traceback entries, each four bytes.
+O((D + 1)W) forward values per active read when scoring edits.
+Likelihood alone needs two rows plus O(D) scales and offsets.
+The secondary projection
+stores a band of at most (D + 1)V four-byte traceback entries plus
+O(D + V + E) workspace.
 Repeat fits, local edits and disagreements between alternatives
 can add substantially to these costs. There is no enumeration of all
 walks or full read-by-read distance matrix. Repeated calls redo the
@@ -528,8 +672,8 @@ work. Keep the owned result to reuse it.
   byte values, L ≤ 16,384 and V × L ≤ 160 million, where L is the
   greater of the longest read and the incoming length. Outside this
   range the method uses its second supported answer. The signed
-  projection tie rule applies only at a positive edit price with at
-  most 24 million traceback entries.
+  projection tie rule applies only at a positive edit price when
+  (D + 1)(V + 1) is at most 24 million, before narrowing the band.
 
 Exceeding a hard limit returns `ConsensusError::RobustLimit` with the
 resource and limit. An allocation or count failure returns

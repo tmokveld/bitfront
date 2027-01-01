@@ -8,10 +8,16 @@ use super::{
 use baseline::{Base, Kind};
 use fit::{Fit, Shrink};
 
-pub(super) fn estimate(g: &Graph, old: &Consensus, reads: &Reads, base: &Base) -> Result<Estimate> {
-    let mut v = initial(g, old, reads, base)?;
+pub(super) fn estimate(
+    g: &Graph,
+    old: &Consensus,
+    reads: &Reads,
+    base: &Base,
+    workers: super::Workers,
+) -> Result<Estimate> {
+    let mut v = initial(g, old, reads, base, workers)?;
     if !matches!(v.origin, Origin::Contained | Origin::Bridge)
-        && let Some(next) = equal::resolve(g, old, base, reads, &v)?
+        && let Some(next) = equal::resolve(g, old, base, reads, &v, workers)?
     {
         v = next;
     }
@@ -24,7 +30,13 @@ pub(super) fn estimate(g: &Graph, old: &Consensus, reads: &Reads, base: &Base) -
     Ok(v)
 }
 
-fn initial(g: &Graph, old: &Consensus, reads: &Reads, base: &Base) -> Result<Estimate> {
+fn initial(
+    g: &Graph,
+    old: &Consensus,
+    reads: &Reads,
+    base: &Base,
+    workers: super::Workers,
+) -> Result<Estimate> {
     let cap = &base.nearest;
     let c = &cap.sequence;
     let n = reads.len();
@@ -82,7 +94,8 @@ fn initial(g: &Graph, old: &Consensus, reads: &Reads, base: &Base) -> Result<Est
     if observed.abs_diff(mass) * 5 < freq * 2 && freq * 35 < mass {
         return Estimate::held(cap);
     }
-    let Some((mut state, mut proposal)) = model(g, old, reads, base, Shrink::Standard)? else {
+    let Some((mut state, mut proposal)) = model(g, old, reads, base, Shrink::Standard, workers)?
+    else {
         return Estimate::held(cap);
     };
     let p = state.rates;
@@ -100,8 +113,9 @@ fn initial(g: &Graph, old: &Consensus, reads: &Reads, base: &Base) -> Result<Est
         && let Some(mut revised) = runs::revise(g, &state, &proposal, cap, reads)?
     {
         if runs::dispersed(c) && distance(&revised.answer.sequence, c)? >= 5 {
-            let shrink = if p.add == p.drop && p.add == p.sub { Shrink::Prior } else { Shrink::Soft };
-            if let Some((refit, q)) = model(g, old, reads, base, shrink)?
+            let shrink =
+                if p.add == p.drop && p.add == p.sub { Shrink::Prior } else { Shrink::Soft };
+            if let Some((refit, q)) = model(g, old, reads, base, shrink, workers)?
                 && q.origin != Origin::Global
                 && let Some(v) = runs::revise(g, &refit, &q, cap, reads)?
             {
@@ -132,10 +146,11 @@ fn model(
     reads: &Reads,
     base: &Base,
     prior: Shrink,
+    workers: super::Workers,
 ) -> Result<Option<(Fit, Estimate)>> {
     let start = if base.kind == Kind::Refined { &base.word } else { &old.sequence };
     let sparse = fit::information(start)?.iter().sum::<f64>() < 0.08 * start.len() as f64;
-    let mut state = require!(fit::estimate(start, reads, sparse, prior)?);
+    let mut state = require!(fit::estimate(start, reads, sparse, prior, workers)?);
     if state.density < 0.8
         && state.rates.add + state.rates.drop >= 0.075
         && state.rates.copy < 0.2

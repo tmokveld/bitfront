@@ -1,5 +1,5 @@
-//! Reads modify the same graph exactly once in input order. After the
-//! last addition, derive every output from that one version.
+//! Each read modifies the graph once. Derive all outputs from that one
+//! version, keeping paths, MSA rows and external IDs in caller order.
 
 use crate::{
     args::{at, numbers},
@@ -10,11 +10,12 @@ use crate::{
 };
 use bitfront::{
     graph::Aligner,
-    poa::{ConsensusMethod, ConsensusWeights, Graph},
+    poa::{ConsensusMethod, ConsensusWeights, Graph, TemplateEstimator, TemplateReads},
 };
 use clap::{Args, ValueEnum};
 use std::{
     io::{self, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -48,10 +49,111 @@ enum Method {
     HeaviestPath,
     /// Sum edge weight times count plus node weight times destination support.
     Weighted,
-    /// Estimate one word from noisy copies using the recorded read paths.
+    /// Estimate a draft from the recorded reads and choose a supported walk.
     /// At most 512 reads, 131072 total bytes and 18432 bytes per read.
     /// Graph size limits also apply.
     Robust,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Order {
+    /// Start with the first read and add the rest in input order.
+    Input,
+    /// Seed by lower median length, then add the other reads in decreasing
+    /// order of unit edit distance from the seed.
+    /// Ties use bytes then input index.
+    Diverse,
+}
+
+fn read_batch(
+    path: &Path,
+    format: Format,
+    mut ids: Option<&mut Vec<String>>,
+) -> io::Result<(TemplateReads, u64)> {
+    let mut reader = Records::bounded(path, format, 4 * 1024 * 1024)
+        .map_err(|e| diagnostic::record(path, "read", 0, e))?;
+    let mut record = Record::default();
+    let mut batch = TemplateReads::default();
+    let mut count = 0;
+    loop {
+        let indexed = |e| diagnostic::record(path, "read", count, e);
+        if !reader.next(&mut record, false).map_err(indexed)? {
+            break;
+        }
+        batch
+            .push(&record.data)
+            .map_err(|e| indexed(io::Error::other(e)))?;
+        if let Some(names) = ids.as_deref_mut() {
+            names
+                .try_reserve(1)
+                .map_err(|e| indexed(io::Error::other(e)))?;
+            names.push(std::mem::take(&mut record.id));
+        }
+        count += 1;
+    }
+    Ok((batch, count))
+}
+
+#[derive(Args)]
+pub struct Estimate {
+    /// Ordered FASTA, FASTQ or text input, optionally gzipped. Quality is ignored.
+    #[arg(default_value = "-")]
+    reads: PathBuf,
+    /// Use text for literal lines starting with > or @.
+    #[arg(long, value_enum, default_value_t = Format::Auto)]
+    input_format: Format,
+    /// Order for constructing the temporary graph. Diverse introduces distant
+    /// reads early. Penalties are independent.
+    #[arg(long, value_enum, default_value_t = Order::Input)]
+    order: Order,
+    /// Temporary graph penalties. A gap of length n costs OPEN + n times EXTEND.
+    #[arg(long, value_name = "MISMATCH,OPEN,EXTEND", value_parser = numbers::<3>, default_value = "2,5,1")]
+    affine: [usize; 3],
+    /// FASTA or lossless JSON with the read count and estimated bytes.
+    /// Choose JSON for a leading > or a CR or LF. For invalid UTF-8,
+    /// JSON uses a null sequence and stores the bytes in sequence_hex.
+    #[arg(long, value_enum, default_value_t = ResultFormat::Fasta)]
+    output_format: ResultFormat,
+}
+
+impl Estimate {
+    pub fn run(self, threads: Option<NonZeroUsize>) -> io::Result<bool> {
+        let [mismatch, open, extend] = self.affine;
+        let mut aligner = Aligner::new(mismatch, open, extend)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let (batch, count) = read_batch(&self.reads, self.input_format, None)?;
+        let estimator = TemplateEstimator::with_threads(threads.unwrap_or(NonZeroUsize::MIN))?;
+        let result = match self.order {
+            Order::Input => estimator.estimate_batch(&batch, &mut aligner),
+            Order::Diverse => batch
+                .build_diverse(&mut aligner)
+                .and_then(|g| estimator.estimate_graph(&g)),
+        };
+        let word = result.map_err(|e| at(&self.reads, io::Error::other(e)))?;
+        let mut out = crate::batch_stdout()?;
+        match self.output_format {
+            ResultFormat::Fasta => fasta(&mut out, "estimate", &word)?,
+            ResultFormat::Json => {
+                write!(out, r#"{{"reads":{count}"#)?;
+                line::sequence(&mut out, true, "sequence", &word)?;
+                writeln!(out, "}}")?;
+            }
+        }
+        out.flush()?;
+        Ok(true)
+    }
+}
+
+fn fasta(out: &mut impl Write, label: &str, word: &[u8]) -> io::Result<()> {
+    if word.starts_with(b">") || word.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("ambiguous {label} FASTA, use --output-format json"),
+        ));
+    }
+    writeln!(out, ">{label}")?;
+    out.write_all(word)?;
+    writeln!(out)
 }
 
 #[derive(Args)]
@@ -62,6 +164,10 @@ pub struct Consensus {
     /// Input record format. Use text for literal lines starting with > or @.
     #[arg(long, value_enum, default_value_t = Format::Auto)]
     input_format: Format,
+    /// Graph construction order. Diverse introduces distant reads early.
+    /// Read IDs, paths and MSA rows stay in input order.
+    #[arg(long, value_enum, default_value_t = Order::Input)]
+    order: Order,
     /// Global mismatch and gap penalties for each addition. Default 2,5,1.
     #[arg(long, value_name = "MISMATCH,OPEN,EXTEND", value_parser = numbers::<3>)]
     affine: Option<[usize; 3]>,
@@ -122,7 +228,7 @@ impl Consensus {
         })
     }
 
-    pub fn run(self) -> io::Result<bool> {
+    pub fn run(self, threads: Option<NonZeroUsize>) -> io::Result<bool> {
         let selection = self.selection()?;
         let [mismatch, open, extend] = self.affine.unwrap_or([2, 5, 1]);
         let mut aligner = Aligner::new(mismatch, open, extend)
@@ -145,7 +251,14 @@ impl Consensus {
         }
         let mut out = crate::batch_stdout()?;
         let (graph, ids) = self.build(&mut aligner)?;
-        let consensus = graph.consensus_with(selection).map_err(io::Error::other)?;
+        let consensus = match selection {
+            ConsensusMethod::Robust => {
+                TemplateEstimator::with_threads(threads.unwrap_or(NonZeroUsize::MIN))?
+                    .robust(&graph)
+            }
+            _ => graph.consensus_with(selection),
+        }
+        .map_err(io::Error::other)?;
         outputs.write(|export, file| match export {
             Export::Msa(format) => msa(file, &graph, &ids, format),
             Export::Paths => paths(file, &graph, &ids),
@@ -155,22 +268,7 @@ impl Consensus {
             Export::Graph(GraphFormat::Gfa) => graph.write_gfa(file).map_err(codec_error),
         })?;
         match self.output_format {
-            ResultFormat::Fasta => {
-                if consensus.sequence.starts_with(b">")
-                    || consensus
-                        .sequence
-                        .iter()
-                        .any(|b| matches!(b, b'\r' | b'\n'))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "ambiguous consensus FASTA, use --output-format json",
-                    ));
-                }
-                out.write_all(b">consensus\n")?;
-                out.write_all(&consensus.sequence)?;
-                writeln!(out)?;
-            }
+            ResultFormat::Fasta => fasta(&mut out, "consensus", &consensus.sequence)?,
             ResultFormat::Json => {
                 write!(
                     out,
@@ -192,10 +290,18 @@ impl Consensus {
     }
 
     fn build(&self, aligner: &mut Aligner) -> io::Result<(Graph, Vec<String>)> {
-        let mut reader = Records::open(&self.reads, self.input_format)
-            .map_err(|e| diagnostic::record(&self.reads, "read", 0, e))?;
         let keep_ids = self.msa_out.is_some() || self.paths_out.is_some();
         let mut ids = Vec::new();
+        if matches!(self.order, Order::Diverse) {
+            let (batch, _) =
+                read_batch(&self.reads, self.input_format, keep_ids.then_some(&mut ids))?;
+            let graph = batch
+                .build_diverse(aligner)
+                .map_err(|e| at(&self.reads, io::Error::other(e)))?;
+            return Ok((graph, ids));
+        }
+        let mut reader = Records::open(&self.reads, self.input_format)
+            .map_err(|e| diagnostic::record(&self.reads, "read", 0, e))?;
         let mut graph: Option<Graph> = None;
         let mut record = Record::default();
         loop {

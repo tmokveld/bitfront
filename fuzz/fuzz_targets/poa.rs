@@ -146,9 +146,56 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(a.score_at_most(read, g.dag(), 0), Ok(Some(0)));
     }
     let batch = Graph::from_reads(&reads, &mut a);
+    let mut observed = bitfront::poa::TemplateReads::default();
+    for read in &reads { observed.push(read).unwrap(); }
+    if !adaptive {
+        // Independently rank the reads, use ordinary construction, then
+        // compare each path in caller order (even duplicate observations).
+        let mut order: Vec<_> = (0..reads.len()).collect();
+        order.sort_by_key(|&i| (reads[i].len(), reads[i]));
+        let seed = order.remove((reads.len() - 1) / 2);
+        order.sort_by_key(|&i| {
+            let d = bitfront_fuzz::unit::scalar(reads[seed], reads[i]);
+            (std::cmp::Reverse(d), reads[i], i)
+        });
+        order.insert(0, seed);
+        let explicit = Graph::from_reads(order.iter().map(|&i| reads[i]), &mut a);
+        let actual = observed.build_diverse(&mut a);
+        match explicit {
+            Ok(manual) => {
+                let mut graph = actual.unwrap();
+                check::observe(&graph, &reads);
+                assert_eq!(graph.edges(), manual.edges());
+                assert_eq!(graph.columns(), manual.columns());
+                for (j, i) in order.into_iter().enumerate() {
+                    assert_eq!(graph.paths().nth(i), manual.paths().nth(j));
+                }
+                let _ = graph.estimate_template().unwrap();
+                graph.add(&mut retry, b"-").unwrap();
+                let mut after = reads.clone();
+                after.push(b"-");
+                check::observe(&graph, &after);
+            }
+            Err(e) => assert_eq!(actual.unwrap_err(), poa::ConsensusError::Construction(e)),
+        }
+    }
     if overflow {
+        assert_eq!(observed.estimate(&mut a),
+            Err(bitfront::poa::ConsensusError::Construction(Error::ScoreOverflow)));
         assert_eq!(batch.unwrap_err(), Error::ScoreOverflow);
     } else {
+        let estimate = observed.estimate(&mut a).unwrap();
+        assert_eq!(g.estimate_template().unwrap(), estimate);
+        if model == (2, 5, 1) { assert_eq!(bitfront::estimate_template(&reads).unwrap(), estimate); }
+        if adaptive {
+            static POOL: std::sync::OnceLock<poa::TemplateEstimator> = std::sync::OnceLock::new();
+            let pool = POOL.get_or_init(|| {
+                poa::TemplateEstimator::with_threads(3.try_into().unwrap()).unwrap()
+            });
+            assert_eq!(pool.estimate_graph(&g).unwrap(), estimate);
+            assert_eq!(pool.robust(&g), g.consensus_with(poa::ConsensusMethod::Robust));
+        }
+        if reads.iter().all(|&read| read == reads[0]) { assert_eq!(estimate, reads[0]); }
         assert_eq!(check::observe(&batch.unwrap(), &reads), table.state());
     }
 });

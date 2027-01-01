@@ -86,6 +86,9 @@ fn signed_support_and_projection_match_enumeration() {
                 let g = Graph::from_reads(&reads, &mut aligner).unwrap();
                 let mut choices = vec![];
                 paths(&g, &mut vec![], &mut choices);
+                for d in 0..=3 {
+                    check_prefixes(&g, &choices, 4, d);
+                }
                 let largest = choices
                     .iter()
                     .max_by_key(|c| {
@@ -101,12 +104,70 @@ fn signed_support_and_projection_match_enumeration() {
                     for local in [false, true] {
                         let expected = oracle(&g, &choices, word, local);
                         assert_eq!(
-                            tied(&g, word, local).unwrap(),
+                            tied(&g, word, local, expected.1).unwrap(),
                             expected,
                             "{p:?} {reads:?} {word:?} {local}"
                         );
                     }
                 }
+            }
+        }
+    }
+}
+
+// A word can take several routes to the same vertex. Check the two
+// boundaries against *every* prefix length on every complete walk.
+fn check_prefixes(g: &Graph, choices: &[Consensus], m: usize, d: usize) {
+    let (head, next) = super::super::super::incoming(g).unwrap();
+    let Band { rows, rank, cells } = band(g, m, d, &head, &next).unwrap();
+    assert_eq!(rows.len(), m + 1);
+    let mut count = 0;
+    for (i, span) in rows.iter().enumerate() {
+        assert_eq!(span.offset, count);
+        for (v, _) in span.nodes(g) {
+            assert_eq!(span.index(rank[v] - 1), count);
+            count += 1;
+        }
+        for path in choices {
+            for (k, &v) in path.walk.iter().enumerate() {
+                if i.abs_diff(k + 1) <= d {
+                    assert!(span.nodes(g).any(|(u, _)| u == v));
+                }
+            }
+        }
+    }
+    assert_eq!(count, cells);
+}
+
+#[test]
+fn narrow_projection_keeps_long_jumps_and_endpoints() {
+    let word: Vec<_> = (0..120).collect();
+    let shorter = [&word[..25], &word[84..]].concat();
+    let longer = [&word[..80], &[255; 31], &word[80..]].concat();
+    let suffix = word[40..].to_vec();
+    let prefix = word[..77].to_vec();
+    let empty = vec![];
+    let reads = [&word, &shorter, &longer, &suffix, &prefix, &empty];
+    let mut a = Aligner::new(2, 2, 1).unwrap();
+    let g = Graph::from_reads(reads, &mut a).unwrap();
+    let (head, next) = super::super::super::incoming(&g).unwrap();
+    let n = g.dag().nodes().len();
+    let chain = Graph::from_read(&word).unwrap();
+    let (inbound, link) = super::super::super::incoming(&chain).unwrap();
+    let slim = band(&chain, word.len(), 1, &inbound, &link).unwrap();
+    assert_eq!(slim.cells, word.len() * 3 - 1);
+    for r in reads {
+        for k in [0, r.len() / 2, r.len()] {
+            let draft = [&r[..k], &[254], &r[k..]].concat();
+            let (_, d) = native(&g, &draft).unwrap();
+            assert_eq!(d, 1);
+            let narrow = band(&g, draft.len(), d, &head, &next).unwrap();
+            assert!(narrow.cells < n * (draft.len() + 1));
+            for local in [true, false] {
+                let result = tied(&g, &draft, local, d).unwrap();
+                assert_eq!(result.1, d);
+                // Admit every cell. Force both boundary scans to stop.
+                assert_eq!(result, tied(&g, &draft, local, n + draft.len()).unwrap());
             }
         }
     }

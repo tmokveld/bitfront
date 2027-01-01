@@ -229,6 +229,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<poa::ConsensusEvidence>()?;
     m.add_class::<poa::PoaAddition>()?;
     m.add_class::<poa::PoaGraph>()?;
+    m.add_function(wrap_pyfunction!(poa::estimate_template, m)?)?;
     m.add_class::<poa::PoaNode>()?;
     m.add_class::<search::Searcher>()?;
     m.add_class::<search::Hit>()?;

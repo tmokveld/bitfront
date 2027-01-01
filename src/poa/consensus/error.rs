@@ -3,7 +3,7 @@
 use super::Edge;
 use std::{convert::Infallible, error::Error, fmt};
 
-/// Failure to select or validate a consensus. Positions are zero-based.
+/// Failure to estimate a template or select or validate a consensus. Positions are zero-based.
 /// A missing final edge has position equal to the number of byte IDs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -22,7 +22,11 @@ pub enum ConsensusError<E = Infallible> {
     ScoreOverflow,
     /// Dimensions, counts or required storage could not be accommodated.
     InputTooLong,
-    /// A dimension of a robust consensus request exceeds the method's budget.
+    /// Template estimation needs at least one read. An empty read is valid.
+    NoReads,
+    /// Graph construction failed before estimation.
+    Construction(super::Error),
+    /// A dimension exceeds the budget for template estimation or robust consensus.
     RobustLimit { resource: &'static str, limit: usize },
     /// The caller's scoring function returned an error on this edge.
     Scorer { edge: Edge, error: E },
@@ -42,6 +46,8 @@ impl<E: fmt::Display> fmt::Display for ConsensusError<E> {
             Self::NoPath => f.write_str("no complete path remains after filtering edges"),
             Self::ScoreOverflow => f.write_str("consensus score exceeds the signed 128-bit range"),
             Self::InputTooLong => super::Error::InputTooLong.fmt(f),
+            Self::NoReads => f.write_str("expected at least one read"),
+            Self::Construction(error) => error.fmt(f),
             Self::RobustLimit { resource, limit } =>
                 write!(f, "robust consensus exceeds the limit of {limit} {resource}"),
             Self::Scorer { edge, error } =>
@@ -53,6 +59,7 @@ impl<E: fmt::Display> fmt::Display for ConsensusError<E> {
 impl<E: Error + 'static> Error for ConsensusError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::Construction(error) => Some(error),
             Self::Scorer { error, .. } => Some(error),
             _ => None,
         }

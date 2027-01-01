@@ -296,7 +296,7 @@ GIL boundary, error indices and cancellation.
 
 ## Build a multiple alignment
 
-`PoaGraph.from_reads(reads, aligner)` consumes a nonempty iterable once, in order. Empty reads are valid. To grow a graph incrementally, seed it with `PoaGraph(read)`. Each addition aligns one whole read globally with a single gap penalty. Pass a `PoaGraph` directly to `score` or `align`, or keep an independent frozen target with `snapshot()`.
+`PoaGraph.from_reads(reads, aligner)` consumes a nonempty iterable once. The default `order="input"` adds reads as they arrive. Empty reads are valid. To grow a graph incrementally, seed it with `PoaGraph(read)`. Each addition aligns one whole read globally with a single gap penalty. Pass a `PoaGraph` directly to `score` or `align`, or keep an independent frozen target with `snapshot()`.
 
 ```python
 import bitfront as bf
@@ -329,6 +329,69 @@ The graph stores all read paths. Calling `paths()` copies those paths again. Str
 
 Graph computations release the GIL. Scalar calls on the same `GraphAligner` or `GraphLocalAligner` serialize access to each scratch space. Calls with an explicit `strand` reuse a separate worker for the current objective. Calls on the same `PoaGraph` serialize access to the current graph. For parallel queries, share an immutable `Dag` and give each thread a worker. Add reads in a single defined order for reproducible progressive results.
 
+For a complete batch, use `order="diverse"` to seed the graph at the
+lower median length and add reads farthest from that seed first.
+[Construction order](graph.md#choose-a-batch-order) changes node IDs
+and can introduce misleading branches if there are outliers. Paths
+and MSA rows keep their original input indices. This option collects
+the reads within the same input limits as `estimate_template` and
+raises `OverflowError` if they are exceeded. Subsequent additions
+append as usual.
+
+```python
+import bitfront as bf
+
+reads = ["AAC", "ABCC", "CABC"]
+a = bf.GraphAligner(2, 2, 1)
+g = bf.PoaGraph.from_reads(reads, a, order="diverse")
+assert g.consensus(method="robust").sequence == b"ABC"
+assert [len(p) for p in g.paths()] == [3, 4, 4]
+assert g.estimate_template() == bf.estimate_template(reads, aligner=a, order="diverse")
+```
+
+## Estimate a template
+
+```python
+import bitfront as bf
+
+reads = ["AA", "AB", "BC", "CC"]
+word = bf.estimate_template(iter(reads))
+assert word == b"AC"
+g = bf.PoaGraph.from_reads(reads, bf.GraphAligner(2, 5, 1))
+assert g.estimate_template() == word
+assert bf.GraphAligner(1, 0, 1).score(word, g) == 1
+```
+
+This returns `bytes`. Here the graph cannot spell the estimate. The
+[draft](graph.md#estimate-a-template) can retain a baseline or a
+stopped revision and may be wrong, especially with shared errors or
+conflicting copies. Use `g.consensus(method="robust")` when you need a
+supported walk. Neither operation changes the graph.
+
+Supply an iterable of `bytes` or ASCII `str`. Each empty read or duplicate
+counts. Order matters. Choose `order="input"` (the default) or
+`order="diverse"` for construction. The function copies reads once, then
+releases the GIL to build a temporary graph and estimate the sequence.
+Use `bf.estimate_template(reads, aligner=bf.GraphAligner(3, 2, 1))` to
+change the default construction penalties `(2, 5, 1)`. Only a single
+gap penalty is supported. A shared aligner serializes computation and
+is unlocked while Python advances the iterator.
+
+An empty iterable raises `ValueError`. Collection stops with `OverflowError`
+above 512 reads, 18,432 bytes per read or 131,072 total input bytes.
+[Graph and draft limits](graph.md#work-and-limits) also raise
+`OverflowError`. Iterator exceptions propagate.
+
+The default is serial. For larger calls, `bf.estimate_template(reads, threads=4)`,
+`g.estimate_template(threads=4)` and `g.consensus(method="robust", threads=4)`
+can share fitting work across observations. Pass a positive integer.
+Each such call can start a private pool of up to eight workers, which
+uses extra scratch space. A pool creation failure raises `OSError`.
+Starting workers for each call can slow small batches. If other jobs
+already use the available cores, leave `threads` unset even for larger
+batches. Graph construction stays sequential. Calls on one graph still take turns.
+Other consensus methods do not accept a worker count.
+
 ## Customize consensus
 
 Select after adding reads. `g.consensus()` and
@@ -342,7 +405,7 @@ edge contributes its weighted count plus the weighted support at its
 destination byte. Both endpoint edges count and must meet the minimum.
 The sink has no byte. See the [rules and ties](graph.md#choose-a-consensus).
 
-Use `method="robust"` to estimate a single word from noisy copies.
+Use `method="robust"` to estimate a single word from noisy copies and select a supported walk.
 Each call reads the stored paths and recomputes the estimate. Keep
 the result if you need it again. The method takes no weights or
 threshold. Exceeding a [size limit](graph.md#work-and-limits) or

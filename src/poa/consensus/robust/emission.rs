@@ -5,6 +5,7 @@
 
 use super::{Result, changes, copy, filled, push, reset};
 use std::cmp::Reverse;
+use wide::f64x2;
 
 pub(super) const UNIT: f64 = 4096.0;
 
@@ -62,6 +63,45 @@ impl Channel {
         let right = if byte == b { self.right } else { 0. };
         self.noise + left + right + if byte == a && byte == b { self.both } else { 0. }
     }
+
+    // Separate the incomplete windows so each interior cell uses the same
+    // three consecutive values. Never reassociate the row sums.
+    fn advance(self, byte: u8, read: &[u8], lo: usize, prev: &[f64], row: &mut [f64]) {
+        let left = 2usize.saturating_sub(lo).min(row.len());
+        for (k, value) in row[..left].iter_mut().enumerate() {
+            *value = prev[k + 2] * self.drop;
+            if lo + k == 1 {
+                *value += prev[k + 1] * self.single(byte, read[0]);
+            }
+        }
+        if left < row.len() {
+            let observed = read[lo + left - 2..].windows(2);
+            for ((x, a), out) in prev[left..].windows(3).zip(observed).zip(&mut row[left..]) {
+                *out = x[2] * self.drop
+                    + x[1] * self.single(byte, a[1])
+                    + x[0] * self.pair(byte, a[0], a[1]);
+            }
+        }
+    }
+
+    fn retreat(self, byte: u8, read: &[u8], lo: usize, after: &[f64], row: &mut [f64]) {
+        let suffix = &read[lo..];
+        let next = &after[lo..];
+        let right = suffix.len().saturating_sub(1).min(row.len());
+        let pairs = suffix.windows(2);
+        for ((x, a), out) in next.windows(3).zip(pairs).zip(&mut row[..right]) {
+            *out = self.drop * x[0]
+                + self.single(byte, a[0]) * x[1]
+                + self.pair(byte, a[0], a[1]) * x[2];
+        }
+        for j in right..row.len() {
+            let mut v = self.drop * next[j];
+            if j < suffix.len() {
+                v += self.single(byte, suffix[j]) * next[j + 1];
+            }
+            row[j] = v;
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -99,6 +139,8 @@ pub(super) struct Workspace {
     scales: Vec<f64>,
     later: Vec<f64>,
     here: Vec<f64>,
+    // A worker saves one update per position in the same reverse order.
+    pending: Option<Vec<(Counts, f64)>>,
 }
 
 fn usable(mass: f64) -> bool {
@@ -106,7 +148,27 @@ fn usable(mass: f64) -> bool {
 }
 
 impl Workspace {
-    fn forward(&mut self, w: &[u8], read: &[u8], radius: usize, ch: Channel) -> Result<Option<f64>> {
+    pub fn defer(&mut self, len: usize) -> Result<()> {
+        let events = self.pending.get_or_insert_with(Vec::new);
+        events.clear();
+        events.try_reserve_exact(len).map_err(|_| super::InputTooLong)
+    }
+
+    pub fn replay(&mut self, amounts: &mut Counts) {
+        let events = self.pending.as_mut().unwrap();
+        for &(count, weight) in events.iter() {
+            amounts.plus(count, weight);
+        }
+        events.clear();
+    }
+
+    fn forward<const KEEP: bool>(
+        &mut self,
+        w: &[u8],
+        read: &[u8],
+        radius: usize,
+        ch: Channel,
+    ) -> Result<Option<f64>> {
         let (m, n) = (w.len(), read.len());
         if n > 2 * m {
             return Ok(None);
@@ -118,7 +180,11 @@ impl Workspace {
         let stride = width + 4;
         reset(&mut self.starts, m + 1, 0)?;
         reset(&mut self.scales, m + 1, 1.)?;
-        reset(&mut self.rows, (m + 1) * stride, 0.)?;
+        // Edit scoring needs every prefix. Likelihood alone can use
+        // two rows. Each step overwrites all interior cells, leaving
+        // the two zero padding cells on each side intact.
+        let rows = if KEEP { m + 1 } else { 2 };
+        reset(&mut self.rows, rows * stride, 0.)?;
         for (i, start) in self.starts.iter_mut().enumerate() {
             let mid = i * n / m.max(1);
             *start = mid.saturating_sub(radius).min(n + 1 - width);
@@ -127,21 +193,13 @@ impl Workspace {
         for (i, &byte) in w.iter().enumerate() {
             let lo = self.starts[i + 1];
             let shift = lo - self.starts[i];
-            let (previous, rest) = self.rows[i * stride..].split_at_mut(stride);
+            let start = if KEEP { i * stride } else { 0 };
+            let (a, b) = self.rows[start..].split_at_mut(stride);
+            let (previous, rest) = if KEEP || i % 2 == 0 { (a, b) } else { (b, a) };
             let prev = &previous[shift..];
             let row = &mut rest[2..][..width];
-            let mut z = 0.;
-            for (k, value) in row.iter_mut().enumerate() {
-                let j = lo + k;
-                *value = prev[k + 2] * ch.drop;
-                if j >= 1 {
-                    *value += prev[k + 1] * ch.single(byte, read[j - 1]);
-                }
-                if j >= 2 {
-                    *value += prev[k] * ch.pair(byte, read[j - 2], read[j - 1]);
-                }
-                z += *value;
-            }
+            ch.advance(byte, read, lo, prev, row);
+            let z: f64 = row.iter().sum();
             if !usable(z) {
                 return Ok(None);
             }
@@ -151,15 +209,22 @@ impl Workspace {
             }
             self.scales[i + 1] = z;
         }
-        let end = self.rows[m * stride + width + 1];
+        let last = if KEEP { m } else { m % 2 };
+        let end = self.rows[last * stride + width + 1];
         if !usable(end) {
             return Ok(None);
         }
         Ok(Some(self.scales.iter().map(|x| x.ln()).sum::<f64>() + end.ln()))
     }
 
-    pub fn likelihood(&mut self, w: &[u8], r: &[u8], radius: usize, ch: Channel) -> Result<Option<f64>> {
-        self.forward(w, r, radius, ch)
+    pub fn likelihood(
+        &mut self,
+        w: &[u8],
+        r: &[u8],
+        radius: usize,
+        ch: Channel,
+    ) -> Result<Option<f64>> {
+        self.forward::<false>(w, r, radius, ch)
     }
 
     fn row(&self, i: usize) -> &[f64] {
@@ -173,23 +238,26 @@ impl Workspace {
 
 // At a given draft cut, collect the contributions shared by all
 // letters (0, 1 or 2 emitted) and the additional mass for each match.
+// Lane 0 inserts before the suffix. Lane 1 replaces its first byte.
+// Positions are still accumulated in order within each lane.
 #[derive(Clone, Copy, Default)]
 struct Matches {
-    single: f64,
-    first: f64,
-    last: f64,
-    both: f64,
+    single: f64x2,
+    first: f64x2,
+    last: f64x2,
+    both: f64x2,
 }
 
 impl Matches {
-    fn emit(self, ch: Channel, [zero, one, two]: [f64; 3]) -> f64 {
-        zero * ch.drop
+    fn emit(self, ch: Channel, [zero, one, two]: [f64x2; 3]) -> [f64; 2] {
+        (zero * ch.drop
             + one * ch.sub
             + self.single * (ch.same - ch.sub)
             + two * ch.noise
             + self.first * ch.left
             + self.last * ch.right
-            + self.both * ch.both
+            + self.both * ch.both)
+            .to_array()
     }
 }
 
@@ -232,7 +300,7 @@ impl Scores {
         weights: &[f64],
         work: &mut Workspace,
     ) -> Result<bool> {
-        let Some(log) = work.forward(w, read, radius, ch)? else { return Ok(false) };
+        let Some(log) = work.forward::<true>(w, read, radius, ch)? else { return Ok(false) };
         self.log += log;
         let (m, n) = (w.len(), read.len());
         let mut after = std::mem::take(&mut work.later);
@@ -240,7 +308,7 @@ impl Scores {
         reset(&mut after, n + 3, 0.)?;
         reset(&mut here, n + 3, 0.)?;
         here[n] = 1.;
-        let mut bins = [[Matches::default(); 2]; 256];
+        let mut bins = [Matches::default(); 256];
         let mut remaining = self.copies.len();
         for i in (0..=m).rev() {
             let lo = work.starts[i];
@@ -250,73 +318,69 @@ impl Scores {
                     let stale = work.starts[i + 2];
                     here[stale..stale + work.width].fill(0.);
                 }
-                for j in lo..hi {
-                    let mut v = ch.drop * after[j];
-                    if j < n {
-                        v += ch.single(w[i], read[j]) * after[j + 1];
-                    }
-                    if j + 1 < n {
-                        v += ch.pair(w[i], read[j], read[j + 1]) * after[j + 2];
-                    }
-                    here[j] = v;
-                }
+                ch.retreat(w[i], read, lo, &after, &mut here[lo..hi]);
             }
-            // An insertion leaves the old suffix intact. A replacement
-            // advances it by one. Index these two cases by 0 and 1.
-            let mut base = [[0.; 3]; 2];
+            // Sum both offers using the same prefix.
+            let mut base = [f64x2::default(); 3];
             for (k, &prefix) in work.row(i).iter().enumerate() {
                 let j = lo + k;
-                for (idx, suffix) in [&here, &after].into_iter().enumerate() {
-                    base[idx][0] += prefix * suffix[j];
-                    if j == n {
-                        continue;
-                    }
-                    let a = read[j] as usize;
-                    let single = prefix * suffix[j + 1];
-                    bins[a][idx].single += single;
-                    base[idx][1] += single;
-                    if j + 1 == n {
-                        continue;
-                    }
-                    let b = read[j + 1] as usize;
-                    let pair = prefix * suffix[j + 2];
-                    base[idx][2] += pair;
-                    bins[a][idx].first += pair;
-                    bins[b][idx].last += pair;
-                    if a == b {
-                        bins[a][idx].both += pair;
-                    }
+                let mass = |j: usize| f64x2::from([here[j], after[j]]) * prefix;
+                base[0] += mass(j);
+                if j == n {
+                    continue;
+                }
+                let a = read[j] as usize;
+                let single = mass(j + 1);
+                bins[a].single += single;
+                base[1] += single;
+                if j + 1 == n {
+                    continue;
+                }
+                let b = read[j + 1] as usize;
+                let pair = mass(j + 2);
+                base[2] += pair;
+                bins[a].first += pair;
+                bins[b].last += pair;
+                if a == b {
+                    bins[a].both += pair;
                 }
             }
-            let z = base[0][0];
+            let [z, shorter] = base[0].to_array();
             if !usable(z) {
                 return Ok(false);
             }
             let row = &mut self.changes[i * self.pitch..][..self.pitch];
             if i < m {
-                row[0] += gain(base[1][0], z);
-                let x = bins[w[i] as usize][1];
-                let left = x.first * ch.left;
-                let right = x.last * ch.right;
-                let both = x.both * ch.both;
+                row[0] += gain(shorter, z);
+                // Only the replacement lane contributes to rate estimates.
+                let x = bins[w[i] as usize];
+                let left = x.first.to_array()[1] * ch.left;
+                let right = x.last.to_array()[1] * ch.right;
+                let both = x.both.to_array()[1] * ch.both;
                 let count = Counts {
                     total: z,
                     left,
                     right,
                     both,
-                    add: ch.noise * base[1][2] + left + right + both,
-                    drop: base[1][0] * ch.drop,
-                    sub: (base[1][1] - x.single).max(0.) * ch.sub,
+                    add: ch.noise * base[2].to_array()[1] + left + right + both,
+                    drop: shorter * ch.drop,
+                    sub: (base[1].to_array()[1] - x.single.to_array()[1]).max(0.) * ch.sub,
                 };
-                self.amounts.plus(count, weights[i] / z);
+                let weight = weights[i] / z;
+                if let Some(events) = &mut work.pending {
+                    // defer reserved space for all m positions.
+                    events.push((count, weight));
+                } else {
+                    self.amounts.plus(count, weight);
+                }
             }
             // Letters include every read byte. Clearing just those
             // entries avoids initializing 256 counters at every cut.
             for (k, &letter) in self.letters.iter().enumerate() {
-                let [insert, replace] = std::mem::take(&mut bins[letter as usize]);
-                row[2 * k + 1] += gain(insert.emit(ch, base[0]), z);
+                let [insert, replace] = std::mem::take(&mut bins[letter as usize]).emit(ch, base);
+                row[2 * k + 1] += gain(insert, z);
                 if i < m {
-                    row[2 * k + 2] += gain(replace.emit(ch, base[1]), z);
+                    row[2 * k + 2] += gain(replace, z);
                 }
             }
             // Join to the opposite end of a repeated piece. Undo the

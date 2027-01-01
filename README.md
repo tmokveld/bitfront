@@ -19,6 +19,7 @@ Bitfront provides exact pairwise and sequence-to-graph alignment in Rust and Pyt
 - **Fast pairwise alignment:** Compare sequences end to end (global), find the most similar regions (local) or align overlapping ends. Compute just the score or recover the full alignment as a CIGAR string.
 - **Approximate sequence search:** Screen both strands for primers, adapters or sequence motifs. Search for many patterns at once, allowing substitutions, insertions and deletions.
 - **Align reads to a graph** to compare alternative paths, or add reads in order to build a multiple alignment and extract a consensus.
+- **Estimate a template** from noisy copies when the result can fall outside the graph.
 - **High-throughput read processing:** Align batches of reads to a shared reference or filter FASTQ records by sequence while preserving quality scores.
 - **Fuzzy text search:** Find words or phrases within a given edit distance, even when the spelling varies.
 
@@ -68,11 +69,22 @@ printf '>minus\nGTCC\n' |
 The consensus is `AC` and the rows are `A-C`, `AGC` and `A-C`.
 The first two new reads match exactly. `TT` misses the zero cost limit.
 [Consensus](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#building-a-consensus)
-adds each read once in order. A saved graph supports independent parallel
+adds each read once, in input order by default. A saved graph supports parallel
 queries. To use original segment coordinates, pass a forward GFA1 file to
 `graph align --mode infix --output-format gaf`. The last command picks
 the reverse complement `GGAC` and reports `-` on `>left>c`. See
 [graph formats](https://github.com/tmokveld/bitfront/blob/main/docs/graph-formats.md).
+
+To recover **one byte string** from noisy copies, run
+`printf 'AA\nAB\nBC\nCC\n' | bitfront estimate --output-format json`.
+The estimate `AC` can leave the graph. Use `consensus` when you need a
+supported path and its traversal counts. To build from a bounded batch
+in a [deterministic order](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#choose-a-batch-order),
+try `bitfront consensus reads.fq --order diverse --affine 2,2,1 --method robust`.
+This starts near the median length and introduces distant reads early.
+Outliers can distort the graph.
+[Estimation limits](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#work-and-limits)
+apply even if you only need the bytes.
 
 ### Python
 
@@ -96,13 +108,14 @@ assert hit.cigar == "3=1D3="
 
 Use `locate` for a score and ranges without a path. For a stream of reads, [`align_iter` and `distance_iter`](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#stream-independent-pairs) preserve input order and return `None` for each cutoff miss.
 
-For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `GraphScore`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
+For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `estimate_template` or `GraphScore`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
 
 ```python
 import bitfront
 
 a = bitfront.GraphAligner(2, 5, 1)
 g = bitfront.PoaGraph.from_reads(["AC", "AGC", "AC"], a)
+assert bitfront.estimate_template(["AA", "AB", "BC", "CC"]) == b"AC"
 assert g.consensus().sequence == b"AC"
 assert g.consensus_from_walk(max(g.paths(), key=len)).sequence == b"AGC"
 assert a.align("AGC", g).walk == [1, 3, 2]
@@ -112,7 +125,7 @@ hit = a.align("GCT", dag, strand="both")
 assert (hit.strand, hit.score, hit.oriented_slice("GCT")) == ("-", 0, b"AGC")
 ```
 
-`g.consensus()` uses the `incoming` rule by default. You can choose a different [objective](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#choose-a-consensus), score each edge or supply your own supported walk. For noisy copies of one string, [`method="robust"`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#robust-consensus) estimates the original from the recorded read paths. See the [Python](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.py) and [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.rs) examples.
+`g.consensus()` uses the `incoming` rule by default. You can choose a different [objective](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#choose-a-consensus), score each edge or supply your own supported walk. For noisy copies of one string, [`method="robust"`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#robust-consensus) estimates the original from the recorded read paths and selects a supported walk. See the [Python](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.py) and [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.rs) examples.
 
 ### Rust API
 
@@ -160,6 +173,12 @@ gives no confidence estimate. See the [Rust](https://github.com/tmokveld/bitfron
 and [Python](https://github.com/tmokveld/bitfront/blob/main/examples/graph_strands.py) examples.
 
 Whole-query cost workers can follow a wavefront along sparsely branching paths. All modes can use packed dynamic programming and retry with wide rows. [The algorithms](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md) preserve ties and the original inclusive cutoff.
+
+Call `bitfront::estimate_template(["AA", "AB", "BC", "CC"])?` for owned
+bytes, or `g.estimate_template()?` to reuse a progressive graph. A shared
+error or a long repeat can mislead the estimate. For larger inputs,
+[`poa::TemplateEstimator`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#fit-with-several-workers)
+can fit observations with several workers. The default is serial.
 
 Each `bitfront::poa` addition uses one affine penalty and aligns globally to a complete path. The resulting multiple alignment depends on read order. Consensus uses traversal counts and can combine parts of different reads. This heuristic has no confidence calibration. See [the complete example](examples/poa.rs) for snapshots, paths and support.
 

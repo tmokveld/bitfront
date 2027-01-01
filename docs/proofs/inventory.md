@@ -2,15 +2,15 @@
 
 [Scope, interpretation and review procedure](coverage.md)
 
-336 active obligations and 0 retired IDs. Evidence columns overlap. Each counts distinct active IDs. Each record links the decision to assumptions, boundary cases and review triggers. Use the command line for named functions and runnable checks.
+349 active obligations and 0 retired IDs. Evidence columns overlap. Each counts distinct active IDs. Each record links the decision to assumptions, boundary cases and review triggers. Use the command line for named functions and runnable checks.
 
-The scan covers 211 source and build files, 530 named operations, 129 check inputs and 14 proof articles.
+The scan covers 214 source and build files, 545 named operations, 130 check inputs and 14 proof articles.
 
 | Family | Active | Written | Differential | Regression | Partial | Gap | Limit | Unavailable |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | [affine](#affine) | 16 | 12 | 16 | 16 | 16 | 0 | 0 | 0 |
 | [batch](#batch) | 3 | 3 | 2 | 3 | 3 | 0 | 0 | 0 |
-| [cli](#cli) | 23 | 0 | 2 | 23 | 21 | 0 | 2 | 0 |
+| [cli](#cli) | 25 | 0 | 2 | 25 | 23 | 0 | 2 | 0 |
 | [consensus](#consensus) | 7 | 6 | 6 | 7 | 7 | 0 | 0 | 0 |
 | [cut](#cut) | 6 | 6 | 6 | 6 | 6 | 0 | 0 | 0 |
 | [ends](#ends) | 13 | 13 | 12 | 1 | 13 | 0 | 0 | 0 |
@@ -26,10 +26,10 @@ The scan covers 211 source and build files, 530 named operations, 129 check inpu
 | [partition](#partition) | 7 | 7 | 5 | 7 | 7 | 0 | 0 | 0 |
 | [path](#path) | 4 | 0 | 3 | 3 | 4 | 0 | 0 | 0 |
 | [period](#period) | 3 | 3 | 3 | 3 | 3 | 0 | 0 | 0 |
-| [poa](#poa) | 9 | 1 | 9 | 9 | 9 | 0 | 0 | 0 |
-| [python](#python) | 20 | 0 | 3 | 20 | 20 | 0 | 0 | 0 |
+| [poa](#poa) | 11 | 3 | 11 | 11 | 11 | 0 | 0 | 0 |
+| [python](#python) | 22 | 0 | 4 | 22 | 22 | 0 | 0 | 0 |
 | [region](#region) | 8 | 8 | 7 | 8 | 8 | 0 | 0 | 0 |
-| [robust](#robust) | 16 | 7 | 10 | 11 | 14 | 1 | 1 | 0 |
+| [robust](#robust) | 23 | 12 | 16 | 16 | 21 | 1 | 1 | 0 |
 | [sdk](#sdk) | 13 | 0 | 2 | 13 | 12 | 0 | 1 | 0 |
 | [search](#search) | 23 | 19 | 22 | 23 | 22 | 0 | 1 | 0 |
 | [shortcut](#shortcut) | 11 | 11 | 11 | 11 | 11 | 0 | 0 | 0 |
@@ -38,7 +38,7 @@ The scan covers 211 source and build files, 530 named operations, 129 check inpu
 | [unit](#unit) | 16 | 14 | 16 | 15 | 16 | 0 | 0 | 0 |
 | [wave](#wave) | 11 | 11 | 8 | 11 | 11 | 0 | 0 | 0 |
 | [wire](#wire) | 4 | 2 | 2 | 4 | 3 | 0 | 1 | 0 |
-| Total | 336 | 218 | 256 | 296 | 329 | 1 | 6 | 0 |
+| Total | 349 | 225 | 265 | 307 | 342 | 1 | 6 | 0 |
 
 ## affine
 
@@ -352,6 +352,19 @@ Dropping or pausing an ordered graph stream cannot start an additional result gr
 
 [Full records](claims/cli.toml)
 
+### cli-bounded
+
+Template input and diverse construction count decoded stream bytes as well as complete observations, stopping on the first excess or decoding error.
+
+**Partial** The decoded size cap bounds batch parsing. The decoder and allocator may use extra memory. Ordinary progressive consensus retains its streaming behavior.
+
+[Record](claims/cli.toml#L637) · [Contract](../../docs/cli.md#estimating-a-template)
+
+* Source — [cli/src/input.rs](../../cli/src/input.rs), [cli/src/consensus.rs](../../cli/src/consensus.rs)
+* Regression — [cli/tests/consensus.rs](../../cli/tests/consensus.rs)
+* Requires [cli-decode](#cli-decode), [cli-fasta](#cli-fasta), [cli-fastq](#cli-fastq), [robust-collection](#robust-collection)
+* Used by [cli-estimate](#cli-estimate), [cli-reads](#cli-reads)
+
 ### cli-decode
 
 Detection and optional gzip decoding preserve each byte of the record stream once.
@@ -362,7 +375,20 @@ Detection and optional gzip decoding preserve each byte of the record stream onc
 
 * Source — [cli/src/input.rs](../../cli/src/input.rs), [cli/src/line.rs](../../cli/src/line.rs)
 * Regression — [cli/tests/cli.rs](../../cli/tests/cli.rs), [cli/tests/pairs.rs](../../cli/tests/pairs.rs)
-* Used by [cli-fasta](#cli-fasta), [cli-fastq](#cli-fastq), [cli-graph](#cli-graph), [cli-pairing](#cli-pairing)
+* Used by [cli-bounded](#cli-bounded), [cli-fasta](#cli-fasta), [cli-fastq](#cli-fastq), [cli-graph](#cli-graph), [cli-pairing](#cli-pairing)
+
+### cli-estimate
+
+The estimate command emits only a spelling in FASTA or an observation count and lossless spelling in JSON. It supplies no walk metadata or side files.
+
+**Partial** An embedded LF cannot survive as a literal byte within one line. Use the library for arbitrary byte streams. Output device failures can interrupt serialization.
+
+[Record](claims/cli.toml#L658) · [Contract](../../docs/cli.md#estimating-a-template)
+
+* Source — [cli/src/args.rs](../../cli/src/args.rs), [cli/src/consensus.rs](../../cli/src/consensus.rs), [cli/src/line.rs](../../cli/src/line.rs), [cli/src/main.rs](../../cli/src/main.rs)
+* Regression — [cli/tests/consensus.rs](../../cli/tests/consensus.rs)
+* Requires [cli-bounded](#cli-bounded), [poa-restore](#poa-restore), [robust-draft](#robust-draft)
+* Used by [cli-schema](#cli-schema), [cli-status](#cli-status)
 
 ### cli-fasta
 
@@ -375,7 +401,7 @@ Wrapped FASTA decoding yields the same bytes, IDs, line numbers and certified cl
 * Source — [cli/src/input.rs](../../cli/src/input.rs), [cli/src/input/fasta.rs](../../cli/src/input/fasta.rs)
 * Regression — [cli/src/input.rs](../../cli/src/input.rs), [cli/tests/cli.rs](../../cli/tests/cli.rs)
 * Requires [cli-decode](#cli-decode)
-* Used by [cli-graph](#cli-graph), [cli-pairing](#cli-pairing), [cli-prefetch](#cli-prefetch), [cli-reads](#cli-reads)
+* Used by [cli-bounded](#cli-bounded), [cli-graph](#cli-graph), [cli-pairing](#cli-pairing), [cli-prefetch](#cli-prefetch), [cli-reads](#cli-reads)
 
 ### cli-fastq
 
@@ -388,7 +414,7 @@ Only complete FASTQ records reach a solver. Quality values affect framing and co
 * Source — [cli/src/input.rs](../../cli/src/input.rs), [cli/src/line.rs](../../cli/src/line.rs)
 * Regression — [cli/src/input.rs](../../cli/src/input.rs), [cli/tests/consensus.rs](../../cli/tests/consensus.rs)
 * Requires [cli-decode](#cli-decode)
-* Used by [cli-graph](#cli-graph), [cli-pairing](#cli-pairing), [cli-prefetch](#cli-prefetch), [cli-reads](#cli-reads)
+* Used by [cli-bounded](#cli-bounded), [cli-graph](#cli-graph), [cli-pairing](#cli-pairing), [cli-prefetch](#cli-prefetch), [cli-reads](#cli-reads)
 
 ### cli-graph
 
@@ -557,7 +583,7 @@ A completed side file never overwrites an existing destination.
 
 **Limit** There is no atomic operation across all output names. A crash or late conflict can leave a completed subset.
 
-[Record](claims/cli.toml#L553) · [Contract](../../docs/cli.md#building-a-consensus)
+[Record](claims/cli.toml#L556) · [Contract](../../docs/cli.md#building-a-consensus)
 
 * Source — [cli/src/consensus/side.rs](../../cli/src/consensus/side.rs), [cli/src/consensus.rs](../../cli/src/consensus.rs)
 * Regression — [cli/src/consensus/side.rs](../../cli/src/consensus/side.rs), [cli/tests/consensus.rs](../../cli/tests/consensus.rs)
@@ -566,7 +592,7 @@ A completed side file never overwrites an existing destination.
 
 ### cli-reads
 
-The graph and all read-indexed side data describe one ordered progression.
+The graph includes each observation once and read-indexed exports keep the original input order under either construction order.
 
 **Partial** Read order can affect the alignment. No inference about an ideal order follows.
 
@@ -574,7 +600,7 @@ The graph and all read-indexed side data describe one ordered progression.
 
 * Source — [cli/src/consensus.rs](../../cli/src/consensus.rs)
 * Regression — [cli/tests/consensus.rs](../../cli/tests/consensus.rs)
-* Requires [cli-fastq](#cli-fastq), [cli-fasta](#cli-fasta), [poa-embedding](#poa-embedding), [poa-rows](#poa-rows), [poa-snapshot](#poa-snapshot)
+* Requires [cli-fastq](#cli-fastq), [cli-fasta](#cli-fasta), [cli-bounded](#cli-bounded), [poa-embedding](#poa-embedding), [poa-rows](#poa-rows), [poa-snapshot](#poa-snapshot), [poa-restore](#poa-restore)
 * Used by [cli-selection](#cli-selection)
 
 ### cli-schema
@@ -583,11 +609,11 @@ Documented command discovery and executable examples agree with the parser.
 
 **Partial** Schema tests cannot establish every option interaction or the meaning of free prose.
 
-[Record](claims/cli.toml#L576) · [Contract](../../docs/cli.md#formats-and-command-discovery)
+[Record](claims/cli.toml#L579) · [Contract](../../docs/cli.md#formats-and-command-discovery)
 
 * Source — [cli/src/schema.rs](../../cli/src/schema.rs), [cli/src/args.rs](../../cli/src/args.rs), [cli/src/main.rs](../../cli/src/main.rs)
 * Regression — [cli/tests/schema.rs](../../cli/tests/schema.rs), [cli/tests/skill.rs](../../cli/tests/skill.rs), [cli/src/args.rs](../../cli/src/args.rs)
-* Requires [cli-graph-rows](#cli-graph-rows), [cli-selection](#cli-selection), [cli-pair](#cli-pair), [cli-patterns](#cli-patterns)
+* Requires [cli-graph-rows](#cli-graph-rows), [cli-selection](#cli-selection), [cli-estimate](#cli-estimate), [cli-pair](#cli-pair), [cli-patterns](#cli-patterns)
 
 ### cli-selection
 
@@ -595,7 +621,7 @@ Selector options affect the chosen walk on the final graph and preserve its repo
 
 **Partial** No selector guarantees biological accuracy. For a new method check graph immutability and reported counts separately.
 
-[Record](claims/cli.toml#L528) · [Contract](../../docs/cli.md#building-a-consensus)
+[Record](claims/cli.toml#L529) · [Contract](../../docs/cli.md#building-a-consensus)
 
 * Source — [cli/src/consensus.rs](../../cli/src/consensus.rs), [cli/src/line.rs](../../cli/src/line.rs)
 * Regression — [cli/tests/consensus.rs](../../cli/tests/consensus.rs)
@@ -621,11 +647,11 @@ Process status and structured diagnostics distinguish a miss, successful complet
 
 **Partial** No rollback of already written output. Subprocess checks cover selected environments.
 
-[Record](claims/cli.toml#L604) · [Contract](../../docs/cli.md#exit-status)
+[Record](claims/cli.toml#L607) · [Contract](../../docs/cli.md#exit-status)
 
 * Source — [cli/src/main.rs](../../cli/src/main.rs), [cli/src/diagnostic.rs](../../cli/src/diagnostic.rs), [cli/src/args.rs](../../cli/src/args.rs), [cli/src/render.rs](../../cli/src/render.rs)
 * Regression — [cli/tests/diagnostic.rs](../../cli/tests/diagnostic.rs), [cli/tests/cli.rs](../../cli/tests/cli.rs), [cli/tests/pairs.rs](../../cli/tests/pairs.rs), [cli/tests/pairs/startup.rs](../../cli/tests/pairs/startup.rs)
-* Requires [cli-prefix](#cli-prefix), [cli-graph-errors](#cli-graph-errors), [cli-publish](#cli-publish), [cli-preview](#cli-preview)
+* Requires [cli-prefix](#cli-prefix), [cli-graph-errors](#cli-graph-errors), [cli-publish](#cli-publish), [cli-preview](#cli-preview), [cli-estimate](#cli-estimate)
 
 ### cli-totals
 
@@ -1394,7 +1420,7 @@ An optional reservation may fall back. A required allocation failure reports an 
 
 * Source — [src/graph/scalar.rs](../../src/graph/scalar.rs), [src/graph/trace.rs](../../src/graph/trace.rs), [src/graph/adaptive.rs](../../src/graph/adaptive.rs)
 * Regression — [tests/graph_memory.rs](../../tests/graph_memory.rs), [src/graph/tests/traceback.rs](../../src/graph/tests/traceback.rs), [src/graph/tests/adaptive.rs](../../src/graph/tests/adaptive.rs)
-* Used by [poa-transaction](#poa-transaction), [region-fallback](#region-fallback), [robust-limits](#robust-limits), [strip-storage](#strip-storage)
+* Used by [poa-transaction](#poa-transaction), [region-fallback](#region-fallback), [robust-collection](#robust-collection), [robust-limits](#robust-limits), [strip-storage](#strip-storage)
 
 ### graph-builder
 
@@ -3030,6 +3056,22 @@ An attaining marked residue path becomes an exact global result only if it fits 
 
 [Full records](claims/poa.toml)
 
+### poa-diverse
+
+Diverse construction chooses one deterministic seed and one deterministic order of the remaining observations, independent of the penalties for graph alignment.
+
+**Partial** A deterministic insertion order can still introduce misleading alternatives. The graph can exclude the desired answer.
+
+**Comparison** Rank observations with a stable sort and a separate scalar edit grid. Construct one read at a time and compare topology, IDs, columns and counts. Both builds use the progressive aligner.
+
+[Record](claims/poa.toml#L271) · [Contract](../../docs/graph.md#choose-a-batch-order) · [Argument 1](../../docs/proofs/consensus.md#which-read-owns-a-path-after-reordering)
+
+* Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/mod.rs](../../src/poa/mod.rs)
+* Compare — [tests/consensus.rs](../../tests/consensus.rs)
+* Regression — [tests/consensus.rs](../../tests/consensus.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [robust-collection](#robust-collection), [unit-distance](#unit-distance), [poa-seed](#poa-seed)
+* Used by [poa-restore](#poa-restore)
+
 ### poa-embedding
 
 The stored path spells the new read literally, reuses one node per column and byte, and preserves earlier node and column IDs.
@@ -3078,6 +3120,22 @@ One addition records only the selected complete global alignment to the precedin
 * Requires [poa-seed](#poa-seed), [poa-escape](#poa-escape)
 * Used by [poa-embedding](#poa-embedding)
 
+### poa-restore
+
+Diverse construction restores paths and MSA rows to caller order while retaining every vote and allowing the next addition to append normally.
+
+**Partial** A selector that visits the restored paths can remain sensitive to input order. Graph-local IDs need not match an input-order build.
+
+**Comparison** Compare each path and MSA row to its original position using a separate order calculation and shared incremental addition. Then add another observation to both graphs.
+
+[Record](claims/poa.toml#L296) · [Contract](../../docs/graph.md#choose-a-batch-order) · [Argument 1](../../docs/proofs/consensus.md#which-read-owns-a-path-after-reordering)
+
+* Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/mod.rs](../../src/poa/mod.rs)
+* Compare — [tests/consensus.rs](../../tests/consensus.rs)
+* Regression — [tests/consensus.rs](../../tests/consensus.rs)
+* Requires [poa-diverse](#poa-diverse), [poa-rows](#poa-rows), [poa-transaction](#poa-transaction)
+* Used by [cli-estimate](#cli-estimate), [cli-reads](#cli-reads), [python-addition](#python-addition)
+
 ### poa-restriction
 
 A column-guided trial preserves every competing prefix inside its closed band and lower-bounds the cost of every omitted global walk.
@@ -3108,7 +3166,7 @@ Each MSA row has one optional literal byte per current column. Removing absent e
 * Compare — [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
 * Regression — [tests/poa.rs](../../tests/poa.rs)
 * Requires [poa-embedding](#poa-embedding)
-* Used by [cli-reads](#cli-reads), [python-addition](#python-addition)
+* Used by [cli-reads](#cli-reads), [poa-restore](#poa-restore), [python-addition](#python-addition)
 
 ### poa-seed
 
@@ -3124,7 +3182,7 @@ Progressive construction uses the first read exactly once, then adds each remain
 * Compare — [tests/poa.rs](../../tests/poa.rs), [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs)
 * Regression — [tests/poa.rs](../../tests/poa.rs)
 * Requires [graph-dag](#graph-dag)
-* Used by [poa-previous](#poa-previous)
+* Used by [poa-diverse](#poa-diverse), [poa-previous](#poa-previous), [robust-collection](#robust-collection)
 
 ### poa-snapshot
 
@@ -3140,7 +3198,7 @@ Read-only calls cast no votes. A copied target retains its labels and edges afte
 * Compare — [tests/poa.rs](../../tests/poa.rs), [src/poa/tests/construction.rs](../../src/poa/tests/construction.rs)
 * Regression — [tests/poa.rs](../../tests/poa.rs)
 * Requires [poa-transaction](#poa-transaction), [graph-dag](#graph-dag)
-* Used by [cli-reads](#cli-reads), [python-capture](#python-capture), [python-codec](#python-codec)
+* Used by [cli-reads](#cli-reads), [python-capture](#python-capture), [python-codec](#python-codec), [robust-draft](#robust-draft)
 
 ### poa-transaction
 
@@ -3156,7 +3214,7 @@ A failed addition preserves the complete previous logical state and consumes no 
 * Compare — [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
 * Regression — [src/poa/update/tests.rs](../../src/poa/update/tests.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Requires [poa-votes](#poa-votes), [graph-allocation](#graph-allocation)
-* Used by [poa-snapshot](#poa-snapshot), [python-addition](#python-addition), [robust-limits](#robust-limits)
+* Used by [poa-restore](#poa-restore), [poa-snapshot](#poa-snapshot), [python-addition](#python-addition), [robust-limits](#robust-limits)
 
 ### poa-votes
 
@@ -3172,7 +3230,7 @@ Support equals the multiplicity of traversals by stored paths for every vertex a
 * Compare — [src/poa/update/tests.rs](../../src/poa/update/tests.rs), [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
 * Regression — [src/poa/update/tests.rs](../../src/poa/update/tests.rs), [src/poa/tests/stress.rs](../../src/poa/tests/stress.rs)
 * Requires [poa-embedding](#poa-embedding)
-* Used by [consensus-callback](#consensus-callback), [consensus-incoming](#consensus-incoming), [consensus-submission](#consensus-submission), [consensus-weights](#consensus-weights), [poa-transaction](#poa-transaction), [robust-secondary](#robust-secondary)
+* Used by [consensus-callback](#consensus-callback), [consensus-incoming](#consensus-incoming), [consensus-submission](#consensus-submission), [consensus-weights](#consensus-weights), [poa-transaction](#poa-transaction), [robust-prefix](#robust-prefix), [robust-secondary](#robust-secondary)
 
 
 ## python
@@ -3188,9 +3246,22 @@ Each successful Python addition appends one complete read and exposes both old a
 [Record](claims/python.toml#L581) · [Contract](../../docs/python.md#build-a-multiple-alignment)
 
 * Source — [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
-* Regression — [bitfront-py/tests/test_graph.py](../../bitfront-py/tests/test_graph.py), [bitfront-py/tests/test_graph_cli.py](../../bitfront-py/tests/test_graph_cli.py)
-* Requires [python-placement](#python-placement), [poa-transaction](#poa-transaction), [poa-rows](#poa-rows)
-* Used by [python-refusal](#python-refusal), [python-version](#python-version)
+* Regression — [bitfront-py/tests/test_graph.py](../../bitfront-py/tests/test_graph.py), [bitfront-py/tests/test_graph_cli.py](../../bitfront-py/tests/test_graph_cli.py), [bitfront-py/tests/test_consensus.py](../../bitfront-py/tests/test_consensus.py)
+* Requires [python-placement](#python-placement), [python-batch](#python-batch), [poa-transaction](#poa-transaction), [poa-rows](#poa-rows), [poa-restore](#poa-restore)
+* Used by [python-refusal](#python-refusal), [python-template](#python-template), [python-version](#python-version)
+
+### python-batch
+
+Python collects a bounded template batch once, preserving item order and user exceptions without holding a workspace lock across iteration.
+
+**Partial** Caller iteration can itself allocate, block or mutate unrelated state. Ordinary input-order graph construction continues to consume one item at a time.
+
+[Record](claims/python.toml#L736) · [Contract](../../docs/python.md#estimate-a-template)
+
+* Source — [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/src/lib.rs](../../bitfront-py/src/lib.rs), [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs)
+* Regression — [bitfront-py/tests/test_consensus.py](../../bitfront-py/tests/test_consensus.py)
+* Requires [python-bytes](#python-bytes), [robust-collection](#robust-collection)
+* Used by [python-addition](#python-addition), [python-template](#python-template)
 
 ### python-build
 
@@ -3215,7 +3286,7 @@ Native code sees exactly the immutable bytes accepted from Python and keeps thei
 * Source — [bitfront-py/src/lib.rs](../../bitfront-py/src/lib.rs), [bitfront-py/src/stream.rs](../../bitfront-py/src/stream.rs)
 * Regression — [bitfront-py/tests/test_alignment.py](../../bitfront-py/tests/test_alignment.py), [bitfront-py/tests/test_search.py](../../bitfront-py/tests/test_search.py), [bitfront-py/tests/test_streams.py](../../bitfront-py/tests/test_streams.py)
 * Requires [python-build](#python-build)
-* Used by [python-dag](#python-dag), [python-panel](#python-panel), [python-pull](#python-pull), [python-unit](#python-unit), [python-weighted](#python-weighted)
+* Used by [python-batch](#python-batch), [python-dag](#python-dag), [python-panel](#python-panel), [python-pull](#python-pull), [python-unit](#python-unit), [python-weighted](#python-weighted)
 
 ### python-capture
 
@@ -3352,7 +3423,7 @@ An allocation refusal while adding a read leaves the previous graph and outstand
 
 **Partial** Exercise the storage refusal in test\_graph.py on Linux with procfs and enforceable address-space limits. It cannot enumerate every allocation.
 
-[Record](claims/python.toml#L626) · [Contract](../../docs/python.md#build-a-multiple-alignment)
+[Record](claims/python.toml#L629) · [Contract](../../docs/python.md#build-a-multiple-alignment)
 
 * Source — [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/src/graph.rs](../../bitfront-py/src/graph.rs)
 * Regression — [bitfront-py/tests/test_graph.py](../../bitfront-py/tests/test_graph.py)
@@ -3366,7 +3437,7 @@ Named, callback and keyed selectors preserve signed scores, edge identity, exclu
 
 **Comparison** Price each path through a tiny graph in Python for every forbidden and signed table before comparing both interfaces.
 
-[Record](claims/python.toml#L676) · [Contract](../../docs/python.md#customize-consensus)
+[Record](claims/python.toml#L679) · [Contract](../../docs/python.md#customize-consensus)
 
 * Source — [bitfront-py/src/poa/selection.rs](../../bitfront-py/src/poa/selection.rs), [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Compare — [bitfront-py/tests/test_consensus.py](../../bitfront-py/tests/test_consensus.py)
@@ -3402,6 +3473,21 @@ Python strand queries return the winning orientation, original interval and a re
 * Requires [python-placement](#python-placement), [strand-allowances](#strand-allowances), [strand-choice](#strand-choice), [strand-errors](#strand-errors), [strand-range](#strand-range)
 * Used by [python-capture](#python-capture), [python-codec](#python-codec)
 
+### python-template
+
+Both Python estimation entry points return owned bytes, with the selected construction order or an existing version of the graph and no added votes.
+
+**Partial** The tests sample schedules and share native code. The returned spelling carries no evidence that it can be followed in the graph.
+
+**Comparison** Compare input and graph calls across short streams and three price settings. Compare representable literal lines with the CLI. All routes share the Rust estimator.
+
+[Record](claims/python.toml#L762) · [Contract](../../docs/python.md#estimate-a-template)
+
+* Source — [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi), [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/src/poa/selection.rs](../../bitfront-py/src/poa/selection.rs)
+* Compare — [bitfront-py/tests/test_consensus.py](../../bitfront-py/tests/test_consensus.py), [bitfront-py/tests/test_graph_cli.py](../../bitfront-py/tests/test_graph_cli.py)
+* Regression — [bitfront-py/tests/test_consensus.py](../../bitfront-py/tests/test_consensus.py)
+* Requires [python-batch](#python-batch), [python-addition](#python-addition), [robust-draft](#robust-draft)
+
 ### python-unit
 
 Unit and fixed local Python calls preserve bound direction, miss slots and input axes.
@@ -3421,7 +3507,7 @@ Python consensus never silently mixes evidence captured from a different graph v
 
 **Partial** A future in-place edit without an added path would invalidate this version scheme.
 
-[Record](claims/python.toml#L645) · [Contract](../../docs/python.md#customize-consensus)
+[Record](claims/python.toml#L648) · [Contract](../../docs/python.md#customize-consensus)
 
 * Source — [bitfront-py/src/poa/selection.rs](../../bitfront-py/src/poa/selection.rs), [bitfront-py/src/poa.rs](../../bitfront-py/src/poa.rs), [bitfront-py/python/bitfront/_native.pyi](../../bitfront-py/python/bitfront/_native.pyi)
 * Regression — [bitfront-py/tests/test_consensus.py](../../bitfront-py/tests/test_consensus.py)
@@ -3578,15 +3664,15 @@ Reducing graph prices by a common unit preserves both objectives and all attaini
 
 ### robust-accuracy
 
-Support and exact projection give no general guarantee of the generating template or minimum total distance to the observations.
+Neither a standalone draft nor support and exact projection give a general guarantee of recovering the generating template or minimizing total distance to the observations.
 
 **Limit** These counterexamples bound the public claim. A change on an evaluation panel needs a separate study before generalizing.
 
-[Record](claims/robust.toml#L399) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#where-does-read-linkage-matter) · [Argument 2](../../docs/proofs/consensus.md#what-does-a-projection-guarantee) · [Argument 3](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
+[Record](claims/robust.toml#L410) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#where-does-read-linkage-matter) · [Argument 2](../../docs/proofs/consensus.md#what-does-a-projection-guarantee) · [Argument 3](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
 
 * Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/robust/choose.rs](../../src/poa/consensus/robust/choose.rs), [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
-* Requires [robust-choice](#robust-choice), [consensus-incoming](#consensus-incoming)
+* Requires [robust-draft](#robust-draft), [robust-choice](#robust-choice), [consensus-incoming](#consensus-incoming)
 * Used by [cli-selection](#cli-selection), [python-selection](#python-selection)
 
 ### robust-baseline
@@ -3595,11 +3681,11 @@ The baseline chooses one supported answer using its length and edit tests before
 
 **Partial** No optimality result joins the length thresholds, context choices and banded polishing into one objective.
 
-[Record](claims/robust.toml#L116) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L125) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/baseline.rs](../../src/poa/consensus/robust/baseline.rs), [src/poa/consensus/robust/baseline/polish.rs](../../src/poa/consensus/robust/baseline/polish.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
-* Requires [robust-vote](#robust-vote), [robust-projection](#robust-projection), [unit-distance](#unit-distance)
+* Requires [robust-vote](#robust-vote), [robust-projection](#robust-projection), [robust-copies](#robust-copies), [unit-distance](#unit-distance)
 * Used by [robust-estimation](#robust-estimation)
 
 ### robust-choice
@@ -3610,13 +3696,42 @@ Final choice reports a complete supported walk with unchanged graph counts, even
 
 **Comparison** Read back IDs on short streams and recompute spelling, edge counts and total. This tests support, without predicting the estimator.
 
-[Record](claims/robust.toml#L371) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
+[Record](claims/robust.toml#L380) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
 
-* Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/robust/choose.rs](../../src/poa/consensus/robust/choose.rs), [src/poa/consensus/robust/choose/flanks.rs](../../src/poa/consensus/robust/choose/flanks.rs), [src/poa/consensus/walk.rs](../../src/poa/consensus/walk.rs)
+* Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust/choose.rs](../../src/poa/consensus/robust/choose.rs), [src/poa/consensus/robust/choose/flanks.rs](../../src/poa/consensus/robust/choose/flanks.rs), [src/poa/consensus/walk.rs](../../src/poa/consensus/walk.rs)
 * Compare — [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
-* Requires [robust-secondary](#robust-secondary), [robust-displacement](#robust-displacement), [robust-signals](#robust-signals), [robust-regional](#robust-regional), [robust-splice](#robust-splice)
+* Requires [robust-secondary](#robust-secondary), [robust-displacement](#robust-displacement), [robust-signals](#robust-signals), [robust-regional](#robust-regional), [robust-splice](#robust-splice), [robust-workers](#robust-workers)
 * Used by [cli-selection](#cli-selection), [robust-accuracy](#robust-accuracy)
+
+### robust-collection
+
+A template batch owns one complete observation per successful push and keeps the original order through a failed push or build.
+
+**Partial** The limits cover bytes copied into the batch. Producing an item or building the graph can require separate storage.
+
+[Record](claims/robust.toml#L439) · [Contract](../../docs/graph.md#estimate-a-template) · [Argument 1](../../docs/proofs/consensus.md#which-word-does-estimation-return)
+
+* Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/error.rs](../../src/poa/consensus/error.rs)
+* Regression — [tests/consensus.rs](../../tests/consensus.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [poa-seed](#poa-seed), [graph-allocation](#graph-allocation)
+* Used by [cli-bounded](#cli-bounded), [poa-diverse](#poa-diverse), [python-batch](#python-batch), [robust-draft](#robust-draft)
+
+### robust-copies
+
+Polishing can count identical complete observations and merge disjoint groups without changing any rounded letter or repeat score or the first declined observation.
+
+**Partial** The counting argument assumes identical votes for identical reads. It cannot justify grouping another fit with per-read parameters or floating point accumulation.
+
+**Comparison** Enumerate all short full-width scripts and rescore each letter edit. Compare grouped letter and repeat scores to a serial pass expanded to one item per read using the same pass kernel.
+
+[Record](claims/robust.toml#L525) · [Contract](../../docs/graph.md#fit-with-several-workers) · [Argument 1](../../docs/proofs/consensus.md#which-scores-may-be-grouped)
+
+* Source — [src/poa/consensus/robust/baseline/polish.rs](../../src/poa/consensus/robust/baseline/polish.rs), [src/poa/consensus/robust/baseline/polish/groups.rs](../../src/poa/consensus/robust/baseline/polish/groups.rs)
+* Compare — [src/poa/consensus/robust/baseline/polish/tests.rs](../../src/poa/consensus/robust/baseline/polish/tests.rs)
+* Regression — [src/poa/consensus/robust/baseline/polish/tests.rs](../../src/poa/consensus/robust/baseline/polish/tests.rs)
+* Requires [robust-observations](#robust-observations)
+* Used by [robust-baseline](#robust-baseline), [robust-workers](#robust-workers)
 
 ### robust-displacement
 
@@ -3626,13 +3741,29 @@ Equal read lengths allow indels and repeated disruptions. Containment and pooled
 
 **Comparison** Sum probability over every small deletion mask. This only checks the displacement calculation.
 
-[Record](claims/robust.toml#L206) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L215) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/equal.rs](../../src/poa/consensus/robust/equal.rs), [src/poa/consensus/robust/equal/burst.rs](../../src/poa/consensus/robust/equal/burst.rs), [src/poa/consensus/robust/equal/pooled.rs](../../src/poa/consensus/robust/equal/pooled.rs)
 * Compare — [src/poa/consensus/robust/equal/burst.rs](../../src/poa/consensus/robust/equal/burst.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
 * Requires [robust-estimation](#robust-estimation)
 * Used by [robust-choice](#robust-choice)
+
+### robust-draft
+
+Standalone estimation returns the owned draft word at the branch shared with Robust. It does not add evidence or run final walk selection.
+
+**Partial** A spelling outside the graph has no supporting path. Neither reachability nor a stopped estimate establishes the generating word.
+
+**Comparison** Enumerate spellings and replay the selected walk on a stopped revision. Compare direct calls with graph calls on short incremental streams. Both routes share the estimator.
+
+[Record](claims/robust.toml#L467) · [Contract](../../docs/graph.md#estimate-a-template) · [Argument 1](../../docs/proofs/consensus.md#which-word-does-estimation-return)
+
+* Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs)
+* Compare — [tests/consensus.rs](../../tests/consensus.rs)
+* Regression — [tests/consensus.rs](../../tests/consensus.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [robust-collection](#robust-collection), [robust-estimation](#robust-estimation), [robust-workers](#robust-workers), [poa-snapshot](#poa-snapshot)
+* Used by [cli-estimate](#cli-estimate), [python-template](#python-template), [robust-accuracy](#robust-accuracy)
 
 ### robust-emission
 
@@ -3642,38 +3773,38 @@ The banded emission calculation combines all retained ways for a draft byte to e
 
 **Comparison** Compute small whole-word probabilities directly and recompute the effects of offered edits.
 
-[Record](claims/robust.toml#L174) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L183) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/emission.rs](../../src/poa/consensus/robust/emission.rs), [src/poa/consensus/robust/fit.rs](../../src/poa/consensus/robust/fit.rs), [src/poa/consensus/robust/changes.rs](../../src/poa/consensus/robust/changes.rs)
 * Compare — [src/poa/consensus/robust/emission/tests.rs](../../src/poa/consensus/robust/emission/tests.rs)
-* Requires [robust-observations](#robust-observations)
-* Used by [robust-phase](#robust-phase), [robust-signals](#robust-signals)
+* Requires [robust-window](#robust-window)
+* Used by [robust-ordered](#robust-ordered), [robust-signals](#robust-signals)
 
 ### robust-estimation
 
 Optional fits can retain an earlier supported answer. A raw draft alone must never become a reported walk.
 
-**Gap** Branch-specific selection and decline decisions lack a complete independent oracle. Existing checks observe the eventual answer.
+**Gap** Branch-specific selection and decline decisions lack a complete independent oracle. The word and the supported answer expose outcomes, without certifying the internal choices.
 
-[Record](claims/robust.toml#L141) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L150) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/estimate.rs](../../src/poa/consensus/robust/estimate.rs), [src/poa/consensus/robust/evidence.rs](../../src/poa/consensus/robust/evidence.rs), [src/poa/consensus/robust/pieces.rs](../../src/poa/consensus/robust/pieces.rs), [src/poa/consensus/robust/terminal.rs](../../src/poa/consensus/robust/terminal.rs), [src/poa/consensus/robust/pileup.rs](../../src/poa/consensus/robust/pileup.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
-* Requires [robust-baseline](#robust-baseline), [unit-trace](#unit-trace)
-* Used by [robust-displacement](#robust-displacement), [robust-mask](#robust-mask)
+* Requires [robust-baseline](#robust-baseline), [robust-ordered](#robust-ordered), [unit-trace](#unit-trace)
+* Used by [robust-displacement](#robust-displacement), [robust-draft](#robust-draft), [robust-mask](#robust-mask)
 
 ### robust-limits
 
-Robust checks its resource limits independently of other selectors and propagates hard failures.
+Robust and template estimation check their graph and draft limits independently of other selectors and propagate hard failures.
 
 **Partial** The numerical guards bound selected dimensions. They give no fixed memory budget or process survival guarantee.
 
 [Record](claims/robust.toml#L1) · [Contract](../../docs/graph.md#work-and-limits)
 
-* Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/error.rs](../../src/poa/consensus/error.rs), [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
+* Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/error.rs](../../src/poa/consensus/error.rs), [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Requires [poa-transaction](#poa-transaction), [graph-allocation](#graph-allocation)
-* Used by [python-selection](#python-selection), [robust-observations](#robust-observations), [robust-projection](#robust-projection)
+* Used by [python-selection](#python-selection), [robust-observations](#robust-observations), [robust-projection](#robust-projection), [robust-workers](#robust-workers)
 
 ### robust-mask
 
@@ -3681,7 +3812,7 @@ Long-gap masking follows the chosen global two-piece run boundaries consistently
 
 **Partial** A change to pairwise ties can alter downstream evidence with no change in cost. Cross-platform reproduction needs a run on each target.
 
-[Record](claims/robust.toml#L229) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#why-does-the-position-of-a-gap-matter)
+[Record](claims/robust.toml#L238) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#why-does-the-position-of-a-gap-matter)
 
 * Source — [src/poa/consensus/robust/segments.rs](../../src/poa/consensus/robust/segments.rs), [src/poa/consensus/robust/signal.rs](../../src/poa/consensus/robust/signal.rs)
 * Regression — [src/poa/consensus/robust/segments.rs](../../src/poa/consensus/robust/segments.rs)
@@ -3694,12 +3825,28 @@ Reconstruct one literal word per stored path with multiplicity and order intact.
 
 **Partial** The small-stream comparison checks supported output, repeatability and vote preservation. It cannot identify every internal model choice.
 
-[Record](claims/robust.toml#L28) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L33) · [Contract](../../docs/graph.md#robust-consensus)
 
-* Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/mod.rs](../../src/poa/mod.rs)
+* Source — [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/mod.rs](../../src/poa/mod.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs), [src/poa/tests/consensus.rs](../../src/poa/tests/consensus.rs)
 * Requires [robust-limits](#robust-limits), [consensus-incoming](#consensus-incoming)
-* Used by [robust-emission](#robust-emission), [robust-vote](#robust-vote)
+* Used by [robust-copies](#robust-copies), [robust-vote](#robust-vote), [robust-window](#robust-window)
+
+### robust-ordered
+
+The detailed fit preserves observation-specific parameters and replays floating point updates in serial order even when workers finish out of order.
+
+**Partial** The direct check shares per-read arithmetic. It cannot certify a particular model or every compiler and target.
+
+**Comparison** Compare raw count and log bits plus every integer score with one direct call of the shared scoring kernel per observation. Include an impossible final observation.
+
+[Record](claims/robust.toml#L578) · [Contract](../../docs/graph.md#fit-with-several-workers) · [Argument 1](../../docs/proofs/consensus.md#which-scores-may-be-grouped)
+
+* Source — [src/poa/consensus/robust/fit/observations.rs](../../src/poa/consensus/robust/fit/observations.rs), [src/poa/consensus/robust/emission.rs](../../src/poa/consensus/robust/emission.rs), [src/poa/consensus/robust/period.rs](../../src/poa/consensus/robust/period.rs), [src/poa/consensus/robust/runs.rs](../../src/poa/consensus/robust/runs.rs)
+* Compare — [src/poa/consensus/robust/fit/observations.rs](../../src/poa/consensus/robust/fit/observations.rs)
+* Regression — [tests/consensus.rs](../../tests/consensus.rs)
+* Requires [robust-emission](#robust-emission)
+* Used by [robust-estimation](#robust-estimation), [robust-phase](#robust-phase), [robust-workers](#robust-workers)
 
 ### robust-phase
 
@@ -3709,13 +3856,28 @@ Repeat candidates keep their motif phase and compare both flanks before adjustin
 
 **Comparison** Compute independent flank distances for each cut and sum explicit silent turns in both directions.
 
-[Record](claims/robust.toml#L281) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L290) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/repeat.rs](../../src/poa/consensus/robust/repeat.rs), [src/poa/consensus/robust/repeat/phase.rs](../../src/poa/consensus/robust/repeat/phase.rs), [src/poa/consensus/robust/period.rs](../../src/poa/consensus/robust/period.rs), [src/poa/consensus/robust/runs.rs](../../src/poa/consensus/robust/runs.rs), [src/poa/consensus/robust/runs/law.rs](../../src/poa/consensus/robust/runs/law.rs)
 * Compare — [src/poa/consensus/robust/repeat.rs](../../src/poa/consensus/robust/repeat.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
-* Requires [robust-emission](#robust-emission)
+* Requires [robust-ordered](#robust-ordered)
 * Used by [robust-regional](#robust-regional)
+
+### robust-prefix
+
+The secondary projection keeps every prefix of every minimum-price route, including routes tied on price with different support.
+
+**Partial** The prefix argument permits surplus ranks. The dense comparison shares indexing and recovery. Only the small cases enumerate every competing script.
+
+**Comparison** Check each eligible prefix on every enumerated walk against the stored ranges. Compare both support rules with enumeration and with the same recurrence forced to retain all ranks.
+
+[Record](claims/robust.toml#L500) · [Contract](../../docs/graph.md#work-and-limits) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
+
+* Source — [src/poa/consensus/robust/project.rs](../../src/poa/consensus/robust/project.rs)
+* Compare — [src/poa/consensus/robust/project/tests.rs](../../src/poa/consensus/robust/project/tests.rs)
+* Requires [robust-projection](#robust-projection), [poa-votes](#poa-votes)
+* Used by [robust-secondary](#robust-secondary)
 
 ### robust-projection
 
@@ -3725,13 +3887,13 @@ A unit projection attains minimum global edit distance to the specified draft on
 
 **Comparison** Compute edit distance on each enumerated spelling before choosing an eligible nearest walk.
 
-[Record](claims/robust.toml#L72) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
+[Record](claims/robust.toml#L81) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
 
 * Source — [src/poa/consensus/robust/project.rs](../../src/poa/consensus/robust/project.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs), [src/poa/consensus/walk.rs](../../src/poa/consensus/walk.rs)
 * Compare — [src/poa/consensus/robust/project/tests.rs](../../src/poa/consensus/robust/project/tests.rs)
 * Regression — [tests/consensus.rs](../../tests/consensus.rs)
 * Requires [graph-optimal](#graph-optimal), [consensus-submission](#consensus-submission), [robust-limits](#robust-limits)
-* Used by [robust-baseline](#robust-baseline), [robust-regional](#robust-regional), [robust-secondary](#robust-secondary), [robust-splice](#robust-splice)
+* Used by [robust-baseline](#robust-baseline), [robust-prefix](#robust-prefix), [robust-regional](#robust-regional), [robust-splice](#robust-splice)
 
 ### robust-regional
 
@@ -3741,7 +3903,7 @@ Regional correction compares projected answers using a consistent interval and l
 
 **Comparison** Enumerate silent steps and compare event counts with the forward length moment. These checks concern subcalculations.
 
-[Record](claims/robust.toml#L313) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L322) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/local.rs](../../src/poa/consensus/robust/local.rs), [src/poa/consensus/robust/local/data.rs](../../src/poa/consensus/robust/local/data.rs), [src/poa/consensus/robust/local/length.rs](../../src/poa/consensus/robust/local/length.rs), [src/poa/consensus/robust/local/marks.rs](../../src/poa/consensus/robust/local/marks.rs), [src/poa/consensus/robust/local/monomer.rs](../../src/poa/consensus/robust/local/monomer.rs), [src/poa/consensus/robust/local/range.rs](../../src/poa/consensus/robust/local/range.rs), [src/poa/consensus/robust/local/refine.rs](../../src/poa/consensus/robust/local/refine.rs), [src/poa/consensus/robust/local/refine/cycle.rs](../../src/poa/consensus/robust/local/refine/cycle.rs), [src/poa/consensus/robust/local/refine/severity.rs](../../src/poa/consensus/robust/local/refine/severity.rs)
 * Compare — [src/poa/consensus/robust/local/length.rs](../../src/poa/consensus/robust/local/length.rs), [src/poa/consensus/robust/local/refine/cycle.rs](../../src/poa/consensus/robust/local/refine/cycle.rs)
@@ -3757,11 +3919,11 @@ On a positive projection price within budget the secondary table maximizes the s
 
 **Comparison** Compare both tie objectives against scores accumulated on enumerated walks at minimum distance.
 
-[Record](claims/robust.toml#L95) · [Contract](../../docs/graph.md#work-and-limits) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
+[Record](claims/robust.toml#L104) · [Contract](../../docs/graph.md#work-and-limits) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
 
 * Source — [src/poa/consensus/robust/project.rs](../../src/poa/consensus/robust/project.rs), [src/poa/consensus/robust/choose.rs](../../src/poa/consensus/robust/choose.rs), [src/poa/consensus.rs](../../src/poa/consensus.rs)
 * Compare — [src/poa/consensus/robust/project/tests.rs](../../src/poa/consensus/robust/project/tests.rs)
-* Requires [robust-projection](#robust-projection), [poa-votes](#poa-votes)
+* Requires [robust-prefix](#robust-prefix), [poa-votes](#poa-votes)
 * Used by [robust-choice](#robust-choice)
 
 ### robust-signals
@@ -3772,7 +3934,7 @@ Long interruptions, recurring length changes and packets of errors use distinct 
 
 **Comparison** Expand individual durations, enumerate packet partitions and compare joined rows with full-length scoring.
 
-[Record](claims/robust.toml#L250) · [Contract](../../docs/graph.md#robust-consensus)
+[Record](claims/robust.toml#L259) · [Contract](../../docs/graph.md#robust-consensus)
 
 * Source — [src/poa/consensus/robust/signal.rs](../../src/poa/consensus/robust/signal.rs), [src/poa/consensus/robust/signal/duration.rs](../../src/poa/consensus/robust/signal/duration.rs), [src/poa/consensus/robust/signal/duration/cyclic.rs](../../src/poa/consensus/robust/signal/duration/cyclic.rs), [src/poa/consensus/robust/signal/interval.rs](../../src/poa/consensus/robust/signal/interval.rs), [src/poa/consensus/robust/signal/interval/model.rs](../../src/poa/consensus/robust/signal/interval/model.rs), [src/poa/consensus/robust/signal/packet.rs](../../src/poa/consensus/robust/signal/packet.rs), [src/poa/consensus/robust/signal/scale.rs](../../src/poa/consensus/robust/signal/scale.rs), [src/poa/consensus/robust/signal/varying.rs](../../src/poa/consensus/robust/signal/varying.rs)
 * Compare — [src/poa/consensus/robust/signal/duration.rs](../../src/poa/consensus/robust/signal/duration.rs), [src/poa/consensus/robust/signal/packet.rs](../../src/poa/consensus/robust/signal/packet.rs), [src/poa/consensus/robust/signal/interval/model.rs](../../src/poa/consensus/robust/signal/interval/model.rs)
@@ -3787,7 +3949,7 @@ The bounded splice chooses a maximum sum of individual positive gains within the
 
 **Comparison** Enumerate all subsets of short offer lists under the same constraints and compare gain and tie order.
 
-[Record](claims/robust.toml#L348) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
+[Record](claims/robust.toml#L357) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original)
 
 * Source — [src/poa/consensus/robust/splice.rs](../../src/poa/consensus/robust/splice.rs)
 * Compare — [src/poa/consensus/robust/splice.rs](../../src/poa/consensus/robust/splice.rs)
@@ -3802,12 +3964,43 @@ The signed baseline edge vote maximizes summed 2c−N and then raw support befor
 
 **Comparison** Enumerate supported walks and sum signed and raw support before comparing the selected baseline.
 
-[Record](claims/robust.toml#L52) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
+[Record](claims/robust.toml#L61) · [Contract](../../docs/graph.md#robust-consensus) · [Argument 1](../../docs/proofs/consensus.md#what-does-a-projection-guarantee)
 
 * Source — [src/poa/consensus/robust/baseline.rs](../../src/poa/consensus/robust/baseline.rs), [src/poa/consensus/score.rs](../../src/poa/consensus/score.rs)
 * Compare — [src/poa/consensus/robust/project/tests.rs](../../src/poa/consensus/robust/project/tests.rs)
 * Requires [robust-observations](#robust-observations), [consensus-tie](#consensus-tie)
 * Used by [robust-baseline](#robust-baseline)
+
+### robust-window
+
+Emission windows preserve the scalar boundary terms and likelihood-only evaluation retains each predecessor until its last use.
+
+**Partial** The comparisons exercise finite windows. They do not bound the probability lost by limiting the band or guarantee identical arithmetic on different machines.
+
+**Comparison** Evaluate scalar terms for each boundary cut and compare likelihood bits across reuse with the retained-prefix recurrence. The latter shares row arithmetic.
+
+[Record](claims/robust.toml#L554) · [Contract](../../docs/graph.md#robust-consensus)
+
+* Source — [src/poa/consensus/robust/emission.rs](../../src/poa/consensus/robust/emission.rs)
+* Compare — [src/poa/consensus/robust/emission/tests.rs](../../src/poa/consensus/robust/emission/tests.rs)
+* Requires [robust-observations](#robust-observations)
+* Used by [robust-emission](#robust-emission)
+
+### robust-workers
+
+An explicit fit pool changes scheduling while retaining the same successful word and supported walk as serial selection on the same build.
+
+**Partial** The scratch estimate omits stacks and other storage. Additional memory, thread availability and contention can affect feasibility and latency.
+
+**Comparison** Compare serial batch, direct, graph and Robust calls with reused worker pools. The computations share an estimator and check execution policy.
+
+[Record](claims/robust.toml#L605) · [Contract](../../docs/graph.md#fit-with-several-workers)
+
+* Source — [src/poa/consensus/robust/template.rs](../../src/poa/consensus/robust/template.rs), [src/poa/consensus/robust.rs](../../src/poa/consensus/robust.rs)
+* Compare — [tests/consensus.rs](../../tests/consensus.rs)
+* Regression — [src/poa/consensus/robust/fit/observations.rs](../../src/poa/consensus/robust/fit/observations.rs), [tests/consensus.rs](../../tests/consensus.rs)
+* Requires [robust-copies](#robust-copies), [robust-ordered](#robust-ordered), [robust-limits](#robust-limits)
+* Used by [robust-choice](#robust-choice), [robust-draft](#robust-draft)
 
 
 ## sdk
@@ -4845,7 +5038,7 @@ Global score returns the exact literal minimum for both full inputs or a certifi
 * Compare — [src/tests.rs](../../src/tests.rs)
 * Regression — [src/tests.rs](../../src/tests.rs)
 * Requires [unit-short](#unit-short), [unit-subsequence](#unit-subsequence), [unit-meeting](#unit-meeting), [unit-gap-probe](#unit-gap-probe), [unit-backend](#unit-backend), [partition-schedule](#partition-schedule)
-* Used by [pairs-engine](#pairs-engine), [robust-baseline](#robust-baseline)
+* Used by [pairs-engine](#pairs-engine), [poa-diverse](#poa-diverse), [robust-baseline](#robust-baseline)
 
 ### unit-gap-probe
 

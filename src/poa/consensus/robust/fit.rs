@@ -2,15 +2,19 @@
 //! and substitution rates. Repetitive contexts carry little information
 //! about those rates. They can still contribute evidence about length.
 
-use super::emission::{CopyChange, Counts, Rates, Scores, UNIT, Workspace};
+use super::emission::{CopyChange, Counts, Rates, Scores, UNIT};
 use super::{Reads, Result, alphabet, buffer, changes, copy, distance, filled, period, push, total};
 use std::cmp::Reverse;
+
+mod observations;
+pub(super) use observations::Observations;
 
 pub(super) struct Fit {
     pub word: Vec<u8>,
     pub rates: Rates,
     pub radius: usize,
     pub density: f64,
+    pub workers: super::Workers,
 }
 
 impl Fit {
@@ -212,7 +216,13 @@ pub(super) fn individual(mut rates: Rates, scale: f64) -> Rates {
     rates
 }
 
-pub(super) fn estimate(old: &[u8], reads: &Reads, sparse: bool, prior: Shrink) -> Result<Option<Fit>> {
+pub(super) fn estimate(
+    old: &[u8],
+    reads: &Reads,
+    sparse: bool,
+    prior: Shrink,
+    workers: super::Workers,
+) -> Result<Option<Fit>> {
     if old.is_empty() {
         return Ok(None);
     }
@@ -221,9 +231,9 @@ pub(super) fn estimate(old: &[u8], reads: &Reads, sparse: bool, prior: Shrink) -
     rates.copy = 0.12;
     let radius = 19.min(5 + (mean * 1.25).sqrt() as usize);
     let letters = alphabet(reads)?;
-    let mut work = Workspace::default();
+    let mut work = Observations::default();
     let mut visited = buffer(10)?;
-    let mut state = Fit { word: copy(old)?, rates, radius, density: 0. };
+    let mut state = Fit { word: copy(old)?, rates, radius, density: 0., workers };
     for step in 0..10 {
         let w = &state.word;
         if w.is_empty() {
@@ -233,11 +243,9 @@ pub(super) fn estimate(old: &[u8], reads: &Reads, sparse: bool, prior: Shrink) -
         let mut regions = tracts(w)?;
         regions.retain(|t| t.period == 1 && t.end - t.start <= 42);
         let mut votes = Scores::new(w, &letters, proposals(&regions, radius)?)?;
-        for (r, scale) in reads.iter().zip(intensity(w, reads)?) {
-            let ch = individual(state.rates, scale).kernel(letters.len());
-            if !votes.observe(w, r, radius, ch, &weights, &mut work)? {
-                return Ok(None);
-            }
+        let scales = intensity(w, reads)?;
+        if !work.observe(&mut votes, &state, reads, &scales, radius, &weights)? {
+            return Ok(None);
         }
         state.density = weights.iter().sum::<f64>() / w.len() as f64;
         let mut q = update(state.rates, votes.amounts, true, prior);

@@ -267,3 +267,51 @@ requires = ["poa-transaction", "graph-dag"]
 status = "partial"
 open = "A frozen graph cannot recreate votes, read order or progressive column IDs."
 review = "Recheck independence and cut identities whenever graph storage or snapshot export changes."
+
+[poa-diverse]
+claim = "Diverse construction chooses one deterministic seed and one deterministic order of the remaining observations, independent of the penalties for graph alignment."
+for_each = "Every nonempty bounded template batch, including even depths, repeated observations, empty strings and arbitrary bytes."
+boundary = "Use the lower median by length, bytes then index. Sort the remainder by decreasing global unit distance from that seed, then increasing bytes and input index. Apply caller prices only to progressive alignment."
+assumes = "Lengths count literal bytes. Compute the distance to the same observed seed for every read. Ties reach index only for identical words."
+case = "For B, empty, A, A the sorted lengths are 0, 1, 1, 1. The earlier A is the seed. Empty precedes B at distance one."
+code = [
+  "src/poa/consensus/robust/template.rs#build_diverse",
+  "src/poa/consensus/robust.rs#distance",
+  "src/poa/mod.rs#from_reads",
+]
+contract = "docs/graph.md#choose-a-batch-order"
+argument = ["docs/proofs/consensus.md#which-read-owns-a-path-after-reordering"]
+compare = ["tests/consensus.rs#diverse_batch_preserves_caller_rows_and_incremental_additions"]
+control = "Rank observations with a stable sort and a separate scalar edit grid. Construct one read at a time and compare topology, IDs, columns and counts. Both builds use the progressive aligner."
+tests = [
+  "tests/consensus.rs#construction_prices_and_batch_order_are_independent_of_selection",
+  "tests/consensus.rs#diverse_batch_errors_do_not_consume_the_input",
+  "tests/graph_memory.rs#diverse_construction_is_fallible_and_repeatable",
+]
+requires = ["robust-collection", "unit-distance", "poa-seed"]
+status = "partial"
+open = "A deterministic insertion order can still introduce misleading alternatives. The graph can exclude the desired answer."
+review = "Check median parity, ties between empty and nonempty words, seed removal and separation of distance from alignment prices."
+
+[poa-restore]
+claim = "Diverse construction restores paths and MSA rows to caller order while retaining every vote and allowing the next addition to append normally."
+for_each = "All successful diverse builds, including observations with identical bytes but distinct caller indices."
+boundary = "Move the path from construction position j to the input index used at j exactly once. Preserve the order of node IDs within each path. Keep node and column IDs from construction."
+assumes = "The ordering is a permutation. All additions succeeded. The graph alignment target, supports and columns are independent of the order of the stored path descriptors."
+case = "Two empty reads with different IDs both traverse the direct edge. Replacing one path with the other by byte lookup could lose an input index."
+code = [
+  "src/poa/consensus/robust/template.rs#build_diverse",
+  "src/poa/mod.rs#paths",
+  "src/poa/mod.rs#msa",
+  "src/poa/mod.rs#add",
+]
+contract = "docs/graph.md#choose-a-batch-order"
+argument = ["docs/proofs/consensus.md#which-read-owns-a-path-after-reordering"]
+compare = ["tests/consensus.rs#diverse_batch_preserves_caller_rows_and_incremental_additions"]
+control = "Compare each path and MSA row to its original position using a separate order calculation and shared incremental addition. Then add another observation to both graphs."
+tests = ["tests/consensus.rs#diverse_batch_errors_do_not_consume_the_input"]
+support = ["fuzz/fuzz_targets/poa.rs"]
+requires = ["poa-diverse", "poa-rows", "poa-transaction"]
+status = "partial"
+open = "A selector that visits the restored paths can remain sensitive to input order. Graph-local IDs need not match an input-order build."
+review = "Recheck the permutation, identity of all duplicate rows, support through both endpoints and the first incremental update."

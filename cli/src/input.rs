@@ -178,6 +178,28 @@ impl Records {
         Source::open(path)?.records(format)
     }
 
+    /// Bound even an unterminated line or a multi-line record before
+    /// the caller gets its first complete record. Never synthesize EOF.
+    pub fn bounded(path: &Path, format: Format, bytes: usize) -> io::Result<Self> {
+        struct Limited {
+            source: Box<dyn BufRead + Send>,
+            left: usize,
+        }
+        impl Read for Limited {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                // At the exact limit, probe for EOF or a decoder error.
+                let allowed = buf.len().min(self.left.max(1));
+                let n = self.source.read(&mut buf[..allowed])?;
+                self.left = self.left.checked_sub(n)
+                    .ok_or_else(|| invalid("decoded input exceeds the byte limit"))?;
+                Ok(n)
+            }
+        }
+        let mut records = Self::open(path, format)?;
+        records.reader = Box::new(BufReader::new(Limited { source: records.reader, left: bytes }));
+        Ok(records)
+    }
+
     pub fn split_fasta(&mut self, overlap: usize) {
         // A huge query or flank is better served by the whole-record path.
         if overlap <= BATCH_BYTES {
