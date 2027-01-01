@@ -505,3 +505,113 @@ fn robust_is_explicit_and_limits_leave_no_exports() {
     assert!(str::from_utf8(&failure.stderr).unwrap().contains("512 reads"));
     assert_eq!(dir.files(), 0);
 }
+
+#[test]
+fn estimate_only_returns_bytes_and_read_count() {
+    let args = [
+        "estimate",
+        "--output-format",
+        "json",
+        "--input-format",
+        "text",
+    ];
+    for (input, reads, word) in [
+        (b"AA\nAB\nBC\nCC\n".as_slice(), 4, "AC"),
+        (b"\n", 1, ""),
+        (b"\nAA\n", 2, "AA"),
+        (b"A\nB\n", 2, "A"),
+        (b"B\nA\n", 2, "B"),
+        (b"A\nB\nB\n", 3, "B"),
+        (b">a\0-\r\r\n", 1, ">a\0-\r"),
+        ("安\n".as_bytes(), 1, "安"),
+    ] {
+        let bytes = cli(&args, input, 0);
+        assert_eq!(lines(&bytes), [json!({"reads":reads, "sequence":word})]);
+    }
+    assert_eq!(
+        lines(&cli(&args, &gzip(b"\x1f\x8b\xff-\0\r\r\n"), 0)),
+        [json!({"reads":1, "sequence":null, "sequence_hex":"1f8bff2d000d"})]
+    );
+    for input in [b">A\n".as_slice(), b"A\rB\n"] {
+        let fail = invoke(&["estimate", "--input-format", "text"], input, 2);
+        assert!(fail.stdout.is_empty());
+        assert!(
+            str::from_utf8(&fail.stderr)
+                .unwrap()
+                .contains("--output-format json")
+        );
+    }
+    let fasta = b">r\nA\nA\n>r\nAB\n>a\nBC\n>b\nCC\n";
+    assert_eq!(cli(&["estimate"], &gzip(fasta), 0), b">estimate\nAC\n");
+    assert_eq!(cli(&["estimate"], b"\n\n", 0), b">estimate\n\n");
+    for (price, [m, o, e]) in [
+        ("2,5,1", [2, 5, 1]),
+        ("1,0,1", [1, 0, 1]),
+        ("3,2,1", [3, 2, 1]),
+    ] {
+        let g =
+            Graph::from_reads(["AC", "AGC", "AC"], &mut Aligner::new(m, o, e).unwrap()).unwrap();
+        let bytes = cli(
+            &["estimate", "--affine", price, "--output-format", "json"],
+            FASTQ,
+            0,
+        );
+        assert_eq!(
+            lines(&bytes),
+            [
+                json!({"reads":3, "sequence":str::from_utf8(&g.estimate_template().unwrap()).unwrap()})
+            ]
+        );
+    }
+}
+
+#[test]
+fn estimate_rejects_walk_flags_and_oversized_input_before_output() {
+    for option in [
+        "--method",
+        "--node-weight",
+        "--edge-weight",
+        "--min-edge-support",
+        "--msa-out",
+        "--msa-format",
+        "--graph-out",
+        "--graph-format",
+        "--paths-out",
+    ] {
+        let out = invoke(&["estimate", option, "1"], b"@bad\n", 2);
+        assert!(out.stdout.is_empty());
+        assert!(str::from_utf8(&out.stderr).unwrap().contains(option));
+    }
+    let mut row = vec![b'A'; 16_384];
+    row.push(b'\n');
+    for input in [
+        vec![],
+        vec![b'\n'; 513],
+        vec![b'A'; 18_433],
+        row.repeat(9),
+        b"@bad\n".to_vec(),
+    ] {
+        assert!(invoke(&["estimate"], &input, 2).stdout.is_empty());
+    }
+    for price in ["1,0,0", "2,1", "1,2,3,4,5"] {
+        assert!(
+            invoke(&["estimate", "--affine", price], b"A\n", 2)
+                .stdout
+                .is_empty()
+        );
+    }
+    // Keep headers bounded, including for compressed streams, without
+    // treating the end of the budget as EOF.
+    let mut input = vec![b'a'; 4 * 1024 * 1024 - 3];
+    input[0] = b'>';
+    input.extend_from_slice(b"\nA\n");
+    assert_eq!(cli(&["estimate"], &gzip(&input), 0), b">estimate\nA\n");
+    input.push(b'B');
+    let out = invoke(&["estimate"], &gzip(&input), 2);
+    assert!(out.stdout.is_empty());
+    assert!(
+        str::from_utf8(&out.stderr)
+            .unwrap()
+            .contains("decoded input exceeds")
+    );
+}

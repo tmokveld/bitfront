@@ -32,8 +32,9 @@ fn changed() -> PyErr {
     PyRuntimeError::new_err("graph changed since consensus evidence was captured")
 }
 
-fn selection_error<E: std::fmt::Display>(error: poa::ConsensusError<E>) -> PyErr {
+pub(super) fn selection_error<E: std::fmt::Display>(error: poa::ConsensusError<E>) -> PyErr {
     match error {
+        poa::ConsensusError::Construction(e) => crate::graph::failure(e),
         poa::ConsensusError::InputTooLong
         | poa::ConsensusError::RobustLimit { .. }
         | poa::ConsensusError::ScoreOverflow => PyOverflowError::new_err(error.to_string()),

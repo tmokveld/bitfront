@@ -1,4 +1,5 @@
 import itertools
+import sys
 import unittest
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -403,3 +404,113 @@ class ConsensusTests(unittest.TestCase):
             self.assertEqual(fields(c), fields(g.consensus_from_scores(table)))
         for path, read in zip(g.paths(), reads, strict=True):
             self.assertEqual(g.consensus_from_walk(path).sequence, read)
+
+
+class EstimateTests(unittest.TestCase):
+    def test_estimate_is_owned_and_may_be_unspellable(self):
+        reads = ["AA", b"AB", "BC", b"CC"]
+        g = graph(reads)
+        saved = (g.paths(), g.edges(), list(g.msa()), fields(g.consensus()))
+        word = bf.estimate_template(iter(reads))
+        self.assertIs(type(word), bytes)
+        self.assertEqual(word, b"AC")
+        self.assertEqual(g.estimate_template(), word)
+        self.assertEqual(bf.GraphAligner(1, 0, 1).score(word, g), 1)
+        c = g.consensus(method="robust")
+        self.assertEqual(fields(c), (b"AA", [1, 2], [2, 1, 1], 4))
+        self.assertEqual(fields(g.consensus_from_walk(c.walk)), fields(c))
+        self.assertEqual((g.paths(), g.edges(), list(g.msa()), fields(g.consensus())), saved)
+        g.add(bf.GraphAligner(2, 5, 1), "Q")
+        self.assertEqual(word, b"AC")
+
+    def test_literal_ties_copies_and_prices(self):
+        for reads, expected in [
+            ([b"", ""], b""), (["", "AA"], b"AA"),
+            (["A", "B"], b"A"), (["B", "A"], b"B"), (["A", "B", "B"], b"B"),
+            ([bytes(range(256))] * 2, bytes(range(256))), ([b"\0-\xff\r\n"], b"\0-\xff\r\n"),
+            (["A"] * 10 + ["B"] * 119, b"B"),
+        ]:
+            self.assertEqual(bf.estimate_template(reads), expected)
+        for costs in [(2, 5, 1), (3, 2, 1), (1, 0, 1)]:
+            a = bf.GraphAligner(*costs)
+            for reads in itertools.product([b"", "A", "AA", "AB", b"\xff-"], repeat=3):
+                g = bf.PoaGraph.from_reads(reads, a)
+                self.assertEqual(bf.estimate_template(iter(reads), aligner=a), g.estimate_template())
+
+    def test_iterator_and_validation(self):
+        class Once:
+            def __init__(self):
+                self.items = iter(["AA", "AB", "BC", "CC"])
+
+            def __length_hint__(self):
+                raise AssertionError("do not trust iterator sizes")
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return next(self.items)
+
+        class Text(str):
+            def __len__(self):
+                raise AssertionError("do not trust a subclass")
+
+        self.assertEqual(bf.estimate_template(Once()), b"AC")
+        self.assertEqual(bf.estimate_template([Text("AA")]), b"AA")
+        for bad in [b"A", "A", None, [bytearray(b"A")], [None], [1]]:
+            with self.assertRaises(TypeError):
+                bf.estimate_template(bad)
+        with self.assertRaises(ValueError):
+            bf.estimate_template(["á"])
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            bf.estimate_template(iter(()))
+        with self.assertRaises(TypeError):
+            bf.estimate_template(["AA"], method="robust")
+        with self.assertRaises(OverflowError):
+            bf.estimate_template(["", "AA"], aligner=bf.GraphAligner(1, sys.maxsize * 2 + 1, 1))
+        error = RuntimeError("caller error")
+        a = bf.GraphAligner(2, 5, 1)
+
+        def fails():
+            yield "AA"
+            self.assertEqual(bf.estimate_template(["CC"], aligner=a), b"CC")
+            raise error
+
+        with self.assertRaises(RuntimeError) as caught:
+            bf.estimate_template(fails(), aligner=a)
+        self.assertIs(caught.exception, error)
+        invalid = bf.GraphAligner(2, 5, 1, second_gap=(10, 1))
+        unused = fails()
+        with self.assertRaisesRegex(ValueError, "single gap"):
+            bf.estimate_template(unused, aligner=invalid)
+        self.assertEqual(next(unused), "AA")
+
+        def guarded(items):
+            yield from items
+            raise AssertionError("must stop at the offending item")
+
+        for items, limit in [
+            ([""] * 513, "512"), (["A" * 18433], "18432"),
+            ([b"A" * 18433], "18432"), ([Text("é" * 18433)], "18432"),
+            ([b"a" * 16384] * 8 + ["x"], "131072"),
+        ]:
+            with self.assertRaisesRegex(OverflowError, limit):
+                bf.estimate_template(guarded(items))
+        self.assertEqual(bf.estimate_template([""] * 512), b"")
+        with self.assertRaisesRegex(OverflowError, "300000000"):
+            bf.estimate_template([b"a" * 18432])
+        with self.assertRaisesRegex(OverflowError, "512"):
+            graph([""] * 513).estimate_template()
+
+    def test_share_workspace_without_holding_it_during_iteration(self):
+        a = bf.GraphAligner(2, 5, 1)
+        reads = ["AA", "AB", "BC", "CC"]
+        g = bf.PoaGraph.from_reads(reads, a)
+
+        def run(i):
+            if i % 2:
+                return g.estimate_template()
+            return bf.estimate_template(reads, aligner=a)
+
+        with ThreadPoolExecutor(4) as pool:
+            self.assertEqual(list(pool.map(run, range(32))), [b"AC"] * 32)

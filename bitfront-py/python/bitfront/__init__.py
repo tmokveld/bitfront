@@ -28,6 +28,7 @@ from ._native import (
     distance,
     distance_iter,
     distance_many,
+    estimate_template,
     local_align,
     local_align_iter,
     local_locate,
@@ -40,7 +41,7 @@ __all__ = [
     "AffineAligner", "Alignment", "AlignmentStats", "Consensus", "ConsensusEvidence", "Dag", "DagBuilder",
     "DagSegment", "GraphAligner", "GraphAlignment", "GraphFormatError", "GraphLocalAligner", "GraphScore", "Hit", "LocalAligner", "Location",
     "PoaAddition", "PoaGraph", "PoaNode", "Searcher", "__version__", "align", "align_iter", "align_many",
-    "distance", "distance_iter", "distance_many", "local_align", "local_align_iter",
+    "distance", "distance_iter", "distance_many", "estimate_template", "local_align", "local_align_iter",
     "local_locate", "local_score", "local_score_iter", "locate",
 ]
 

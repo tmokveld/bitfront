@@ -40,7 +40,10 @@ mod runs;
 mod segments;
 mod signal;
 mod splice;
+mod template;
 mod terminal;
+
+pub use template::{TemplateReads, estimate_template};
 
 type Result<T> = std::result::Result<T, ConsensusError>;
 type Reads = [Vec<u8>];
@@ -59,7 +62,31 @@ fn product(vertices: usize, rows: usize) -> Result<()> {
     limit(vertices.saturating_mul(rows), MAX_PRODUCT, "vertex × row pairs")
 }
 
+// The seed can hold a supported answer different from its draft word.
+// Only a request for a walk needs final projection and selection.
+enum Draft {
+    Held(Consensus),
+    Proposed { incoming: Consensus, base: Consensus, seed: Estimate },
+}
+
+impl Draft {
+    fn into_word(self) -> Vec<u8> {
+        match self {
+            Self::Held(c) => c.sequence,
+            Self::Proposed { seed, .. } => seed.word,
+        }
+    }
+}
+
 pub(super) fn select(g: &Graph) -> Result<Consensus> {
+    let (draft, reads) = from_graph(g)?;
+    match draft {
+        Draft::Held(c) => Ok(c),
+        Draft::Proposed { incoming, base, seed } => choose::finish(g, &reads, incoming, base, seed),
+    }
+}
+
+fn checked(g: &Graph) -> Result<(Consensus, usize)> {
     let n = g.paths().len();
     limit(n, MAX_READS, "reads")?;
     let mut bytes = 0;
@@ -79,7 +106,12 @@ pub(super) fn select(g: &Graph) -> Result<Consensus> {
     limit(longest, MAX_LENGTH, "bytes in the incoming path")?;
     product(vertices, longest + 1)?;
 
-    let mut reads = buffer(n)?;
+    Ok((incoming, longest))
+}
+
+fn from_graph(g: &Graph) -> Result<(Draft, Vec<Vec<u8>>)> {
+    let (incoming, longest) = checked(g)?;
+    let mut reads = buffer(g.paths().len())?;
     for path in g.paths() {
         let mut word = buffer(path.len())?;
         for &id in path {
@@ -87,11 +119,16 @@ pub(super) fn select(g: &Graph) -> Result<Consensus> {
         }
         reads.push(word);
     }
+    Ok((draft(g, incoming, longest, &reads)?, reads))
+}
+
+fn draft(g: &Graph, incoming: Consensus, longest: usize, reads: &Reads) -> Result<Draft> {
+    let vertices = g.dag().nodes().len();
     if reads.iter().all(|x| *x == incoming.sequence) {
         product(vertices, longest + 5)?;
-        return Ok(incoming);
+        return Ok(Draft::Held(incoming));
     }
-    let base = baseline::build(g, &incoming, &reads)?;
+    let base = baseline::build(g, &incoming, reads)?;
     limit(base.nearest.sequence.len(), MAX_LENGTH, "bytes in the baseline")?;
 
     // A separate domain for the more expensive, small-alphabet models.
@@ -100,19 +137,19 @@ pub(super) fn select(g: &Graph) -> Result<Consensus> {
     for &b in reads.iter().flatten() {
         present[b as usize] = true;
     }
-    if n > 128
+    if reads.len() > 128
         || longest > 16_384
         || vertices.saturating_mul(longest) > 160_000_000
         || present.into_iter().filter(|&x| x).count() > 8
     {
         product(vertices, base.nearest.sequence.len() + 5)?;
-        return Ok(base.nearest);
+        return Ok(Draft::Held(base.nearest));
     }
 
-    let seed = estimate::estimate(g, &incoming, &reads, &base)?;
+    let seed = estimate::estimate(g, &incoming, reads, &base)?;
     limit(seed.word.len(), MAX_LENGTH, "bytes in the estimated word")?;
     product(vertices, seed.word.len() + 5)?;
-    choose::finish(g, &reads, incoming, base.nearest, seed)
+    Ok(Draft::Proposed { incoming, base: base.nearest, seed })
 }
 
 // Only distinctions that affect later choices. A stopped estimate can

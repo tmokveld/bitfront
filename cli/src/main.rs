@@ -236,6 +236,7 @@ fn run(cli: Cli) -> io::Result<bool> {
             return Ok(true);
         }
         Command::Graph(graph) => return graph.run(cli.threads),
+        Command::Estimate(estimate) => return estimate.run(),
         Command::Consensus(consensus) => return consensus.run(),
         Command::Align {
             pair,

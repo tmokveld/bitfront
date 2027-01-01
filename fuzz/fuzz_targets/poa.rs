@@ -146,9 +146,17 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(a.score_at_most(read, g.dag(), 0), Ok(Some(0)));
     }
     let batch = Graph::from_reads(&reads, &mut a);
+    let mut observed = bitfront::poa::TemplateReads::default();
+    for read in &reads { observed.push(read).unwrap(); }
     if overflow {
+        assert_eq!(observed.estimate(&mut a),
+            Err(bitfront::poa::ConsensusError::Construction(Error::ScoreOverflow)));
         assert_eq!(batch.unwrap_err(), Error::ScoreOverflow);
     } else {
+        let estimate = observed.estimate(&mut a).unwrap();
+        assert_eq!(g.estimate_template().unwrap(), estimate);
+        if model == (2, 5, 1) { assert_eq!(bitfront::estimate_template(&reads).unwrap(), estimate); }
+        if reads.iter().all(|&read| read == reads[0]) { assert_eq!(estimate, reads[0]); }
         assert_eq!(check::observe(&batch.unwrap(), &reads), table.state());
     }
 });

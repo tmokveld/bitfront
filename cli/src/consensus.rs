@@ -10,7 +10,7 @@ use crate::{
 };
 use bitfront::{
     graph::Aligner,
-    poa::{ConsensusMethod, ConsensusWeights, Graph},
+    poa::{ConsensusMethod, ConsensusWeights, Graph, TemplateReads},
 };
 use clap::{Args, ValueEnum};
 use std::{
@@ -52,6 +52,71 @@ enum Method {
     /// At most 512 reads, 131072 total bytes and 18432 bytes per read.
     /// Graph size limits also apply.
     Robust,
+}
+
+#[derive(Args)]
+pub struct Estimate {
+    /// Ordered FASTA, FASTQ or text input, optionally gzipped. Quality is ignored.
+    #[arg(default_value = "-")]
+    reads: PathBuf,
+    /// Use text for literal lines starting with > or @.
+    #[arg(long, value_enum, default_value_t = Format::Auto)]
+    input_format: Format,
+    /// Temporary graph penalties. A gap of length n costs OPEN + n times EXTEND.
+    #[arg(long, value_name = "MISMATCH,OPEN,EXTEND", value_parser = numbers::<3>, default_value = "2,5,1")]
+    affine: [usize; 3],
+    /// FASTA or lossless JSON with the read count and estimated bytes.
+    #[arg(long, value_enum, default_value_t = ResultFormat::Fasta)]
+    output_format: ResultFormat,
+}
+
+impl Estimate {
+    pub fn run(self) -> io::Result<bool> {
+        let [mismatch, open, extend] = self.affine;
+        let mut aligner = Aligner::new(mismatch, open, extend)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let mut reader = Records::bounded(&self.reads, self.input_format, 4 * 1024 * 1024)
+            .map_err(|e| diagnostic::record(&self.reads, "read", 0, e))?;
+        let mut record = Record::default();
+        let mut batch = TemplateReads::default();
+        let mut count = 0;
+        loop {
+            let indexed = |e| diagnostic::record(&self.reads, "read", count, e);
+            if !reader.next(&mut record, false).map_err(indexed)? {
+                break;
+            }
+            batch
+                .push(&record.data)
+                .map_err(|e| indexed(io::Error::other(e)))?;
+            count += 1;
+        }
+        let word = batch
+            .estimate(&mut aligner)
+            .map_err(|e| at(&self.reads, io::Error::other(e)))?;
+        let mut out = crate::batch_stdout()?;
+        match self.output_format {
+            ResultFormat::Fasta => fasta(&mut out, "estimate", &word)?,
+            ResultFormat::Json => {
+                write!(out, r#"{{"reads":{count}"#)?;
+                line::sequence(&mut out, true, "sequence", &word)?;
+                writeln!(out, "}}")?;
+            }
+        }
+        out.flush()?;
+        Ok(true)
+    }
+}
+
+fn fasta(out: &mut impl Write, label: &str, word: &[u8]) -> io::Result<()> {
+    if word.starts_with(b">") || word.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("ambiguous {label} FASTA, use --output-format json"),
+        ));
+    }
+    writeln!(out, ">{label}")?;
+    out.write_all(word)?;
+    writeln!(out)
 }
 
 #[derive(Args)]
@@ -155,22 +220,7 @@ impl Consensus {
             Export::Graph(GraphFormat::Gfa) => graph.write_gfa(file).map_err(codec_error),
         })?;
         match self.output_format {
-            ResultFormat::Fasta => {
-                if consensus.sequence.starts_with(b">")
-                    || consensus
-                        .sequence
-                        .iter()
-                        .any(|b| matches!(b, b'\r' | b'\n'))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "ambiguous consensus FASTA, use --output-format json",
-                    ));
-                }
-                out.write_all(b">consensus\n")?;
-                out.write_all(&consensus.sequence)?;
-                writeln!(out)?;
-            }
+            ResultFormat::Fasta => fasta(&mut out, "consensus", &consensus.sequence)?,
             ResultFormat::Json => {
                 write!(
                     out,

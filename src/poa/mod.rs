@@ -10,7 +10,9 @@
 //! It can combine parts of different reads. Use [named rules](Graph::consensus_with),
 //! [custom edge scores](Graph::consensus_by) or [a walk you choose](Graph::consensus_from_walk)
 //! to control selection. Support counts are
-//! observations, without any confidence calibration.
+//! observations, without any confidence calibration. For an estimate
+//! that can leave the graph, use [`estimate_template`] on reads or
+//! [`Graph::estimate_template`] on an existing graph.
 //!
 //! ```
 //! use bitfront::{graph::Aligner, poa::Graph};
@@ -40,7 +42,9 @@ mod update;
 #[cfg(test)]
 mod tests;
 
-pub use consensus::{Consensus, ConsensusError, ConsensusMethod, ConsensusWeights};
+pub use consensus::{
+    Consensus, ConsensusError, ConsensusMethod, ConsensusWeights, TemplateReads, estimate_template,
+};
 
 /// A labelled vertex and its evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

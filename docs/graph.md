@@ -397,6 +397,62 @@ fn main() -> Result<(), bitfront::graph::Error> {
 
 Each read is aligned exactly to the graph it encounters. Read order can affect the multiple alignment. An MSA gap is `None`, so a literal dash remains `Some(b'-')`. The [consensus](../src/poa/consensus.rs) chooses incoming edges by traversal count and uses accumulated support and stable IDs to break ties. It can combine pieces of different reads. Its counts carry no confidence calibration. Run `cargo run --example poa` for [paths, snapshots and support](../examples/poa.rs).
 
+## Estimate a template
+
+Use `bitfront::estimate_template` when the goal is to recover one byte
+string and a supported path would be too restrictive. The returned
+`Vec<u8>` has no walk, support or confidence score. For a path you
+can replay, [select a consensus](#choose-a-consensus).
+
+```rust
+use bitfront::{estimate_template, graph::Aligner, poa::{ConsensusMethod, Graph}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let reads = ["AA", "AB", "BC", "CC"];
+    let word = estimate_template(reads)?;
+    assert_eq!(word, b"AC");
+
+    let g = Graph::from_reads(reads, &mut Aligner::new(2, 5, 1)?)?;
+    assert_eq!(g.estimate_template()?, word);
+    assert_eq!(Aligner::new(1, 0, 1)?.score(&word, g.dag())?, 1);
+    let c = g.consensus_with(ConsensusMethod::Robust)?;
+    assert_eq!(g.consensus_from_walk(&c.walk)?, c);
+    Ok(())
+}
+```
+
+The graph cannot spell `AC` here. Its closest complete path is one
+edit away. Neither call adds the estimate to the evidence. For the
+two reads `A` and `B`, the estimate is `A` in that order and `B` in
+reverse order. Neither observation can resolve the ambiguity alone.
+
+Supply at least one read, in a common orientation. Every byte is
+literal, including a dash and zero. Empty reads and duplicates count.
+The function collects observations up to the [limits](#work-and-limits)
+and builds a temporary progressive graph. The first read seeds the
+graph. Later reads align with mismatch 2 and gap cost 5 + length.
+For other construction prices or a fallible input stream, start with
+`bitfront::poa::TemplateReads::default()`, `push` each byte slice and
+call `estimate(&mut aligner)`. For an existing graph,
+`Graph::estimate_template` uses its paths in recorded order.
+
+The result is the draft from steps 1 and 2 of [Robust](#robust-consensus).
+It still uses columns, the incoming walk, a supported baseline and
+sometimes intermediate projections. It skips the final projection and
+choice of walk. Unanimous reads retain their shared spelling. If the
+model forms no new word, the current spelling stands. Outside the
+detailed model's domain the supported baseline stands. If a revision
+stops with a draft and a different retained walk, the estimate gives
+the draft. Shared errors, repeats and multiple underlying strings can
+make it unreliable.
+
+An empty stream returns `ConsensusError::NoReads`. Graph errors other
+than storage failure return `ConsensusError::Construction`. The same
+hard limits and storage errors apply to the draft and robust selection.
+Collecting the reads takes O(N + B) extra space and building the
+temporary graph charges every addition. Reusing an existing graph
+avoids rebuilding it.
+
 ## Choose a consensus
 
 A progressive graph retains more than the frozen alignment target.

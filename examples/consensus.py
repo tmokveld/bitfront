@@ -53,3 +53,16 @@ assert estimate.sequence == b"AAA"
 assert estimate.edge_support == [1, 2, 3, 3]
 assert estimate.total_support == 9
 assert g.consensus_from_walk(estimate.walk).sequence == estimate.sequence
+
+# A draft can use two bytes that the graph never connects.
+reads = ["AA", "AB", "BC", "CC"]
+word = bf.estimate_template(reads)
+assert word == b"AC"
+g = bf.PoaGraph.from_reads(reads, a)
+assert bf.GraphAligner(1, 0, 1).score(word, g) == 1
+supported = g.consensus(method="robust")
+assert g.consensus_from_walk(supported.walk).sequence == supported.sequence == b"AA"
+
+# Two conflicting singleton observations cannot identify a unique truth.
+assert bf.estimate_template(["A", "B"]) == b"A"
+assert bf.estimate_template(["B", "A"]) == b"B"

@@ -41,6 +41,8 @@ Choose search options before running:
 
 ## Graphs
 
+Recover one byte string from noisy copies with `bitfront estimate reads.txt --output-format json`. The sequence can leave the graph. For invalid UTF-8 read `sequence_hex`. Count empty reads and duplicates toward the 512-read limit. Supply at most 18,432 bytes per read, 131,072 sequence bytes and 4 MiB of decoded input. Graph size limits also apply.
+
 Build one consensus from ordered reads with `bitfront consensus reads.fq --msa-out alignment.fa --graph-out reads.bfg`. Use new side files. Read order matters. Quality values do not affect scoring. The snapshot accepts new queries. Keep `--paths-out` and the multiple alignment separately for read history.
 
 `graph score` and `graph align` default to the supplied query bytes. Explicit `--strand forward`, `reverse` or `both` adds `strand` to TSV and JSONL. Reverse and both require DNA IUPAC letters without U. Preserve case and compare letters literally. Forward wins ties. For `-`, reverse-complement the original query interval for replay. Keep graph direction, walk and CIGAR unchanged.

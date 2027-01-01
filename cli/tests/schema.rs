@@ -17,9 +17,15 @@ fn discovery_includes_commands_and_ordered_positional_inputs() {
         assert!(!doc["exit_codes"][code].as_str().unwrap().is_empty());
     }
     let commands = &doc["commands"];
-    for name in ["align", "distance", "graph", "consensus", "search", "grep", "filter", "agrep", "schema"] {
+    for name in ["align", "distance", "graph", "consensus", "estimate", "search", "grep", "filter", "agrep", "schema"] {
         assert!(!commands[name]["help"].as_str().unwrap().is_empty());
     }
+    let estimate = &commands["estimate"];
+    assert_eq!(estimate["positionals"][0]["kind"], "path");
+    assert_eq!(estimate["options"]["--affine"]["kind"], "integer_csv");
+    assert_eq!(estimate["options"]["--affine"]["default"], "2,5,1");
+    assert_eq!(estimate["options"]["--output-format"]["choices"], json!(["fasta", "json"]));
+    assert!(estimate["options"].get("--method").is_none());
     let export = &commands["consensus"]["options"];
     assert_eq!(export["--graph-out"]["kind"], "path");
     assert_eq!(export["--paths-out"]["kind"], "path");

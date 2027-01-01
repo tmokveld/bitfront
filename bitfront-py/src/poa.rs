@@ -15,8 +15,63 @@ use bitfront::{
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyString};
 use std::sync::Mutex;
+
+fn result_bytes<'py>(py: Python<'py>, word: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    PyBytes::new_with(py, word.len(), |data| {
+        data.copy_from_slice(word);
+        Ok(())
+    })
+}
+
+/// Estimate one unknown byte string from an ordered iterable of bytes or ASCII strings.
+///
+/// Returns bytes that can leave the graph. Empty reads and duplicates count.
+/// A temporary graph uses mismatch 2 and gap cost 5 + length by default.
+/// Pass a single-gap GraphAligner to set the construction penalties.
+/// No reads raises ValueError. More than 512 reads, 18,432 bytes per read,
+/// 131,072 input bytes or excessive graph work raises OverflowError.
+#[pyfunction(signature = (reads, *, aligner=None))]
+pub(super) fn estimate_template<'py>(
+    reads: &Bound<'py, PyAny>,
+    aligner: Option<&GraphAligner>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let py = reads.py();
+    if let Some(a) = aligner {
+        py.detach(|| a.single(|_| Ok(())))?;
+    }
+    let mut batch = poa::TemplateReads::default();
+    for item in iterable(reads)? {
+        let item = item?;
+        // Check the actual character count before Python could allocate
+        // a UTF-8 cache for an oversized non-ASCII string or str subclass.
+        if item.is_instance_of::<PyString>() {
+            let n: usize = py
+                .get_type::<PyString>()
+                .call_method1("__len__", (&item,))?
+                .extract()?;
+            if n > poa::TemplateReads::MAX_READ_BYTES {
+                let error: poa::ConsensusError = poa::ConsensusError::RobustLimit {
+                    resource: "bytes per read",
+                    limit: poa::TemplateReads::MAX_READ_BYTES,
+                };
+                return Err(selection::selection_error(error));
+            }
+        }
+        batch
+            .push(sequence(&item)?)
+            .map_err(selection::selection_error)?;
+    }
+    let word = py.detach(|| {
+        let result = match aligner {
+            Some(a) => a.single(|a| Ok(batch.estimate(a)))?,
+            None => batch.estimate(&mut bitfront::graph::Aligner::new(2, 5, 1).map_err(failure)?),
+        };
+        result.map_err(selection::selection_error)
+    })?;
+    result_bytes(py, &word)
+}
 
 /// Supported path at the time of extraction. Counts have no confidence calibration.
 #[pyclass(module = "bitfront", frozen)]
@@ -26,10 +81,7 @@ pub(super) struct Consensus(poa::Consensus);
 impl Consensus {
     #[getter]
     fn sequence<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        PyBytes::new_with(py, self.0.sequence.len(), |data| {
-            data.copy_from_slice(&self.0.sequence);
-            Ok(())
-        })
+        result_bytes(py, &self.0.sequence)
     }
 
     #[getter]
@@ -163,6 +215,17 @@ impl PoaGraph {
             added.read_path = path;
         }
         Ok(result)
+    }
+
+    /// Estimate bytes from this graph without modifying its observations.
+    /// The draft can differ from every supported walk, even after a stopped revision.
+    /// Unanimous inputs retain their spelling. Large or diverse inputs may
+    /// retain the supported baseline. The robust resource limits apply.
+    fn estimate_template<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let word = self.read(py, |g| {
+            g.estimate_template().map_err(selection::selection_error)
+        })?;
+        result_bytes(py, &word)
     }
 
     /// Copy the current alignment target, independent of later additions.

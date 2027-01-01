@@ -29,6 +29,7 @@ Common tasks:
 Common tasks:
   Measure edit distance:        bitfront distance color colour
   Locate a query in a target:   bitfront align --mode infix ACGT TTACGTAA
+  Estimate one byte string:     bitfront estimate reads.txt --output-format json
   Build consensus and a graph:  bitfront consensus reads.fq --graph-out reads.bfg
   Align to a graph:             bitfront graph align ref.gfa reads.fq --mode infix -j 4
   Score lines against a word:   bitfront distance --reference-string color --input-format text words.txt
@@ -88,6 +89,17 @@ Common tasks:
     /// Score or align independent reads against a fixed DAG, or convert graph files.
     #[command(subcommand)]
     Graph(crate::graph::Command),
+    /// Estimate one byte string from noisy copies. It can leave the graph.
+    #[command(after_help = "\
+Examples:
+  bitfront estimate reads.txt --output-format json
+  bitfront estimate reads.fq --affine 3,2,1 > estimate.fa
+
+The temporary graph depends on read order. Empty reads and duplicates count.
+Supply 1 to 512 reads, up to 18432 bytes each, 131072 total, and up to 4 MiB of
+decoded input including headers and quality. Graph size limits also apply.
+Use consensus for a supported walk and traversal counts.")]
+    Estimate(crate::consensus::Estimate),
     /// Build a progressive graph in read order and report its consensus.
     #[command(after_help = "\
 Examples:

@@ -179,6 +179,38 @@ Both limits must be positive. A chunk ends at `--batch-size` pairs (default 1,02
 
 Invalid scoring options fail even on an empty stream. A bad record, unequal counts, input failure or computation error stops the batch with status 2. Diagnostics for individual failures identify the zero-based pair index. For example, a free-end limit larger than a particular input length fails at that pair. Completed earlier rows are flushed, including the valid prefix of the current chunk; no later results are emitted. Output failures can leave a partial row. A completed stream exits 0 even if it was empty or every pair missed.
 
+## Estimating a template
+
+```sh
+printf 'AA\nAB\nBC\nCC\n' | bitfront estimate --output-format json
+# {"reads":4,"sequence":"AC"}
+```
+
+`bitfront estimate [FILE]` infers one byte string from ordered copies.
+It builds a temporary graph and returns the [draft](graph.md#estimate-a-template)
+before final projection. The result can be absent from every read
+and every complete graph path. It carries no support or confidence
+score. Repeats and errors shared by several reads can mislead it.
+Use `consensus` for a walk, alignment rows, paths or a saved graph.
+
+Input defaults to stdin, with the same record formats, gzip detection
+and `--affine M,O,E` construction prices as `consensus`. M is the mismatch
+cost and a gap of length n costs O + n times E. The default is `2,5,1`.
+Use `--input-format text` for literal lines starting with `>` or `@`.
+A line cannot carry a literal LF. End lines with CRLF to preserve a
+preceding CR. Gzip the input if the first bytes resemble a gzip header.
+
+The default output is FASTA with ID `estimate`. A leading `>` or any CR or
+LF in the result requires `--output-format json`. JSON gives the number
+of reads and a UTF-8 `sequence`. For invalid UTF-8, `sequence` is null
+and `sequence_hex` holds the bytes. No walk or side-file options apply.
+
+Supply 1 to 512 reads, up to 18,432 bytes per read and 131,072 total
+sequence bytes. Empty records and duplicates count. The decoded file,
+including headers, separators and quality, must fit in 4 MiB.
+[Graph and draft limits](graph.md#work-and-limits) apply. A failed
+estimate exits with status 2.
+
 ## Building a consensus
 
 `bitfront consensus` reads one file in order. Omit it or use `-` for
@@ -523,7 +555,7 @@ Bitfront automatically groups short patterns of the same length (up to 64 bytes)
 
 Use global `--error-format json` before or after the command to get a single JSON diagnostic on the last line of stderr for exit 2. The default is `text`. Argument errors have `kind: "usage"` and may include `argument`, `value`, `valid_values`, `suggestion`, `subcommand` or `conflicts_with`. Failures during execution have `kind: "runtime"`. Both include a machine-readable `code` (for example `unknown_argument`, `invalid_value`, `invalid_input`, `invalid_data` or `not_found`) and a `message` for humans. This setting does not change help, version output, context lines, histograms or misses.
 
-- `0`: A literal pairwise result was reported, a pair or graph batch completed (even empty or all misses), a graph was converted, consensus was built, or at least one record was selected by a search command (with `-v`, at least one record had no match).
+- `0`: A literal pairwise result was reported, a pair or graph batch completed (even empty or all misses), a graph was converted, consensus was built, a template was estimated, or at least one record was selected by a search command (with `-v`, at least one record had no match).
 - `1`: A literal pairwise cutoff was missed or a search command selected no records.
 - `2`: Error. If input parsing fails, output may already contain partial results, including hits from a streamed record. A broken pipe (for example, piping into `head`) is treated as success.
 

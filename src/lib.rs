@@ -6,7 +6,8 @@
 //! original inputs. Use [`batch`] for ordered streams of independent pairs or
 //! many queries against one reference. Use [`graph`] for exact global, prefix, infix,
 //! overlap or local alignment to a byte-labelled DAG and [`poa`] to add reads
-//! progressively. For independent DNA reads, select a query strand with
+//! progressively. For a byte string inferred from noisy copies, use
+//! [`estimate_template`]. For independent DNA reads, select a query strand with
 //! [`graph::batch::Aligner::strands`] on the same forward DAG.
 //!
 //! The unit-cost Levenshtein functions below consume the entire query.
@@ -50,6 +51,7 @@ pub use alignment::{
 pub use endpoints::{InfixBatch, infix_endpoints_at_most, infix_pair_endpoints_at_most};
 pub use global::{distance, distance_at_most};
 pub use path::{Alignment, Cigar, CigarFormat, Error, Location, Op, Run};
+pub use poa::estimate_template;
 pub use stats::AlignmentStats;
 pub use steps::{AlignmentSteps, MappedPosition, Step, Steps};
 
