@@ -45,3 +45,11 @@ assert chosen.sequence == b"BCD"
 assert chosen.edge_support == [2, 2, 2, 2]
 assert chosen.total_support == 8
 print("squared counts select", by_table.walk, "with bonus", chosen.walk)
+
+# Estimate one common word. Both answers are supported walks.
+g = bf.PoaGraph.from_reads(["AAA", "AA", "AAAA"], a)
+estimate = g.consensus(method="robust")
+assert estimate.sequence == b"AAA"
+assert estimate.edge_support == [1, 2, 3, 3]
+assert g.consensus_from_walk(estimate.walk).sequence == b"AAA"
+assert g.consensus().sequence == b"AAAA"

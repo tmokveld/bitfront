@@ -292,6 +292,7 @@ an unknown original.
 | `consensus()` or `consensus_with(ConsensusMethod::Incoming)` | Start at zero. At each destination, including the sink, prefer the largest incoming count, then the greater accumulated count at the predecessor, then the smaller stable predecessor ID. Accumulate only along the winner. |
 | `ConsensusMethod::HeaviestPath` | Maximize summed counts over the entire walk, including both endpoint edges. |
 | `ConsensusMethod::Weighted(settings)` | Keep edges with at least `min_edge_support` traversals, even at the endpoints. Maximize the sum of `edge_weight * edge.support + node_weight * destination.support`. The sink contributes no node term. |
+| `ConsensusMethod::Robust` | [Estimate a single word](#robust-consensus) from the read paths and choose a supported walk. Slower and subject to size limits. |
 
 `ConsensusWeights::default()` sets the edge weight to 1, node weight
 to 0 and minimum to 0, matching `HeaviestPath`. Weights are signed
@@ -317,6 +318,94 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+### Robust consensus
+
+Try `Robust` when the reads are noisy copies of one unknown byte string.
+The goal is to recover that string with few unit edits. The method is
+a heuristic. It can improve a repeat length, but it can also lose bases
+that incoming recovered correctly. Check it on representative data
+before choosing it for a workload.
+
+```rust
+use bitfront::{graph::Aligner, poa::{ConsensusMethod, Graph}};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut a = Aligner::new(2, 5, 1)?;
+    let g = Graph::from_reads(["AAA", "AA", "AAAA"], &mut a)?;
+    let c = g.consensus_with(ConsensusMethod::Robust)?;
+    assert_eq!(c.sequence, b"AAA");
+    assert_eq!(c.edge_support, [1, 2, 3, 3]);
+    assert_eq!(c, g.consensus_from_walk(&c.walk)?);
+    assert_eq!(g.consensus()?.sequence, b"AAAA");
+    Ok(())
+}
+```
+
+The [selector](../src/poa/consensus/robust.rs) reads the observations
+back from the graph, including duplicates and empty reads. It keeps
+their order and gives each one a vote. No training file, quality
+scores, reference word or expected length is needed.
+
+1. Start from incoming. Use the balance between length differences
+   and edits to choose a second supported answer. The possibilities
+   include a signed edge vote, equal-position plurality, matching
+   contexts in both directions and iterative edits to a draft.
+2. For smaller inputs, use repeated differences between reads to decide
+   whether to refine that draft. Compare explanations such as an extra
+   interval, dispersed changes and a different number of repeat copies.
+   Where applicable, fit rates from the reads and compare alternatives
+   by summing the probabilities of alignments in a band. The fit may
+   decline a change.
+3. [Project a draft](proofs/consensus.md#what-does-a-projection-guarantee)
+   onto the existing DAG with global unit edit prices. Use support to
+   distinguish some equally close walks. The final choice also checks
+   disagreement with the reads and the two earlier answers. It may
+   retain an earlier walk or combine parts at shared nodes. Report
+   the original graph counts in every case.
+
+There is no single additive objective or minimum total distance
+guarantee. For `AA, AAB, BAA` in that order at the default prices,
+robust combines edges into `AAA` even though `AA` costs fewer edits
+to the three reads. In the example above, `AAAA` could itself be the
+unknown original. Correlated errors, ambiguous shifts, low coverage
+and mixtures can all mislead the estimator. Reordering reads can
+change the graph and the result. Record the version, input order and
+construction prices for comparisons. The heuristic can evolve, and
+close likelihood comparisons can be sensitive to floating-point math.
+
+#### Work and limits
+
+For N reads, B input bytes, V byte nodes and E edges, reading the
+observations costs O(N + B). A draft of length D can take
+O((D + 1)(B + N)) time for a pass of pairwise comparisons and
+O((D + 1)(V + E)) for a projection. There can be many passes.
+The basic fit uses up to ten iterations. A band of width W stores
+O((D + 1)W) forward values for one read. The secondary projection
+can store (D + 1)(V + 1) traceback entries, each four bytes.
+Repeat fits, local edits and disagreements between alternatives
+can add substantially to these costs. There is no enumeration of all
+walks or full read-by-read distance matrix. Repeated calls redo the
+work. Keep the owned result to reuse it.
+
+* At most 512 reads, 131,072 total bytes, 18,432 bytes in a read,
+  incoming path, baseline answer or final draft, and 32 million cells
+  in N times the column count.
+* V times (length + 1) is limited to 300 million for reads, incoming
+  and projected words. The final draft reserves four more rows.
+  Intermediate length checks include 18,432 for the initial aligned
+  draft and 32,768 for edit batches.
+* The more detailed models apply only up to 128 reads, eight distinct
+  byte values, L ≤ 16,384 and V × L ≤ 160 million, where L is the
+  greater of the longest read and the incoming length. Outside this
+  range the method uses its second supported answer. The signed
+  projection tie rule applies only at a positive edit price with at
+  most 24 million traceback entries.
+
+Exceeding a hard limit returns `ConsensusError::RobustLimit` with the
+resource and limit. An allocation or count failure returns
+`ConsensusError::InputTooLong`. Neither condition returns a substitute
+answer. The graph remains usable, including with `consensus()`.
 
 ### Supply a score or a walk
 

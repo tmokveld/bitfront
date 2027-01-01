@@ -107,7 +107,7 @@ dag = bitfront.Dag.from_snapshot(g.snapshot().to_snapshot())
 assert list(a.score_iter(["AC", "AGC", "TT"], dag, max_score=0)) == [0, 0, None]
 ```
 
-Choose an [objective](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#choose-a-consensus), score each edge or supply your own supported walk. See the [Python](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.py) and [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.rs) examples.
+Choose an [objective](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#choose-a-consensus), score each edge or supply your own supported walk. For noisy copies of a single string, try `--method robust`. It can be much slower and can lose to the default `incoming` rule. See the [Python](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.py) and [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.rs) examples.
 
 ### Rust API
 

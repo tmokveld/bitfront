@@ -205,7 +205,15 @@ from the sink. An overflowing signed 128-bit score or no qualifying walk
 is an error. JSON always reports the original counts. Use Rust or Python
 for custom functions.
 
+For noisy observations of a single word, `--method robust` uses the
+original read paths to estimate the word and select a supported walk.
+This slower heuristic can make larger errors than incoming. It takes
+no scoring options. It refuses more than 512 reads or 131,072 input
+bytes, with [other limits on lengths and graph size](graph.md#robust-consensus).
+A refused selection fails before any side files are published.
+
 ```sh
+printf 'AAA\nAA\nAAAA\n' | bitfront consensus --method robust  # AAA
 printf 'A\nA\nA\nBCD\nBCD\n' | bitfront consensus --method heaviest_path  # BCD
 printf 'A\nA\nA\nBCD\nBCD\n' | bitfront consensus --method weighted --min-edge-support 3  # A
 ```

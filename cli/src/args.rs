@@ -94,6 +94,7 @@ Examples:
   bitfront consensus reads.fq --msa-out alignment.fa --graph-out reads.bfg > consensus.fa
   bitfront consensus reads.fq --paths-out paths.jsonl --output-format json
   bitfront consensus reads.fq --method heaviest_path
+  bitfront consensus reads.txt --method robust --output-format json
   bitfront consensus reads.fq --method weighted --edge-weight 2 --node-weight -1 --min-edge-support 3
 
 Read order matters. Each read is added once. -j never parallelizes additions.

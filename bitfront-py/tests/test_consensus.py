@@ -28,6 +28,25 @@ class ConsensusTests(unittest.TestCase):
         self.assertEqual(c.total_support, sum(counts))
         self.assertEqual(fields(g.consensus_from_walk(iter(c.walk))), fields(c))
 
+    def test_robust(self):
+        g = graph(["AAA", "AA", "AAAA"])
+        before = fields(g.consensus())
+        c = g.consensus(method="robust")
+        self.assertEqual(fields(c), (b"AAA", [1, 2, 3], [1, 2, 3, 3], 9))
+        self.replay(g, c)
+        self.assertEqual(before[0], b"AAAA")
+        self.assertEqual(fields(g.consensus()), before)
+        for arg in ("edge_weight", "node_weight", "min_edge_support"):
+            with self.assertRaises(ValueError):
+                g.consensus(method="robust", **{arg: 1})
+        for data in (b"", bytes(range(256))):
+            g = graph([data] * 3)
+            self.assertEqual(fields(g.consensus(method="robust")), fields(g.consensus()))
+        g = graph([b""] * 513)
+        with self.assertRaisesRegex(OverflowError, "512 reads"):
+            g.consensus(method="robust")
+        self.assertEqual(g.consensus().edge_support, [513])
+
     def test_walk(self):
         g = graph(["AC", "AGC", "AC"])
 

@@ -48,6 +48,9 @@ enum Method {
     HeaviestPath,
     /// Sum edge weight times count plus node weight times destination support.
     Weighted,
+    /// Estimate one common word from the read paths. Slower, with size limits
+    /// (512 reads, 131072 total bytes, 18432 per read and graph limits).
+    Robust,
 }
 
 #[derive(Args)]
@@ -108,6 +111,7 @@ impl Consensus {
         let defaults = ConsensusWeights::default();
         Ok(match self.method {
             Method::Incoming => ConsensusMethod::Incoming,
+            Method::Robust => ConsensusMethod::Robust,
             Method::HeaviestPath => ConsensusMethod::HeaviestPath,
             Method::Weighted => ConsensusMethod::Weighted(ConsensusWeights {
                 edge_weight: self.edge_weight.unwrap_or(defaults.edge_weight),

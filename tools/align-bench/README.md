@@ -233,7 +233,7 @@ as zero, a literal dash, 128 and 255 after mutation.
 
 For each template, score the original order and a seeded shuffle
 separately. Each order builds one graph with mismatch 2 and gap cost
-5 + k. Compare incoming, heaviest path, weighted (twice the edge count
+5 + k. Compare incoming, robust, heaviest path, weighted (twice the edge count
 minus destination byte support), squared edge counts, and a read medoid
 (the first read minimizing total unit edit distance to all reads).
 See the [selection rules](../../docs/graph.md#choose-a-consensus).

@@ -34,9 +34,9 @@ fn changed() -> PyErr {
 
 fn selection_error<E: std::fmt::Display>(error: poa::ConsensusError<E>) -> PyErr {
     match error {
-        poa::ConsensusError::InputTooLong | poa::ConsensusError::ScoreOverflow => {
-            PyOverflowError::new_err(error.to_string())
-        }
+        poa::ConsensusError::InputTooLong
+        | poa::ConsensusError::RobustLimit { .. }
+        | poa::ConsensusError::ScoreOverflow => PyOverflowError::new_err(error.to_string()),
         _ => PyValueError::new_err(error.to_string()),
     }
 }
@@ -236,9 +236,10 @@ impl PoaGraph {
         let choice = match method {
             "incoming" => Incoming,
             "heaviest_path" => HeaviestPath,
+            "robust" => Robust,
             _ => {
                 return Err(PyValueError::new_err(
-                    "expected incoming, heaviest_path or weighted",
+                    "expected incoming, heaviest_path, weighted or robust",
                 ));
             }
         };

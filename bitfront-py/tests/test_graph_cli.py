@@ -39,12 +39,12 @@ def fields(hit):
 @unittest.skipUnless(CLI, "set BITFRONT_CLI to exercise the matching executable")
 class InstalledInteropTests(unittest.TestCase):
     def test_selection_on_the_same_order(self):
-        for reads in [[b"A"] * 3 + [b"BCD"] * 2, [b"AC", b"AGC", b"AC"],
+        for reads in [[b"A"] * 3 + [b"BCD"] * 2, [b"AC", b"AGC", b"AC"], [b"AAA", b"AA", b"AAAA"],
                       [b"AXXC"] * 2 + [b"AXXE"] * 2 + [b"BXXD"] * 3,
                       [b"\xff-", b"A\x00", b"\xff-"]]:
             g = bf.PoaGraph.from_reads(reads, bf.GraphAligner(2, 5, 1))
             for method, settings in [
-                ("incoming", {}), ("heaviest_path", {}), ("weighted", {}),
+                ("incoming", {}), ("heaviest_path", {}), ("weighted", {}), ("robust", {}),
                 ("weighted", dict(edge_weight=-1, node_weight=2, min_edge_support=1)),
             ]:
                 opts = [arg for k, v in settings.items()

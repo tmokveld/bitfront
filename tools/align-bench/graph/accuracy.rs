@@ -40,7 +40,7 @@ fn template(rng: &mut Rng, model: &str, n: usize) -> Vec<u8> {
     word
 }
 
-fn select(g: &Graph) -> [(&'static str, Consensus); 5] {
+fn select(g: &Graph) -> [(&'static str, Consensus); 6] {
     // A whole-read control. Keep the first minimizer, including duplicate reads.
     let reads: Vec<Vec<u8>> = g
         .paths()
@@ -62,6 +62,7 @@ fn select(g: &Graph) -> [(&'static str, Consensus); 5] {
     };
     [
         ("incoming", g.consensus().unwrap()),
+        ("robust", g.consensus_with(ConsensusMethod::Robust).unwrap()),
         (
             "heaviest_path",
             g.consensus_with(ConsensusMethod::HeaviestPath).unwrap(),

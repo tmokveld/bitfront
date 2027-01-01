@@ -369,6 +369,7 @@ fn choose_method_without_changing_the_graph_or_output_fields() {
         (&["--method", "incoming", "-j3"][..], &a),
         (&["--method", "heaviest_path"][..], &bcd),
         (&["--method", "weighted"][..], &bcd),
+        (&["--method", "robust"][..], &a),
         (
             &[
                 "--method",
@@ -450,6 +451,7 @@ fn validate_method_settings_before_input() {
             "9223372036854775808",
         ],
         &["--method", "weighted", "--min-edge-support", "-1"],
+        &["--method", "robust", "--edge-weight", "1"],
         &["--method", "custom"],
         &["--method", "weighted", "--method", "incoming"],
     ] {
@@ -461,7 +463,7 @@ fn validate_method_settings_before_input() {
     let options = &schema["commands"]["consensus"]["options"];
     assert_eq!(
         options["--method"]["choices"],
-        json!(["incoming", "heaviest_path", "weighted"])
+        json!(["incoming", "heaviest_path", "weighted", "robust"])
     );
     assert_eq!(options["--method"]["default"], "incoming");
     for (option, default) in [
@@ -480,4 +482,26 @@ fn validate_method_settings_before_input() {
             assert_eq!(arg["minimum"], 0);
         }
     }
+}
+
+#[test]
+fn robust_is_explicit_and_limits_leave_no_exports() {
+    let reads = b"AAA\nAA\nAAAA\n";
+    assert_eq!(cli(&["consensus"], reads, 0), b">consensus\nAAAA\n");
+    let args = ["consensus", "--method", "robust", "--output-format", "json"];
+    let got = cli(&args, reads, 0);
+    assert_eq!(lines(&got), [json!({
+        "reads": 3, "columns": 4, "sequence": "AAA", "walk": [1,2,3],
+        "edge_support": [1,2,3,3], "total_support": 9,
+    })]);
+    let dir = Folder::new("robust-limit");
+    let options = [
+        "--graph-out", &dir.path("graph"),
+        "--msa-out", &dir.path("msa"),
+        "--paths-out", &dir.path("paths"),
+    ];
+    let failure = invoke(&[&args[..], &options].concat(), &b"A\n".repeat(513), 2);
+    assert!(failure.stdout.is_empty());
+    assert!(str::from_utf8(&failure.stderr).unwrap().contains("512 reads"));
+    assert_eq!(dir.files(), 0);
 }

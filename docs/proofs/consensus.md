@@ -102,3 +102,89 @@ Run `cargo test --no-default-features --test consensus` for
 [caller checks](../../tests/consensus.rs). The
 [small-stream oracle](../../src/poa/tests/choices.rs) enumerates
 complete alternatives independently.
+
+## What does a projection guarantee?
+
+[Robust](../graph.md#robust-consensus) forms a draft from read paths.
+The draft can contain a combination of bytes the graph cannot spell.
+Projection finds a walk minimizing global unit edit distance to that
+**draft**. For example, after reads `empty, AA` the graph spells only
+those two words. Both cost one edit against `A`. Returning the empty
+walk is optimal for this projection but two edits away from `AA`.
+
+The [ordinary projection](../../src/poa/consensus/robust/project.rs)
+uses the global graph aligner with mismatch 1 and gap price k for k
+bytes. An available walk spelling the draft already has price zero.
+Keep its identity when supplied. Otherwise take the aligner's walk
+at price zero or outside the secondary table budget.
+
+For a positive price within that budget, use a second criterion. Let
+N be the read count. Each traversed edge with count c contributes
+`2c − N`. If the total edit distance from the baseline to all reads
+is at most N times the baseline length divided by twelve, replace N
+in each contribution with the destination byte support, zero at the
+sink. The second criterion favors a larger sum. This convention uses
+the same evidence for all walks in this comparison.
+
+For prefix length i and vertex v, store the least cost to end at v and
+the largest secondary sum attaining that cost. Source starts at (i, 0).
+Each candidate appends one of the following to a winning prefix.
+
+| Move | Previous state | Added cost | Added secondary score |
+| --- | --- | ---: | --- |
+| Pair with byte v | i − 1, parent u | 0 on equality, else 1 | contribution of u → v |
+| Graph byte only | i, parent u | 1 | contribution of u → v |
+| Draft byte only | i − 1, v | 1 | 0 |
+
+Omit moves with negative indices. Adding the same pair of increments
+preserves the order of two prefixes. Each possible last move decreases
+i or moves to a lower rank on the same row. Induction in that order
+establishes both claims for every state. At the last row append the
+real sink edge and its contribution with zero edit cost. Include a
+direct source edge if it exists. This is a complete list of endings.
+
+Break remaining ties by table order above, then smaller predecessor
+ID. At the sink prefer smaller predecessor ID. Recovery follows those
+same choices, consuming each graph byte at most once. The source can
+have a remaining draft prefix which contributes no IDs. With at most
+131,072 byte nodes and 512 reads, absolute secondary sums are at most
+`2 × 512 × 131,073`, within `i32`. The position and move code
+`3 × parent + move` fits `u32`. Projected IDs go through the same
+supported-walk checks as a user submission. The [tiny oracle](../../src/poa/consensus/robust/project/tests.rs)
+enumerates scripts and walks independently.
+
+The baseline can also use `2c − N` alone, breaking ties by the sum of
+raw counts, then the additive ID order. For B input bytes all traversals
+including endpoints sum to B + N. Multiplying the first score by
+B + N + 1 before adding raw counts preserves both priorities. This
+standalone vote has no draft edit criterion.
+
+## Can a change be bounded without the original?
+
+Let a and b be two supported spellings and T any proposed original.
+An edit script from b to a followed by one from a to T witnesses
+`d(b,T) ≤ d(a,T) + d(a,b)`. Thus a small movement bounds the possible
+loss relative to that particular answer. Two accurate answers can
+also be close, so a short distance alone gives no direction of change.
+
+The [local correction](../../src/poa/consensus/robust/splice.rs) can
+spend up to four edits on parts between common nodes of two walks.
+Common nodes occur in the same order, by strict rank growth. Taking
+one whole part or the other retains each adjoining edge. Concatenating
+the independent edit scripts gives a global script costing at most the
+sum charged. Global alignment may find a cheaper one.
+
+For each exact spend keep the greatest total gain among positive-gain
+parts processed so far. A downward scan reads the previous layer
+because charged costs are positive. Skipping the current part or taking
+it once exhausts all possibilities. Equal gains at a fixed spend favor
+the earlier list of part indices in lexicographic order. Neither tied
+list can be a strict prefix of the other at equal spend. Appending
+common future choices preserves their order. Prefer lower total spend
+across equal final gains. This optimizes the sum of the separate gains,
+which need not predict the joint effect on a read.
+
+This bound applies only to that local correction relative to its
+baseline. Other branches can make larger changes. Draft generation,
+likelihood fitting and the final decision among alternatives are
+heuristics. Even an exactly projected walk can be the wrong one.
