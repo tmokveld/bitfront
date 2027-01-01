@@ -138,6 +138,12 @@ fn describe(cmd: &Command, root: bool) -> Value {
             options[name]["default"] = default.into();
         }
     }
+    if let Some(strand) = options.get_mut("--strand") {
+        // Omitting the option uses the same objective as explicit forward,
+        // but keeps the original tabular column set.
+        strand["default"] = "forward".into();
+        strand["explicit_output_field"] = "strand".into();
+    }
     spec["options"] = options.into();
     spec["positionals"] = positionals.into();
     spec["conflicts"] = conflicts.into();

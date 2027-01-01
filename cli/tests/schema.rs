@@ -125,6 +125,14 @@ fn nested_graph_commands_expose_modes_formats_and_limits() {
         sub["convert"]["options"]["--output-format"]["required"],
         true
     );
+    for command in ["score", "align"] {
+        let option = &sub[command]["options"]["--strand"];
+        assert_eq!(option["choices"], json!(["forward", "reverse", "both"]));
+        assert_eq!(option["default"], "forward");
+        assert_eq!(option["explicit_output_field"], "strand");
+        assert_eq!(option["required"], false);
+    }
+    assert!(sub["convert"]["options"].get("--strand").is_none());
     let single = schema(&["schema", "graph", "align"]);
     assert_eq!(
         single["commands"]["graph"]["commands"],

@@ -8,7 +8,7 @@ use crate::{
 use bitfront::{
     affine::Gap,
     graph::{
-        FreeEnds,
+        FreeEnds, StrandError, StrandPolicy,
         batch::{Aligner, Mode, Scoring},
         io::{Error, Target},
     },
@@ -26,7 +26,9 @@ mod output;
 #[derive(Subcommand)]
 pub enum Command {
     /// Print one score or miss per query without computing a path.
-    #[command(after_help = "Example: bitfront graph score ref.gfa reads.fq --mode infix -k 2 -j 4")]
+    #[command(
+        after_help = "Example: bitfront graph score ref.bfg reads.fa --mode local --min-score 12 --strand both --output-format jsonl"
+    )]
     Score {
         #[command(flatten)]
         batch: Batch,
@@ -37,9 +39,9 @@ pub enum Command {
     /// Report scores, query ranges, stable graph cuts, walks and extended CIGARs.
     #[command(after_help = "\
 Examples:
-  bitfront graph align ref.gfa reads.fq --mode infix --output-format gaf -j 4
+  bitfront graph align ref.gfa reads.fq --mode infix --strand both --output-format gaf -j 4
   bitfront graph align reads.bfg queries.fa --mode local --min-score 12 --output-format jsonl
-  bitfront graph align reads.bfg - --free-ends 2,0,0,3 --two-piece 2,0,3,4,1")]
+  bitfront graph align ref.gfa reads.fa --strand reverse --free-ends 0,2,0,0")]
     Align {
         #[command(flatten)]
         batch: Batch,
@@ -91,6 +93,23 @@ enum Objective {
     Local,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum QueryStrand {
+    Forward,
+    Reverse,
+    Both,
+}
+
+impl From<QueryStrand> for StrandPolicy {
+    fn from(value: QueryStrand) -> Self {
+        match value {
+            QueryStrand::Forward => Self::Forward,
+            QueryStrand::Reverse => Self::Reverse,
+            QueryStrand::Both => Self::Both,
+        }
+    }
+}
+
 #[derive(Args)]
 pub struct Batch {
     #[command(flatten)]
@@ -104,7 +123,12 @@ pub struct Batch {
     /// Minimize cost (default global), or maximize similarity in local mode.
     #[arg(long, value_enum)]
     mode: Option<Objective>,
-    /// Overlap allowances in bytes. Implies --mode overlap and is required for that mode.
+    /// Query strand. Omit for forward with the original columns. Any explicit value adds
+    /// strand to TSV and JSONL. Reverse and both require IUPAC DNA (no U), preserve
+    /// case and compare literally. Forward wins ties. The graph always runs forward.
+    #[arg(long, value_enum)]
+    strand: Option<QueryStrand>,
+    /// Overlap allowances in original query and forward graph bytes. Implies --mode overlap.
     #[arg(long, value_name = "QPRE,QPOST,GPRE,GPOST", value_parser = numbers::<4>)]
     free_ends: Option<[usize; 4]>,
     /// Mismatch and OPEN + length * EXTEND per gap. Default 2,5,1 or 1,0,2 for local.
@@ -295,7 +319,8 @@ impl Batch {
         }
         let target = self.input.read()?;
         crate::configure_threads(threads)?;
-        output.header(out, paths)?;
+        let policy = self.strand.map(StrandPolicy::from);
+        output.header(out, paths, policy.is_some())?;
         let mut index = 0u64;
         let mut slots = Vec::new();
         for path in &self.reads {
@@ -322,27 +347,31 @@ impl Batch {
                 // an earlier index takes precedence over a late parse failure.
                 slots.truncate(n);
                 if n != 0 {
-                    let mut emit =
-                        |i: usize, result: Result<Answer, bitfront::graph::batch::Error>| {
-                            let answer = result.map_err(io::Error::other)?;
-                            output.row(out, scoring.mode, &target, index, &slots[i], &answer)?;
-                            index = index
-                                .checked_add(1)
-                                .ok_or_else(|| invalid("too many queries"))?;
-                            Ok::<_, io::Error>(())
-                        };
-                    let result = if paths {
-                        aligner
-                            .align_batch(&slots, target.dag())
-                            .into_iter()
-                            .enumerate()
-                            .try_for_each(|(i, hit)| emit(i, hit.map(Answer::Path)))
-                    } else {
-                        aligner
-                            .score_batch(&slots, target.dag())
-                            .into_iter()
-                            .enumerate()
-                            .try_for_each(|(i, score)| emit(i, score.map(Answer::Score)))
+                    let emit = |i: usize, answer: Answer| {
+                        output.row(out, scoring.mode, &target, index, &slots[i], &answer)?;
+                        index = index
+                            .checked_add(1)
+                            .ok_or_else(|| invalid("too many queries"))?;
+                        Ok::<_, io::Error>(())
+                    };
+                    let dag = target.dag();
+                    let result = match (paths, policy) {
+                        (true, None) => {
+                            deliver(aligner.align_batch(&slots, dag), Answer::Path, emit)
+                        }
+                        (false, None) => {
+                            deliver(aligner.score_batch(&slots, dag), Answer::Score, emit)
+                        }
+                        (true, Some(p)) => deliver(
+                            aligner.strands(p).align_batch(&slots, dag),
+                            Answer::StrandPath,
+                            emit,
+                        ),
+                        (false, Some(p)) => deliver(
+                            aligner.strands(p).score_batch(&slots, dag),
+                            Answer::StrandScore,
+                            emit,
+                        ),
                     };
                     out.flush()?;
                     result.map_err(|e| record(path, "query", index, e))?;
@@ -357,4 +386,19 @@ impl Batch {
         }
         Ok(())
     }
+}
+
+fn deliver<T, E: Into<StrandError>>(
+    results: impl IntoIterator<Item = Result<Option<T>, E>>,
+    answer: fn(Option<T>) -> Answer,
+    mut emit: impl FnMut(usize, Answer) -> io::Result<()>,
+) -> io::Result<()> {
+    for (i, result) in results.into_iter().enumerate() {
+        let hit = result.map_err(|error| match error.into() {
+            e @ StrandError::InvalidDna { .. } => io::Error::new(io::ErrorKind::InvalidData, e),
+            StrandError::Alignment(e) => io::Error::other(e),
+        })?;
+        emit(i, answer(hit))?;
+    }
+    Ok(())
 }

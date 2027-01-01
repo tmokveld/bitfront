@@ -417,7 +417,7 @@ fn stages(plan: &Plan, name: &str, input: &Input, target: &Target, records: &[Re
     ] {
         let emit = || {
             let mut out = BufWriter::new(Sink::default());
-            format.header(&mut out, trace).unwrap();
+            format.header(&mut out, trace, false).unwrap();
             for (i, (r, answer)) in records.iter().zip(results).enumerate() {
                 format.row(&mut out, batch::Mode::Global, target, i as u64, r, answer).unwrap();
             }
