@@ -1,7 +1,7 @@
 //! Sum integer edit scores over consecutive groups of observations.
 
 use super::super::super::{Workers, buffer, copy, push};
-use super::{Pass, Reads, Repeat, Result, Votes, Weights, reset};
+use super::{Pass, Repeat, Result, Sample, Votes, Weights, reset};
 use rayon::prelude::*;
 
 #[derive(Default)]
@@ -21,17 +21,17 @@ impl Pass {
     fn all(
         &mut self,
         w: &[u8],
-        reads: &Reads,
+        samples: &[Sample<'_>],
         radius: usize,
         weights: Weights,
         mut votes: Votes<'_>,
     ) -> Result<bool> {
-        for r in reads {
+        for sample in samples {
             let next = match &mut votes {
                 Votes::Letters(letters, scores) => Votes::Letters(letters, scores),
                 Votes::Copies(sites) => Votes::Copies(sites),
             };
-            if !self.observe(w, r, radius, weights, next)? {
+            if !self.observe(w, sample, radius, weights, next)? {
                 return Ok(false);
             }
         }
@@ -56,8 +56,8 @@ impl Group {
     }
 
     fn merge(&self, votes: &mut Votes<'_>) {
-        // At most one rounded log gain per read and entry, at most
-        // 142,000 in magnitude. Any sum of up to 512 terms fits in i64.
+        // Grouping and weighting preserve the same total of at most
+        // 512 rounded gains per entry.
         match votes {
             Votes::Letters(_, scores) => {
                 for (x, y) in scores.iter_mut().zip(&self.scores) {
@@ -80,7 +80,7 @@ impl Passes {
     pub fn observe(
         &mut self,
         w: &[u8],
-        reads: &Reads,
+        samples: &[Sample<'_>],
         radius: usize,
         weights: Weights,
         workers: Workers,
@@ -90,10 +90,10 @@ impl Passes {
             Votes::Letters(letters, _) => 2 * letters.len() + 1,
             Votes::Copies(_) => 3 * (1 + super::PERIOD),
         };
-        let n = workers.count(w.len(), reads.len(), pitch, radius);
+        let n = workers.count(w.len(), samples.len(), pitch, radius);
         if n == 1 {
             self.groups.clear();
-            return self.serial.all(w, reads, radius, weights, votes);
+            return self.serial.all(w, samples, radius, weights, votes);
         }
         self.groups.truncate(n);
         while self.groups.len() < n {
@@ -109,7 +109,7 @@ impl Passes {
             group.prepare(&votes)?;
         }
         self.groups.par_iter_mut().enumerate().for_each(|(i, group)| {
-            let block = &reads[i * reads.len() / n..(i + 1) * reads.len() / n];
+            let block = &samples[i * samples.len() / n..(i + 1) * samples.len() / n];
             let local = match &votes {
                 Votes::Letters(letters, _) => Votes::Letters(letters, &mut group.scores),
                 Votes::Copies(_) => Votes::Copies(&mut group.sites),

@@ -4,8 +4,8 @@
 //! batch are heuristic choices. No likelihood is reported to the user.
 
 use super::super::{
-    MAX_LENGTH, Reads, Result, alphabet, buffer, changes, collect, filled, join, limit, pileup, push,
-    reset, total,
+    MAX_LENGTH, Reads, Result, alphabet, buffer, changes, collect, filled, join, limit, pileup,
+    push, reset, total,
 };
 use std::cmp::Reverse;
 
@@ -156,15 +156,43 @@ enum Votes<'a> {
     Copies(&'a mut [Vec<Repeat>]),
 }
 
+struct Sample<'a> {
+    read: &'a [u8],
+    first: usize,
+    count: i64,
+}
+
+// A pass depends on the whole observation and a fixed draft, radius
+// and model. Equal observations give the same decision and integer votes.
+// Retain their first occurrence so a declined fit still stops in order.
+fn counted(reads: &Reads) -> Result<Vec<Sample<'_>>> {
+    let mut samples =
+        collect(reads.iter().enumerate().map(|(first, read)| Sample { read, first, count: 1 }))?;
+    samples.sort_unstable_by_key(|s| (s.read, s.first));
+    samples.dedup_by(|next, first| {
+        if next.read != first.read {
+            return false;
+        }
+        first.count += 1;
+        true
+    });
+    samples.sort_unstable_by_key(|s| s.first);
+    Ok(samples)
+}
+
 impl Pass {
     fn observe(
         &mut self,
         w: &[u8],
-        r: &[u8],
+        sample: &Sample<'_>,
         radius: usize,
         t: Weights,
         mut votes: Votes<'_>,
     ) -> Result<bool> {
+        let r = sample.read;
+        // Scale only after rounding. Each entry gets at most 512
+        // contributions of magnitude at most 142,000.
+        let weighted = |offer, current| gain(offer, current) * sample.count;
         let f = &mut self.forward;
         if !f.fill(w, r, radius, t)? {
             return Ok(false);
@@ -201,12 +229,13 @@ impl Pass {
                         for site in &mut sites[i] {
                             let end = i + site.period;
                             let scale: f64 = f.rows[i + 1..=end].iter().map(|r| r.scale).product();
-                            site.longer += gain(f.dot(end, now, lo, hi) * scale, z);
+                            site.longer += weighted(f.dot(end, now, lo, hi) * scale, z);
                         }
                         for p in 2..=i.min(PERIOD) {
                             if let Some(site) = sites[i - p].iter_mut().find(|s| s.period == p) {
-                                let scale: f64 = f.rows[i - p + 1..=i].iter().map(|r| r.scale).product();
-                                site.shorter += gain(f.dot(i - p, now, lo, hi) / scale, z);
+                                let scale: f64 =
+                                    f.rows[i - p + 1..=i].iter().map(|r| r.scale).product();
+                                site.shorter += weighted(f.dot(i - p, now, lo, hi) / scale, z);
                             }
                         }
                     }
@@ -238,15 +267,16 @@ impl Pass {
                         return Ok(false);
                     }
                     if i < w.len() {
-                        values[0] += gain(shorter, z);
+                        values[0] += weighted(shorter, z);
                     }
                     for (k, &b) in letters.iter().enumerate() {
                         let [extra, change] = std::mem::take(&mut bins[b as usize]);
                         let add = t.skip * left + t.other * insert + (t.same - t.other) * extra;
-                        values[2 * k + 1] += gain(add, z);
+                        values[2 * k + 1] += weighted(add, z);
                         if i < w.len() {
-                            let sub = t.skip * right + t.other * replace + (t.same - t.other) * change;
-                            values[2 * k + 2] += gain(sub, z);
+                            let sub =
+                                t.skip * right + t.other * replace + (t.same - t.other) * change;
+                            values[2 * k + 2] += weighted(sub, z);
                         }
                     }
                 }
@@ -272,6 +302,7 @@ pub(super) fn refine(
     limit(word.len(), MAX_LENGTH, "bytes in the aligned draft")?;
     let weights = Weights::fit(&word, reads, letters.len())?;
     let mut passes = groups::Passes::default();
+    let samples = counted(reads)?;
     for _ in 0..10 {
         if word.is_empty() {
             break;
@@ -279,7 +310,7 @@ pub(super) fn refine(
         let pitch = 2 * letters.len() + 1;
         let mut scores = filled(pitch * (word.len() + 1), 0)?;
         let votes = Votes::Letters(&letters, &mut scores);
-        if !passes.observe(&word, reads, radius, weights, workers, votes)? {
+        if !passes.observe(&word, &samples, radius, weights, workers, votes)? {
             break;
         }
         let edits = changes::single(&word, &letters, &scores, 0)?;
@@ -301,7 +332,7 @@ pub(super) fn refine(
             break;
         }
         let t = Weights::fit(&word, reads, letters.len())?;
-        if !passes.observe(&word, reads, radius, t, workers, Votes::Copies(&mut sites))? {
+        if !passes.observe(&word, &samples, radius, t, workers, Votes::Copies(&mut sites))? {
             return Ok(word);
         }
         let mut best = None;
