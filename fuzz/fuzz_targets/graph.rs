@@ -27,6 +27,7 @@ fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {
             let (p, s) = scripts::winner(&paths, all.iter());
             assert_eq!(hit.walk, p.ids);
             assert_eq!(hit.runs, s.runs());
+            competitor(&dag, q, model, &hit, &paths, &all);
         }
         assert_eq!(replay(q, &g.spell(&hit.walk), model, &hit.runs), price as u128);
         if price > 0 {
@@ -47,6 +48,45 @@ fn check(mut g: Input, q: &[u8], model: Model, expected: Option<usize>) {
     }
     let empty = Dag::new(&[], &[(S, T)]).unwrap();
     assert_eq!(a.align_at_most(b"", &empty, 0).unwrap().unwrap().score, 0);
+}
+
+// Global, forward-only. Every complete spelling is already a group of
+// histories on one walk. Keep duplicate texts at distinct IDs, discard
+// the entire winning group and compare the remaining backward keys.
+fn competitor(
+    dag: &Dag, q: &[u8], (mismatch, open, extend): Model, first: &graph::Alignment,
+    paths: &[Path], all: &[scripts::Script],
+) {
+    use graph::{OverlapError, StrandError, StrandPolicy::Forward, WalkOutcome, batch};
+    let other = paths.iter().zip(all)
+        .filter(|(p, _)| p.ids != first.walk)
+        .min_by(|(a, x), (b, y)| x.price.cmp(&y.price).then_with(|| {
+            scripts::compare((S, &a.ids, &x.steps), (S, &b.ids, &y.steps))
+        }));
+    let mut a = batch::Aligner::new(batch::Scoring {
+        mismatch, gap: Gap { open, extend }, ..Default::default()
+    }).unwrap();
+    let mut view = a.strands(Forward).alternatives();
+    for k in [None, Some(first.score), Some(usize::MAX)] {
+        let result = view.align(batch::Request::new(q, k), dag);
+        if k.is_none() && other.is_some_and(|(_, s)| s.price > usize::MAX as u128) {
+            assert_eq!(result, Err(StrandError::Alignment(OverlapError::Alignment(Error::ScoreOverflow))));
+            continue;
+        }
+        let row = result.unwrap();
+        assert_eq!(&row.winner().unwrap().oriented.alignment, first);
+        if let Some((p, s)) = other.filter(|(_, s)| s.price <= k.unwrap_or(usize::MAX) as u128) {
+            let h = &row.alternative().unwrap().oriented;
+            assert_eq!((h.start, h.end), (S, p.ids.last().copied().unwrap_or(S)));
+            assert_eq!(h.alignment.query, 0..q.len());
+            assert_eq!(h.alignment.score as u128, s.price);
+            assert_eq!(h.alignment.walk, p.ids);
+            assert_eq!(h.alignment.runs, s.runs());
+        } else {
+            assert!(row.alternative().is_none());
+            assert_eq!(row.walks().outcome(), if k.is_some() { WalkOutcome::Miss } else { WalkOutcome::Absent });
+        }
+    }
 }
 
 fn placements(g: &Input, paths: &[Path], q: &[u8], model: Model) {

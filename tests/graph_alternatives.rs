@@ -289,72 +289,76 @@ fn batches_streams_errors_consumption_and_worker_reuse() {
         Request::new("AAAA", Some(0)),
         Request::new("GTCC", None),
     ];
+    let check = || {
+        let mut a = worker(Mode::Infix);
+        let mut f = a.strands(Forward).alternatives();
+        let rows = f.align_batch(&requests, d);
+        assert_eq!(rows[0].as_ref().unwrap().walks().outcome(), Miss);
+        assert_eq!(rows[1].as_ref().unwrap().alternative().unwrap().score(), 2);
+        assert!(rows[2].is_ok());
+        let want = a
+            .strands(Both)
+            .evidence()
+            .alternatives()
+            .align_batch(&requests, d);
+        assert!(matches!(
+            want[2],
+            Err(StrandError::InvalidDna {
+                index: 2,
+                byte: b'U'
+            })
+        ));
+        assert_eq!(want[3].as_ref().unwrap().walks().outcome(), NoHit);
+        assert_eq!(
+            want[3].as_ref().unwrap().strands().unwrap().forward(),
+            StrandOutcome::Miss
+        );
+        for row in want.iter().filter_map(|slot| slot.as_ref().ok()) {
+            assert_eq!(row.walks().policy(), Both);
+        }
+        assert_eq!(
+            want[0].as_ref().unwrap().alternative().unwrap().strand,
+            Strand::Reverse
+        );
+        assert_eq!(want[0].as_ref().unwrap().walks().tied(), Some(true));
+        a.set_batch_limits(NonZeroUsize::new(3).unwrap(), NonZeroUsize::new(5).unwrap());
+        let pulls = Cell::new(0);
+        let source = requests.iter().inspect(|_| pulls.set(pulls.get() + 1));
+        let mut stream = a
+            .strands(Both)
+            .evidence()
+            .alternatives()
+            .alignments_against(source, d);
+        assert_eq!(pulls.get(), 0);
+        assert_eq!(stream.next().as_ref(), Some(&want[0]));
+        assert_eq!(pulls.get(), 2);
+        drop(stream);
+        assert_eq!(pulls.get(), 2);
+        let again = a
+            .strands(Both)
+            .evidence()
+            .alternatives()
+            .alignments_against(&requests, d)
+            .collect::<Vec<_>>();
+        assert_eq!(again, want);
+        assert_eq!(
+            a.strands(Forward)
+                .alternatives()
+                .alignments_against(&requests, d)
+                .collect::<Vec<_>>(),
+            rows
+        );
+        assert!(alternative_window(d) <= placement_window(d) / 2);
+    };
+    #[cfg(target_family = "wasm")]
+    check();
+    #[cfg(not(target_family = "wasm"))]
     for threads in [1, 4] {
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .unwrap()
-            .install(|| {
-                let mut a = worker(Mode::Infix);
-                let mut f = a.strands(Forward).alternatives();
-                let rows = f.align_batch(&requests, d);
-                assert_eq!(rows[0].as_ref().unwrap().walks().outcome(), Miss);
-                assert_eq!(rows[1].as_ref().unwrap().alternative().unwrap().score(), 2);
-                assert!(rows[2].is_ok());
-                let want = a
-                    .strands(Both)
-                    .evidence()
-                    .alternatives()
-                    .align_batch(&requests, d);
-                assert!(matches!(
-                    want[2],
-                    Err(StrandError::InvalidDna {
-                        index: 2,
-                        byte: b'U'
-                    })
-                ));
-                assert_eq!(want[3].as_ref().unwrap().walks().outcome(), NoHit);
-                assert_eq!(
-                    want[3].as_ref().unwrap().strands().unwrap().forward(),
-                    StrandOutcome::Miss
-                );
-                for row in want.iter().filter_map(|slot| slot.as_ref().ok()) {
-                    assert_eq!(row.walks().policy(), Both);
-                }
-                assert_eq!(
-                    want[0].as_ref().unwrap().alternative().unwrap().strand,
-                    Strand::Reverse
-                );
-                assert_eq!(want[0].as_ref().unwrap().walks().tied(), Some(true));
-                a.set_batch_limits(NonZeroUsize::new(3).unwrap(), NonZeroUsize::new(5).unwrap());
-                let pulls = Cell::new(0);
-                let source = requests.iter().inspect(|_| pulls.set(pulls.get() + 1));
-                let mut stream = a
-                    .strands(Both)
-                    .evidence()
-                    .alternatives()
-                    .alignments_against(source, d);
-                assert_eq!(pulls.get(), 0);
-                assert_eq!(stream.next().as_ref(), Some(&want[0]));
-                assert_eq!(pulls.get(), 2);
-                drop(stream);
-                assert_eq!(pulls.get(), 2);
-                let again = a
-                    .strands(Both)
-                    .evidence()
-                    .alternatives()
-                    .alignments_against(&requests, d)
-                    .collect::<Vec<_>>();
-                assert_eq!(again, want);
-                assert_eq!(
-                    a.strands(Forward)
-                        .alternatives()
-                        .alignments_against(&requests, d)
-                        .collect::<Vec<_>>(),
-                    rows
-                );
-                assert!(alternative_window(d) <= placement_window(d) / 2);
-            });
+            .install(check);
     }
 }
 
