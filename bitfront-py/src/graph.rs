@@ -1,12 +1,14 @@
 //! Graph targets and their own alignment workers. Acquire the graph
 //! before the worker when sharing both, always with Python detached.
 
+pub(crate) mod evidence;
 pub(crate) mod io;
 mod strands;
 mod stream;
+pub(crate) mod support;
 pub(crate) use self::strands::GraphScore;
 use self::strands::{Scalar, Score, policy};
-use self::stream::GraphIter;
+use self::{evidence::GraphEvidence, stream::GraphIter};
 use crate::{Span, aligner::workspace, poa::PoaGraph, sequence, stream::Output};
 use bitfront::{
     CigarFormat, Op,
@@ -186,6 +188,20 @@ impl Dag {
     /// Look up a stable byte ID by imported segment name and zero-based offset.
     fn id_at(&self, name: &str, offset: usize) -> Option<usize> {
         self.0.id_at(name, offset)
+    }
+
+    /// Check graph edges, cuts, coordinates and edits against the original
+    /// query, including for unpaired placements. This does not rescore a hit.
+    fn replay(
+        &self,
+        query: &Bound<'_, PyAny>,
+        hit: &GraphAlignment,
+    ) -> PyResult<crate::AlignmentStats> {
+        let py = query.py();
+        let q = sequence(query)?;
+        py.detach(|| self.0.replay_stranded(q, &hit.0))
+            .map(Into::into)
+            .map_err(|e| io::error(py, e))
     }
 
     /// Replay against the original query. Return one GAF line including LF,
@@ -568,6 +584,20 @@ impl GraphAligner {
         })
     }
 
+    /// Bind a target and policy for strand comparisons, alternative walks
+    /// or support. A PoaGraph is frozen at this call. No alignment runs yet.
+    #[pyo3(signature = (target, *, mode=None, max_score=None, free_ends=None, strand="forward"))]
+    fn evidence(
+        &self,
+        target: &Bound<'_, PyAny>,
+        mode: Option<&str>,
+        max_score: Option<usize>,
+        free_ends: Option<FreeEnds>,
+        strand: &str,
+    ) -> PyResult<GraphEvidence> {
+        GraphEvidence::new(target, self.scoring(mode, free_ends, max_score)?, strand)
+    }
+
     /// Minimum cost without traceback, or None above the inclusive max_score.
     /// For overlap pass free_ends=(query_prefix, query_suffix, graph_prefix, graph_suffix).
     /// An explicit strand ('forward', 'reverse' or 'both') returns GraphScore instead of int.
@@ -812,6 +842,25 @@ impl GraphLocalAligner {
                 bound: None,
             },
         })
+    }
+
+    /// Bind a target and similarity policy for comparisons and support.
+    /// Leave min_score unset for an unbounded search, including alternatives.
+    #[pyo3(signature = (target, *, min_score=None, strand="forward"))]
+    fn evidence(
+        &self,
+        target: &Bound<'_, PyAny>,
+        min_score: Option<usize>,
+        strand: &str,
+    ) -> PyResult<GraphEvidence> {
+        GraphEvidence::new(
+            target,
+            batch::Scoring {
+                bound: min_score,
+                ..self.scoring
+            },
+            strand,
+        )
     }
 
     /// Maximum similarity without traceback, or None below the inclusive min_score.

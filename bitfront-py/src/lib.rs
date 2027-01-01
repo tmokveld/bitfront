@@ -224,6 +224,13 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<graph::GraphAligner>()?;
     m.add_class::<graph::GraphAlignment>()?;
     m.add_class::<graph::GraphScore>()?;
+    m.add_class::<graph::evidence::GraphEvidence>()?;
+    m.add_class::<graph::evidence::GraphStrandEvidence>()?;
+    m.add_class::<graph::evidence::GraphScoreEvidence>()?;
+    m.add_class::<graph::evidence::GraphAlignmentEvidence>()?;
+    m.add_class::<graph::evidence::GraphWalkResult>()?;
+    m.add_class::<graph::support::GraphSupport>()?;
+    m.add_class::<graph::support::GraphSupportTotals>()?;
     m.add_class::<graph::GraphLocalAligner>()?;
     m.add_class::<poa::Consensus>()?;
     m.add_class::<poa::ConsensusEvidence>()?;

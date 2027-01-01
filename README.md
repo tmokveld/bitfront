@@ -164,7 +164,8 @@ orientations tied. `graph align --alternative` finds the best different
 walk, even on the same strand. `graph support` counts charged vertices
 and edges across reads and can exclude either kind of tie.
 See the [CLI examples](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#compare-strands-or-walks)
-and [Rust example](https://github.com/tmokveld/bitfront/blob/main/examples/graph_evidence.rs).
+and runnable examples in [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/graph_evidence.rs)
+and [Python](https://github.com/tmokveld/bitfront/blob/main/examples/graph_evidence.py).
 
 Whole-query cost workers can follow a wavefront along sparsely branching paths. All modes can use packed dynamic programming and retry with wide rows. [The algorithms](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md) preserve ties and the original inclusive cutoff.
 

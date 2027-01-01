@@ -294,6 +294,122 @@ for i, hit in enumerate(a.align_iter((b"AC", b"AGC"), target, batch_size=32)):
 See [pull limits and errors](#pull-limits-workers-and-errors) for the
 GIL boundary, error indices and cancellation.
 
+## Compare strands and walks on a fixed target
+
+Create a `GraphEvidence` view when you need extra information. It holds a
+`Dag` by reference and takes a single snapshot of a `PoaGraph` at creation.
+Use `view.target` to access the exact immutable graph. The view fixes the
+scoring, strand and optional shared threshold. Creating it runs no
+alignment and creates no counters.
+
+```python
+import bitfront as bf
+
+dag = bf.Dag.from_gfa(
+    "S\ta\tA\nS\tc\tC\nS\td\tC\nS\tt\tT\n"
+    "L\ta\t+\tc\t+\t0M\nL\ta\t+\td\t+\t0M\n"
+    "L\tc\t+\tt\t+\t0M\nL\td\t+\tt\t+\t0M\n"
+)
+a = bf.GraphAligner(2, 5, 1)
+view = a.evidence(dag, strand="both")
+s = view.score("ACT")
+assert s.winner and s.winner.strand == "+"
+assert not s.strands.tied and s.strands.margin == 2
+r = view.alternatives("ACT")
+assert r.winner and r.alternative and r.tied
+assert r.winner.walk == [1, 2, 4] and r.alternative.walk == [1, 3, 4]
+assert dag.replay("ACT", r.alternative).matches == 3
+```
+
+Use `GraphAligner.evidence(target, *, mode=None, max_score=None,
+free_ends=None, strand="forward")` or `GraphLocalAligner.evidence(target, *,
+min_score=None, strand="forward")`. Choose one of three operations.
+
+| Operation | Result | Work |
+| --- | --- | --- |
+| `view.score(query)` | `GraphScoreEvidence` | Scores only |
+| `view.align(query)` | `GraphAlignmentEvidence` | Ordinary placement with strand comparison |
+| `view.alternatives(query, strand_evidence=False)` | `GraphWalkResult` | Placement and an extra exact search over different walks |
+
+All three return a report even on a miss. Check `winner` for a
+`GraphScore`, `GraphAlignment` or `None`. `score` and `align` always retain
+`strands`. On a walk report, request `strand_evidence=True` to keep it.
+This captures the existing comparison without recomputing either score.
+
+A `GraphStrandEvidence` has a `policy`, `forward_status`, `reverse_status`
+(each `"hit"`, `"miss"` or `"not_requested"`), `forward_score` and
+`reverse_score` (integers on hits, otherwise `None`). With both strands
+and a winner, `tied` is a boolean. A hit beating a cutoff miss wins
+outright. Without both strands or without a winner, `tied` is `None`.
+
+A walk report has its own `policy`, `status`, `tied`, `margin` and
+`alternative`. `"hit"` supplies the best qualifying `GraphAlignment`
+whose [charged ID list differs](graph.md#is-there-an-equally-good-way-through-the-graph),
+possibly on the same strand. `"miss"` means no competitor met the
+inclusive threshold. `"absent"` rules out another legal walk in an
+unbounded search. In both cases `tied` is false. `"no_hit"` means no
+primary qualified, so `tied` is `None`. A unique walk can have several
+optimal edit scripts. `dag.replay(original_query, hit)` checks either
+witness and returns `AlignmentStats`, even without a paired column.
+
+Both margins measure extra cost or lost local similarity. Without two
+exact scores the margin is `None`. Neither comparison gives a probability.
+The [runnable example](../examples/graph_evidence.py) also shows a double
+miss and a reverse winner.
+
+Append `_iter` or `_many` to any operation for an ordered iterator or list.
+Pass `queries` and optionally `bounds`, `batch_size` and `batch_bytes` as
+in [ordinary streams](#stream-queries-against-one-graph). Use `bounds`
+only without a shared threshold. For example,
+`view.score_iter(["ACT", "T"], bounds=[None, 0])` gives one unbounded
+and one exact-match request. A view reuses a scalar worker. Each stream
+reuses its own workers and releases the GIL for alignment. The two-witness
+window for `alternatives_iter` allows half as many IDs per path, with
+space for at least one query. A list still retains every returned path.
+
+### Count support without changing the target
+
+```python
+table = view.support(filter="exclude_walk_ties")
+table.align_many(["ACT", "AGT"])
+assert table.totals.excluded == 2
+table.clear()
+table.observe("ACT", r)
+assert table.totals.excluded == 1
+```
+
+`support()` creates a reusable table. `align(query)` and
+`align_many(queries, *, bounds=None, batch_size=1024, batch_bytes=1048576)`
+compute just the required evidence, count each winner directly and
+discard its paths. The latter consumes a bounded stream. Use
+`observe(original_query, result)` for an existing placement or report,
+or `observe_many(pairs)` for an iterable of such tuples. These calls check
+the paths before counting and never realign. An invalid observation
+leaves all counters unchanged. On a stream error the valid prefix remains.
+Supply each original read once, with results from the same target and
+policy. Checked replay verifies structure and labels, without proving
+optimality or the provenance of a result.
+
+| Filter | Required for `observe` |
+| --- | --- |
+| `"canonical"` (default) | Ordinary `GraphAlignment` or `None`, or any placement report |
+| `"exclude_strand_ties"` | `strand="both"` and a placement report with strand evidence |
+| `"exclude_walk_ties"` | A walk report on the configured strands |
+| `"exclude_ties"` | `strand="both"` and a walk report with strand evidence |
+
+Filters require their evidence even on misses. Canonical tie-breaking
+can bias counts. See [support accounting](graph.md#count-support-on-a-fixed-graph)
+for the disjoint categories `misses`, `unpaired`, `excluded` and
+`accepted` in `table.totals`. They sum to `reads`. The snapshot also
+reports `visits`, `traversals`, `strand_ties` and `walk_ties`. Tie
+diagnostics can overlap and are `None` for untested reasons.
+
+`vertices()` returns sorted `(id, matches, mismatches, deletions)` tuples.
+`edges()` returns sorted `(from_id, to_id, traversals)` tuples. Both
+include zeros and omit artificial endpoints. `merge(other)` adds a
+disjoint table with the same `Dag` object, strand and filter.
+`clear()` resets counts and keeps the storage.
+
 ## Build a multiple alignment
 
 `PoaGraph.from_reads(reads, aligner)` consumes a nonempty iterable once, in order. Empty reads are valid. To grow a graph incrementally, seed it with `PoaGraph(read)`. Each addition aligns one whole read globally with a single gap penalty. Pass a `PoaGraph` directly to `score` or `align`, or keep an independent frozen target with `snapshot()`.
