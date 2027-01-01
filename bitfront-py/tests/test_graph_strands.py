@@ -62,6 +62,9 @@ class GraphStrands(unittest.TestCase):
         opts = dict(mode="infix", max_score=0)
         self.assertIsNone(a.score("GTCC", dag, **opts))
         self.assertIsInstance(a.score("GGAC", dag, **opts), int)
+        forward = a.align("GGAC", dag, **opts)
+        with self.assertRaisesRegex(bf.GraphFormatError, "invalid query range"):
+            dag.gaf("truncated", "G", forward)
         self.assertIsNone(a.score("GTCC", dag, strand="forward", **opts))
         score = a.score("GTCC", dag, strand="both", **opts)
         self.assertIsInstance(score, bf.GraphScore)

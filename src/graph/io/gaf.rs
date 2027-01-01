@@ -42,11 +42,10 @@ impl Target {
 
     // Public Placement fields can be assembled by a caller, or the result
     // can be from a different graph. Validate before emitting the first byte.
-    fn replay(
+    fn replay<const REVERSE: bool>(
         &self,
         query_len: usize,
         q: &[u8],
-        strand: Strand,
         p: &Placement,
     ) -> Result<AlignmentStats, Error> {
         let h = &p.alignment;
@@ -87,9 +86,10 @@ impl Target {
                     return Err(Error::Alignment("walk or start cut crosses a missing edge"));
                 }
                 if run.op != Op::Delete {
-                    let byte = match strand {
-                        Strand::Forward => q[pos],
-                        Strand::Reverse => complement(q[q.len() - 1 - pos]),
+                    let byte = if REVERSE {
+                        complement(q[q.len() - 1 - pos])
+                    } else {
+                        q[pos]
                     };
                     if (byte == self.dag.byte(v)) != (run.op == Op::Match) {
                         return Err(Error::Alignment("edit disagrees with query or graph label"));
@@ -110,6 +110,7 @@ impl Target {
     ///
     /// Returns an error for incompatible coordinates, edits, names or I/O.
     /// The first hit builds a reusable O(V) ID index for replay.
+    #[inline]
     pub fn write_gaf(
         &self,
         out: impl Write,
@@ -123,7 +124,7 @@ impl Target {
         let slice = query
             .get(p.alignment.query.clone())
             .ok_or(Error::Alignment("invalid query range"))?;
-        let stats = self.replay(query.len(), slice, Strand::Forward, p)?;
+        let stats = self.replay::<false>(query.len(), slice, p)?;
         self.write_row(out, name, query.len(), Strand::Forward, p, stats)
     }
 
@@ -138,7 +139,10 @@ impl Target {
         hit: &StrandPlacement,
     ) -> Result<AlignmentStats, Error> {
         let slice = hit.checked_slice(query)?;
-        self.replay(query.len(), slice, hit.strand, &hit.oriented)
+        match hit.strand {
+            Strand::Forward => self.replay::<false>(query.len(), slice, &hit.oriented),
+            Strand::Reverse => self.replay::<true>(query.len(), slice, &hit.oriented),
+        }
     }
 
     /// As [`Self::write_gaf`], taking the **original** query and its winning
@@ -193,16 +197,12 @@ impl Target {
             }
         }
         let range = strand.original(query_len, h.query.clone());
-        let sign = match strand {
-            Strand::Forward => '+',
-            Strand::Reverse => '-',
-        };
         query_id(&mut out, name)?;
-        write!(
-            out,
-            "\t{query_len}\t{}\t{}\t{sign}\t",
-            range.start, range.end
-        )?;
+        write!(out, "\t{query_len}\t{}\t{}", range.start, range.end)?;
+        out.write_all(match strand {
+            Strand::Forward => b"\t+\t",
+            Strand::Reverse => b"\t-\t",
+        })?;
         for (i, &id) in h.walk.iter().enumerate() {
             if let Some(m) = &self.mapping {
                 let s = m.at(id).unwrap();

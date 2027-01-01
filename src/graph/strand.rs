@@ -88,7 +88,7 @@ impl StrandPlacement {
     pub(super) fn checked_slice<'a>(&self, original: &'a [u8]) -> Result<&'a [u8], io::Error> {
         let slice = original
             .get(self.query.clone())
-            .ok_or(io::Error::Alignment("invalid original query range"))?;
+            .ok_or(io::Error::Alignment("invalid query range"))?;
         if self.strand.original(original.len(), self.query.clone()) != self.oriented.alignment.query
         {
             return Err(io::Error::Alignment(
