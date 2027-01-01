@@ -153,6 +153,26 @@ have a remaining draft prefix which contributes no IDs. With at most
 supported-walk checks as a user submission. The [tiny oracle](../../src/poa/consensus/robust/project/tests.rs)
 enumerates scripts and walks independently.
 
+The ordinary projection gives the minimum edit price d before the
+second pass. At vertex v let a and b be the shortest and longest
+prefix lengths ending there, counting v. Each is one plus its
+respective extreme over incoming neighbors, starting at zero for
+the source. A route consuming i draft bytes and j graph bytes costs
+at least the absolute difference of i and j. Every prefix of every
+route at price d therefore satisfies
+
+    a ≤ i + d,    i ≤ b + d.
+
+The second pass discards leading ranks while b + d < i and trailing
+ranks while i + d < a. As i increases the first exclusion remains
+valid. As i decreases the second remains valid. Lengths can vary
+nonmonotonically across ranks, so the solver keeps all intervening
+ranks. Both inequalities include equality. The source, real endpoint
+edges and every transition between retained cells remain available.
+Every winning route therefore survives with the same cost, support
+and tie keys. Scores for an absent parent are unreachable, even if
+that parent appeared on an earlier row.
+
 The baseline can also use `2c − N` alone, breaking ties by the sum of
 raw counts, then the additive ID order. For B input bytes all traversals
 including endpoints sum to B + N. Multiplying the first score by

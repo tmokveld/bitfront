@@ -617,7 +617,8 @@ O((D + 1)(B + N)) time for a pass of pairwise comparisons and
 O((D + 1)(V + E)) for a projection. There can be many passes.
 The basic fit uses up to ten iterations. A band of width W stores
 O((D + 1)W) forward values for one read. The secondary projection
-can store (D + 1)(V + 1) traceback entries, each four bytes.
+stores a band of at most (D + 1)V four-byte traceback entries plus
+O(D + V + E) workspace.
 Repeat fits, local edits and disagreements between alternatives
 can add substantially to these costs. There is no enumeration of all
 walks or full read-by-read distance matrix. Repeated calls redo the
@@ -634,8 +635,8 @@ work. Keep the owned result to reuse it.
   byte values, L ≤ 16,384 and V × L ≤ 160 million, where L is the
   greater of the longest read and the incoming length. Outside this
   range the method uses its second supported answer. The signed
-  projection tie rule applies only at a positive edit price with at
-  most 24 million traceback entries.
+  projection tie rule applies only at a positive edit price when
+  (D + 1)(V + 1) is at most 24 million, before narrowing the band.
 
 Exceeding a hard limit returns `ConsensusError::RobustLimit` with the
 resource and limit. An allocation or count failure returns

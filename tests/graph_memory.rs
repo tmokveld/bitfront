@@ -326,6 +326,7 @@ fn robust_storage_refusals_do_not_select_a_fallback() {
     use bitfront::poa::{ConsensusError, ConsensusMethod::Robust};
     for reads in [
         ["AA", "AAB", "BAA", ""],
+        ["AA", "AB", "BC", "CC"], // unspellable draft, secondary projection
         ["AAA", "AA", "AAAA", "AAA"],
         ["ABBABABA", "ABABABA", "ABABBAAB", "AAABABAA"],
     ] {
