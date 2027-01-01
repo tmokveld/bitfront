@@ -27,6 +27,8 @@
 //! cost or `_at_least` for an inclusive minimum similarity.
 //!
 //! Use [`batch::Aligner`] for ordered, parallel queries against one fixed DAG.
+//! For scalar or batched DNA strand selection, call [`batch::Aligner::strands`]
+//! with a [`StrandPolicy`]. Only the query can be reverse-complemented.
 //!
 //! # Automatic alignment
 //!
@@ -93,6 +95,7 @@ mod placement;
 mod pieces;
 mod restrict;
 mod scalar;
+mod strand;
 mod strip;
 mod trace;
 mod wave;
@@ -107,6 +110,8 @@ pub use local::LocalAligner;
 pub use overlap::{FreeEnds, OverlapError};
 pub use pieces::TwoPieceAligner;
 pub use placement::{Cut, Placement};
+pub use crate::search::Strand;
+pub use strand::{StrandError, StrandPlacement, StrandPolicy, StrandScore};
 use placement::Ends;
 use scalar::{Cell, Prices};
 

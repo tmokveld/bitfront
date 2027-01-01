@@ -353,3 +353,47 @@ fn robust_storage_refusals_do_not_select_a_fallback() {
         assert_eq!(g.consensus(), control.consensus());
     }
 }
+
+#[test]
+fn strand_refusals_never_publish_an_unverified_winner() {
+    use bitfront::graph::{StrandError, StrandPolicy, batch};
+    let dag = Graph::from_read(b"GGAC").unwrap().snapshot().unwrap();
+    let fresh = || batch::Aligner::new(batch::Scoring::default()).unwrap();
+    let shortage = StrandError::Alignment(OverlapError::Alignment(Error::InputTooLong));
+    for query in [b"GGAC", b"GTCC"] {
+        // Force each allocation in both orders of winning strand. A
+        // successful forward trace must not conceal a later refusal.
+        for trace in [false, true] {
+            let call = |a: &mut batch::Aligner| {
+                let mut both = a.strands(StrandPolicy::Both);
+                if trace {
+                    both.align(query, &dag).map(|p| p.map(|h| (h.strand, h.score(), Some(h))))
+                } else {
+                    both.score(query, &dag).map(|s| s.map(|h| (h.strand, h.score, None)))
+                }
+            };
+            let (expected, count) = under(Rule::Never, || call(&mut fresh()));
+            assert!(expected.as_ref().unwrap().is_some());
+            assert!(count >= 2);
+            for n in 0..count {
+                let mut a = fresh();
+                let (answer, _) = under(Rule::From(n), || call(&mut a));
+                assert!(answer == expected || answer == Err(shortage));
+                if n == 0 || n == count - 1 {
+                    assert_eq!(answer, Err(shortage));
+                }
+                assert_eq!(call(&mut a), expected);
+            }
+        }
+    }
+    // No allocation to reverse a forward input. Very large reverse
+    // queries use temporary space even if the previous call succeeded.
+    let empty = Graph::from_read(b"").unwrap();
+    let mut a = fresh();
+    let q = vec![b'A'; 65537];
+    a.strands(StrandPolicy::Reverse).score(&q, empty.dag()).unwrap();
+    let result = under(Rule::Above(65536), || a.strands(StrandPolicy::Both).score(&q, empty.dag())).0;
+    assert_eq!(result, Err(shortage));
+    let result = under(Rule::Above(65536), || a.strands(StrandPolicy::Forward).score(&q, empty.dag())).0;
+    assert_eq!(result.unwrap().unwrap().score, q.len() + 5);
+}

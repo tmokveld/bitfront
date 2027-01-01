@@ -15,6 +15,7 @@ mod pieces;
 mod regions;
 pub(crate) mod scripts;
 mod scoring;
+mod strands;
 mod traceback;
 mod whole;
 

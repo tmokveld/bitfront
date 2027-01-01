@@ -202,9 +202,12 @@ impl Options {
     }
 }
 
+/// Actual orientation of the query against a forward target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strand {
+    /// Query as supplied.
     Forward,
+    /// Reverse complement of the query.
     Reverse,
 }
 
@@ -217,7 +220,7 @@ impl Strand {
         }
     }
 
-    fn original(self, len: usize, span: Range<usize>) -> Range<usize> {
+    pub(crate) fn original(self, len: usize, span: Range<usize>) -> Range<usize> {
         match self {
             Self::Forward => span,
             Self::Reverse => len - span.end..len - span.start,

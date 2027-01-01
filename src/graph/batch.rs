@@ -17,6 +17,8 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! For one or many reads of unknown orientation, use [`Aligner::strands`].
+//!
 //! The calling thread pulls one chunk. The current Rayon pool computes it,
 //! then the iterator yields one result per query in input order. Each slot
 //! is a hit, a threshold miss (`Ok(None)`) or an error. Use `enumerate()`
@@ -24,7 +26,10 @@
 //! results. There is no background producer. Use [`crate::poa::Graph::add`]
 //! separately for ordered, progressive changes to a graph.
 
-use super::{Dag, Ends, FreeEnds, Placement, Prices, adaptive::Worker};
+mod strands;
+pub use strands::Strands;
+
+use super::{Dag, Ends, FreeEnds, Placement, Prices, adaptive::Worker, strand::Reverse};
 use crate::affine::Gap;
 use rayon::prelude::*;
 use std::{num::NonZeroUsize, sync::Mutex};
@@ -124,11 +129,16 @@ impl<Q: AsRef<[u8]> + Sync> Query for &Request<Q> {
 }
 
 type Slot<T> = Result<Option<T>, Error>;
-type Operation<T> = fn(&mut Engine, &[u8], &Dag, Option<usize>) -> Slot<T>;
 
-enum Engine {
-    One(Mode, Worker<1, 3>),
-    Two(Mode, Worker<2, 5>),
+struct Engine {
+    mode: Mode,
+    solver: Solver,
+    reverse: Reverse,
+}
+
+enum Solver {
+    One(Worker<1, 3>),
+    Two(Worker<2, 5>),
 }
 
 impl Engine {
@@ -136,23 +146,38 @@ impl Engine {
         if matches!(s.mode, Mode::Local { reward: 0 }) {
             return Err(super::Error::InvalidPenalties);
         }
-        Ok(match s.second_gap {
-            None => Self::One(s.mode, Worker::new(Prices::new(s.mismatch, [s.gap])?)),
-            Some(b) => Self::Two(s.mode, Worker::new(Prices::new(s.mismatch, [s.gap, b])?)),
+        let solver = match s.second_gap {
+            None => Solver::One(Worker::new(Prices::new(s.mismatch, [s.gap])?)),
+            Some(b) => Solver::Two(Worker::new(Prices::new(s.mismatch, [s.gap, b])?)),
+        };
+        Ok(Self {
+            mode: s.mode,
+            solver,
+            reverse: Reverse::default(),
         })
     }
 
     fn score(&mut self, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<usize> {
-        match self {
-            Self::One(mode, w) => score(*mode, w, q, d, bound),
-            Self::Two(mode, w) => score(*mode, w, q, d, bound),
-        }
+        self.solver.score(self.mode, q, d, bound)
     }
 
     fn align(&mut self, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<Placement> {
+        self.solver.align(self.mode, q, d, bound)
+    }
+}
+
+impl Solver {
+    fn score(&mut self, mode: Mode, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<usize> {
         match self {
-            Self::One(mode, w) => align(*mode, w, q, d, bound),
-            Self::Two(mode, w) => align(*mode, w, q, d, bound),
+            Self::One(w) => score(mode, w, q, d, bound),
+            Self::Two(w) => score(mode, w, q, d, bound),
+        }
+    }
+
+    fn align(&mut self, mode: Mode, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<Placement> {
+        match self {
+            Self::One(w) => align(mode, w, q, d, bound),
+            Self::Two(w) => align(mode, w, q, d, bound),
         }
     }
 }
@@ -285,8 +310,8 @@ impl Aligner {
         &mut self,
         queries: impl IntoIterator<Item = Q>,
         dag: &Dag,
-        op: Operation<T>,
-    ) -> impl Iterator<Item = Slot<T>> {
+        op: impl Fn(&mut Engine, &[u8], &Dag, Option<usize>) -> T + Copy + Sync,
+    ) -> impl Iterator<Item = T> {
         let mut source = queries.into_iter().fuse();
         let mut inputs = Vec::new();
         let mut results = Vec::new().into_iter();
@@ -315,8 +340,8 @@ impl Aligner {
         &mut self,
         queries: &[impl Query],
         dag: &Dag,
-        op: Operation<T>,
-    ) -> Vec<Slot<T>> {
+        op: impl Fn(&mut Engine, &[u8], &Dag, Option<usize>) -> T + Copy + Sync,
+    ) -> Vec<T> {
         let shared = self.scoring.bound;
         if queries.len() <= 1 || rayon::current_num_threads() == 1 {
             let worker = self.first.get_mut().unwrap();
@@ -365,7 +390,7 @@ mod tests {
             (&[1; 5][..], 512, adaptive::Engine::Wide),
         ] {
             assert_eq!(a.score_batch(&[q], g.dag()), [Ok(Some(expected))]);
-            let Engine::One(_, worker) = a.first.get_mut().unwrap() else {
+            let Solver::One(worker) = &mut a.first.get_mut().unwrap().solver else {
                 unreachable!()
             };
             assert_eq!(worker.control.last.engine, Some(engine));
@@ -394,7 +419,7 @@ mod tests {
             largest = largest.max(n);
             assert_eq!(a.others.len() + 1, largest);
             for mutex in std::iter::once(&mut a.first).chain(&mut a.others) {
-                let Engine::One(_, worker) = mutex.get_mut().unwrap() else {
+                let Solver::One(worker) = &mut mutex.get_mut().unwrap().solver else {
                     unreachable!()
                 };
                 let (wide, packed) = worker.capacities();

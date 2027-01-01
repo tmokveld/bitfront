@@ -2,7 +2,10 @@
 //! stable cut before the walk can be outside that path.
 
 use super::{Error, SOURCE, Target, space};
-use crate::{AlignmentStats, CigarFormat, Op, graph::Placement};
+use crate::{
+    AlignmentStats, CigarFormat, Op,
+    graph::{Placement, Strand, StrandPlacement, strand::complement},
+};
 use std::io::{self, Write};
 
 fn ambiguous(name: &str) -> bool {
@@ -39,11 +42,14 @@ impl Target {
 
     // Public Placement fields can be assembled by a caller, or the result
     // can be from a different graph. Validate before emitting the first byte.
-    fn replay(&self, query: &[u8], p: &Placement) -> Result<AlignmentStats, Error> {
+    fn replay(
+        &self,
+        query_len: usize,
+        q: &[u8],
+        strand: Strand,
+        p: &Placement,
+    ) -> Result<AlignmentStats, Error> {
         let h = &p.alignment;
-        let q = query
-            .get(h.query.clone())
-            .ok_or(Error::Alignment("invalid query range"))?;
         if p.end != h.walk.last().copied().unwrap_or(p.start) {
             return Err(Error::Alignment("end cut disagrees with walk"));
         }
@@ -54,7 +60,7 @@ impl Target {
             }
             total = total.checked_add(run.len).ok_or(Error::TooLarge)?;
         }
-        let stats = AlignmentStats::from_runs(&h.runs, query.len(), h.walk.len());
+        let stats = AlignmentStats::from_runs(&h.runs, query_len, h.walk.len());
         if total - stats.deletions != q.len() || total - stats.insertions != h.walk.len() {
             return Err(Error::Alignment(
                 "edit lengths disagree with query range or walk",
@@ -81,7 +87,11 @@ impl Target {
                     return Err(Error::Alignment("walk or start cut crosses a missing edge"));
                 }
                 if run.op != Op::Delete {
-                    if (q[pos] == self.dag.byte(v)) != (run.op == Op::Match) {
+                    let byte = match strand {
+                        Strand::Forward => q[pos],
+                        Strand::Reverse => complement(q[q.len() - 1 - pos]),
+                    };
+                    if (byte == self.dag.byte(v)) != (run.op == Op::Match) {
                         return Err(Error::Alignment("edit disagrees with query or graph label"));
                     }
                     pos += 1;
@@ -102,7 +112,7 @@ impl Target {
     /// The first hit builds a reusable O(V) ID index for replay.
     pub fn write_gaf(
         &self,
-        mut out: impl Write,
+        out: impl Write,
         name: &str,
         query: &[u8],
         hit: Option<&Placement>,
@@ -110,7 +120,54 @@ impl Target {
         let Some(p) = hit else {
             return Ok(false);
         };
-        let stats = self.replay(query, p)?;
+        let slice = query
+            .get(p.alignment.query.clone())
+            .ok_or(Error::Alignment("invalid query range"))?;
+        let stats = self.replay(query.len(), slice, Strand::Forward, p)?;
+        self.write_row(out, name, query.len(), Strand::Forward, p, stats)
+    }
+
+    /// Check the charged edits against the **original** query and this graph.
+    /// Verifies both query ranges, the reverse alphabet, cuts, edges, walk,
+    /// lengths and literal pair labels. No reverse query copy is needed.
+    /// Returns statistics on the charged walk, even with no paired column.
+    /// Optimum selection and scoring are outside this structural check.
+    pub fn replay_stranded(
+        &self,
+        query: &[u8],
+        hit: &StrandPlacement,
+    ) -> Result<AlignmentStats, Error> {
+        let slice = hit.checked_slice(query)?;
+        self.replay(query.len(), slice, hit.strand, &hit.oriented)
+    }
+
+    /// As [`Self::write_gaf`], taking the **original** query and its winning
+    /// strand. Field five is `+` or `-`. Query coordinates stay original,
+    /// while the path and extended CIGAR stay in forward graph order.
+    /// Checks the placement before emitting any bytes.
+    pub fn write_stranded_gaf(
+        &self,
+        out: impl Write,
+        name: &str,
+        query: &[u8],
+        hit: Option<&StrandPlacement>,
+    ) -> Result<bool, Error> {
+        let Some(hit) = hit else {
+            return Ok(false);
+        };
+        let stats = self.replay_stranded(query, hit)?;
+        self.write_row(out, name, query.len(), hit.strand, &hit.oriented, stats)
+    }
+
+    fn write_row(
+        &self,
+        mut out: impl Write,
+        name: &str,
+        query_len: usize,
+        strand: Strand,
+        p: &Placement,
+        stats: AlignmentStats,
+    ) -> Result<bool, Error> {
         if stats.matches + stats.mismatches == 0 {
             return Ok(false);
         }
@@ -135,13 +192,16 @@ impl Target {
                 end = length - (s.ids.end - 1 - id);
             }
         }
+        let range = strand.original(query_len, h.query.clone());
+        let sign = match strand {
+            Strand::Forward => '+',
+            Strand::Reverse => '-',
+        };
         query_id(&mut out, name)?;
         write!(
             out,
-            "\t{}\t{}\t{}\t+\t",
-            query.len(),
-            h.query.start,
-            h.query.end
+            "\t{query_len}\t{}\t{}\t{sign}\t",
+            range.start, range.end
         )?;
         for (i, &id) in h.walk.iter().enumerate() {
             if let Some(m) = &self.mapping {
