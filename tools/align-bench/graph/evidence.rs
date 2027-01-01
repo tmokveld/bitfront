@@ -377,13 +377,15 @@ fn main() {
     let rounds = args[2].parse().unwrap();
     let goal = Duration::from_nanos(args[3].parse().unwrap());
     let mut rng = Rng::new(args[4].parse().unwrap(), "evidence-order");
-    let pools = [1, threads].map(|n| {
+    #[cfg(heap)]
+    let counts = [threads];
+    #[cfg(not(heap))]
+    let counts = [1, threads];
+    let pools = counts.map(|n| {
         let pool = ThreadPoolBuilder::new().num_threads(n).build().unwrap();
         pool.broadcast(|_| ());
         (n, pool)
     });
-    #[cfg(heap)]
-    heap::settle_pools();
     for &(name, n, count) in CASES {
         let (target, scoring, data) = workload(name, n, count);
         let reads: Vec<_> = data.iter().map(|r| Request::new(&r.query[..], r.bound)).collect();

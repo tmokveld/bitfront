@@ -869,10 +869,16 @@ def strand_panel(args):
     (out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
     data = defaultdict(list)
     for tool in tools:
-        cmd = [arm.binary(tool), args.threads, args.rounds, int(args.ms * 1e6), args.seed]
-        for line in subprocess.check_output(list(map(str, cmd)), cwd=out, text=True).splitlines():
-            tag, *row = line.split("\t")
-            data[tag].append(row)
+        # A worker in a different pool can allocate on its first wait
+        # long after a broadcast. Give each heap run its own process.
+        counts = (1, args.threads) if tool.endswith("-heap") else (args.threads,)
+        for count in counts:
+            cmd = [arm.binary(tool), count, args.rounds, int(args.ms * 1e6), args.seed]
+            for line in subprocess.check_output(list(map(str, cmd)), cwd=out, text=True).splitlines():
+                tag, *row = line.split("\t")
+                data[tag].append(row)
+    order = {row[0]: i for i, row in enumerate(data["case"])}
+    data["heap"].sort(key=lambda row: order[row[0]])
     key = ("case", "op", "arm", "threads")
     tsv(out / "heap.tsv", (*key, "first_peak", "first_live", "reuse_peak", "retained",
                           "traffic", "requests", "residual"), data["heap"])
