@@ -1,0 +1,255 @@
+[infix-index]
+claim = "A complete strided scan finds each disjoint literal seed occurrence at each valid position, ordered per seed."
+for_each = "Every index built within seed and link capacity, including variable short seeds and a match at the very last byte."
+boundary = "Index all phases 0 through stride−1, with stride no greater than seed length minus key width plus one. Resolve hash hits by whole-seed comparison. An interrupted scan is incomplete."
+assumes = "One-based links reserve zero for termination. Reverse insertion order visits phases in descending order at each probe. The first aligned probe after a valid start remains inside its seed."
+case = "Two eight-byte seeds can share their first six bytes and differ in the last byte. A final seed at a nonzero phase needs its full comparison."
+code = [
+  "src/seed.rs#Index",
+  "src/seed.rs#new",
+  "src/seed.rs#bounds",
+  "src/seed.rs#stride",
+  "src/seed.rs#bucket",
+  "src/seed.rs#scan",
+  "src/seed.rs#prefer_nine",
+]
+contract = "docs/alignment.md#finding-the-read-in-a-longer-reference"
+argument = ["docs/proofs/lossless-search.md#at-least-one-seed-survives"]
+compare = ["src/tests/alignment.rs#short_infix_checks_each_offset_of_a_repeated_seed"]
+control = "Move a repeat through possible offsets and compare public prices and spans with an unseeded scalar infix solve."
+tests = [
+  "src/tests/alignment.rs#infix_keeps_the_only_intact_seed_at_every_target_word_phase",
+  "src/tests/alignment.rs#short_infix_distinguishes_full_seeds_with_the_same_six_byte_key",
+  "src/tests/alignment.rs#infix_keeps_a_single_intact_seed_through_indels_and_partial_blocks",
+]
+support = ["src/tests/oracle.rs"]
+status = "partial"
+open = "An occurrence orders only starts of that seed. Consumers must handle cross-seed reordering, collision refusal and ambiguity separately."
+review = "Exercise every probe phase, a last-byte key, variable seed sizes and collision exhaustion."
+
+[infix-regions]
+claim = "A completed region collection retains every allowed placement with an intact indexed seed and gives a safe missing-seed lower bound."
+for_each = "Each set of disjoint seeds under a caller-supplied bound on disruption and drift."
+boundary = "Merge intersecting expanded intervals. Store the unexpanded extrema. Count missing support only on tracked seeds, at most 64. Reject a claimed exact middle unless the caller accepts its flanks."
+assumes = "Intact seeds of the same path lie within the drift allowance of every visited diagonal. The shift interval still contains a valid start after clipping. Overflow of region count, work or span declines."
+case = "If only seed 65 survives, dropping its diagonal because the support mask has 64 bits can lose the optimum."
+code = [
+  "src/seed.rs#indexed",
+  "src/seed.rs#collect",
+  "src/seed.rs#missing",
+  "src/seed.rs#clip",
+  "src/seed.rs#support",
+  "src/infix.rs#seeded",
+  "src/infix.rs#windows",
+]
+contract = "docs/alignment.md#finding-the-read-in-a-longer-reference"
+argument = ["docs/proofs/lossless-search.md#at-least-one-seed-survives"]
+compare = ["src/tests/alignment.rs#infix_indels_move_both_edges_of_the_candidate_window"]
+control = "Vary indels at the proposed edges and compare with the full scalar infix solution and replay."
+tests = [
+  "src/tests/alignment.rs#infix_only_the_seed_beyond_the_support_mask_survives",
+  "src/seed.rs#a_declined_exact_middle_keeps_all_its_seed_hits",
+  "src/tests/alignment.rs#infix_regions_rank_equal_and_improving_distant_windows",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["infix-index"]
+status = "partial"
+open = "Affine consumers must derive their own disruption, drift and allowance bounds. A mask bit alone proves no match."
+review = "Check endpoint clipping after improvements, incomplete versus empty collections and support saturation."
+
+[infix-window]
+claim = "A verified infix window considers every feasible free start and returns the least attainable edit count in that window."
+for_each = "Each query of length n with local target length m and limit L satisfying the one-sided length bound and width capacity."
+boundary = "Seed every start from zero through m−n+L. At depth s keep diagonals −s through m−n+L−s. Include the last byte and restore the window offset once."
+assumes = "The caller keeps width at most 513 and clips safely. Every s-edit path can move its diagonal by at most L−s more. A density switch requests a restart."
+case = "With 512 excess feasible starts there are 513 slots including zero. One more start must use another route."
+code = [
+  "src/infix.rs#window",
+  "src/infix.rs#seed_window",
+  "src/infix.rs#search",
+  "src/infix.rs#MAX_STARTS",
+  "src/dispatch.rs#infix_slack",
+  "src/wavefront.rs#inline_step",
+]
+contract = "docs/alignment.md#finding-the-read-in-a-longer-reference"
+argument = ["docs/proofs/lossless-search.md#from-a-seed-to-possible-ends"]
+compare = [
+  "src/tests/alignment.rs#exhaustive_binary_alignment_paths_through_four_bytes",
+  "src/tests/alignment.rs#infix_indels_move_both_edges_of_the_candidate_window",
+]
+control = "Compare global minima over all ends from scalar rows and rescore the reported substring across moved boundaries."
+tests = [
+  "src/tests/alignment.rs#infix_full_width_and_one_more_start_preserve_inclusive_hits",
+  "src/tests/alignment.rs#exact_infix_handles_overlapping_candidates_in_a_narrow_window",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-reach", "unit-handoff"]
+status = "partial"
+open = "A local optimum cannot establish a global miss until the caller proves coverage of all other starts."
+review = "Check the largest legal width, last start and base correction after clipping at either end."
+
+[infix-strength]
+claim = "A reduced seed probe excludes only the depths justified by the number of seeds and the regions actually verified."
+for_each = "Literal infix queries using a shorter or capped seed set under cutoff k, including a probe ceiling below k."
+boundary = "With c disjoint seeds only costs through c−1 are covered. If weak regions are skipped, exclude only through one less than the minimum missing count. A failed collection forces restart."
+assumes = "Each edit disrupts at most one disjoint seed. Every better region is verified or excluded by a lower bound. Limited work and an empty complete set have different meanings."
+case = "Interrupt each 16-byte block once. A smaller probe can find no intact seed even when the requested bound admits all edits."
+code = [
+  "src/infix.rs#seeded",
+  "src/infix.rs#windows",
+  "src/infix.rs#search",
+  "src/dispatch.rs#skip_infix_window",
+  "src/dispatch.rs#finish",
+  "src/endpoints.rs#paired_retry",
+]
+contract = "docs/alignment.md#choose-a-function"
+argument = [
+  "docs/proofs/lossless-search.md#at-least-one-seed-survives",
+  "docs/proofs/algorithm-selection.md#what-a-restart-can-prove",
+]
+compare = ["src/tests/alignment.rs#infix_restarts_keep_all_starts_and_the_original_cutoff"]
+control = "Check the final optimum against a scalar infix solve across restarts. The number of avoided regions is unobserved."
+tests = [
+  "src/tests/alignment.rs#infix_cutoff_survives_decoys_and_damage_to_every_sixteen_byte_block",
+  "src/tests/alignment.rs#infix_restarts_after_decoys_without_losing_a_better_match",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["infix-regions", "infix-window", "ends-paired"]
+status = "partial"
+open = "A paired retry can settle a larger limit only with its own coverage argument. Density alone provides no bound."
+review = "Test every reduced exit against a better late match and a hit exactly at the caller cutoff."
+
+[infix-substitution]
+claim = "A fixed diagonal is globally optimal if every mismatching query byte value is absent from the entire target."
+for_each = "Each attempted equal-length substitution witness after an incomplete price result, for arbitrary bytes."
+boundary = "Charge every absent occurrence separately. Require the candidate span to fit and test absence outside it too. Exclude only scores strictly below the attained value."
+assumes = "Each absent byte needs at least one query-consuming edit on every span. The diagonal attains the count. Candidate selection supplies no lower bound itself."
+case = "For AB against ACAB the first placement mismatches B. Testing only AC would miss the later exact AB."
+code = ["src/infix.rs#substitution_proof", "src/infix.rs#seeded"]
+contract = "docs/alignment.md#finding-the-read-in-a-longer-reference"
+argument = ["docs/proofs/algorithm-selection.md#four-pairs-with-a-known-distance"]
+tests = [
+  "src/tests/alignment.rs#infix_substitution_bound_must_cover_bytes_outside_the_seed_window",
+  "src/tests/alignment.rs#seeded_infix_finds_an_exact_copy_despite_a_long_prefix_decoy",
+]
+requires = ["infix-strength"]
+status = "partial"
+open = "The counted-byte argument is literal. It does not apply unchanged to wildcard matching or a clipped query."
+review = "Inspect full-target scope, repeated absent symbols, out-of-range starts and equality at the bound."
+
+[infix-short]
+claim = "The short-query filter verifies every surviving full seed at each possible start or restarts the entire search."
+for_each = "Every applicable short literal query with enough disjoint words, including repeated keys, word tails and grouped loads."
+boundary = "Check all sixteen overlapping starts in a full load. Back up the last load and mask previously inspected starts. Reject a dense candidate burst only by switching."
+assumes = "All k+1 nonempty seeds fit. Every real occurrence survives the byte mask. A diagonal already fully verified can be reused under a no-larger limit."
+case = "A repeated short seed at offset 29 can be the only one leading to the best alignment. A final partial vector still needs that start."
+code = [
+  "src/infix.rs#short_seeds",
+  "src/infix.rs#seed_mask",
+  "src/infix.rs#short_stream",
+  "src/infix.rs#seed_window",
+]
+contract = "docs/alignment.md#finding-the-read-in-a-longer-reference"
+argument = ["docs/proofs/lossless-search.md#at-least-one-seed-survives"]
+compare = ["src/tests/alignment.rs#short_infix_checks_each_offset_of_a_repeated_seed"]
+control = "Use scalar infix prices and replay on every sampled offset of the repeated bytes."
+tests = [
+  "src/tests/alignment.rs#short_infix_distinguishes_full_seeds_with_the_same_six_byte_key",
+  "src/tests/alignment.rs#short_infix_constant_seed_keeps_the_hit_crossing_a_tile_boundary",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["infix-index", "infix-window"]
+status = "partial"
+open = "Completing one candidate is insufficient unless it attains zero or all possible improvements have been covered."
+review = "Check tail lanes, disjointness with shortened seeds, repeated keys and the last verification before refusal."
+
+[infix-tiles]
+claim = "Streaming a single optimum keeps at least one full winning placement even across tile boundaries and dense restarts."
+for_each = "Each admitted literal seed stream at the full limit with nonempty seeds, including a partial final tile."
+boundary = "Partition starts with n+k−1 extra bytes to the right. After a positive incumbent later tiles need only strict improvement. Return immediately at zero. Restart dense tiles at their current limit."
+assumes = "An alignment consumes at most n+k target bytes. The step is at least the overlap. An interrupted scan with a positive incumbent still needs full verification. Translate the chosen end by its base."
+case = "A length n+k winner starting at the last byte of a tile uses the very last overlap byte."
+code = [
+  "src/infix.rs#streamed",
+  "src/infix.rs#stream_tile",
+  "src/infix.rs#seed_window",
+  "src/infix.rs#short_stream",
+  "src/seed.rs#scan",
+]
+contract = "docs/alignment.md#finding-the-read-in-a-longer-reference"
+argument = [
+  "docs/proofs/lossless-search.md#read-overlapping-bytes-own-disjoint-ends",
+  "docs/proofs/lossless-search.md#what-if-candidates-become-too-frequent",
+]
+tests = [
+  "src/tests/alignment.rs#streamed_infix_includes_the_last_byte_of_the_overlap",
+  "src/tests/alignment.rs#streamed_infix_dense_tile_can_miss_win_or_be_improved_later",
+  "src/tests/alignment.rs#streamed_infix_finds_the_only_good_hit_after_many_scattered_decoys",
+  "src/tests/alignment.rs#neighboring_seed_diagonals_cover_drift_and_still_allow_a_later_winner",
+]
+requires = ["infix-index", "infix-window"]
+status = "partial"
+open = "This partitions starts for one optimum. End enumeration uses different ownership and cannot tighten to one incumbent."
+review = "Check maximum-span starts at both sides of a tile, a dense first tile and a better last-tile result."
+
+[infix-end]
+claim = "The ordinary infix API finds one globally optimal substring at or below the cutoff, including a possible empty span."
+for_each = "Every query and target, including zero cutoff, all-empty inputs and infeasible dimensions for native fronts."
+boundary = "Only a positive query surplus forces edits. At zero use exact substring search. For n query bytes an empty span costs n. Tied placements may vary."
+assumes = "Complete coverage or an attained lower bound is required for each shortcut. A known retry endpoint is optimal at the full price. Unresolved trials restart against the entire target."
+case = "abc against axc__abc at k=1 must prefer the exact copy at 5..8 over the first acceptable hit."
+code = [
+  "src/lib.rs#infix_distance",
+  "src/lib.rs#infix_distance_at_most",
+  "src/lib.rs#infix_locate",
+  "src/lib.rs#infix_locate_at_most",
+  "src/infix.rs#search",
+  "src/endpoints.rs#best_at_most",
+  "src/endpoints.rs#paired_retry",
+]
+contract = "docs/alignment.md#finding-the-read-in-a-longer-reference"
+argument = [
+  "docs/proofs/lossless-search.md#what-must-survive-a-filter",
+  "docs/proofs/algorithm-selection.md#what-a-restart-can-prove",
+]
+compare = [
+  "src/tests/alignment.rs#exhaustive_binary_alignment_paths_through_four_bytes",
+  "src/tests/alignment.rs#infix_restarts_keep_all_starts_and_the_original_cutoff",
+  "src/tests/alignment.rs#infix_exact_match_after_a_false_prefix_seed",
+]
+control = "Compare against a scalar row initialized with free starts and score the chosen interval independently."
+tests = [
+  "src/tests/alignment.rs#bounded_infix_prefers_the_later_exact_match",
+  "src/tests/alignment.rs#infix_across_word_and_cutoff_boundaries",
+]
+support = ["src/tests/oracle.rs", "fuzz/fuzz_targets/levenshtein.rs"]
+requires = ["infix-tiles", "infix-short", "infix-substitution", "ends-best"]
+status = "partial"
+open = "These calls promise one optimum only. Earliest tied end for compiled record search needs a different ordering rule."
+review = "Follow every new shortcut, including vacuous cutoffs and known-end retries, to a complete winner or certified miss."
+
+[infix-start]
+claim = "Fixing an optimal infix end and solving the corresponding suffix recovers an attaining start and script on the original target."
+for_each = "Every infix location and path, including zero-length spans and known ends from a paired retry."
+boundary = "At score zero subtract query length from the end. Otherwise consider suffixes of target[..end]. A backend path for a known end can use one extra unit internally to preserve its tie behavior."
+assumes = "A suffix there attains the global optimum and none can improve it. A known end has already met the public cutoff. Running another locate call need not pick the same tie."
+case = "With a length-gap optimum at the very first or last feasible position, retaining a start relative to a scratch window would shift the answer."
+code = [
+  "src/lib.rs#infix_locate_at_most",
+  "src/alignment.rs#infix_align",
+  "src/alignment.rs#infix_align_at_most",
+  "src/alignment.rs#infix_path",
+  "src/flank.rs#locate_at_most",
+]
+contract = "docs/alignment.md#reading-the-edit-path"
+compare = [
+  "src/tests/alignment.rs#exhaustive_binary_alignment_paths_through_four_bytes",
+  "src/tests/alignment.rs#infix_indels_move_both_edges_of_the_candidate_window",
+]
+control = "Rescore the actual substring by scalar global alignment and replay the reported path at the independently determined optimum."
+tests = ["src/tests/alignment.rs#infix_paired_retry_recovers_a_gap_only_span_at_either_edge"]
+support = ["src/tests/oracle.rs"]
+requires = ["infix-end", "unit-trace"]
+status = "partial"
+open = "The one-extra-unit call is valid only after the end and optimum have been established. It cannot relax the public bound."
+review = "Replay full query consumption and absolute start and end on all end-recovery routes."

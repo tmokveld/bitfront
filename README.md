@@ -12,7 +12,7 @@
 
 Bitfront provides exact pairwise and sequence-to-graph alignment in Rust and Python. Its command-line tool aligns pairs or reads against a graph, builds consensus and searches FASTA, FASTQ and plain text for approximate matches. You choose the scoring model and the result you need. Bitfront [selects an algorithm for each pair](#how-it-works) and can switch algorithms mid-alignment without changing the optimal score.
 
-[CLI](#command-line-alignment-and-search) · [Python](#python) · [Rust](#rust-api) · [Graphs and consensus](#align-reads-to-a-graph) · [C and C++](#c-and-c) · [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) · [Proofs](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/README.md) · [Benchmarks on GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
+[CLI](#command-line-alignment-and-search) · [Python](#python) · [Rust](#rust-api) · [Graphs and consensus](#align-reads-to-a-graph) · [C and C++](#c-and-c) · [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) · [Proofs](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/README.md) · [Correctness inventory](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/coverage.md) · [Benchmarks on GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 
 ## Common use cases
 

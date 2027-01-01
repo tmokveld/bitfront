@@ -1,0 +1,548 @@
+[front-offers]
+claim = "An affine row retains the furthest legal reach on each live diagonal for each open piece and direction, and the best literal extension after closing."
+for_each = "Every forward or reverse exact price level with valid roots, including zero opening, opposite gaps and two crossing lines."
+boundary = "Insert consumes query only, Delete target only. Reject outside-rectangle candidates before maximizing. Only valid completed cells can win at an allowed end."
+assumes = "Substitutions read an earlier completed row. Openings read a completed predecessor and extensions the matching paid gap. The single-line zero-open simplification has no continuation discount."
+case = "On the last target byte a larger offset already beyond the rectangle must not hide a smaller feasible extension on the same diagonal."
+code = [
+  "src/affine/compute.rs#advance_gap",
+  "src/affine/compute.rs#bounded",
+  "src/affine/compute.rs#extend",
+  "src/affine/compute.rs#last",
+  "src/affine/compute.rs#sparse_rows",
+  "src/affine/compute/dense.rs#legal",
+  "src/affine/compute/dense.rs#update",
+  "src/affine/compute/dense.rs#apply",
+  "src/affine/compute/dense.rs#extend_row",
+  "src/affine/compute/dense.rs#forward",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+compare = [
+  "src/affine/tests.rs#reuse_across_misses_different_widths_and_sparse_scores",
+  "src/affine/tests.rs#asymmetric_free_ends_match_complete_gap_dp_in_both_orders",
+  "src/affine/tests.rs#global_meetings_match_complete_gap_dp_across_score_lags",
+]
+control = "Use a complete-gap matrix independent of furthest reaches to test the resulting prices and preferred endpoints."
+tests = [
+  "src/affine/compute/dense/bidirectional/tests.rs#dense_extensions_and_forecast_at_every_block_offset",
+  "src/affine/tests/specialization.rs#narrow_meetings_and_last_byte_cross_the_coordinate_limit",
+]
+support = ["src/affine/tests/oracle.rs", "fuzz/fuzz_targets/affine.rs"]
+requires = ["affine-prices", "affine-edges"]
+status = "partial"
+open = "The independent gap oracle covers finite cells. Optimized mutable recurrences and extension loops need review for each layout."
+review = "Check both gap families, edge overshoot and the last legal operation with one byte remaining."
+
+[front-return]
+claim = "The affine return cone retains all predecessors needed by every qualifying hit and preserves exact ties within it."
+for_each = "Every trial budget B in its own score units, including shifts from a currently open gap."
+boundary = "Keep a state of price s if the distance to a legal end diagonal times the least extension can still fit in B−s. Equality must survive. Do not require a fresh opening."
+assumes = "Each transition moving t diagonals costs at least e·|t| in those units. Free exact extension does not change diagonal or price."
+case = "At price 1300 with B=1380, extension one and end diagonal 1000, diagonal 920 can still finish inside an already open gap."
+code = [
+  "src/affine/compute.rs#feasible",
+  "src/affine/compute.rs#run",
+  "src/affine/compute.rs#sparse_rows",
+  "src/affine/compute/dense.rs#radius",
+  "src/affine/compute/dense.rs#band",
+  "src/affine/compute/dense.rs#trial_band",
+  "src/affine/wavefront.rs#intersect",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/traceback.md#bounding-sparse-history-before-recording-it",
+  "docs/proofs/advanced-affine.md#several-free-starts-and-ends",
+]
+compare = [
+  "src/affine/compute/sparse_tests.rs#sparse_trial_preserves_cutoffs_ties_and_reused_history",
+  "src/affine/tests.rs#asymmetric_free_ends_match_complete_gap_dp_in_both_orders",
+]
+control = "Compare endpoint and price with scalar solutions that keep all diagonals, including sparse restarts."
+tests = ["src/affine/tests/specialization.rs#a_pinned_replay_and_a_tight_direct_trace_keep_the_same_predecessors"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["affine-sparse-trial", "affine-drift"]
+status = "partial"
+open = "Further clipping to a proposed trial band can exclude a winner and needs an independent recovery or restart rule."
+review = "Check a gap crossing the cone wall at equality, a free root at either extreme and any changed score unit."
+
+[front-events]
+claim = "Sparse score events process every affordable transition exactly at its destination price before retiring its input row."
+for_each = "All representable mismatches, opening-plus-extension and extension lags, including enormous inactive penalties."
+boundary = "Take the least next score across streams and consume every event at that price. Retire only rows below all live readers. Save completed history for traceback."
+assumes = "Prices advance strictly. An unaffordable successor cannot become cheaper on a later source row. Adjust each reader after compaction. A missing next event excludes only the active limit."
+case = "A substitution and a second-piece opening can mature together. Consuming one stream and retiring the input before the other loses a competitor."
+code = [
+  "src/affine/compute.rs#Event",
+  "src/affine/compute.rs#next",
+  "src/affine/compute.rs#consume",
+  "src/affine/compute.rs#sparse",
+  "src/affine/compute.rs#sparse_rows",
+  "src/affine/wavefront.rs#Rows",
+  "src/affine/wavefront.rs#begin",
+  "src/affine/wavefront.rs#seal",
+  "src/affine/wavefront.rs#retire",
+  "src/affine/wavefront.rs#view",
+  "src/affine/wavefront.rs#Level",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/traceback.md#bounding-sparse-history-before-recording-it"]
+compare = [
+  "src/affine/tests.rs#reuse_across_misses_different_widths_and_sparse_scores",
+  "src/affine/tests/specialization.rs#sparse_scores_cross_the_word_limit_without_losing_tied_ends",
+  "src/affine/compute/sparse_tests.rs#sparse_trial_accounts_for_the_cheaper_whole_gap",
+]
+control = "Compare sparse trials and calls through score-width changes with scalar global and whole-gap prices."
+tests = [
+  "src/affine/tests.rs#unaffordable_substitutions_do_not_pin_score_history",
+  "src/affine/compute/sparse_tests.rs#sparse_openings_can_exclude_every_gap_below_a_paired_script",
+]
+support = ["src/affine/tests/oracle.rs", "fuzz/fuzz_targets/affine.rs"]
+requires = ["front-offers", "front-return"]
+status = "partial"
+open = "A price-depth proof does not establish the event queue or buffer lifecycle. Exhaustion of a smaller probe is inconclusive for larger bounds."
+review = "Review same-price fan-in, huge unused lags, holes, cursor updates and repeated searches with different widths."
+
+[front-offset]
+claim = "Narrow offsets, guards and missing values preserve all live reaches, including the temporary increment at a full edge."
+for_each = "Dense rings and sparse completed history on compact and promoted aligners."
+boundary = "Sparse completed target coordinate can reach 32767 in i16. Dense temporaries need an extra slot of headroom. Keep absence negative even after an increment. Check both signed guard padding and price limit."
+assumes = "Widen before narrowing a stored sparse step. A dense representation requires every lag to fit including the opening guard byte. Promotion changes storage only."
+case = "A target growing from 32767 to 32768 forces wider sparse storage, even for a small price. A huge price alone need not widen a compact offset."
+code = [
+  "src/affine/compute/dense/offsets.rs#Offset",
+  "src/affine/compute/dense/offsets.rs#Storage",
+  "src/affine/compute/dense/offsets.rs#fits",
+  "src/affine/compute/dense/offsets.rs#select",
+  "src/affine/compute/dense/offsets.rs#sparse",
+  "src/affine/compute/dense/offsets.rs#store",
+  "src/affine/compute/dense.rs#guard",
+  "src/affine/compute/dense.rs#grow",
+  "src/affine/compute/dense.rs#live",
+  "src/affine/compute/dense.rs#begin",
+  "src/affine/wavefront.rs#begin_capped",
+  "src/affine/compute.rs#sparse_rows",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/traceback.md#a-large-score-can-have-a-small-offset"]
+compare = [
+  "src/affine/tests.rs#reuse_across_misses_different_widths_and_sparse_scores",
+  "src/affine/tests/specialization.rs#narrow_meetings_and_last_byte_cross_the_coordinate_limit",
+]
+control = "Check prices on mixed widths against complete gaps and replay boundary paths near the narrow range limit."
+tests = [
+  "src/affine/compute/sparse_tests.rs#sparse_storage_widens_after_the_last_representable_target",
+  "src/affine/compute/sparse_tests.rs#sparse_trace_keeps_wide_prices_separate_from_offsets",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["front-offers", "affine-units"]
+status = "partial"
+open = "Real allocations and target-specific vectorization still require testing. Price widths and coordinate widths have separate limits."
+review = "Exercise compact maxima, first wide input, stale guards after promotion and a compact retry."
+
+[front-rings]
+claim = "Every dense score update can read the correct lagged predecessors, with unreachable padding outside their bands."
+for_each = "All admitted rolling and saved-history layouts. Each active price line has separate open-direction history."
+boundary = "Keep mismatch and first-byte predecessors through their maximum lag. Keep extension levels independently, including pending rows before recycling. Guard holes and negative levels must be unreachable."
+assumes = "The dense guard checks headroom using the price scheme for trace. Both directions finish reading the oldest slot before overwriting it."
+case = "A lag of 64 can read the oldest level when the ring wraps. A previous call may have left a different number of live diagonals."
+code = [
+  "src/affine/compute/dense.rs#prepare",
+  "src/affine/compute/dense.rs#ensure_slots",
+  "src/affine/compute/dense.rs#write",
+  "src/affine/compute/dense.rs#read_pair",
+  "src/affine/compute/dense.rs#begin",
+  "src/affine/compute/dense.rs#forward",
+  "src/affine/compute/dense.rs#dense",
+  "src/affine/compute/dense/bidirectional.rs#start",
+  "src/affine/compute/dense/bidirectional.rs#advance",
+  "src/affine/compute/dense/bidirectional.rs#commit",
+  "src/affine/wavefront.rs#clear",
+  "src/affine/wavefront.rs#window",
+  "src/affine/wavefront.rs#union",
+  "src/affine/wavefront.rs#get",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/traceback.md#which-score-differences-must-the-search-keep"]
+compare = [
+  "src/affine/tests.rs#global_meetings_match_complete_gap_dp_across_score_lags",
+  "src/affine/compute/dense/bidirectional/tests.rs#exact_price_holes_and_free_roots_match_complete_gap_dp",
+]
+control = "Use scalar whole-gap prices for meetings on irregular price lattices with free starts."
+tests = ["src/affine/tests.rs#traceback_ties_are_independent_of_cutoff_and_workspace_reuse"]
+support = ["src/affine/tests/oracle.rs", "fuzz/fuzz_targets/affine.rs"]
+requires = ["front-offers", "front-offset", "front-return"]
+status = "partial"
+open = "Lag arithmetic alone does not verify guarded slices or the compiler-generated vector operations."
+review = "Walk a wrap with each largest lag, an empty exact price and a dirty reused ring."
+
+[front-band]
+claim = "The high-penalty rolling band preserves all affordable placements and endpoint ties or declines to the existing solver."
+for_each = "Rolling cost and location in either orientation, including a repriced trial. No path is inferred from this table."
+boundary = "For root interval [a,b], end interval [c,d] and h=floor(B/e), require a+c−h ≤ 2k ≤ b+d+h. If no gap fits, test the common diagonals and stop on strict excess only."
+assumes = "B is the caller cap or an actual complete script bound. Keep both lines, initialize newly exposed columns, guard the i64 sentinel and integrate ends in order. Sampling schedules a restart only."
+case = "At an equal chunk price the very last literal suffix can keep the diagonal affordable. Rejecting at equality loses this result."
+code = [
+  "src/affine/compute/band.rs#screen",
+  "src/affine/compute/band.rs#clipped",
+  "src/affine/compute/band.rs#fill",
+  "src/affine/compute/band.rs#ungapped",
+  "src/affine/compute/band.rs#due",
+  "src/affine/compute/band.rs#free_band",
+  "src/affine/compute/band.rs#long_match",
+  "src/affine/compute/band.rs#FAR",
+  "src/affine/compute.rs#sparse_rows",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/advanced-affine.md#a-two-sided-band-for-expensive-moves"]
+compare = [
+  "src/affine/compute/band/tests.rs#moving_edges_keep_the_preferred_end_in_both_directions",
+  "src/affine/compute/band/tests.rs#large_penalties_and_reused_start_search",
+  "src/affine/compute/band/tests.rs#pure_diagonals_can_stop_at_a_chunk_boundary",
+  "src/affine/compute/band/tests.rs#repriced_dense_lags_can_keep_the_rolling_band",
+]
+control = "Compare bounded moving-band endpoints with unbanded complete-gap solutions, including holes and repricing."
+tests = [
+  "src/affine/compute/band/tests.rs#sentinel_must_remain_outside_the_price_domain",
+  "src/affine/compute/band/tests.rs#common_short_words_can_hide_unrelated_binary_inputs",
+  "src/affine/compute/band/tests.rs#repriced_samples_change_only_the_choice_of_solver",
+  "src/affine/compute/band/tests.rs#shifted_literals_keep_the_sparse_solver",
+  "src/affine/compute/band/tests.rs#sparse_work_can_defer_the_restart_but_cannot_change_its_price",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["affine-reprice", "affine-location", "front-events"]
+status = "partial"
+open = "Heuristic work estimates and diagonal samples provide no negative result. A failed reservation preserves the original work."
+review = "Compare forward and reverse ends across moving edges, a repeated input and a losing price next to the sentinel."
+
+[front-seed-price]
+claim = "Disrupting all h disjoint mandatory words requires at least h times the minimum per-word charge across mismatch and gap lines."
+for_each = "Forward weighted infix or eligible free-end regions with a compulsory query middle and disjoint 16- or 8-byte words."
+boundary = "Charge at most min(X,floor(open/2)+extend,w·extend) over lines. Guarantee a survivor only strictly below h times that charge. Missing support counts distinct seed rows."
+assumes = "A query-only gap touching r≥2 words consumes at least 2+(r−2)w bytes. A target-only gap strictly inside a word disrupts one. Unpaid flanks cannot contribute words."
+case = "A gap across two adjacent seeds can damage both with only two gap bytes. Charging a full opening twice is unsafe."
+code = [
+  "src/affine/compute/dense/regions.rs#regional",
+  "src/affine/compute/dense/regions.rs#seed_price",
+  "src/affine/compute/dense/regions.rs#seeded",
+  "src/affine/compute/proof.rs#seedable",
+  "src/seed.rs#support",
+  "src/seed.rs#missing",
+]
+contract = "docs/alignment.md#aligning-an-overlap"
+argument = ["docs/proofs/advanced-affine.md#seeding-the-compulsory-part-of-a-free-end-query"]
+compare = [
+  "src/affine/tests/regions.rs#separated_and_overlapping_seed_clusters_match_complete_gap_dp",
+  "src/affine/tests/regions.rs#asymmetric_query_flanks_keep_both_outermost_seed_diagonals",
+]
+control = "Check outcomes against a whole-gap recurrence on separated seeds and free flanks, without relying on a missing-word count."
+tests = [
+  "src/affine/tests/regions.rs#a_gap_straddling_two_seeds_and_a_gap_covering_whole_seeds",
+  "src/affine/tests.rs#infix_seed_budget_charges_whole_gaps_and_allows_drift",
+  "src/affine/tests.rs#infix_seeds_keep_ties_and_the_only_intact_word_at_every_phase",
+  "src/affine/tests/specialization.rs#mixed_seed_hits_follow_the_same_dp_after_widening",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["affine-edges", "affine-prices", "infix-regions"]
+status = "partial"
+open = "A survivor only locates a candidate. Repeated hits do not prove any placement price."
+review = "Check length, shared openings, odd opening rounding and a gap crossing the second-line crossover."
+
+[front-regions]
+claim = "A weighted regional hit, tie or miss is conclusive only for the complete eligible search at its actual tested price."
+for_each = "Free roots with overlapping start and end bands, including strict infix and a mandatory middle shifted by a free prefix p."
+boundary = "Translate seed diagonal by −p. Expand by affordable drift and recheck intersection after tightening. Keep tied regions that can improve the end. A zero middle needs both flanks on that diagonal."
+assumes = "A completed scan retains every viable seed region. Interrupted work, excessive repeats or a miss below the requested cap preserve full search. Support orders work only."
+case = "A late placement with more supporting words can lose to an earlier equal-price end. A middle exact at the wrong offset cannot force a legal hit."
+code = [
+  "src/affine/compute/dense/regions.rs#seeded",
+  "src/affine/compute/dense/regions.rs#region",
+  "src/seed.rs#indexed",
+  "src/seed.rs#clip",
+  "src/affine/compute/dense.rs#dense",
+  "src/affine/compute/dense.rs#recover_endpoint",
+]
+contract = "docs/alignment.md#aligning-an-overlap"
+argument = ["docs/proofs/advanced-affine.md#seeding-the-compulsory-part-of-a-free-end-query"]
+compare = [
+  "src/affine/tests/regions.rs#separated_and_overlapping_seed_clusters_match_complete_gap_dp",
+  "src/affine/tests/regions.rs#exact_middle_requires_both_flanks_on_the_same_diagonal",
+  "src/affine/tests/regions.rs#a_cheaper_copy_outside_the_endpoint_cone_cannot_win",
+]
+control = "Compute the unrestricted placement matrix on every example, including a better copy outside a proposed region."
+tests = [
+  "src/affine/tests/regions.rs#tightening_drift_can_remove_the_only_root_at_the_far_edge",
+  "src/affine/tests/regions.rs#a_late_winner_survives_many_repeated_partial_hits_and_capacity_overflow",
+  "src/affine/tests.rs#infix_probe_miss_is_not_a_cutoff_miss",
+  "src/affine/tests/regions.rs#a_better_supported_late_hit_can_win_tie_or_lose",
+  "src/affine/tests/regions.rs#partial_target_limits_can_require_a_gap_around_an_exact_query",
+  "src/affine/tests/regions.rs#repeated_middle_hits_cannot_hide_a_late_winner",
+]
+support = ["src/affine/tests/oracle.rs", "fuzz/fuzz_targets/affine.rs"]
+requires = ["front-seed-price", "front-rings"]
+status = "partial"
+open = "History overwritten by another region must be replayed with the same unrestricted choice of tie policy."
+review = "Check a prefix shift, a root removed after tightening, interrupted scan, repeated full middle and equal-price distant winners."
+
+[front-free]
+claim = "A bidirectional free-end price or restricted trial can finalize a score only after excluding every cheaper legal placement. Selecting endpoints also requires equal prices."
+for_each = "Dense rolling requests with large free edges, narrow proposals, displaced roots or an asymmetric reversed problem."
+boundary = "Widen a failed restricted budget up to the caller limit. Given a feasible upper price, a score may search strictly below it. End or start selection must allow a preferred tie."
+assumes = "Each attempt covers every affordable root within its own declared cone or is only a witness. Use the longer compulsory span for early disjointness. Score reversal cannot choose endpoints."
+case = "A late exact match found by a narrow trial cannot displace an earlier exact occurrence outside the trial when locating."
+code = [
+  "src/affine/compute/dense/bidirectional.rs#initial_budget",
+  "src/affine/compute/dense/bidirectional.rs#with_budget",
+  "src/affine/compute/dense/bidirectional.rs#bounded",
+  "src/affine/compute/dense/bidirectional.rs#free_score",
+  "src/affine/compute/dense/bidirectional.rs#separation",
+  "src/affine/compute/dense.rs#trial_band",
+  "src/affine/compute/dense.rs#clipped",
+  "src/affine/compute/dense.rs#dense",
+]
+contract = "docs/alignment.md#aligning-an-overlap"
+compare = [
+  "src/affine/tests.rs#asymmetric_free_ends_match_complete_gap_dp_in_both_orders",
+  "src/affine/compute/dense/bidirectional/tests.rs#exact_price_holes_and_free_roots_match_complete_gap_dp",
+]
+control = "Compare free-axis optima with a full matrix that never splits or imposes a trial cap."
+tests = [
+  "src/affine/tests.rs#free_scoring_proves_the_trial_cost_or_finds_a_better_placement",
+  "src/affine/tests.rs#a_free_end_bound_does_not_choose_the_endpoint_or_reject_a_cutoff",
+  "src/affine/tests.rs#free_end_scores_charge_a_gap_across_the_meeting_once",
+  "src/affine/compute/reprice.rs#narrow_free_edges_can_use_sparse_prices_below_the_meeting_threshold",
+  "src/affine/compute/reprice.rs#sparse_prefix_reserves_room_beyond_the_nearest_free_edges",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["front-rings", "front-regions", "affine-location"]
+status = "partial"
+open = "A meeting alone has no canonical endpoint. Growth schedules never supply the lower bound."
+review = "Test both wide edges, a cheaper shifted winner and equal-price roots on opposite sides of a trial."
+
+[front-meet]
+claim = "A winning affine split joins completed reaches or two live halves of the same direction and gap line, charging the opening once."
+for_each = "Every admitted meeting with one or two price lines at fixed or allowed roots and consistent reflection."
+boundary = "For maximum first-byte or mismatch lag P, compare completed rows up to P apart and gap rows up to their extension price apart. Later candidates can improve the first overlap until 2s−P reaches the incumbent."
+assumes = "Reversing both strings preserves gap direction. Only an actual shared opening can be refunded. Overlapping reaches can be shortened along the diagonal. Missing sentinels cannot satisfy the test."
+case = "Five plus five gap bytes at min(40+16l,4+20l) cost 200 together. Refunding the locally cheaper line on two halves gives 204."
+code = [
+  "src/affine/compute/dense/bidirectional.rs#Meeting",
+  "src/affine/compute/dense/bidirectional.rs#join",
+  "src/affine/compute/dense/bidirectional.rs#window",
+  "src/affine/compute/dense/bidirectional.rs#overlaps",
+  "src/affine/compute/dense/bidirectional.rs#search",
+  "src/affine/compute/dense/bidirectional.rs#sweep",
+  "src/affine/compute/dense/offsets.rs#meet",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = [
+  "docs/proofs/traceback.md#cutting-a-gap-without-paying-twice",
+  "docs/proofs/traceback.md#which-score-differences-must-the-search-keep",
+]
+compare = [
+  "src/affine/tests.rs#global_meetings_match_complete_gap_dp_across_score_lags",
+  "src/affine/compute/dense/bidirectional/tests.rs#exact_price_holes_and_free_roots_match_complete_gap_dp",
+]
+control = "Use whole-gap minima at exact price holes and meetings. Crossing gaps in the control are never split."
+tests = [
+  "src/affine/tests.rs#two_piece_meetings_price_the_whole_gap_at_the_crossover",
+  "src/affine/tests.rs#global_score_splits_an_open_gap_only_once",
+  "src/affine/tests.rs#free_end_scores_charge_a_gap_across_the_meeting_once",
+]
+support = ["src/affine/tests/oracle.rs", "fuzz/fuzz_targets/affine.rs"]
+requires = ["front-rings", "affine-piece"]
+status = "partial"
+open = "A score certificate needs further origin information to construct a spanning gap. First overlap is insufficient for nonuniform prices."
+review = "Check the largest legal lag, a midpoint inside the costlier half-piece and an overlap later improved by a different state."
+
+[front-projection]
+claim = "Query projection discards a traceback join round only when all retained pairs are disjoint on at least one axis."
+for_each = "Bidirectional traceback after the radius and target reach tests, including exact-price holes and a partial final block."
+boundary = "Bound h−k within a block using maximum target reach h and minimum diagonal k. Reject only on strict deficiency. At equality run all tagged joins. Retire the extra test when twice the current price reaches the incumbent."
+assumes = "Initialize from all retained completed rows including the pending row. Update through every new row before retirement. Completed reaches dominate both gap directions at their own price."
+case = "An older row may overlap while the newest exact price has a hole. A 33rd diagonal still needs its own block bound."
+code = [
+  "src/affine/compute/dense/bidirectional.rs#query_bound",
+  "src/affine/compute/dense/bidirectional.rs#advance",
+  "src/affine/compute/dense/bidirectional.rs#search",
+  "src/affine/compute/dense/bidirectional.rs#sweep",
+  "src/affine/compute/dense/bidirectional.rs#overlaps",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/traceback.md#rejecting-disjoint-projections"]
+compare = ["src/affine/compute/dense/bidirectional/tests.rs#exact_price_holes_and_free_roots_match_complete_gap_dp"]
+control = "Compare projected searches with complete-gap prices and endpoints on free-root and price-hole examples."
+tests = ["src/affine/compute/dense/bidirectional/tests.rs#block_projection_covers_the_last_lane_and_wide_sentinels"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["front-meet"]
+status = "partial"
+open = "A nonempty projection is necessary only. Actual complementary diagonal, lag and piece tests still decide the join."
+review = "Check delayed activation, every partial block width, sentinel subtraction and the last pre-retirement round."
+
+[front-origins]
+claim = "A winning gap split supplies both pre-opening prices and the entire gap for reconstruction."
+for_each = "Traced bidirectional searches whether origins are recorded immediately or recovered in an exact-price retry."
+boundary = "Use the same piece on both sides. Recover each half length by subtracting the origin and one opening then dividing by that extension. Clear an earlier split if a cheaper untracked gap wins."
+assumes = "Transport origins with winning offsets, preferring opening on equal reaches. A clipped prediction can schedule tracking only. Tightening to the optimum retains the ordered winning pair."
+case = "A gap can cross the midpoint of a repeat. Two price totals without origins cannot identify the charged interval."
+code = [
+  "src/affine/compute/dense/bidirectional.rs#origin",
+  "src/affine/compute/dense/bidirectional.rs#join",
+  "src/affine/compute/dense/bidirectional.rs#search",
+  "src/affine/compute/dense.rs#update",
+  "src/affine/compute/dense.rs#apply",
+  "src/affine/compute/dense.rs#retrace",
+  "src/affine/compute.rs#Path",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/traceback.md#recovering-the-whole-run"]
+compare = [
+  "src/affine/tests.rs#two_piece_traceback_reuses_history_across_nested_splits_and_ties",
+  "src/affine/tests.rs#global_meetings_match_complete_gap_dp_across_score_lags",
+]
+control = "Check whole-gap optima and replay two-piece runs across split boundaries and workspace reuse."
+tests = [
+  "src/affine/compute/dense/bidirectional/tests.rs#predicted_gap_and_exact_retry_choose_the_same_cut",
+  "src/affine/tests.rs#traceback_splices_one_gap_even_when_the_fronts_overlap_inside_a_repeat",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["front-projection"]
+status = "partial"
+open = "Equal-price scripts can start the same gap at different positions. The first cheap score alone does not identify an origin."
+review = "Compare early versus deferred origins at exactly the budget with and without a final equal suffix."
+
+[front-pin]
+claim = "Free-end recovery fixes the preferred end and exact price before using a restricted trace. A failed restriction keeps the complete replay available."
+for_each = "All traces and summaries with free ends, including multiple roots and one fixed end."
+boundary = "A trial upper price cannot fix a tied endpoint. Reconsider history size at the optimum. With one winning end, pin that diagonal or its exact prefixes and clip impossible roots."
+assumes = "The restricted Goal::Recover is valid only at a known cost and end. Every retained predecessor stays in the return cone. Caller cutoffs never choose a different successful trace."
+case = "A narrow window can locate the right price at a later occurrence. Recovering that occurrence too soon changes the preferred end."
+code = [
+  "src/affine/compute.rs#Goal",
+  "src/affine/compute.rs#pinned",
+  "src/affine/compute/dense.rs#trace_cells",
+  "src/affine/compute/dense.rs#singletrack",
+  "src/affine/compute/dense.rs#free_trace",
+  "src/affine/compute/dense.rs#recover_endpoint",
+  "src/affine/compute/dense.rs#clipped",
+  "src/affine/compute/dense.rs#retrace",
+  "src/affine/compute/dense.rs#dense",
+]
+contract = "docs/alignment.md#aligning-an-overlap"
+argument = ["docs/proofs/traceback.md#bounding-sparse-history-before-recording-it"]
+compare = [
+  "src/affine/tests.rs#asymmetric_free_ends_match_complete_gap_dp_in_both_orders",
+  "src/affine/tests.rs#traceback_ties_are_independent_of_cutoff_and_workspace_reuse",
+  "src/affine/tests/specialization.rs#a_pinned_replay_and_a_tight_direct_trace_keep_the_same_predecessors",
+]
+control = "Compare unrestricted and bounded recovery with the start and end propagated by an independent complete-gap matrix."
+tests = [
+  "src/affine/tests.rs#free_traceback_splits_a_narrow_replay_and_retries_a_displaced_one",
+  "src/affine/tests.rs#large_free_traceback_ranks_tied_ends_before_splitting",
+  "src/affine/tests/regions.rs#distant_seed_preserves_pinned_recovery_ties",
+]
+support = ["src/affine/tests/oracle.rs", "fuzz/fuzz_targets/affine.rs"]
+requires = ["front-free", "front-return"]
+status = "partial"
+open = "The guard bounds one history representation, not total peak storage. Replayed and original runs still need comparison."
+review = "Test a trial covering only a later tie, an off-center path and a history fitting only at the optimum."
+
+[front-table]
+claim = "A full rectangle of prefix prices can replace sparse completed reaches on the certified forward global leaf without changing predecessor tests."
+for_each = "Fixed origin and sink outside split recovery, under table shape and cost limits with a spare saturation value."
+boundary = "Find the last cell of exactly the requested price on a diagonal. Prices above the active bound may saturate. Reject an absent price. Commit the switch only after storage succeeds."
+assumes = "Prefix prices are nondecreasing along a diagonal. Every predecessor used on the optimal walk has a last representative compatible with its trailing matches. This does not describe every real cell."
+case = "Even on equal one-byte inputs some gap prefixes are not in the greedy history. An arbitrary prefix lookup would not justify this switch."
+code = [
+  "src/affine/compute/band.rs#table_budget",
+  "src/affine/compute/band.rs#table",
+  "src/affine/compute/band.rs#fill",
+  "src/affine/compute.rs#sparse_rows",
+  "src/affine/wavefront.rs#table",
+  "src/affine/wavefront.rs#prices",
+  "src/affine/trace.rs#table_reach",
+  "src/affine/trace.rs#walk",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/traceback.md#recovering-the-same-path-from-prefix-prices",
+  "docs/proofs/traceback.md#why-greedy-extension-preserves-the-predecessor-tests",
+  "docs/proofs/traceback.md#storage-and-limits",
+]
+compare = ["src/affine/compute/sparse_tests.rs#global_price_tables_keep_singletrack_predecessors"]
+control = "Compare all runs with the optional table disabled and verify the price with an independent scalar global solver."
+tests = ["src/affine/compute/sparse_tests.rs#global_price_tables_require_the_whole_rectangle_and_a_spare_sentinel"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["front-events", "front-offset"]
+status = "partial"
+open = "The test checks price independently and compares runs with the original sparse walk. No substitution is justified for free ends or a recursive child."
+review = "Check the sentinel, failed reserve, last equal-price point and a diagonal gap in reachable prices."
+
+[front-leaf]
+claim = "The single-history walk recovers literal matches and a sequence of paid moves of exactly the selected price in the selected units."
+for_each = "Sparse or dense unsplit leaves with a completed reach or admissible prefix table, including a further reduced one-line history."
+boundary = "Prefer mismatch, then shorter whole gap, then piece order, then target-only before query-only. At zero trace matches to one axis. Exclude free bytes and coalesce like neighbors."
+assumes = "Every accepted predecessor reaches the candidate diagonal with the required literal suffix. A strictly positive paid move decreases remaining price. Restore history units from this hit only."
+case = "For ab against xb, a mismatch can tie dropping a query byte. The returned trace need not start at the latest possible start."
+code = [
+  "src/affine/trace.rs#singletrack",
+  "src/affine/trace.rs#walk",
+  "src/affine/trace.rs#walk_with",
+  "src/affine/trace.rs#predecessor",
+  "src/affine/compute/dense/offsets.rs#history",
+  "src/affine/wavefront.rs#at",
+  "src/affine/compute.rs#Path",
+  "src/alignment.rs#push_run",
+  "src/affine/wavefront.rs#len",
+  "src/affine/wavefront.rs#level",
+  "src/affine/wavefront.rs#contains",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/traceback.md#why-greedy-extension-preserves-the-predecessor-tests"]
+compare = [
+  "src/affine/tests.rs#reuse_across_misses_different_widths_and_sparse_scores",
+  "src/affine/tests.rs#traceback_ties_are_independent_of_cutoff_and_workspace_reuse",
+  "src/affine/tests.rs#repeated_flanks_and_gaps_inside_equal_suffixes",
+]
+control = "Check unbounded and bounded paths by independent replay and whole-gap endpoint selection through repeated flanks."
+tests = ["src/affine/tests.rs#location_ranks_endpoints_before_starts_and_not_by_traceback_edits"]
+support = ["src/affine/tests/oracle.rs", "fuzz/fuzz_targets/affine.rs"]
+requires = ["front-table", "front-rings", "front-pin", "path-ops"]
+status = "partial"
+open = "This is a leaf order. It does not prescribe a single lexicographic script across all possible split or tile layouts."
+review = "Compare coalesced runs, count, score and original starts after switching history representation and line units."
+
+[front-compose]
+claim = "Reconstruction of a split consumes each paid byte once and charges a crossing gap once while restoring the original end and free-start permissions."
+for_each = "Recursive affine trace or summary at an exact winning split, including touching, overlapping and zero-length middle gaps."
+boundary = "Solve the right child to its fixed corners, append the whole bridge if present, then solve the left with inherited starts. Reverse the assembled runs once. Merge seams and sum child matches."
+assumes = "Resolve one child before reusing shared history for the other. Neither child pays the bridge. A cheaper child would improve the complete candidate."
+case = "Splitting a ten-byte gap into two independently priced length-five segments can overcharge even after refunding the cheaper short opening."
+code = [
+  "src/affine/trace.rs#trace",
+  "src/affine/trace.rs#retrieve",
+  "src/affine/trace.rs#piece",
+  "src/affine/compute.rs#search_piece",
+  "src/affine/compute.rs#pinned",
+  "src/alignment.rs#push_run",
+  "src/affine/mod.rs#reconstruct",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = [
+  "docs/proofs/traceback.md#recovering-the-whole-run",
+  "docs/proofs/traceback.md#cutting-a-gap-without-paying-twice",
+]
+compare = [
+  "src/affine/tests.rs#two_piece_traceback_reuses_history_across_nested_splits_and_ties",
+  "src/affine/tests.rs#global_meetings_match_complete_gap_dp_across_score_lags",
+]
+control = "Use complete-gap minima and rescore the assembled runs in original units after crossing a meeting."
+tests = [
+  "src/affine/tests.rs#equal_lengths_can_still_require_a_split_inside_a_gap",
+  "src/affine/tests.rs#free_traceback_keeps_only_the_outer_overhangs_across_nested_splits",
+  "src/affine/tests.rs#two_piece_traceback_recovers_when_a_piece_leaves_the_diagonal_band",
+]
+support = ["src/affine/tests/oracle.rs", "fuzz/fuzz_targets/affine.rs"]
+requires = ["front-origins", "front-leaf"]
+status = "partial"
+open = "The crossing-gap proof assumes a valid winning split and does not validate scratch capacity or every recursion layout."
+review = "Replay both input orders, a long crossover gap, sibling reuse and tied scripts across successful cutoffs."

@@ -1,0 +1,181 @@
+[partition-index]
+claim = "The witness index either retains every plausible four-seed start in the scanned strip or declines the trial."
+for_each = "Every complete strip of a literal unit global partition within the size and budget gates."
+boundary = "Use disjoint eight-byte seeds. Scan all target windows in the diagonal cone, including both extremes. The DNA sample changes the bucket function only. Check the actual word after every collision."
+assumes = "The global length gap fits B=floor(shorter/8). Two B query bytes fit the one-based u16 chains. Stop on excessive chain work or allocation failure and discard partial results."
+case = "A lowercase byte can collide with an uppercase DNA key. Only equal eight-byte strings can supply an occurrence."
+code = [
+  "src/witness.rs#witnesses",
+  "src/witness.rs#bucket",
+  "src/witness.rs#address",
+  "src/witness.rs#cone",
+  "src/partition.rs#solve",
+  "src/partition.rs#repetitive",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = ["docs/proofs/certified-partitions.md#where-to-look-for-a-cheaper-placement"]
+compare = ["src/partition/support_tests.rs#literal_collisions_and_strip_edges"]
+control = "Construct a colliding literal key and check retained support against scalar placements on both edges of the strip."
+tests = [
+  "src/partition/support_tests.rs#packed_dna_buckets_still_require_literal_matches",
+  "src/partition/support_tests.rs#collision_exhaustion_and_failed_proof_restart_instead_of_missing",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["unit-handoff"]
+status = "partial"
+open = "No absence conclusion survives an interrupted scan. The global cone is justified only for competing paths within B."
+review = "Check bucket links, end windows, the sentinel and fallback when hit work runs out."
+
+[partition-witness]
+claim = "Every interior placement costing at most k leaves at least s−k−3 distinct starting rows of four-seed witnesses."
+for_each = "Every piece with s whole disjoint eight-byte seeds and k≤s−4, including a partial tail."
+boundary = "Use last visits of seed count minus cumulative edits at levels zero through s−k−4. The first seed matches, the next costs at most one and the next three together at most three."
+assumes = "Split target-only steps once at each query cut. The level rises by at most one. A one-edit second seed keeps an intact half at a tested shift or reaches the exact prefix check."
+case = "With ten seeds and three edits, two charged to seed two, the first visit to level zero fails. The last visits still supply four witnesses."
+code = ["src/witness.rs#possible", "src/witness.rs#witnesses", "src/witness.rs#GROUP", "src/partition.rs#piece"]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = ["docs/proofs/certified-partitions.md#how-many-witnesses-must-survive"]
+compare = ["src/partition.rs#witness_windows_include_every_competitive_infix"]
+control = "Use scalar infix scores to check the cheaper-placement predicate on generated inputs. This tests the consequence of the counting bound."
+tests = [
+  "src/partition/support_tests.rs#last_visits_are_ordered_even_after_downward_jumps",
+  "src/partition.rs#cheaper_shifted_piece_at_the_witness_threshold",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["partition-index"]
+status = "partial"
+open = "Witness groups may overlap. The count is on starting rows, independent of the number of occurrences within one row."
+review = "Replay last visits and verify both halves of the second seed near a target edge."
+
+[partition-window]
+claim = "The verification window contains both endpoints of every cheaper interior placement reachable inside the global budget."
+for_each = "Each interior piece with proposed positive cost d, looking for an alternative at k=d−1."
+boundary = "Expand witness diagonal extrema by k. For a wide envelope clip individual row hulls to the global cone before expansion. Require the corresponding order statistic at both ends. Keep ties."
+assumes = "At least s−k−3 different rows support an endpoint. The indexed row count is s−3. Filling holes can add candidates only. A still-wide window declines."
+case = "Repeated occurrences from one row cannot stand in for two supporting rows. A hole between extreme diagonals can admit a false candidate."
+code = [
+  "src/partition.rs#supported",
+  "src/partition.rs#cheaper",
+  "src/partition.rs#piece",
+  "src/witness.rs#cone",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = ["docs/proofs/certified-partitions.md#from-witnesses-to-a-window"]
+compare = [
+  "src/partition/support_tests.rs#all_placements_after_indels_tails_and_crossings",
+  "src/partition/support_tests.rs#support_does_not_confuse_row_extrema_with_occurrences",
+]
+control = "Enumerate admissible placements with scalar rows for each possible start, including scripts with indels and misleading extrema."
+tests = ["src/partition.rs#cheaper_shifted_piece_at_the_witness_threshold"]
+support = ["src/tests/oracle.rs"]
+requires = ["partition-witness"]
+status = "partial"
+open = "A retained point in a hull need not be an observation. The verifier still solves the whole retained interval exactly."
+review = "Review inclusive endpoints, signed clipping and insufficient support separately from a refusal to search."
+
+[partition-reopen]
+claim = "Reopening cuts removes exactly the replaced costs and cut records before recertifying the new piece."
+for_each = "Each failed extension that can reopen one or more recent boundaries in the same strip."
+boundary = "Restore the saved position and cumulative cost. Retry one then up to eight retained boundaries while respecting span and retry limits. Require progress beyond the obstruction or the sink."
+assumes = "Every earlier contribution is still certified. The circular buffer is valid only for this strip. Nothing from a discarded suffix contributes to replay."
+case = "Two consecutive reopenings after separate obstructions must remove the stale first cuts without discarding the intervening accepted pieces."
+code = ["src/partition.rs#cut", "src/partition.rs#solve", "src/partition.rs#piece"]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = ["docs/proofs/certified-partitions.md#when-the-piece-costs-add-up"]
+tests = [
+  "src/partition/support_tests.rs#successive_reopenings_replace_only_their_own_cuts",
+  "src/partition/support_tests.rs#replace_left_boundary_without_leaving_a_stale_run_or_cost",
+  "src/partition/support_tests.rs#duplicated_prefix_requires_repricing_several_cuts_together",
+]
+requires = ["partition-window"]
+status = "partial"
+open = "The piece argument must be applied again after reopening. It does not validate the circular array or cut truncation arithmetic."
+review = "Compare saved costs and endpoint arrays after wraparound, a second failure and a late refusal."
+
+[partition-certify]
+claim = "Only a complete affordable sum of exact piece costs can certify a partitioned global distance or a miss at a smaller cutoff."
+for_each = "Every proposed partition of both complete trimmed inputs in order, with slack and lengths inside the solver gates."
+boundary = "For each positive piece exclude all cheaper placements. Pin the first at target start and the last at target end. Allow both internal target boundaries to move. Reject a sum above B."
+assumes = "A competitor splits at the same query cuts. Joined local scripts attain the sum. Short subcalls cannot partition again. Seeded cuts alone give no lower bound."
+case = "AA and AA both fit AAA at opposite ends but overlap. Their independent minima sum to zero while the global answer is one."
+code = [
+  "src/partition.rs#solve",
+  "src/partition.rs#score",
+  "src/partition.rs#piece",
+  "src/partition.rs#align",
+  "src/global.rs#distance_at_most",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = [
+  "docs/proofs/certified-partitions.md#when-the-piece-costs-add-up",
+  "docs/proofs/certified-partitions.md#two-optimal-ways-to-cut-the-same-pair",
+  "docs/proofs/certified-partitions.md#where-to-look-for-a-cheaper-placement",
+]
+compare = [
+  "src/partition.rs#witness_windows_include_every_competitive_infix",
+  "src/tests/alignment.rs#certified_global_pieces_restore_flanks_and_cross_strip_boundaries",
+]
+control = "Compare piece decisions with scalar infix prices and the assembled result with a marker-byte lower bound and replay."
+tests = [
+  "src/partition/support_tests.rs#an_unprovable_early_or_late_piece_restarts_at_the_original_cutoff",
+  "src/tests/alignment.rs#repetitive_global_strip_refusal_is_not_a_cutoff_miss",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["partition-reopen", "unit-backend"]
+status = "partial"
+open = "Optimality is conditional on the bounded piece and flank solvers and absence tests. The interior oracle covers only small windows."
+review = "Check both outside pieces, final total versus the cone and that a failed proof never reports exhaustion."
+
+[partition-schedule]
+claim = "Sampling progress and classifying a binary prefix may delegate a score but cannot reject a competitor."
+for_each = "A global scoring checkpoint through depth 512 or an earlier handoff, including misleading binary samples."
+boundary = "An eligible complete backend answer covers the supplied inclusive limit. On optional error keep the partition attempt. Otherwise use the certified sum alone."
+assumes = "The sampled squared reaches fit u64 at the guarded dimensions. The first 128 bytes need not represent later sequence content."
+case = "Two symbols in the first 128 positions followed by a third can trigger delegation without changing the correct answer."
+code = [
+  "src/partition.rs#sampled_score",
+  "src/partition.rs#binary_prefix",
+  "src/partition.rs#repetitive",
+  "src/global.rs#bounded",
+  "src/global.rs#bidirectional",
+]
+contract = "docs/alignment.md#comparing-a-read-with-a-reference"
+argument = [
+  "docs/proofs/certified-partitions.md#when-to-build-a-witness-index",
+  "docs/proofs/algorithm-selection.md#what-a-restart-can-prove",
+]
+tests = [
+  "src/partition/support_tests.rs#full_sample_needs_less_headroom_than_a_first_projection",
+  "src/partition/support_tests.rs#paired_seed_dispatch_keeps_cutoffs_even_on_a_misleading_sample",
+]
+requires = ["partition-certify"]
+status = "partial"
+open = "Cost forecasts are outside the correctness evidence. A completed bounded answer must use the original limit."
+review = "Inspect all early exits after classification, especially fallback on a failed optional call."
+
+[partition-replay]
+claim = "Partition recovery returns a single optimal full path by replaying accepted pieces at their exact costs."
+for_each = "Each certified partition with total at or below the path limit, in forward input order."
+boundary = "Replay all and only current cuts. Coalesce adjacent like operations, including across joins. Refuse on any failed replay or reservation and retain the full request."
+assumes = "At most 2d+1 runs suffice for d edits. Piece lengths stay below repartitioning size. There is no requirement to reproduce a particular optimal pairwise script."
+case = "A match crossing a saved cut must appear once at its combined length even when the original cut was replaced."
+code = [
+  "src/partition.rs#align",
+  "src/partition.rs#replay",
+  "src/alignment.rs#push_run",
+  "src/alignment.rs#search",
+  "src/alignment.rs#longer_path",
+]
+contract = "docs/alignment.md#reading-the-edit-path"
+argument = ["docs/proofs/certified-partitions.md#when-the-piece-costs-add-up"]
+compare = ["src/tests/alignment.rs#certified_global_pieces_restore_flanks_and_cross_strip_boundaries"]
+control = "Use the count of otherwise absent markers as the attainable price and replay across piece and strip boundaries."
+tests = [
+  "src/partition/support_tests.rs#replace_left_boundary_without_leaving_a_stale_run_or_cost",
+  "src/partition/support_tests.rs#an_unprovable_early_or_late_piece_restarts_at_the_original_cutoff",
+]
+support = ["src/tests/oracle.rs"]
+requires = ["partition-certify"]
+status = "partial"
+open = "A certificate supplies prices and endpoints. Replay correctness still depends on exact smaller path calls and run concatenation."
+review = "Check consumption of both trimmed cores after join, short subcalls and failure before publishing the result."

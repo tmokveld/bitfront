@@ -1,0 +1,424 @@
+[robust-limits]
+claim = "Robust checks its resource limits independently of other selectors and propagates hard failures."
+for_each = "All progressive graphs, including an all-identical path set, an empty path and oversized requests."
+boundary = "At most 512 reads, 131072 input bytes, 18432 bytes per read or main draft, 32 million alignment cells and 300 million vertex-row pairs. Reserve four extra rows at the final draft. Edit batches have their own limit."
+assumes = "Every node and column is visited, so their counts are bounded by input bytes. Check products before allocating. A model declining a proposal is distinct from storage failure."
+case = "A 513th empty observation violates the read count even at zero bytes. Incoming still works."
+code = [
+  "src/poa/consensus/robust.rs#select",
+  "src/poa/consensus/robust.rs#limit",
+  "src/poa/consensus/robust.rs#product",
+  "src/poa/consensus/robust.rs#buffer",
+  "src/poa/consensus/robust.rs#join",
+  "src/poa/consensus/robust.rs#reset",
+  "src/poa/consensus/error.rs#ConsensusError",
+  "src/poa/consensus/score.rs#consensus_with",
+]
+contract = "docs/graph.md#work-and-limits"
+tests = [
+  "tests/consensus.rs#robust_dimension_limits_are_inclusive_and_local_to_that_method",
+  "tests/consensus.rs#robust_handles_empty_and_literal_bytes_and_refuses_excess_work",
+  "tests/graph_memory.rs#robust_storage_refusals_do_not_select_a_fallback",
+]
+requires = ["poa-transaction", "graph-allocation"]
+status = "partial"
+open = "The numerical guards bound selected dimensions. They give no fixed memory budget or process survival guarantee."
+review = "Test equality, the first excessive value, all-identical shortcut and allocation refusal separately."
+
+[robust-observations]
+claim = "Reconstruct one literal word per stored path with multiplicity and order intact. Return the supported incoming result for complete agreement."
+for_each = "Every graph within the dimension limits, including empty observations, repeated bytes, zero and literal dash."
+boundary = "More than 128 reads, 8 byte values, 16384 bytes for the longest read or incoming result, or 160 million vertices times that length disables the detailed fit. The second supported answer still needs its own checks."
+assumes = "At least one path is present. IDs refer to immutable labels on this graph. Distinct bytes are counted across all reads."
+case = "One empty read has a single sink count. Two empty reads must double it. A ninth distinct byte may select a different route."
+code = [
+  "src/poa/consensus/robust.rs#select",
+  "src/poa/consensus/robust.rs#alphabet",
+  "src/poa/consensus/robust.rs#duplicate",
+  "src/poa/mod.rs#paths",
+  "src/poa/mod.rs#node",
+]
+contract = "docs/graph.md#robust-consensus"
+tests = [
+  "tests/consensus.rs#robust_handles_empty_and_literal_bytes_and_refuses_excess_work",
+  "src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk",
+]
+support = ["src/poa/tests/choices.rs", "src/poa/tests/reference.rs"]
+requires = ["robust-limits", "consensus-incoming"]
+status = "partial"
+open = "The small-stream comparison checks supported output, repeatability and vote preservation. It cannot identify every internal model choice."
+review = "Check input order, duplicates and the distinction between the model cutoff and a hard refusal."
+
+[robust-vote]
+claim = "The signed baseline edge vote maximizes summed 2c−N and then raw support before applying the additive ID tie."
+for_each = "Each signed-vote baseline call on N recorded paths totaling B bytes, with traversal count c on each edge."
+boundary = "Multiply the signed sum by B+N+1 before adding raw counts. Include the sink and any direct edge. A direct additive tie favors the source."
+assumes = "A walk uses each edge at most once. Total available support is B+N. The difference of raw sums cannot outweigh one signed point."
+case = "When two of four reads cross an edge it contributes zero primary points but two secondary points."
+code = [
+  "src/poa/consensus/robust/baseline.rs#edge_vote",
+  "src/poa/consensus/robust/baseline.rs#build",
+  "src/poa/consensus/score.rs#consensus_by",
+]
+contract = "docs/graph.md#robust-consensus"
+argument = ["docs/proofs/consensus.md#what-does-a-projection-guarantee"]
+compare = ["src/poa/consensus/robust/project/tests.rs#signed_support_and_projection_match_enumeration"]
+control = "Enumerate supported walks and sum signed and raw support before comparing the selected baseline."
+requires = ["robust-observations", "consensus-tie"]
+status = "partial"
+open = "This rule chooses one possible baseline. Its signed contributions are distinct from the output counts."
+review = "Check the multiplier, endpoint vote and range using the complete traversal tally."
+
+[robust-projection]
+claim = "A unit projection attains minimum global edit distance to the specified draft on the current DAG and returns original edge evidence."
+for_each = "Each native projection, with any supported empty or nonempty spelling and checked dimensions."
+boundary = "Use mismatch one, opening zero and extension one. If an available supported walk already spells the word, retaining its IDs has zero cost."
+assumes = "The supplied prior belongs to this graph. The native aligner solves the full global request. Copy evidence only after validating the actual walk."
+case = "For empty and AA the draft A costs one against either spelling. A one-node walk is invalid and the empty path can be two edits from truth."
+code = [
+  "src/poa/consensus/robust/project.rs#native",
+  "src/poa/consensus/robust/project.rs#nearest",
+  "src/poa/consensus/robust/project.rs#resolve",
+  "src/poa/consensus/robust.rs#projected",
+  "src/poa/consensus/walk.rs#consensus_from_walk",
+]
+contract = "docs/graph.md#robust-consensus"
+argument = ["docs/proofs/consensus.md#what-does-a-projection-guarantee"]
+compare = ["src/poa/consensus/robust/project/tests.rs#signed_support_and_projection_match_enumeration"]
+control = "Compute edit distance on each enumerated spelling before choosing an eligible nearest walk."
+tests = ["tests/consensus.rs#projecting_a_draft_can_move_away_from_a_reachable_truth"]
+requires = ["graph-optimal", "consensus-submission", "robust-limits"]
+status = "partial"
+open = "Only the projection has this objective. The final selector may return another supported answer."
+review = "Revisit the unit prices, membership of a reused prior and actual walk identity after zero-cost shortcuts."
+
+[robust-secondary]
+claim = "On a positive projection price within budget the secondary table maximizes the support criterion among nearest walks."
+for_each = "Each such draft and every edge, using one low-noise decision for the entire table."
+boundary = "Require at most 24 million cells. Use 2c−N, replacing N by destination support and zero at sink when twelve times baseline errors is at most N times baseline length. Then prefer pair, graph only, draft only and smaller predecessor ID."
+assumes = "Source row i starts at (i,0). A graph step alone charges its edge. Every parent on the same row is settled. The final edge contributes support once. Bounds fit i32 sums and u32 move codes."
+case = "Tied empty and AA for the word A require a real direct edge and different terminal contributions under the two penalties."
+code = [
+  "src/poa/consensus/robust/project.rs#resolve",
+  "src/poa/consensus/robust/project.rs#tied",
+  "src/poa/consensus/robust/choose.rs#finish",
+  "src/poa/consensus.rs#incoming",
+]
+contract = "docs/graph.md#work-and-limits"
+argument = ["docs/proofs/consensus.md#what-does-a-projection-guarantee"]
+compare = ["src/poa/consensus/robust/project/tests.rs#signed_support_and_projection_match_enumeration"]
+control = "Compare both tie objectives against scores accumulated on enumerated walks at minimum distance."
+requires = ["robust-projection", "poa-votes"]
+status = "partial"
+open = "At zero price or over budget the secondary tie order need not apply. The debug cost assertion is absent in release."
+review = "Compare whole scripts, draft-only prefix, direct endpoint and support tied at the exact budget."
+
+[robust-baseline]
+claim = "The baseline chooses one supported answer using its length and edit tests before detailed fitting."
+for_each = "Each non-identical admitted set of reads, including unequal lengths and all byte values."
+boundary = "The strong positive imbalance branch uses the signed vote. For equal lengths plurality prefers the incumbent byte when comparable then the smaller byte. Accept it only when five times positional disagreements is at most six times global edit sum."
+assumes = "Exact pairwise edit totals are available. Context stitching can decline. Any newly proposed word requires projection onto this graph."
+case = "Remove five distinct consecutive letters at offsets 0, 10 and 21 in three copies of the alphabet. Equal-length plurality drops KLMNO."
+code = [
+  "src/poa/consensus/robust/baseline.rs#build",
+  "src/poa/consensus/robust/baseline.rs#plurality",
+  "src/poa/consensus/robust/baseline.rs#follow",
+  "src/poa/consensus/robust/baseline.rs#stitch",
+  "src/poa/consensus/robust/baseline/polish.rs#refine",
+  "src/poa/consensus/robust.rs#total",
+  "src/poa/consensus/robust.rs#distance",
+]
+contract = "docs/graph.md#robust-consensus"
+tests = [
+  "tests/consensus.rs#equal_lengths_can_hide_shifted_deletions",
+  "tests/consensus.rs#robust_can_change_repeat_length_with_original_edge_counts",
+]
+requires = ["robust-vote", "robust-projection", "unit-distance"]
+status = "partial"
+open = "No optimality result joins the length thresholds, context choices and banded polishing into one objective."
+review = "Retest exact threshold ties and shifts before changing draft generation."
+
+[robust-estimation]
+claim = "Optional fits can retain an earlier supported answer. A raw draft alone must never become a reported walk."
+for_each = "Small-domain reads reaching the estimate dispatcher, including bridges, contained words, empty reads and revised regional fits."
+boundary = "Apply the ordered guards, including an early hold for insufficient evidence. Stops and origins can restrict later revisions. A failed allocation propagates."
+assumes = "Preserve the pairing between each draft, the supported answer held alongside it and its origin. Empty observations must skip undefined ratios."
+case = "A draft A between observations empty and AA has no matching path. Holding AA cannot fabricate a supported A."
+code = [
+  "src/poa/consensus/robust/estimate.rs#estimate",
+  "src/poa/consensus/robust/estimate.rs#initial",
+  "src/poa/consensus/robust/estimate.rs#model",
+  "src/poa/consensus/robust/estimate.rs#assess",
+  "src/poa/consensus/robust/evidence.rs#scan",
+  "src/poa/consensus/robust/evidence.rs#split",
+  "src/poa/consensus/robust/pieces.rs#select",
+  "src/poa/consensus/robust/pieces.rs#consistent",
+  "src/poa/consensus/robust/terminal.rs#ambiguous",
+  "src/poa/consensus/robust/terminal.rs#choose",
+  "src/poa/consensus/robust/pileup.rs#step",
+  "src/poa/consensus/robust.rs#held",
+  "src/poa/consensus/robust.rs#projected",
+  "src/poa/consensus/robust/evidence.rs#clustered",
+  "src/poa/consensus/robust/evidence.rs#concentrated",
+]
+contract = "docs/graph.md#robust-consensus"
+tests = [
+  "tests/consensus.rs#robust_can_recombine_or_reject_a_long_insertion",
+  "tests/consensus.rs#robust_handles_empty_and_literal_bytes_and_refuses_excess_work",
+]
+requires = ["robust-baseline", "unit-trace"]
+status = "gap"
+open = "Branch-specific selection and decline decisions lack a complete independent oracle. Existing checks observe the eventual answer."
+review = "Trace each new proposal through its origin, refusal, projection and final decision."
+
+[robust-emission]
+claim = "The banded emission calculation combines all retained ways for a draft byte to emit zero, one or two observed bytes and rescales the score consistently across an edit."
+for_each = "Every usable model row and proposed change within the fit, including both boundary cuts."
+boundary = "Outside-band paths are absent. Vanishing or nonfinite mass can decline a fit. Likelihoods influence a proposal only. Apply selected nonoverlapping changes in word order."
+assumes = "Forward and backward rows describe the same channel and interval. Quantized gains, blocked intervals and actual replacement lengths must agree."
+case = "At the final cut insertion is legal. Substitution and deletion there would read one byte too far."
+code = [
+  "src/poa/consensus/robust/emission.rs#forward",
+  "src/poa/consensus/robust/emission.rs#likelihood",
+  "src/poa/consensus/robust/emission.rs#observe",
+  "src/poa/consensus/robust/emission.rs#offers",
+  "src/poa/consensus/robust/fit.rs#estimate",
+  "src/poa/consensus/robust/fit.rs#update",
+  "src/poa/consensus/robust/changes.rs#single",
+  "src/poa/consensus/robust/changes.rs#batch",
+  "src/poa/consensus/robust/changes.rs#rewrite",
+  "src/poa/consensus/robust/emission.rs#balanced",
+  "src/poa/consensus/robust/emission.rs#kernel",
+  "src/poa/consensus/robust/emission.rs#new",
+  "src/poa/consensus/robust/emission.rs#pair",
+  "src/poa/consensus/robust/emission.rs#plus",
+  "src/poa/consensus/robust/emission.rs#single",
+  "src/poa/consensus/robust/fit.rs#duplicate",
+]
+contract = "docs/graph.md#robust-consensus"
+compare = ["src/poa/consensus/robust/emission/tests.rs#whole_word_probabilities_and_rescored_edits"]
+control = "Compute small whole-word probabilities directly and recompute the effects of offered edits."
+requires = ["robust-observations"]
+status = "partial"
+open = "Small full-word probabilities check the recurrence in limited cases. Band losses, rate fitting and floating point decisions lack a global error bound."
+review = "Compare raw and rescored probabilities, narrow endpoints and multiple edits near one cut."
+
+[robust-displacement]
+claim = "Equal read lengths allow indels and repeated disruptions. Containment and pooled alternatives must retain literal boundary bytes."
+for_each = "Each equal-length refinement, including incomplete repeat copies and opposing shifts."
+boundary = "Check the proposed column explanation before comparing shifted words. Count all permitted embeddings in the burst comparison. An optional model can decline."
+assumes = "Contexts and offsets refer to the same oriented observations. Refit a pooled alternative at its own length and project a changed word."
+case = "Three equal-length deletions at different positions can simulate substitutions at most offsets."
+code = [
+  "src/poa/consensus/robust/equal.rs#resolve",
+  "src/poa/consensus/robust/equal.rs#compatible",
+  "src/poa/consensus/robust/equal/burst.rs#estimate",
+  "src/poa/consensus/robust/equal/burst.rs#partition",
+  "src/poa/consensus/robust/equal/pooled.rs#estimate",
+  "src/poa/consensus/robust/equal/pooled.rs#heal",
+]
+contract = "docs/graph.md#robust-consensus"
+compare = ["src/poa/consensus/robust/equal/burst.rs#all_small_deletion_masks"]
+control = "Sum probability over every small deletion mask. This only checks the displacement calculation."
+tests = ["tests/consensus.rs#equal_lengths_can_hide_shifted_deletions"]
+requires = ["robust-estimation"]
+status = "partial"
+open = "The small mask sum does not certify classification of displaced or pooled observations."
+review = "Recheck ambiguous embeddings, ties and the exact bytes after restoring flanks."
+
+[robust-mask]
+claim = "Long-gap masking follows the chosen global two-piece run boundaries consistently across hardware dispatch."
+for_each = "Each read aligned to a draft for segment scoring, with positive gap threshold."
+boundary = "Cut at length at least the threshold on an insertion or deletion. Advance the read on all but deletions and the word on all but insertions. Include both end pieces."
+assumes = "Use the portable grid policy with mismatch four and gaps min(2+3k,19+k). A tied score alone does not recover the mask."
+case = "GTGGCCG against ATG admits tied cost 18 with a four-byte insertion on different sides of the last match."
+code = [
+  "src/poa/consensus/robust/segments.rs#pair",
+  "src/poa/consensus/robust/segments.rs#masks",
+  "src/poa/consensus/robust/segments.rs#pool",
+  "src/poa/consensus/robust/segments.rs#rescore",
+  "src/poa/consensus/robust/signal.rs#gaps",
+]
+contract = "docs/graph.md#robust-consensus"
+argument = ["docs/proofs/consensus.md#why-does-the-position-of-a-gap-matter"]
+tests = ["src/poa/consensus/robust/segments.rs#tied_gaps_use_the_same_coordinates_for_the_mask"]
+requires = ["robust-estimation", "affine-replay"]
+status = "partial"
+open = "A change to pairwise ties can alter downstream evidence with no change in cost. Cross-platform reproduction needs a run on each target."
+review = "Compare cut coordinates, empty pieces and both sides of every long gap on portable and accelerated builds."
+
+[robust-signals]
+claim = "Long interruptions, recurring length changes and packets of errors use distinct likelihood calculations before accepting a proposal."
+for_each = "Admitted small-domain observations reaching the special-case dispatcher."
+boundary = "Separate a single interval from short noise. A run can gain or lose at most three copies in the duration model. Persistent packets can cross an observation boundary only as that model permits."
+assumes = "Normalize on the same observed prefixes. Keep both junctions of cyclic runs, both interval directions and the terminal probabilities. Unusable comparisons may decline."
+case = "Deleting an entire one-byte run is possible. A lost first run leaves no read prefix to consume before the next run."
+code = [
+  "src/poa/consensus/robust/signal.rs#diagnose",
+  "src/poa/consensus/robust/signal.rs#special",
+  "src/poa/consensus/robust/signal/duration.rs#estimate",
+  "src/poa/consensus/robust/signal/duration/cyclic.rs#refine",
+  "src/poa/consensus/robust/signal/interval.rs#estimate",
+  "src/poa/consensus/robust/signal/interval/model.rs#score",
+  "src/poa/consensus/robust/signal/packet.rs#estimate",
+  "src/poa/consensus/robust/signal/scale.rs#estimate",
+  "src/poa/consensus/robust/signal/varying.rs#estimate",
+  "src/poa/consensus/robust/signal.rs#describe",
+  "src/poa/consensus/robust/signal.rs#edits",
+]
+contract = "docs/graph.md#robust-consensus"
+compare = [
+  "src/poa/consensus/robust/signal/duration.rs#all_durations_match_expanding_each_run",
+  "src/poa/consensus/robust/signal/packet.rs#packet_probabilities_and_edits_match_all_partitions",
+  "src/poa/consensus/robust/signal/interval/model.rs#joined_rows_match_every_full_length",
+]
+control = "Expand individual durations, enumerate packet partitions and compare joined rows with full-length scoring."
+requires = ["robust-mask", "robust-emission"]
+status = "partial"
+open = "Comparisons cover the inner sums on small inputs. No exhaustive check distinguishes the possible channels or validates extrapolation."
+review = "Recompute short run expansions, interval joins and packet partitions before changing the band or normalization."
+
+[robust-phase]
+claim = "Repeat candidates keep their motif phase and compare both flanks before adjusting a run or a set of copies."
+for_each = "All candidate periodic tracts, including partial copies at either end and adjacent changed runs."
+boundary = "Phase may wrap through multiple unobserved deletions. An edit at a run boundary can change both neighbors. Keep the hypothesis within the work limit."
+assumes = "Prefix cuts measure the same unit distances as separate solves. Reuse must keep strand and cut direction. Penalize alternative lengths on a common scale."
+case = "Dropping one full copy of XY leaves the same phase. Dropping just X changes it, even when a neighboring copy could supply an X."
+code = [
+  "src/poa/consensus/robust/repeat.rs#cut",
+  "src/poa/consensus/robust/repeat.rs#detect",
+  "src/poa/consensus/robust/repeat/phase.rs#forward",
+  "src/poa/consensus/robust/repeat/phase.rs#backward",
+  "src/poa/consensus/robust/repeat/phase.rs#infer",
+  "src/poa/consensus/robust/period.rs#rewrite",
+  "src/poa/consensus/robust/period.rs#improve",
+  "src/poa/consensus/robust/runs.rs#revise",
+  "src/poa/consensus/robust/runs.rs#regularize",
+  "src/poa/consensus/robust/runs/law.rs#adjust",
+  "src/poa/consensus/robust/period.rs#length",
+  "src/poa/consensus/robust/period.rs#lengths",
+]
+contract = "docs/graph.md#robust-consensus"
+compare = [
+  "src/poa/consensus/robust/repeat.rs#cuts_match_separate_distances_to_all_prefixes",
+  "src/poa/consensus/robust/repeat.rs#both_directions_sum_all_silent_turns",
+]
+control = "Compute independent flank distances for each cut and sum explicit silent turns in both directions."
+tests = ["tests/consensus.rs#robust_can_change_repeat_length_with_original_edge_counts"]
+requires = ["robust-emission"]
+status = "partial"
+open = "The tests compare cuts and phase sums. They provide no confidence guarantee for choosing the motif, copy count or flanks."
+review = "Retest repeated stretches with missing boundaries, partial units and transitions between adjacent runs."
+
+[robust-regional]
+claim = "Regional correction compares projected answers using a consistent interval and length hypotheses that respect motif phase."
+for_each = "Each localized repeat estimate and refinement, including a nearly constant run and an interrupted motif."
+boundary = "Refuse excessive copy lengths. Marginalize silent transitions in the length calculation. Preserve the distinction between a revised draft and the held walk."
+assumes = "Flank cuts refer to the same candidate. The moment approximation and grid of error rates are modeling choices. Reverting a mark must remove its change penalty."
+case = "A single repeated byte has no phase marker. Neighboring fitted lengths can have similar likelihood but different supported paths."
+code = [
+  "src/poa/consensus/robust/local.rs#explore",
+  "src/poa/consensus/robust/local.rs#project_word",
+  "src/poa/consensus/robust/local/data.rs#round",
+  "src/poa/consensus/robust/local/data.rs#estimate",
+  "src/poa/consensus/robust/local/length.rs#integrate",
+  "src/poa/consensus/robust/local/marks.rs#revise",
+  "src/poa/consensus/robust/local/monomer.rs#quantiles",
+  "src/poa/consensus/robust/local/range.rs#choose",
+  "src/poa/consensus/robust/local/refine.rs#assess",
+  "src/poa/consensus/robust/local/refine/cycle.rs#fit",
+  "src/poa/consensus/robust/local/refine/severity.rs#lengths",
+  "src/poa/consensus/robust/local/data.rs#continuity",
+  "src/poa/consensus/robust/local/data.rs#new",
+  "src/poa/consensus/robust/local/data.rs#support",
+  "src/poa/consensus/robust/local/monomer.rs#new",
+]
+contract = "docs/graph.md#robust-consensus"
+compare = [
+  "src/poa/consensus/robust/local/length.rs#silent_closure_agrees_with_enumerating_steps",
+  "src/poa/consensus/robust/local/refine/cycle.rs#counting_marked_events_agrees_with_the_forward_length_moment",
+]
+control = "Enumerate silent steps and compare event counts with the forward length moment. These checks concern subcalculations."
+tests = ["src/poa/consensus/robust/local/data.rs#copy_counts_keep_the_phase_and_refuse_excess_size"]
+requires = ["robust-phase", "robust-projection"]
+status = "partial"
+open = "Moment checks do not cover the complete regional comparison, the assumed distributions or the quality of the chosen length."
+review = "Check phase rounding, approximation boundaries, silent cycles and the distance between actual supported answers."
+
+[robust-splice]
+claim = "The bounded splice chooses a maximum sum of individual positive gains within the requested spend and preserves a legal walk."
+for_each = "Each local rescue between two supported walks with budget one through four."
+boundary = "Spend the positive edit distances between shared nodes at most once. For equal gain prefer lower spend, then lexicographically earlier indices. Compare the adjoining edge to the right join or sink."
+assumes = "Common IDs appear in the same order. Concatenation preserves all transitions. A descending spend scan prevents reuse and at most four parts fit."
+case = "For costs one and two with equal positive gain and budget two, prefer the first part. Taking the cost-one part twice is illegal."
+code = [
+  "src/poa/consensus/robust/splice.rs#parts",
+  "src/poa/consensus/robust/splice.rs#optimize",
+  "src/poa/consensus/robust/splice.rs#weakest",
+  "src/poa/consensus/robust/splice.rs#rescue",
+  "src/poa/consensus/robust/splice.rs#restrain",
+  "src/poa/consensus/robust/splice.rs#cut",
+]
+contract = "docs/graph.md#robust-consensus"
+argument = ["docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original"]
+compare = ["src/poa/consensus/robust/splice.rs#short_lists_match_all_subsets"]
+control = "Enumerate all subsets of short offer lists under the same constraints and compare gain and tie order."
+requires = ["robust-projection", "consensus-submission"]
+status = "partial"
+open = "The local movement bound applies to the splice only. Separate gains can interact when the complete sequence is realigned."
+review = "Recheck empty prefixes and suffixes, common IDs, evidence at the join and tie order under a descending scan."
+
+[robust-choice]
+claim = "Final choice reports a complete supported walk with unchanged graph counts, even after replacing the nearest proposal."
+for_each = "All successful selections combining incoming, baseline, estimated and adjusted alternatives."
+boundary = "Keep distinct draft and answer identities. Test opposition to both earlier walks. In the compromise branch require distance one to each incumbent and break ties by trimmed distance, higher raw support and first candidate."
+assumes = "Any overlap splice rejoins at a common stable ID. A new word is projected or validated before exposure. Calls are read-only."
+case = "AAA, AA and AAAA can return AAA on IDs [1,2,3] with counts [1,2,3,3]. The same graph still answers AAAA under incoming."
+code = [
+  "src/poa/consensus/robust.rs#select",
+  "src/poa/consensus/robust/choose.rs#finish",
+  "src/poa/consensus/robust/choose.rs#compare",
+  "src/poa/consensus/robust/choose.rs#compromise",
+  "src/poa/consensus/robust/choose/flanks.rs#adjust",
+  "src/poa/consensus/walk.rs#consensus_from_walk",
+]
+contract = "docs/graph.md#robust-consensus"
+argument = ["docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original"]
+compare = ["src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk"]
+control = "Read back IDs on short streams and recompute spelling, edge counts and total. This tests support, without predicting the estimator."
+tests = [
+  "tests/consensus.rs#robust_can_change_repeat_length_with_original_edge_counts",
+  "tests/consensus.rs#robust_can_recombine_or_reject_a_long_insertion",
+]
+support = ["src/poa/tests/choices.rs", "src/poa/tests/reference.rs", "fuzz/fuzz_targets/poa.rs"]
+requires = ["robust-secondary", "robust-displacement", "robust-signals", "robust-regional", "robust-splice"]
+status = "partial"
+open = "The small-stream oracle checks membership, counts and repeated calls. It does not independently choose the winning proposal for every route."
+review = "Compare complete outputs before and after updates, including every branch returning an earlier answer."
+
+[robust-accuracy]
+claim = "Support and exact projection give no general guarantee of the generating template or minimum total distance to the observations."
+for_each = "Any selector, read order, multiplicity, scoring scheme or putative original."
+boundary = "Identical observations can have different origins. A recombination can be legal without ever having been observed. Floating point decisions can be build sensitive."
+assumes = "Any accuracy comparison requires external truth and a stated observation model. Counts are raw votes, with no calibration."
+case = "For AA,AAB,BAA the robust answer can be AAA even though AA has a smaller total distance. A correct original may also be absent from the DAG."
+code = [
+  "src/poa/consensus/robust.rs#select",
+  "src/poa/consensus/robust/choose.rs#finish",
+  "src/poa/consensus/score.rs#consensus_with",
+]
+contract = "docs/graph.md#robust-consensus"
+argument = [
+  "docs/proofs/consensus.md#where-does-read-linkage-matter",
+  "docs/proofs/consensus.md#what-does-a-projection-guarantee",
+  "docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original",
+]
+tests = [
+  "tests/consensus.rs#robust_can_recombine_or_reject_a_long_insertion",
+  "tests/consensus.rs#an_extra_copy_can_outweigh_a_majority",
+  "tests/consensus.rs#equal_lengths_can_hide_shifted_deletions",
+]
+requires = ["robust-choice", "consensus-incoming"]
+status = "limit"
+open = "These counterexamples bound the public claim. A change on an evaluation panel needs a separate study before generalizing."
+review = "Revisit examples and scope whenever a selector changes or a new accuracy claim is proposed."

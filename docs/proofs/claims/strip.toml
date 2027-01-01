@@ -1,0 +1,258 @@
+[strip-width]
+claim = "Saturation cannot create an accepted cheap graph price after subtracting an insertion bias."
+for_each = "Each successful byte or halfword trial, on every live lane of each of the three or five fields."
+boundary = "With N lanes and maximum T accept through T−(N−1)max(e)−1. Also respect the possibly lower mask budget."
+assumes = "Unsigned saturating operations, representable mismatch, first byte and extensions. Every further true cost is nonnegative."
+case = "Unit slope allows 239 in a byte and 65,527 in a halfword. The very next price must decline."
+code = [
+  "src/graph/strip.rs#Fees",
+  "src/graph/strip.rs#limit",
+  "src/graph/strip.rs#attempt",
+  "src/graph/strip/kernel.rs#fill",
+]
+contract = "docs/graph.md#choose-a-gap-penalty"
+argument = ["docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table"]
+compare = [
+  "src/graph/strip/tests.rs#ceilings_are_exclusive_and_retries_are_exact",
+  "src/graph/strip/tests.rs#hidden_fields_and_partial_strips",
+]
+control = "Scatter u128 prices through outgoing edges and compare each live field below the strict ceiling. The mask is shared."
+tests = ["src/graph/tests/differential.rs#dense_joins_past_byte_degree_and_alternating_outliers"]
+support = ["src/graph/tests/whole.rs"]
+requires = ["graph-tariffs"]
+status = "partial"
+open = "Check the saturating shifts on each supported vector backend and at the largest admissible slope."
+review = "Recompute the maximum subtraction across all lines before changing a lane width or arithmetic operation."
+
+[strip-renewal]
+claim = "Scanning raw insertions then admitting openings from the previous completed minimum restores each paid line, including a loser."
+for_each = "All live offsets of every register, with one or two affine tariffs and either order of the two lines."
+boundary = "Take the minimum with the seam offer before unbiasing. Shift by one lane. Recompute each next carry from its own corrected value and H."
+assumes = "Splitting a run cannot beat the cheaper whole line. Pair and deletion minima exclude insertion. Only a preceding lane can feed insertion."
+case = "AXXXXXX versus A, mismatch 31 and gaps 3n and 4+n. The losing paid field must be 12 instead of its raw 16 even though H is 10."
+code = [
+  "src/graph/strip/kernel.rs#fill",
+  "src/graph/strip/kernel.rs#slide",
+  "src/graph/strip/kernel.rs#shift",
+  "src/graph/strip/kernel.rs#source",
+]
+contract = "docs/graph.md#choose-a-gap-penalty"
+argument = ["docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table"]
+compare = ["src/graph/strip/tests.rs#paid_fields_across_crossovers_saturation_and_free_borders"]
+control = "Compare all five fields with query-major scatter over raw outgoing arcs, including the losing insertion line."
+tests = ["src/graph/strip/tests.rs#losing_insertion_can_reopen_from_the_other_line"]
+support = ["src/graph/tests/whole.rs"]
+requires = ["strip-width"]
+status = "partial"
+open = "Finite field comparisons leave other seam lengths, saturating intermediate values and line crossings open."
+review = "Inspect H, I and D separately after every change to scan, seam, source or line order."
+
+[strip-border]
+claim = "Every live pair and deletion has all of its admissible parents even when the rank span shifts between strips."
+for_each = "Each incoming arc at every retained rank and every genuine row, including row zero."
+boundary = "Read the first diagonal from the old span in its own coordinates even below the new lower rank. Discard absent fields. Padding is after all live lanes."
+assumes = "Full initial border. Topological traversal. Separate minima for H and each open deletion. The source emits insertions only."
+case = "A diagonal from the last retained rank on row 64 can enter the next span from one rank below its first rank on row 65."
+code = [
+  "src/graph/strip.rs#Border",
+  "src/graph/strip.rs#lanes",
+  "src/graph/strip.rs#seeded",
+  "src/graph/strip.rs#start",
+  "src/graph/strip/kernel.rs#fill",
+  "src/graph/strip/kernel.rs#source",
+]
+contract = "docs/graph.md#choose-what-to-align"
+argument = ["docs/proofs/graph-alignment.md#which-cells-can-a-narrow-trial-skip"]
+compare = [
+  "src/graph/strip/tests.rs#consecutive_edges_across_moving_spans",
+  "src/graph/strip/tests.rs#hidden_fields_and_partial_strips",
+]
+control = "Compare shifted tiles with a scalar scatter using the same mask and compare final walks with wide recovery."
+tests = ["src/graph/tests/mod.rs#the_best_prefix_and_open_deletion_come_from_different_predecessors"]
+support = ["src/graph/tests/whole.rs"]
+requires = ["graph-cuts", "strip-renewal"]
+status = "partial"
+open = "Check moving borders with arbitrary incoming order, a missing parent tile and literal zero padding together."
+review = "Revisit first-row reads, free starts and separate parent reductions whenever tiles move."
+
+[strip-mask]
+claim = "The rank envelope contains every cut of every global or prefix walk costing at most the trial limit, including cuts inside gaps."
+for_each = "Each anchored trial that uses a mask, across both tariff families and all 64-row strips."
+boundary = "Include both bounds and all of row zero. Round the lower half up and the upper half down. An infix has no mask."
+assumes = "Use the maximum affordable gap length. Count true stops as zero. Check nonincreasing longest suffixes before binary search."
+case = "Place a one-byte branch before a 128-byte branch. Remaining lengths 0 then 127 are topological but unsuitable for binary search."
+code = [
+  "src/graph/strip/envelope.rs#Lengths",
+  "src/graph/strip/envelope.rs#forced",
+  "src/graph/strip/envelope.rs#Envelope",
+  "src/graph/strip/envelope.rs#span",
+  "src/graph/strip/envelope.rs#strip",
+  "src/graph/scalar.rs#gaps",
+  "src/graph/strip.rs#solve",
+  "src/graph/strip/envelope.rs#new",
+  "src/graph/strip/envelope.rs#tiles",
+]
+contract = "docs/graph.md#choose-what-to-align"
+argument = ["docs/proofs/graph-alignment.md#which-cells-can-a-narrow-trial-skip"]
+compare = ["src/graph/strip/tests.rs#mask_covers_every_affordable_walk_cut"]
+control = "Enumerate raw paths and charge unavoidable length differences on either side of each possible cut."
+tests = ["src/graph/strip/tests.rs#a_topological_order_can_still_require_unmasked_strips"]
+support = ["src/graph/tests/oracle.rs"]
+requires = ["graph-tariffs", "graph-dag"]
+status = "partial"
+open = "The enumeration checks small paths. Long spans, integer limits and new free-end policies need separate checks."
+review = "Re-derive the inequalities before changing either quotient, the end modes or suffix ordering."
+
+[strip-retire]
+claim = "A score can reuse a tile and its previous border only after every possible reader has finished."
+for_each = "Every score-only packed strip using a ring, for each non-source byte edge and every batch."
+boundary = "Keep the source in a permanent slot. Retire strictly below the next rank minus reach, then flush every remaining tile at the end."
+assumes = "Reach bounds every byte edge after preparation or reindexing. Power-of-two slot count R and batch size at most R−reach. Save the last live row."
+case = "Reach 32 and 64 slots allow a batch of 32. One more rank could replace the oldest parent before its last diagonal."
+code = [
+  "src/graph/strip/score.rs#Ring",
+  "src/graph/strip/score.rs#visit",
+  "src/graph/strip/score.rs#of",
+  "src/graph/strip/score.rs#save",
+  "src/graph/strip/score.rs#solve",
+  "src/graph/dag.rs#reach",
+  "src/graph/dag.rs#build",
+  "src/graph/dag.rs#by_level",
+]
+contract = "docs/graph.md#reuse-a-worker"
+argument = ["docs/proofs/graph-alignment.md#how-much-space-does-a-score-need"]
+compare = [
+  "src/graph/strip/score.rs#rings_reproduce_whole_strips",
+  "src/graph/strip/score.rs#the_longest_edge_reads_the_oldest_tile",
+]
+control = "Compare circular storage with retained whole strips, including the last consumer of an old rank. Both use the same lane kernel."
+tests = [
+  "src/graph/strip/score.rs#ring_sizes",
+  "src/graph/tests/scoring.rs#two_score_rows_even_for_long_queries_and_no_retained_outlier",
+]
+support = ["src/graph/tests/oracle.rs"]
+requires = ["strip-border", "strip-mask"]
+status = "partial"
+open = "Test new graph constructors for reach maintenance and compare full-width and ring terminal reductions."
+review = "Check reach, source lifetime, modulo address, batch width and border publication together."
+
+[strip-hit]
+claim = "An accepted compact optimum decides the public cutoff in original units. Absence of a cheap finish within the trial says only to continue."
+for_each = "Each whole-query compact answer, for both score and traceback."
+boundary = "Include prices equal to the trial limit and to the caller limit. A larger exact price needs no recovered path. An empty span or unaffordable saved row declines."
+assumes = "Every complete path crosses each saved row. All competitive walks survive the envelope and all legal ends compete on the true final row."
+case = "A price of 240 at unit extension can exceed byte range yet hit an inclusive caller limit of 240."
+code = [
+  "src/graph/strip.rs#solve",
+  "src/graph/strip.rs#fill",
+  "src/graph/strip.rs#attempt",
+  "src/graph/strip/score.rs#solve",
+  "src/graph/adaptive.rs#fast",
+  "src/graph/scalar.rs#finish",
+  "src/graph/strip/score.rs#new",
+]
+contract = "docs/graph.md#read-the-result"
+argument = ["docs/proofs/graph-alignment.md#what-a-failed-trial-means"]
+compare = [
+  "src/graph/strip/tests.rs#inclusive_cutoff_survives_width_changes",
+  "src/graph/strip/tests.rs#ceilings_are_exclusive_and_retries_are_exact",
+]
+control = "Filter the wide optimum at the public cutoff and compare both score and path through lane-width changes."
+support = ["src/graph/tests/whole.rs"]
+requires = ["strip-retire", "strip-border", "graph-end"]
+status = "partial"
+open = "Check refusals that happen after a competitive partial answer has been seen."
+review = "Inspect every early return and its interpretation in both callers."
+
+[strip-retry]
+claim = "A speculative failure can only trigger another trial or the original wide computation, without narrowing the caller's request."
+for_each = "Each accepted graph, any prior wavefront outcome and either worker entry point."
+boundary = "At most one initial narrow attempt before unrestricted halfwords. Empty geometry, unsafe lanes, excessive price or refused workspace never certify a miss."
+assumes = "Trials draw their budgets from lengths and fees. Keep the original DAG, ends, prices and cutoff. A full halfword trial can also decline."
+case = "With unit slope a true score of 65,528 requires wide rows even after the unrestricted halfword retry."
+code = [
+  "src/graph/strip.rs#retry",
+  "src/graph/strip.rs#eligible",
+  "src/graph/strip.rs#solve",
+  "src/graph/adaptive.rs#fast",
+  "src/graph/adaptive.rs#score",
+  "src/graph/adaptive.rs#place",
+]
+contract = "docs/graph.md#reuse-a-worker"
+argument = [
+  "docs/proofs/graph-alignment.md#one-narrow-trial-after-a-wavefront",
+  "docs/proofs/graph-alignment.md#what-a-failed-trial-means",
+]
+compare = ["src/graph/strip/tests.rs#one_narrow_trial_follows_a_refused_front"]
+control = "Compare routes after a refusal with a forced wide placement at the original request."
+tests = [
+  "src/graph/tests/adaptive.rs#fees_fit_but_the_winning_price_needs_wide_rows",
+  "src/graph/tests/adaptive.rs#wavefront_then_strips_then_wide_in_one_call",
+  "src/graph/strip/tests.rs#abrupt_score_changes_on_one_worker",
+]
+support = ["src/graph/tests/whole.rs"]
+requires = ["strip-hit", "strip-storage", "graph-wide"]
+status = "partial"
+open = "Route coverage is finite. Changing a forecast must leave every refusal path exact."
+review = "Follow each refusal from the adaptive worker through the last fallback, testing limit−1, limit and limit+1."
+
+[strip-replay]
+claim = "Replaying earlier compact slabs reproduces every field needed for the preferred walk, including tied losing lines."
+for_each = "Each accepted whole-query traceback, for every saved strip boundary through the first legal cut."
+boundary = "Reuse the last slab. Refill through the cursor rank inclusive. Leave deletions on a seam for the preceding strip. At row zero follow charged predecessors only for anchored starts."
+assumes = "Every parent has no greater rank. Save H and all paid I and D fields. Reuse exact masks, tariffs and the cursor's surviving lines."
+case = "An insertion crossing two refills and a partial last strip cannot be closed at the boundary merely because H there is cheaper."
+code = [
+  "src/graph/strip.rs#offset",
+  "src/graph/strip.rs#border",
+  "src/graph/strip.rs#layer",
+  "src/graph/strip.rs#fill",
+  "src/graph/strip.rs#solve",
+  "src/graph/trace.rs#trace",
+  "src/graph/trace.rs#step",
+  "src/graph/trace.rs#placement",
+]
+contract = "docs/graph.md#read-the-result"
+argument = ["docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table"]
+compare = [
+  "src/graph/strip/tests.rs#shifted_rows_and_uneven_refills",
+  "src/graph/strip/tests.rs#joins_and_gaps_across_checkpoints",
+  "src/graph/tests/adaptive.rs#an_open_insertion_spans_two_strip_refills_and_a_partial_last_slab",
+]
+control = "Use fixed-stride wide recovery and forced wide runs as controls across multiple slab spacings and paid gaps."
+tests = [
+  "src/graph/strip/tests.rs#reverse_matches_stop_at_joins_and_open_gaps",
+  "src/graph/tests/differential.rs#nested_bubbles_and_long_gaps_at_joins",
+  "src/graph/tests/differential.rs#maximum_price_with_insertion_and_deletion_at_slab_boundaries",
+]
+support = ["src/graph/tests/whole.rs"]
+requires = ["strip-hit", "graph-feasible"]
+status = "partial"
+open = "The scan argument does not prove slab indexing or the reversal of the recovered run list. Compare full reports across refills."
+review = "Check span offsets against the previous border, tied parents, cursor state and coalescing after any storage or traversal change."
+
+[strip-storage]
+claim = "Changing lane width or declining a packed reservation must leave the next exact attempt with valid, freshly initialized storage."
+for_each = "Each retained or spill buffer across repeated worker calls, including path after score."
+boundary = "Round byte storage up to a whole halfword. Use checked products for states and tiles. Spill past the retention cap. An unsuccessful growth hint permits exact reservation."
+assumes = "Casting preserves alignment and field layout. Compute pitch with the same spans used for filling. No surviving reference into a previous attempt."
+case = "A large failed byte trial followed by a larger halfword trial must not require their combined outlier storage."
+code = [
+  "src/graph/strip.rs#storage",
+  "src/graph/strip.rs#divide",
+  "src/graph/strip.rs#attempt",
+  "src/graph/strip.rs#solve",
+  "src/graph/adaptive.rs#packed",
+]
+contract = "docs/graph.md#reuse-a-worker"
+argument = ["docs/proofs/graph-alignment.md#how-much-space-does-a-score-need"]
+tests = [
+  "src/graph/strip/tests.rs#packed_reservation_limit_and_refusal",
+  "src/graph/strip/tests.rs#a_failed_trial_leaves_no_storage_beside_a_larger_table",
+  "tests/graph_memory.rs#a_score_can_finish_with_only_two_wide_rows",
+  "src/graph/strip/tests.rs#reuse_across_widths_and_placements",
+]
+requires = ["graph-allocation"]
+status = "partial"
+open = "Reservation failures are sampled. Platform allocation limits and third-party casts remain assumptions."
+review = "Check size arithmetic and the next small call after every changed cache, cast or refusal."

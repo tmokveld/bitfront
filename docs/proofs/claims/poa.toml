@@ -1,0 +1,269 @@
+[poa-seed]
+claim = "Progressive construction uses the first read exactly once, then adds each remaining read in input order through the first error."
+for_each = "Every single-pass stream of already oriented byte strings, including duplicate and empty reads."
+boundary = "A missing first record is invalid. One empty read creates a single supported source-to-sink edge. Nonempty seeding creates no implicit empty path."
+assumes = "IDs are graph-local, positive and append-only. Every byte is literal. The caller supplies the order."
+case = "An empty iterator and an iterator containing one empty read must give different outcomes."
+code = [
+  "src/poa/mod.rs#from_read",
+  "src/poa/mod.rs#from_reads",
+  "src/poa/update.rs#seed",
+  "src/poa/update.rs#new",
+  "src/poa/update.rs#create",
+]
+contract = "docs/graph.md#grow-the-graph"
+compare = [
+  "tests/poa.rs#batch_and_incremental_graphs_agree_including_empty_reads",
+  "src/poa/tests/construction.rs#through_three_reads",
+]
+control = "Compare incremental and batch views and reconstruct expected graph state from short ordered streams."
+tests = ["tests/poa.rs#batch_stops_at_first_error_and_add_with_path_preserves_the_graph"]
+support = ["src/poa/tests/reference.rs", "src/poa/tests/check.rs"]
+requires = ["graph-dag"]
+status = "partial"
+open = "The first path and all later column choices depend on read order. There is no joint multiple-alignment optimum guarantee."
+review = "Check duplicate counts, empty streams, per-read failure and lookahead whenever the constructor changes."
+
+[poa-restriction]
+claim = "A column-guided trial preserves every competing prefix inside its closed band and lower-bounds the cost of every omitted global walk."
+for_each = "Each one-line global addition that tries the restriction on the current DAG."
+boundary = "Retain both band edges. Check the first exit by pair, deletion or insertion, including continuations. Charge only unavoidable extensions on the suffix."
+assumes = "Columns strictly increase on every byte edge after reindexing. Use the actual inverse IDs, every outgoing arc and shortest and longest continuations including direct stops."
+case = "A stop with a child has shortest suffix zero. Charging even one extra extension there can conceal a cheaper exit."
+code = [
+  "src/graph/restrict.rs#trial",
+  "src/graph/restrict.rs#new",
+  "src/graph/restrict.rs#at",
+  "src/graph/restrict.rs#fill",
+  "src/graph/restrict.rs#exits",
+  "src/graph/restrict.rs#bound",
+  "src/graph/dag.rs#by_level",
+  "src/poa/update.rs#rank",
+]
+contract = "docs/graph.md#grow-the-graph"
+compare = ["src/graph/restrict/tests.rs#first_departures", "src/graph/restrict/tests.rs#through_three_vertices"]
+control = "Enumerate raw path suffixes, restricted scripts and their first departures. Compare the in-band fields and escape floor."
+tests = [
+  "src/graph/restrict/tests.rs#extremes_and_refused_hints",
+  "src/graph/restrict/tests.rs#reversed_physical_ids",
+]
+support = ["src/graph/tests/oracle.rs"]
+requires = ["graph-wide"]
+status = "partial"
+open = "Small graph enumeration cannot validate arbitrary column reindexing or every skipped successor. No claim for free ends or two lines."
+review = "Check monotone row intervals, transposed arcs, already paid gaps and both suffix lengths at each omitted destination."
+
+[poa-escape]
+claim = "Accept a restricted optimum only strictly below every escape floor, preserving every canonical tie. Otherwise restart unrestricted."
+for_each = "Every trial preceding an addition, including invalid hints, reservation failures and partial checkpoints."
+boundary = "Equality refuses. At a checkpoint a lower bound reaching the current floor can only abandon the restriction. Use the original graph on restart."
+assumes = "All retained completions cross every query row. Charges never decrease. Replay retains all matching parents and the same global endpoint order."
+case = "A against three one-byte alternatives A,C,A. A width-zero band can keep ID 3 and exclude the equally cheap preferred ID 1."
+code = [
+  "src/graph/restrict.rs#eligible",
+  "src/graph/restrict.rs#align_columns",
+  "src/graph/restrict.rs#solve",
+  "src/graph/restrict.rs#write",
+  "src/graph/trace.rs#trace",
+]
+contract = "docs/graph.md#grow-the-graph"
+compare = [
+  "src/graph/restrict/tests.rs#gaps_through_saved_rows_and_wide_joins",
+  "src/poa/tests/construction.rs#long_additions_use_current_columns_and_remain_transactional",
+]
+control = "Compare a guided solve with unrestricted alignment across joins and compare long updates with alignment on the old snapshot."
+tests = [
+  "src/graph/restrict/tests.rs#an_equal_exit_can_hide_the_lowest_id",
+  "src/graph/restrict/tests.rs#eligibility_limits_both_dimensions",
+]
+support = ["src/poa/tests/reference.rs"]
+requires = ["poa-restriction", "graph-canonical"]
+status = "partial"
+open = "Check the first differing stable ID, even when a fallback and trial spell identical strings."
+review = "Review strictness at the checkpoint and finish and the unmodified request at the retry."
+
+[poa-previous]
+claim = "One addition records only the selected complete global alignment to the preceding graph and returns that alignment."
+for_each = "Each successful add or add_with_path, after any read-only solver queries or unsuccessful attempts."
+boundary = "The returned alignment may include deleted bytes. The accompanying new path consumes all and only read bytes. Commit exactly one path per successful addition."
+assumes = "Current graph and column map are read together. The result is immediately consumed by its owner. No trial changes the graph."
+case = "Adding AT to ACT returns walk [1,2,3] against the old graph and read path [1,3] on the new graph."
+code = [
+  "src/poa/mod.rs#add",
+  "src/poa/mod.rs#add_with_path",
+  "src/poa/mod.rs#record",
+  "src/graph/restrict.rs#align_columns",
+]
+contract = "docs/graph.md#grow-the-graph"
+compare = [
+  "src/poa/tests/stress.rs#adaptive_stream_preserves_every_prefix_and_failed_addition",
+  "src/poa/tests/construction.rs#through_four_reads",
+]
+control = "Track every prefix of a stream against an independent state and compare automatic, wide and strip histories."
+tests = [
+  "tests/poa.rs#borrowed_path_and_previous_walk_differ_on_deleted_bytes",
+  "tests/poa.rs#querying_a_prefix_does_not_change_a_global_addition",
+  "src/graph/tests/adaptive.rs#progressive_additions_reconsider_the_current_dag",
+  "src/poa/tests/stress.rs#long_chains_alternating_workspaces_and_bypasses",
+]
+support = [
+  "src/poa/tests/reference.rs",
+  "src/poa/tests/check.rs",
+  "src/poa/tests/choices.rs",
+  "fuzz/fuzz_targets/poa.rs",
+  "fuzz/fuzz_targets/shared/modes.rs",
+]
+requires = ["poa-seed", "poa-escape"]
+status = "partial"
+open = "A per-read result does not identify the globally best graph for the whole stream."
+review = "Recheck alignment against the frozen preceding graph at every prefix, including a failure followed by retry."
+
+[poa-embedding]
+claim = "The stored path spells the new read literally, reuses one node per column and byte, and preserves earlier node and column IDs."
+for_each = "Every operation in every successful recorded global alignment."
+boundary = "Matches reuse IDs. Substitute within the same column. Insert fresh columns before the next visited vertex even when it is deleted. Deletions do not enter the new path."
+assumes = "Consume exactly both sequences in the script. Old ranks increase strictly. At most 256 distinct bytes share a column. Fresh IDs cannot equal the sink."
+case = "A query insertion before a deletion belongs before the deleted node's column, even when the next matched byte is later."
+code = [
+  "src/poa/update.rs#plan",
+  "src/poa/update.rs#alternative",
+  "src/poa/update.rs#insert",
+  "src/poa/update.rs#create",
+  "src/poa/update.rs#layout",
+  "src/poa/update.rs#next_id",
+  "src/poa/mod.rs#paths",
+]
+contract = "docs/graph.md#grow-the-graph"
+compare = [
+  "src/poa/tests/construction.rs#endpoint_tie_alternative_reuse_bypasses_and_recombination",
+  "src/poa/tests/stress.rs#full_alphabet_in_one_column_and_a_join_of_degree_257",
+]
+control = "Reconstruct spellings and supported edges from traversed IDs, including a column with all possible byte alternatives."
+tests = [
+  "src/poa/tests/mod.rs#reference_inserts_before_deletion_and_keeps_empty_reads",
+  "src/poa/update/tests.rs#reject_exhausted_ids_dimensions_and_invalid_penalties",
+  "src/poa/tests/mod.rs#reference_reuses_the_alt_even_when_paired_to_a_different_byte",
+  "src/poa/tests/mod.rs#reference_recombines_and_bypasses",
+  "src/poa/tests/mod.rs#reference_uses_the_second_a_and_preserves_both_starts",
+]
+support = ["src/poa/tests/reference.rs", "src/poa/tests/check.rs", "fuzz/fuzz_targets/poa.rs"]
+requires = ["poa-previous"]
+status = "partial"
+open = "Verify very long groups of insertions at a shared old rank and exceptional ID limits separately."
+review = "Compare read bytes, IDs, rank order and all alternatives after every change to run expansion."
+
+[poa-votes]
+claim = "Support equals the multiplicity of traversals by stored paths for every vertex and edge, including both implicit ends."
+for_each = "All prefixes of successful streams and both update routes, even when distinct reads reuse a walk."
+boundary = "One step per source on a path. A direct empty path contributes one edge. A new bypass requires rebuilding even if all byte IDs exist."
+assumes = "Each input path increases in column order. Existing edge pairs are sorted and unique. The support-only shortcut finds every proposed step."
+case = "A second empty read increments the direct edge again. The same supported nodes in a new adjacency require a new edge."
+code = [
+  "src/poa/update.rs#steps",
+  "src/poa/update.rs#edges",
+  "src/poa/update.rs#support",
+  "src/poa/update.rs#apply",
+  "src/poa/mod.rs#node",
+  "src/poa/mod.rs#edges",
+  "src/poa/mod.rs#commit",
+  "src/poa/update.rs#node",
+]
+contract = "docs/graph.md#choose-a-consensus"
+argument = ["docs/proofs/consensus.md#which-consensus-walks-can-edge-scores-select"]
+compare = [
+  "src/poa/update/tests.rs#support_only_updates_match_a_full_rebuild",
+  "src/poa/tests/stress.rs#extended_streams",
+]
+control = "Compare a support-only commit with an explicit replacement and count visits from the stored paths on generated streams."
+tests = ["src/poa/update/tests.rs#merge_counts_in_stable_id_order", "src/poa/tests/stress.rs#random_streams"]
+support = [
+  "src/poa/tests/check.rs",
+  "src/poa/tests/choices.rs",
+  "src/poa/tests/reference.rs",
+  "fuzz/fuzz_targets/poa.rs",
+]
+requires = ["poa-embedding"]
+status = "partial"
+open = "Direct comparisons cover finite streams. New in-place updates need a separate count and union argument."
+review = "Recount each observed transition from paths, including duplicates, before changing the fast route."
+
+[poa-transaction]
+claim = "A failed addition preserves the complete previous logical state and consumes no stable IDs."
+for_each = "Each fallible step of planning, reservation, checked increments, edge union, validation and DAG construction."
+boundary = "Reserve a descriptor and check all affected counts before any in-place increment. Stage all replacement arrays before publishing any of them."
+assumes = "No further fallible calls after the first mutation. Validate column order even when the byte DAG alone is acyclic. Scratch may change."
+case = "Overflow at the final sink edge must also leave the first node's count unchanged on retry."
+code = [
+  "src/poa/mod.rs#record",
+  "src/poa/mod.rs#commit",
+  "src/poa/update.rs#prepare",
+  "src/poa/update.rs#validate",
+  "src/poa/update.rs#support",
+  "src/poa/update.rs#plus",
+  "src/graph/dag.rs#dense",
+]
+contract = "docs/graph.md#grow-the-graph"
+compare = ["src/poa/tests/stress.rs#failed_attempts_do_not_shift_ids_or_lose_an_endpoint"]
+control = "Run a second construction with no failed additions and compare observed states and returned IDs after retries."
+tests = [
+  "src/poa/update/tests.rs#acyclic_nodes_can_induce_a_column_cycle",
+  "src/poa/update/tests.rs#support_exhaustion_even_at_the_last_edge_is_transactional",
+  "tests/graph_memory.rs#a_refused_addition_leaves_the_graph_alone",
+  "src/poa/update/tests.rs#invalid_proposals_never_change_the_graph",
+]
+support = ["src/poa/tests/check.rs"]
+requires = ["poa-votes", "graph-allocation"]
+status = "partial"
+open = "The tests inject checked failures. Process aborts and panics outside these return paths are out of scope."
+review = "Ensure every new error path precedes publication and retry against a fresh control."
+
+[poa-rows]
+claim = "Each MSA row has one optional literal byte per current column. Removing absent entries recovers its original read."
+for_each = "Each stored path in input order, including empty rows, alternatives and skipped iterator positions."
+boundary = "Report None only for a gap. A literal dash is a byte. Every column belongs to at least one stored path."
+assumes = "The column order and inverse agree. Each path increases strictly by column rank. One matching column advances exactly one path element."
+case = "For ACT then AT the second row is A, gap, T. A real dash in that column must survive extraction."
+code = [
+  "src/poa/mod.rs#columns",
+  "src/poa/mod.rs#paths",
+  "src/poa/mod.rs#msa",
+  "src/poa/mod.rs#next",
+  "src/poa/mod.rs#size_hint",
+  "src/poa/update.rs#layout",
+]
+contract = "docs/graph.md#grow-the-graph"
+compare = ["src/poa/tests/stress.rs#literal_repeats_and_nested_deletions"]
+control = "Compare observed layouts and rows with a separate progressive table and check the literal input bytes."
+tests = [
+  "tests/poa.rs#rows_report_remaining_cells_after_gaps_and_skips",
+  "tests/poa.rs#bytes_paths_and_rows_survive_overflow",
+]
+support = ["src/poa/tests/reference.rs", "src/poa/tests/check.rs"]
+requires = ["poa-embedding"]
+status = "partial"
+open = "An aligned text export can conflate a gap and a literal dash. Verify the optional-byte representation before formatting."
+review = "Test skip, reverse row iteration, remaining lengths and literal dash with a late inserted column."
+
+[poa-snapshot]
+claim = "Read-only calls cast no votes. A copied target retains its labels and edges after later additions or owner destruction."
+for_each = "Every borrowed DAG and successful snapshot, including a query on an older version."
+boundary = "Only the progressive owner carries paths, columns and counts. Frozen alignments preserve IDs, including recombinations and internal starts."
+assumes = "Copy all preparation arrays, including reach. Selection and query workers cannot mutate support through a shared borrow."
+case = "AT can cost six on a snapshot of ACT but zero after adding AT. Both answers can remain live."
+code = ["src/poa/mod.rs#snapshot", "src/poa/mod.rs#dag", "src/graph/dag.rs#try_clone", "src/graph/dag.rs#copy"]
+contract = "docs/graph.md#grow-the-graph"
+compare = [
+  "tests/poa.rs#standalone_dag_and_progressive_graph_agree",
+  "src/poa/tests/construction.rs#manual_dag_frozen_and_growing_graph_share_a_worker",
+]
+control = "Build a separate DAG and compare it with saved and evolving targets through later additions. The alignment engine is shared."
+tests = [
+  "tests/poa.rs#snapshot_supports_two_piece_queries_without_changing_the_builder",
+  "tests/poa.rs#query_clipping_uses_borrowed_and_owned_dags_read_only",
+  "tests/poa.rs#infix_placement_owns_both_cuts_across_retries",
+]
+support = ["src/poa/tests/check.rs"]
+requires = ["poa-transaction", "graph-dag"]
+status = "partial"
+open = "A frozen graph cannot recreate votes, read order or progressive column IDs."
+review = "Recheck independence and cut identities whenever graph storage or snapshot export changes."

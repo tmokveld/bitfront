@@ -1,0 +1,97 @@
+[path-ops]
+claim = "Steps consume one byte on each side for a substitution or match, only the query for an insertion and only the target for a deletion."
+for_each = "Valid returned or supplied runs and explicit origins whose cumulative offsets fit usize."
+boundary = "Reported spans are half-open. Use the actual start on each side. Free flanks and clips are outside the path. An empty exact span yields no run."
+assumes = "Backend operation names use the same conventions. Public run values supplied by callers must be valid."
+case = "An insertion at target offset 3 has target range 3..3, not 3..4."
+code = [
+  "src/path.rs#Op",
+  "src/path.rs#Run",
+  "src/path.rs#Alignment",
+  "src/path.rs#exact",
+  "src/path.rs#from_edlib",
+  "src/steps.rs#AlignmentSteps",
+  "src/steps.rs#steps",
+  "src/steps.rs#Steps",
+  "src/steps.rs#from_runs",
+  "src/steps.rs#next",
+]
+contract = "docs/alignment.md#reading-the-edit-path"
+compare = [
+  "src/tests/mapping.rs#project_both_paths_in_original_coordinates",
+  "src/tests/mapping.rs#project_local_paths_with_two_internal_origins",
+  "src/tests/batch.rs#partitions_and_workers_preserve_hits_misses_and_pair_errors",
+]
+control = "Expand runs by hand to paired and one-sided columns in both directions and compare consumption and mapping."
+support = ["src/tests/batch/oracle.rs"]
+status = "partial"
+open = "Run iteration trusts lengths. It cannot detect a caller supplying an origin for a different orientation."
+review = "Replay both directions and coalesced opposing gaps with a nonzero origin."
+
+[path-project]
+claim = "Mapping a byte returns the destination byte or gap at its column. Projecting a nonempty interval includes only columns between the two endpoint bytes inclusive."
+for_each = "Both directions of every valid alignment in original slice coordinates. Empty, reversed or partially uncovered source intervals return None."
+boundary = "Adjacent destination-only columns outside the source endpoints are excluded. A span entirely in a gap projects to an empty range. Position usize::MAX is outside every representable span."
+assumes = "Run offsets are valid. Only the destination can have a gap while consuming the selected source byte."
+case = "Two matched bytes separated by a deletion project together across that deletion. Projecting either alone excludes it."
+code = [
+  "src/steps.rs#query_to_target",
+  "src/steps.rs#target_to_query",
+  "src/steps.rs#project_query_range",
+  "src/steps.rs#project_target_range",
+  "src/steps.rs#project",
+  "src/steps.rs#mapped",
+]
+contract = "docs/alignment.md#mapping-bytes-and-ranges"
+compare = [
+  "src/tests/mapping.rs#project_both_paths_in_original_coordinates",
+  "src/tests/mapping.rs#project_local_paths_with_two_internal_origins",
+  "src/tests/mapping.rs#opposing_gaps_and_partial_runs_at_both_boundaries",
+]
+control = "Build independent column lists and count destination bytes between the selected source boundaries in either direction."
+tests = ["src/tests/mapping.rs#last_representable_boundary_needs_no_column_buffer"]
+requires = ["path-ops"]
+status = "partial"
+open = "Examples expand columns independently. No validation of caller-constructed inconsistent starts and lengths."
+review = "Review placements in both adjacent gap directions and exactly on or outside each endpoint."
+
+[path-cigar]
+claim = "Formatting coalesces adjacent runs by the requested output code and preserves total consumed lengths."
+for_each = "Standard and extended CIGAR on a finite valid run slice, including empty paths."
+boundary = "Standard M combines matches and mismatches. Extended = and X stay distinct. I and D never swap. Use u128 to sum across consecutive output codes."
+assumes = "Explicit run lengths describe aligned columns only. Supported platforms have at most 64-bit usize and slices bounded by isize::MAX bytes."
+case = "A match followed by a mismatch prints 2M or 1=1X. Two large caller runs can merge past usize::MAX."
+code = [
+  "src/path.rs#Cigar",
+  "src/path.rs#CigarFormat",
+  "src/path.rs#from_runs",
+  "src/path.rs#cigar",
+  "src/path.rs#fmt",
+]
+contract = "docs/alignment.md#reading-the-edit-path"
+tests = [
+  "src/tests/alignment.rs#cigar_merges_by_output_code_without_expanding_or_wrapping_runs",
+  "src/tests/alignment.rs#run_cigar_formats_only_the_selected_span",
+  "src/tests/local/two_piece.rs#clipped_mixed_path_cigar_and_original_coordinates",
+]
+requires = ["path-ops"]
+status = "partial"
+open = "Formatting alone does not validate symbols, score, spans or external CIGAR dialects."
+review = "Exercise adjacent different operations with the same code, large totals and an empty list."
+
+[path-stats]
+claim = "Path statistics count edits, gap starts and consumed bytes independently of any weighted score."
+for_each = "Valid positive runs whose total length fits usize and original query and target lengths before clipping."
+boundary = "Merge adjacent like gaps for opens. Identity uses matches over aligned columns. Coverage uses columns minus deletions for query, minus insertions for target. A zero denominator gives None."
+assumes = "The caller supplies lengths for the same sequences and orientation. Derived ratios use floating-point division."
+case = "Splitting a two-byte insertion into two adjacent runs leaves one opening. An empty path has undefined identity."
+code = ["src/stats.rs#AlignmentStats", "src/stats.rs#from_runs", "src/steps.rs#stats"]
+contract = "docs/cli.md#path-statistics"
+compare = ["src/tests/batch.rs#partitions_and_workers_preserve_hits_misses_and_pair_errors"]
+control = "Recount events and spans from returned columns in the batch oracle and compare reported statistics."
+tests = ["src/tests/batch.rs#adjacent_fragments_of_the_same_gap_open_only_once"]
+support = ["src/tests/batch/oracle.rs"]
+requires = ["path-ops"]
+status = "partial"
+open = "Caller-built invalid runs are outside the arithmetic contract. Different optimal paths can have different statistics."
+review = "Compare independently accumulated columns, split runs, absent denominators and clipped lengths."

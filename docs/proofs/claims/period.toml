@@ -1,0 +1,84 @@
+[period-bound]
+claim = "Folding the longer global input onto a verified period gives a lower bound over all vertical slope classes."
+for_each = "Each unequal-length trimmed pair with a literal period p≤64 satisfying the size and work guards."
+boundary = "Try each possible least vertical slope e. Deduct e per longer byte, retain positive vertical run lengths modulo p and require a mark for using that slope. Class f can be skipped only if f(n−m) cannot improve the current bound."
+assumes = "The repeat must hold to the last partial turn. Horizontal gaps keep both continuing prices. Steeper vertical runs remain in their copy. Minimize adjusted price then consumed span."
+case = "For aba against bb with X=4 and unit gaps the cheaper residue path uses five bytes of aba. Its adjusted bound is one while the true optimum costs three."
+code = [
+  "src/affine/grid/period.rs#period",
+  "src/affine/grid/period.rs#fold",
+  "src/affine/grid/period.rs#solve",
+  "src/affine/grid/period.rs#advance",
+  "src/affine/grid/period.rs#mark",
+  "src/affine/grid/period.rs#steep",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = [
+  "docs/proofs/period.md#partition-by-vertical-price",
+  "docs/proofs/period.md#compute-a-column-in-linear-time-in-the-period",
+]
+compare = [
+  "src/affine/grid/period/tests.rs#random_periods_against_absolute_costs",
+  "src/affine/grid/period/tests.rs#short_periods_allow_incomplete_turns_and_both_vertical_pieces",
+]
+control = "Check every accepted folded score against absolute global DP and the tiniest examples against all whole gap lengths."
+tests = ["src/affine/grid/period/tests.rs#a_period_must_hold_to_the_end_and_leave_no_history_after_scoring"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["grid-model"]
+status = "partial"
+open = "The relaxation can use more bytes than supplied and cannot by itself fix a path or a cutoff result."
+review = "Review first and last period comparisons, wrap at residue zero, equal slopes and a competing class that ties with a shorter lift."
+
+[period-labels]
+claim = "Signed packed labels preserve the order of adjusted prices and spans, with no alias to a finite path from an unreachable state."
+for_each = "Folded search with m<n≤1,000,000 and p≤64, two copies and at most 2²⁴ stored predecessor slots."
+boundary = "There are at most m+(m+1)p consumed query bytes, below 2²⁷. Pack with radix 2²⁷ and extract using Euclidean division. Finite values stay below 2⁶⁰ in magnitude, sentinels start at 2⁶¹."
+assumes = "Each adjusted byte contributes at most 127 in magnitude. Only pairs can decrease unreachable prices and they consume target letters. Keep the earliest minimizing shared origin at equal complete turns."
+case = "A negative adjusted pair price with a positive span would be unpacked incorrectly by truncating division."
+code = [
+  "src/affine/grid/period.rs#MAX",
+  "src/affine/grid/period.rs#UNIT",
+  "src/affine/grid/period.rs#INF",
+  "src/affine/grid/period.rs#Column",
+  "src/affine/grid/period.rs#mark",
+  "src/affine/grid/period.rs#solve",
+  "src/affine/grid/period.rs#fold",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/period.md#packed-arithmetic"]
+compare = ["src/affine/grid/period/tests.rs#random_periods_against_absolute_costs"]
+control = "Compare accepted folded answers and replay with absolute scalar scores on randomized periods. Internal losing labels remain unobserved."
+tests = ["src/affine/grid/period/tests.rs#a_period_must_hold_to_the_end_and_leave_no_history_after_scoring"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["period-bound"]
+status = "partial"
+open = "Random small cases do not cover the largest admissible packed value."
+review = "Recompute the magnitude and sentinel bounds if any dimension, tariff limit, stride or packed unit changes."
+
+[period-lift]
+claim = "An attaining marked residue path becomes an exact global result only if it fits the supplied longer input."
+for_each = "Each accepted folded score or trace, in either original orientation, with fixed trimmed flanks and any caller budget."
+boundary = "If span h≤n, add n−h whole-period bytes at the vertical run that changed copies. Restore e·n. If h>n decline without rejecting or narrowing the original problem."
+assumes = "Modulo endpoints agree. The marked gap uses the chosen slope. Trace the saved winning class, swap operations if needed and restore both literal flanks. A rolling call keeps no path."
+case = "The five-byte representative for aba against bb must decline. For ababa against bb the same representative fits."
+code = [
+  "src/affine/grid/period.rs#fold",
+  "src/affine/grid/period.rs#trace",
+  "src/affine/grid/period.rs#Trace",
+  "src/affine/compute/adaptive.rs#choose",
+  "src/affine/grid/trace.rs#visit",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/period.md#lift-or-decline"]
+compare = [
+  "src/affine/grid/period/tests.rs#a_better_residue_walk_may_exceed_the_available_length",
+  "src/affine/grid/period/tests.rs#short_periods_allow_incomplete_turns_and_both_vertical_pieces",
+  "src/affine/grid/period/tests.rs#random_periods_against_absolute_costs",
+]
+control = "Check the resulting absolute score and reprice scripts in both orientations. Include an example where the cheaper residue walk cannot fit."
+tests = ["src/affine/grid/period/tests.rs#a_period_must_hold_to_the_end_and_leave_no_history_after_scoring"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["period-labels"]
+status = "partial"
+open = "If a skipped tied class could lift, declining still requires the other exact search. No implication for free ends."
+review = "Replay both orientations, partial turns and an unliftable tied class, then alternate score and trace on one aligner."

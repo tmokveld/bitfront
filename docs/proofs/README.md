@@ -2,6 +2,9 @@
 
 A path costing three edits proves that three suffice. To prove that three are **necessary**, Bitfront has to rule out every cheaper path, including ones that skip a promising match or leave a narrow band.
 
+Use the [correctness inventory](coverage.md) to find the assumptions,
+source locations, tests and open questions for a particular decision.
+
 | Question | Worked example |
 | --- | --- |
 | [Can we split a global alignment without trusting the cuts?](certified-partitions.md) | Two different target partitions attain the same minimum. [Seed witnesses](certified-partitions.md#how-many-witnesses-must-survive) restrict where a cheaper placement could hide. |

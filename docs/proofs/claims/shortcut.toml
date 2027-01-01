@@ -1,0 +1,327 @@
+[shortcut-elementary]
+claim = "A global flanking script settles the optimum only when its complete price meets a lower bound on every rival class."
+for_each = "Equal or unequal fixed inputs after nonoverlapping matching flanks, within the admitted elementary price model."
+boundary = "Gapless price hX competes with 2g(1). A one-gap rival must allow every gap position. Handle d=1 separately from d≥2. Use wide arithmetic for two or three competing runs."
+assumes = "Removing identical pinned ends preserves some optimum with no gap open at the new boundaries. Work caps limit only the proof attempt. A tight-cutoff path must retain ordinary tie choices."
+case = "At X=6 and g(l)=4+3l two substitutions cost 12≤14. Three changes can instead cost 14 via two gaps."
+code = [
+  "src/affine/compute/cuts.rs#joined",
+  "src/affine/compute/cuts.rs#join",
+  "src/affine/compute/cuts.rs#substitutions",
+  "src/affine/compute/proof.rs#simple",
+  "src/affine/compute/proof.rs#changes",
+  "src/affine/compute/proof.rs#gap_limits",
+  "src/wavefront.rs#matching_ends",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/affine-proofs.md#bounded-proof-a-lower-bound-on-competing-alignments",
+  "docs/proofs/affine-proofs.md#why-the-bound-holds-for-two-or-more-runs",
+  "docs/proofs/affine-anchors.md#check-the-scores",
+]
+compare = [
+  "src/affine/compute/cuts/tests.rs#a_tight_cutoff_settles_a_score_but_never_picks_a_path",
+  "src/affine/compute/cuts/tests.rs#one_long_gap_with_a_few_changes_is_exact_at_every_cutoff",
+]
+control = "Compare forced settlements with a full scalar global recurrence and replay candidate scripts where produced."
+tests = [
+  "src/affine/grid/tests.rs#competing_splits_of_the_mandatory_gap",
+  "src/affine/grid/tests.rs#large_mismatches_do_not_wrap_shortcuts_or_forecasts",
+]
+support = ["src/affine/tests/oracle.rs", "fuzz/fuzz_targets/affine.rs"]
+requires = ["affine-one", "affine-literal"]
+status = "partial"
+open = "A lower bound on more runs does not minimize within the single-gap class. Unresolved cases need exact search."
+review = "Check drift one, a split tie, the substitution work cap, an unrepresentable rival and both orientations."
+
+[shortcut-locked]
+claim = "An exact central embedding can force its displacement by showing every cheaper path must preserve one of its unique disjoint words."
+for_each = "Fixed global endpoints, verified embedding at offset p strictly between 0 and d and positive disruption credit z."
+boundary = "Charge ed plus z=min(X,g(1)−e,4e) for each disrupted word. Require enough unique words to reach the script price. Exact occurrence of the whole span alone is insufficient."
+assumes = "Check complete bytes and every alternative occurrence including overlaps. An intact word separates the gap before it from the gap after it. Zero credit or insufficient words declines the proof."
+case = "A unique copy of a 24-byte AT repeat at offset two can cost 16 with both flanks. A single mismatch and one gap cost 15."
+code = [
+  "src/affine/compute/proof.rs#locked",
+  "src/affine/compute/proof.rs#simple",
+  "src/affine/grid.rs#disruption",
+  "src/affine/grid.rs#gap",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = [
+  "docs/proofs/affine-anchors.md#why-the-repeat-costs-less",
+  "docs/proofs/affine-anchors.md#how-many-words-can-a-cheaper-path-disrupt",
+  "docs/proofs/affine-anchors.md#forcing-a-displacement",
+]
+compare = ["src/affine/compute/cuts/tests.rs#full_table_at_production_word_lengths"]
+control = "Check the small locked or joined result and replay against the unrestricted complete-gap optimum."
+tests = [
+  "src/affine/grid/tests.rs#competing_splits_of_the_mandatory_gap",
+  "src/affine/compute/groups/tests.rs#two_flanking_gaps_keep_the_existing_split",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["shortcut-elementary"]
+status = "partial"
+open = "This excludes strictly cheaper rivals. No uniqueness of the winning script follows from it."
+review = "Check a second overlapping occurrence, a zero disruption price and an insufficient number of disjoint words."
+
+[shortcut-premiums]
+claim = "Separated marked groups may force distinct opening premiums beyond mandatory drift."
+for_each = "Fixed global rolling score or location with long-side surplus d, nonnegative openings and limited normalized prices."
+boundary = "Given a real script costing C, exclude all prices through min(K,C−1). Use the larger premium bound from two separator passes. Require strictly more unmarked bytes than the allowed separator."
+assumes = "P(l)=g(l)−e·l is nondecreasing and subadditive. Bound how many marked bytes can match. Each unmatched short byte costs at least min(X,2e) beyond drift and premiums."
+case = "Three 100-byte private runs separated first by just two ordinary bytes can need a second, tighter separator. Adding both passes double-counts openings."
+code = [
+  "src/affine/compute/groups.rs#gap",
+  "src/affine/compute/groups.rs#premium",
+  "src/affine/compute/groups.rs#groups",
+  "src/affine/compute/groups.rs#exclude",
+  "src/affine/compute/groups.rs#group_prices",
+  "src/affine/compute/groups.rs#insertion_groups",
+  "src/affine/compute/groups.rs#witness",
+  "src/affine/compute/adaptive.rs#long_runs",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/advanced-affine.md#charging-separate-openings"]
+compare = [
+  "src/affine/compute/groups/tests.rs#tighter_separator_distinguishes_two_nearby_insertions",
+  "src/affine/compute/groups/tests.rs#shared_markers_and_a_failed_witness",
+]
+control = "Compare marked-group decisions with unrestricted scalar global prices when gaps can share or separate openings."
+tests = [
+  "src/affine/compute/groups/tests.rs#unsupported_prices_leave_overflow_to_the_solver",
+  "src/affine/compute/groups/tests.rs#marked_chunks_preserve_separators_and_premiums",
+  "src/affine/compute/proof.rs#two_runs_can_exceed_the_score_limit",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["affine-drift"]
+status = "partial"
+open = "The rolling proof provides no gap positions. A failure to exclude a cheaper price cannot reject the request."
+review = "Check exact separator equality, used versus unused marks, the second pass and a failed witness."
+
+[shortcut-marks]
+claim = "Long-symbol counts and absent overlapping words conservatively bound how many marked positions can match."
+for_each = "Every supported mark pass in both orientations after identifying the shorter input."
+boundary = "Bound shared-symbol matches by the shorter count. With eight-byte windows allow up to eight marked matches per interruption. Skip the latter bound at zero charge."
+assumes = "Any nine consecutive matches have both final eight-byte words. A collision can conceal absence only. A deficit relaxation must refund positions that can actually match."
+case = "A block of identical marked symbols spanning a 16-byte comparison cannot contain an unmarked separator. The first eight bytes after an interruption can still match."
+code = [
+  "src/affine/compute/groups.rs#symbols",
+  "src/affine/compute/groups.rs#windows",
+  "src/affine/compute/groups.rs#forced",
+  "src/affine/compute/groups.rs#marked_chunks",
+  "src/affine/compute/groups.rs#repeated_prefix",
+  "src/affine/compute/groups.rs#resume",
+  "src/affine/grid/missing.rs#missing_ends",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/advanced-affine.md#where-the-marks-come-from"]
+compare = [
+  "src/affine/compute/groups/tests.rs#interrupted_windows_and_colliding_hashes",
+  "src/affine/compute/groups/tests.rs#shared_markers_and_a_failed_witness",
+]
+control = "Check both symbol and window probes against the unrestricted scalar price after interrupted or colliding runs."
+tests = [
+  "src/affine/compute/groups/tests.rs#marked_chunks_preserve_separators_and_premiums",
+  "src/affine/compute/groups/tests.rs#private_runs_on_both_axes",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["shortcut-premiums"]
+status = "partial"
+open = "Checks sample collisions and refunds. Other word lengths or overlapping counts require a fresh interruption bound."
+review = "Try partial blocks, one possible marked match, crossing words, a collision and a zero premium."
+
+[shortcut-forced]
+claim = "Only forced gap count, lengths and positions allow a separated script to bypass ordinary traceback."
+for_each = "Full untrimmed global inputs with a proposed two- to four-run embedding and positive maximal premium."
+boundary = "Exclude alternatives through the script cost inclusive. Private bytes force all inserted positions. Shared marks need an extra discounted byte, pinned intermediate displacements and both slide checks."
+assumes = "All short bytes must match. The independent intervening words must survive r openings using r+1 disjoint witnesses. Require unique placement on the competing displacement range."
+case = "Sliding a gap through a repeated flank can leave the same score and a different script. A certificate after trimming would miss that tie."
+code = [
+  "src/affine/compute/groups.rs#separated_script",
+  "src/affine/compute/groups/recovery.rs#recovery",
+  "src/affine/compute/groups/recovery.rs#private",
+  "src/affine/compute/groups/recovery.rs#unique",
+  "src/affine/compute/groups/recovery.rs#pinned",
+  "src/affine/compute/adaptive.rs#long_runs",
+  "src/affine/trace.rs#singletrack",
+]
+contract = "docs/alignment.md#charging-less-per-base-for-long-gaps"
+argument = ["docs/proofs/advanced-affine.md#when-the-gap-positions-are-forced"]
+compare = [
+  "src/affine/compute/groups/tests.rs#a_forced_script_replays_in_both_orientations",
+  "src/affine/compute/groups/tests.rs#sliding_or_swapping_gaps_requires_the_original_traceback",
+  "src/affine/compute/groups/tests.rs#the_shortest_interior_needs_three_disjoint_words",
+]
+control = "Compare accepted and declined separated scripts with scalar global scoring and replay in both directions."
+tests = ["src/affine/compute/groups/tests.rs#two_flanking_gaps_keep_the_existing_split"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["shortcut-marks", "front-leaf"]
+status = "partial"
+open = "Outside the structural conditions, use the original path solver even if the price is known."
+review = "Try a repeated flank, one too few witnesses, capped premium equality and swapped gaps."
+
+[shortcut-indel]
+claim = "An insertion/deletion-only problem can replace global affine price when the linear gap wins throughout the affordable domain and X≥2e."
+for_each = "Non-traced fixed global cost or location with an eligible zero-opening line of slope e, including two-piece crossovers."
+boundary = "Price one unequal pair as opposing single-byte gaps at cost 2e. Floor the normalized cutoff by e. Return only a representable affordable result multiplied back by e."
+assumes = "All cheaper or equally affordable rivals obey the linear model after any forced opposing displacement. Coverage of the full budget is required before rejecting."
+case = "A mismatch costing exactly two extensions ties two opposite gaps. The score can agree while match and gap choices differ."
+code = [
+  "src/affine/compute/adaptive.rs#linear",
+  "src/affine/compute/adaptive.rs#indel",
+  "src/affine/compute/adaptive.rs#long_runs",
+  "src/affine/mod.rs#through",
+  "src/affine/grid/indel.rs#indel",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/advanced-affine.md#when-only-insertions-and-deletions-matter",
+  "docs/proofs/advanced-affine.md#when-one-gap-formula-suffices",
+]
+compare = [
+  "src/affine/compute/adaptive.rs#insertion_deletion_reduction_has_an_inclusive_crossover",
+  "src/affine/grid/indel/tests.rs#scale_and_reuse_after_stripes_and_meetings",
+]
+control = "Check the reduced solve against scalar global prices with the original mismatch and both gap families."
+tests = ["src/affine/grid/indel/tests.rs#only_the_optimum_needs_to_fit"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["affine-piece"]
+status = "partial"
+open = "This reduction cannot choose a summary or a traced answer."
+review = "Test crossover at and above the allowed price, zero opening, mismatch equality and multiplication near the integer ceiling."
+
+[shortcut-heights]
+claim = "The indel frontier may conclude a hit at the first attainable gap count. Smaller or abandoned probes cannot reject a larger limit."
+for_each = "Affordable indel reductions with lengths m+d and m and either input longer."
+boundary = "For b unpaired shorter bytes require d+b on the long side. Test d,d+2,… in order. A meeting requires complementary counts and combined height at least m−b."
+assumes = "Dropping one byte on each side loses at most one matched pair. Clip virtual reaches to real diagonals. Only incomplete trials may abandon for low progress and missing words."
+case = "A narrow d-only frontier can miss a solution at d+2. No amount of dense mismatch at the ends excludes a long clean interior."
+code = [
+  "src/affine/grid/indel.rs#advance",
+  "src/affine/grid/indel.rs#forward",
+  "src/affine/grid/indel.rs#meet",
+  "src/affine/grid/indel.rs#indel",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/advanced-affine.md#when-only-insertions-and-deletions-matter"]
+compare = ["src/affine/grid/indel/tests.rs#scale_and_reuse_after_stripes_and_meetings"]
+control = "Compare repeated solves spanning frontier and stripe use with scalar global prices in the original scale."
+tests = [
+  "src/affine/grid/indel/tests.rs#a_too_narrow_frontier_cannot_reject_a_larger_budget",
+  "src/affine/grid/indel/tests.rs#dense_ends_only_abandon_a_speculative_meeting",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["shortcut-indel"]
+status = "partial"
+open = "The work estimate for switching to stripes does not prove exhaustion."
+review = "Check parity, an exact half split, a false negative from a shallow trial and continuation with the full bound."
+
+[shortcut-indel-stripe]
+claim = "Bit-parallel indel stripes integrate the exact full prefix price after frontier handoff."
+for_each = "Every supported stripe width including a partial last word, arbitrary bytes and a reused edge buffer."
+boundary = "Carry between adjacent bits and words. Read the outgoing bit at w−1, count only w valid bits and accumulate twice the popcount minus w. Remaining rows can each lower the price by at most one."
+assumes = "With mismatch replaced by two gaps, adjacent prices have opposite parity and differ by one. Reinitialize all boundaries and preserve the leading guard."
+case = "A 65-byte input needs a final one-bit block. Reading bit 63 there can drop a carry or count padding."
+code = ["src/affine/grid/indel.rs#stripes", "src/affine/grid/indel.rs#indel"]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/advanced-affine.md#when-only-insertions-and-deletions-matter"]
+compare = [
+  "src/affine/grid/indel/tests.rs#either_direction_and_partial_last_words",
+  "src/affine/grid/indel/tests.rs#scale_and_reuse_after_stripes_and_meetings",
+]
+control = "Compare forced stripe or meeting results against a full scalar global score in both directions."
+tests = ["src/affine/grid/indel/tests.rs#a_too_narrow_frontier_cannot_reject_a_larger_budget"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["shortcut-heights"]
+status = "partial"
+open = "Price-only recurrence. Tests on one machine do not establish every target's arithmetic and packing."
+review = "Force all tail widths, a long carry, both transpositions and dirty boundary reuse."
+
+[shortcut-forecast]
+claim = "A weighted forecast may lower the search ceiling only when it prices a complete feasible script or inherits a certified bound."
+for_each = "Adaptive global choice, including an early cut probe, unsuitable strip, wider forecast and restored common ends."
+boundary = "A clipped estimate is work advice only. Cover the selection threshold with the full forecast cap, including mandatory displacement. Retain the representation guard at the original scoring limit."
+assumes = "Every accepted script pays all remaining bytes and gaps. Prices capped for grid modelling have a real opposing-gap realization. A poor forecast cannot force its alignment."
+case = "If twice the ordinary crossover is below the compulsory gap, clipping there can make an incomplete second forecast look cheap."
+code = [
+  "src/affine/compute/adaptive.rs#forecast",
+  "src/affine/compute/adaptive.rs#crossover",
+  "src/affine/compute/adaptive.rs#choose",
+  "src/affine/compute/adaptive.rs#adaptive",
+  "src/affine/compute/dense.rs#script_bound",
+  "src/affine/compute.rs#solve_or_split",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/advanced-affine.md#keeping-a-complete-forecast"]
+compare = [
+  "src/affine/compute/adaptive.rs#a_clipped_second_forecast_cannot_limit_a_large_displacement",
+  "src/affine/tests.rs#global_script_estimate_never_fixes_the_path_or_the_cutoff",
+  "src/affine/tests.rs#global_scores_stay_exact_when_lookahead_supports_the_wrong_gaps",
+]
+control = "Use unrestricted scalar optima for cases where the forecast clips or the cheapest script changes shape."
+tests = ["src/affine/compute/adaptive.rs#keep_complete_forecasts_for_the_selected_solver"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["shortcut-elementary"]
+status = "partial"
+open = "A witness is only an upper bound. Ordinary solver selection and work estimates are outside the correctness argument."
+review = "Test an unfinished first and second pass, large compulsory drift and a cheap shifted alignment with misleading lookahead."
+
+[shortcut-screen]
+claim = "A global unit-distance miss can certify a weighted cutoff miss only at a bound implied by the weighted budget."
+for_each = "Fixed global trimmed lengths with absolute difference d, affordable D=g(d), least extension e and positive mismatch X."
+boundary = "Test d+floor((K−D)/min(X,e)). A miss excludes weighted hits. A unit hit proves no weighted hit. An ordered literal subsequence may justify skipping this test."
+assumes = "The unit backend uses the same literal bytes and a complete inclusive cutoff. Matching r ordered pairs witnesses unit price at most n+m−2r even for an unfinished forecast."
+case = "ACGTAC to ACGATGC at X=6, open 4 and extension 3 has unit lower estimate 10 but weighted optimum 13."
+code = [
+  "src/affine/compute/adaptive.rs#choose",
+  "src/affine/compute/adaptive.rs#forecast",
+  "src/affine/compute/dense.rs#script_bound",
+  "src/affine/compute.rs#solve_or_split",
+  "Cargo.toml",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = [
+  "docs/proofs/advanced-affine.md#rejecting-an-affine-cutoff-with-unit-edits",
+  "docs/proofs/advanced-affine.md#when-to-ask-the-unit-question",
+]
+compare = [
+  "src/affine/compute/cuts/tests.rs#a_tight_cutoff_settles_a_score_but_never_picks_a_path",
+  "src/affine/tests.rs#global_script_estimate_never_fixes_the_path_or_the_cutoff",
+]
+control = "Use scalar affine scores at tight limits without applying the unit-cost screen."
+tests = ["src/affine/compute/adaptive.rs#a_shift_can_be_cheaper_to_price_than_to_screen"]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["shortcut-forecast", "unit-backend"]
+status = "partial"
+open = "This branch trusts the unit dependency's bounded contract. Witness length or skipped work cannot certify a weighted optimum."
+review = "Check K=D and the next rounding boundary. Force an affordable unit hit with an unaffordable weighted price."
+
+[shortcut-trial]
+claim = "Only complete weighted exhaustion at the active caller limit or an independently justified bound may terminate a failed adaptive trial."
+for_each = "Global rolling or traced selection, deterministic representation declines and temporary reservation failures."
+boundary = "Reject when disjoint missing words force strict excess. A full bounded trial may reject at K. A miss at B<K retries. Never use a cutoff-only rolling success to select traceback ties."
+assumes = "A successful price is globally minimal over all cheaper levels. A trace needs sufficient history or the normal recovery. Distinguish deterministic layout limits from transient allocation errors."
+case = "A tight probe can have the right price and a different tied script. Using its result only on bounded calls can change the path at exact cutoff."
+code = [
+  "src/affine/compute/adaptive.rs#trial_limit",
+  "src/affine/compute/adaptive.rs#rolling",
+  "src/affine/compute/adaptive.rs#bounded",
+  "src/affine/compute/adaptive.rs#choose",
+  "src/affine/compute/adaptive.rs#declined",
+  "src/affine/grid/missing.rs#disjoint",
+  "src/affine/compute/cuts.rs#join",
+]
+contract = "docs/alignment.md#affine-gap-penalties"
+argument = ["docs/proofs/advanced-affine.md#finishing-a-bounded-trial"]
+compare = ["src/affine/compute/cuts/tests.rs#a_tight_cutoff_settles_a_score_but_never_picks_a_path"]
+control = "Compare the settled call at consecutive bounds with the scalar global price and replayed script."
+tests = [
+  "src/affine/compute/adaptive.rs#only_deterministic_limits_can_change_traceback",
+  "src/affine/compute/adaptive.rs#a_dense_trial_can_cover_a_long_failed_request",
+  "src/affine/grid/tests.rs#cheap_shift_can_finish_inside_a_trial",
+]
+support = ["src/affine/tests/oracle.rs"]
+requires = ["shortcut-screen", "front-events", "front-rings"]
+status = "partial"
+open = "Timing heuristics can change which trial runs. The unknown branch still needs a full exact route."
+review = "Check inclusive and one-short misses, a transient failure on a trace, and successful cutoff invariance."
