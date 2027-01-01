@@ -4,7 +4,7 @@
 use crate::{Error, Result};
 use bitfront::{
     CigarFormat, Op,
-    graph::{Placement, batch},
+    graph::{Strand, StrandPlacement},
 };
 use std::{
     ffi::c_char,
@@ -33,7 +33,7 @@ pub(super) struct Run {
 }
 
 struct Row {
-    placement: Placement,
+    placement: StrandPlacement,
     cigar: Range<usize>,
 }
 
@@ -54,7 +54,10 @@ pub(super) struct Results {
 }
 
 impl Results {
-    pub fn new(answers: Vec<Result<Option<Placement>, batch::Error>>) -> Result<Self> {
+    pub fn new<P: Into<StrandPlacement>, E: Into<Error>>(
+        answers: impl IntoIterator<Item = Result<Option<P>, E>, IntoIter: ExactSizeIterator>,
+    ) -> Result<Self> {
+        let answers = answers.into_iter();
         let mut cigars = Cigars::default();
         let mut rows = Vec::new();
         rows.try_reserve_exact(answers.len())
@@ -64,6 +67,7 @@ impl Results {
                 Ok(None) => Err(Error::Miss),
                 Err(e) => Err(e.into()),
                 Ok(Some(placement)) => {
+                    let placement = placement.into();
                     let start = cigars.0.len();
                     write!(cigars, "{}\0", placement.cigar(CigarFormat::Extended))
                         .map_err(|_| Error::Overflow)?;
@@ -90,14 +94,18 @@ impl Results {
             .map_err(|e| *e)
     }
 
+    pub fn strand(&self, index: usize) -> Result<Strand> {
+        Ok(self.row(index)?.placement.strand)
+    }
+
     pub fn get(&self, index: usize) -> Result<Hit> {
         let row = self.row(index)?;
-        let p = &row.placement;
+        let p = &row.placement.oriented;
         let a = &p.alignment;
         Ok(Hit {
             score: a.score as u64,
-            query_start: a.query.start,
-            query_end: a.query.end,
+            query_start: row.placement.query.start,
+            query_end: row.placement.query.end,
             start_cut: p.start,
             end_cut: p.end,
             walk_len: a.walk.len(),
@@ -110,6 +118,7 @@ impl Results {
     pub fn vertex(&self, index: usize, position: usize) -> Result<usize> {
         self.row(index)?
             .placement
+            .oriented
             .alignment
             .walk
             .get(position)
@@ -118,7 +127,7 @@ impl Results {
     }
 
     pub fn run(&self, index: usize, position: usize) -> Result<Run> {
-        let a = &self.row(index)?.placement.alignment;
+        let a = &self.row(index)?.placement.oriented.alignment;
         let r = a.runs.get(position).ok_or(Error::Index)?;
         let op = match r.op {
             Op::Match => b'=',

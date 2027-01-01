@@ -31,9 +31,26 @@ fn graph_layouts() {
     fields!(Node,16,id:0,byte:8);
     fields!(Edge,16,from:0,to:8);
     fields!(Bound,16,cutoff:0,has_cutoff:8,reserved:12);
+    fields!(strands::Score,16,score:0,status:8,strand:12);
     fields!(Hit,72,score:0,query_start:8,query_end:16,start_cut:24,end_cut:32,
         walk_len:40,run_count:48,cigar:56,cigar_len:64);
     fields!(Run,16,len:0,op:8,reserved:12);
+}
+
+fn options(mode: u32, scoring: u32) -> Options {
+    Options {
+        mode,
+        scoring,
+        reward: 4,
+        mismatch: 3,
+        gap_open: 1,
+        gap_extend: 3,
+        second_gap_open: 7,
+        second_gap_extend: 1,
+        target_prefix: 2,
+        target_suffix: 5,
+        ..Options::default()
+    }
 }
 
 fn scalar(d: &Dag, o: Options, q: &[u8]) -> Placement {
@@ -160,19 +177,7 @@ fn graph_operations_match_all_public_objectives_on_gfa_and_snapshot() {
                     if mode == 5 && scoring == 0 {
                         continue;
                     }
-                    let o = Options {
-                        mode,
-                        scoring,
-                        reward: 4,
-                        mismatch: 3,
-                        gap_open: 1,
-                        gap_extend: 3,
-                        second_gap_open: 7,
-                        second_gap_extend: 1,
-                        target_prefix: 2,
-                        target_suffix: 5,
-                        ..Options::default()
-                    };
+                    let o = options(mode, scoring);
                     let mut results = ptr::null_mut();
                     let mut scores = [const { MaybeUninit::uninit() }; 7];
                     let n = inputs.len();
@@ -225,5 +230,121 @@ fn graph_operations_match_all_public_objectives_on_gfa_and_snapshot() {
             }
             bitfront_graph_free(g);
         }
+    }
+}
+
+#[test]
+fn stranded_entry_points_preserve_ordinary_winners() {
+    use strands::*;
+    let gfa = include_bytes!("../../../tests/fixtures/graph/branch.gfa");
+    let t = Target::read_gfa(&gfa[..]).unwrap();
+    let pairs: [(&[u8], &[u8]); 7] = [
+        (b"", b""),
+        (b"ACT", b"AGT"),
+        (b"GTCC", b"GGAC"),
+        (b"AGT", b"ACT"),
+        (b"TTTGTCCA", b"TGGACAAA"),
+        (b"ACGT", b"ACGT"),
+        (b"TTAGNNNNNNNTCC", b"GGANNNNNNNCTAA"),
+    ];
+    let queries = pairs.map(|(f, _)| bytes(f));
+    let mut g = ptr::null_mut();
+    // SAFETY: the input graph and queries outlive each call. All output
+    // slots are disjoint and only read on success, handles freed once.
+    unsafe {
+        assert_eq!(bitfront_graph_read(bytes(gfa), &mut g), OK);
+        for mode in [0, 1, 3, 4, 5] {
+            for scoring in 0..=2 {
+                if mode == 5 && scoring == 0 {
+                    continue;
+                }
+                let o = options(mode, scoring);
+                for policy in 1..=3 {
+                    let mut results = ptr::null_mut();
+                    let mut scores = [const { MaybeUninit::<Score>::uninit() }; 7];
+                    let n = queries.len();
+                    assert_eq!(
+                        bitfront_graph_score_many_stranded(
+                            g,
+                            queries.as_ptr(),
+                            n,
+                            &o,
+                            ptr::null(),
+                            policy,
+                            scores.as_mut_ptr().cast()
+                        ),
+                        OK
+                    );
+                    assert_eq!(
+                        bitfront_graph_align_many_stranded(
+                            g,
+                            queries.as_ptr(),
+                            n,
+                            &o,
+                            ptr::null(),
+                            policy,
+                            &mut results
+                        ),
+                        OK
+                    );
+                    assert_eq!(bitfront_graph_results_count(results), n);
+                    for (i, (q, rc)) in pairs.iter().enumerate() {
+                        let f = scalar(t.dag(), o, q);
+                        let mut r = scalar(t.dag(), o, rc);
+                        let a = &mut r.alignment;
+                        a.query = q.len() - a.query.end..q.len() - a.query.start;
+                        let better = if mode == 4 {
+                            a.score > f.alignment.score
+                        } else {
+                            a.score < f.alignment.score
+                        };
+                        let (sign, expected) = if policy == 3 || (policy == 2 && better) {
+                            (-1, r)
+                        } else {
+                            (1, f)
+                        };
+                        let score = scores[i].assume_init_read();
+                        let value = expected.alignment.score as u64;
+                        assert_eq!((score.status, score.score, score.strand), (OK, value, sign));
+                        let mut direction = 0;
+                        assert_eq!(
+                            bitfront_graph_results_strand(results, i, &mut direction),
+                            OK
+                        );
+                        assert_eq!(direction, sign);
+                        compare(results, i, &expected);
+                        let bound = Options {
+                            has_cutoff: 1,
+                            cutoff: value,
+                            ..o
+                        };
+                        let mut s = MaybeUninit::uninit();
+                        let mut one = ptr::null_mut();
+                        assert_eq!(
+                            bitfront_graph_score_stranded(
+                                g,
+                                queries[i],
+                                &bound,
+                                policy,
+                                s.as_mut_ptr()
+                            ),
+                            OK
+                        );
+                        let s = s.assume_init();
+                        assert_eq!((s.status, s.score, s.strand), (OK, value, sign));
+                        assert_eq!(
+                            bitfront_graph_align_stranded(g, queries[i], &bound, policy, &mut one),
+                            OK
+                        );
+                        assert_eq!(bitfront_graph_results_strand(one, 0, &mut direction), OK);
+                        assert_eq!(direction, sign);
+                        compare(one, 0, &expected);
+                        bitfront_graph_results_free(one);
+                    }
+                    bitfront_graph_results_free(results);
+                }
+            }
+        }
+        bitfront_graph_free(g);
     }
 }

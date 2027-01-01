@@ -147,6 +147,16 @@ static void recoverable_slots(void) {
     }
     bitfront_graph_results_free(r);
     CHECK(bitfront_graph_align(g, q[2], &o, &r) == BITFRONT_OVERFLOW && !r);
+    const bitfront_bytes dna[] = {empty, text("A"), text("AA"), text("AA"), empty};
+    bitfront_graph_score_result selected[5];
+    CHECK(bitfront_graph_score_many_stranded(g, dna, 5, &o, b, BITFRONT_STRANDS_BOTH, selected) == BITFRONT_OK);
+    CHECK(bitfront_graph_align_many_stranded(g, dna, 5, &o, b, BITFRONT_STRANDS_BOTH, &r) == BITFRONT_OK);
+    for (size_t i = 0; i < 5; ++i) {
+        CHECK(selected[i].status == status[i] && selected[i].score == scores[i].score);
+        CHECK(selected[i].strand == (status[i] == BITFRONT_OK ? BITFRONT_FORWARD : 0));
+        CHECK(bitfront_graph_results_get(r, i, &h) == status[i]);
+    }
+    bitfront_graph_results_free(r);
     o.mode = BITFRONT_ENDS_FREE;
     o.gap_extend = 1;
     o.query_prefix = 1;
@@ -214,7 +224,142 @@ static void malformed(void) {
     CHECK(BITFRONT_INVALID_GRAPH == -7 && *bitfront_status_message(BITFRONT_INVALID_GRAPH));
 }
 
+static void strands(void) {
+    bitfront_graph *g = load_fixture(GRAPH_FIXTURES "/branch.gfa");
+    bitfront_options o;
+    bitfront_graph_results *batch, *r;
+    bitfront_graph_hit h;
+    int32_t strand;
+    const uint32_t both = BITFRONT_STRANDS_BOTH;
+    const bitfront_bytes q[] = {
+        text("GTCC"), text("ACT"), text("AGT"), text("NN"), text("GU"),
+        {(const uint8_t *)"G\0C", 3}, empty, text("GGAC")
+    };
+    const bitfront_graph_bound limits[] = {
+        {0,1,0}, {0,0,0}, {0,1,0}, {0,1,0}, {0,0,0}, {0,1,0}, {0,0,0}, {0,1,0}
+    };
+    const bitfront_status statuses[] = {
+        BITFRONT_OK, BITFRONT_OK, BITFRONT_OK, BITFRONT_MISS,
+        BITFRONT_INVALID_DNA, BITFRONT_INVALID_DNA, BITFRONT_OK, BITFRONT_OK
+    };
+    bitfront_graph_score_result scores[8], s, other[8];
+    CHECK(bitfront_options_init(&o, sizeof o) == BITFRONT_OK);
+    o.mode = BITFRONT_INFIX;
+    CHECK(bitfront_graph_score_many_stranded(g, q, 8, &o, limits, both, scores) == BITFRONT_OK);
+    CHECK(bitfront_graph_align_many_stranded(g, q, 8, &o, limits, both, &batch) == BITFRONT_OK);
+    CHECK(bitfront_graph_align_stranded(g, q[1], &o, BITFRONT_STRANDS_REVERSE, &r) == BITFRONT_OK);
+    exact_branch(r, 0, 2);
+    CHECK(bitfront_graph_results_strand(r, 0, &strand) == BITFRONT_OK && strand == BITFRONT_REVERSE);
+    bitfront_graph_results_free(r);
+    CHECK(bitfront_graph_score_stranded(g, q[5], &o, BITFRONT_STRANDS_FORWARD, &s) == BITFRONT_OK);
+    CHECK(s.strand == BITFRONT_FORWARD && s.score == 1 && s.status == BITFRONT_OK);
+    CHECK(bitfront_graph_score_stranded(g, q[4], &o, both, &s) == BITFRONT_INVALID_DNA);
+    CHECK(bitfront_graph_align_stranded(g, q[5], &o, both, &r) == BITFRONT_INVALID_DNA && !r);
+    CHECK(bitfront_graph_align_stranded(g, q[0], &o, BITFRONT_STRANDS_AUTO, &r) == BITFRONT_INVALID_OPTIONS && !r);
+    CHECK(bitfront_graph_score_stranded(g, empty, &o, UINT32_MAX, &s) == BITFRONT_INVALID_OPTIONS);
+    CHECK(bitfront_graph_score_stranded(g, bad, &o, both, &s) == BITFRONT_INVALID_ARGUMENT);
+    CHECK(bitfront_graph_score_stranded(g, empty, &o, both, NULL) == BITFRONT_INVALID_ARGUMENT);
+    CHECK(bitfront_graph_score_many_stranded(g, NULL, 0, NULL, NULL, both, NULL) == BITFRONT_OK);
+    CHECK(bitfront_graph_align_many_stranded(g, q, 8, &o, NULL, 0, &r) == BITFRONT_INVALID_OPTIONS && !r);
+    CHECK(bitfront_graph_align_many_stranded(g, &bad, 1, NULL, NULL, both, &r) == BITFRONT_INVALID_ARGUMENT && !r);
+    o.has_cutoff = 1;
+    CHECK(bitfront_graph_score_many_stranded(g, q, 8, &o, limits, both, other) == BITFRONT_INVALID_OPTIONS);
+    CHECK(bitfront_graph_align_stranded(g, q[3], &o, both, &r) == BITFRONT_MISS && !r);
+    bitfront_graph_free(g);
+
+    CHECK(bitfront_graph_results_count(batch) == 8);
+    exact_branch(batch, 1, 1);
+    exact_branch(batch, 2, 2);
+    for (size_t i = 0; i < 8; ++i) {
+        CHECK(scores[i].status == statuses[i] && scores[i].score == 0);
+        CHECK(bitfront_graph_results_strand(batch, i, &strand) == statuses[i]);
+        CHECK(bitfront_graph_results_get(batch, i, &h) == statuses[i]);
+        if (statuses[i] == BITFRONT_OK) {
+            CHECK(scores[i].strand == strand && h.score == 0);
+            CHECK(strand == (i ? BITFRONT_FORWARD : BITFRONT_REVERSE));
+            if (i == 0) CHECK(h.query_start == 0 && h.query_end == 4 && !strcmp(h.cigar, "4="));
+        } else {
+            CHECK(!scores[i].strand);
+        }
+    }
+    CHECK(bitfront_graph_results_strand(batch, 8, &strand) == BITFRONT_OUT_OF_RANGE);
+    CHECK(bitfront_graph_results_strand(batch, 0, NULL) == BITFRONT_INVALID_ARGUMENT);
+    CHECK(bitfront_graph_results_strand(NULL, 0, &strand) == BITFRONT_INVALID_ARGUMENT);
+    bitfront_graph_results_free(batch);
+    CHECK(BITFRONT_INVALID_DNA == -8 && strstr(bitfront_status_message(BITFRONT_INVALID_DNA), "DNA"));
+}
+
+static void reverse_hit(bitfront_graph *g, const char *q, bitfront_options *o,
+                        size_t start, size_t end, const char *cigar) {
+    bitfront_graph_results *r;
+    bitfront_graph_score_result s;
+    bitfront_graph_hit h;
+    bitfront_graph_run run;
+    int32_t strand;
+    CHECK(bitfront_graph_score_stranded(g, text(q), o, BITFRONT_STRANDS_BOTH, &s) == BITFRONT_OK);
+    CHECK(s.status == BITFRONT_OK && s.score == o->cutoff && s.strand == BITFRONT_REVERSE);
+    CHECK(bitfront_graph_align_stranded(g, text(q), o, BITFRONT_STRANDS_BOTH, &r) == BITFRONT_OK);
+    CHECK(bitfront_graph_results_strand(r, 0, &strand) == BITFRONT_OK && strand == s.strand);
+    CHECK(bitfront_graph_results_get(r, 0, &h) == BITFRONT_OK && h.score == s.score);
+    CHECK(h.query_start == start && h.query_end == end && !strcmp(h.cigar, cigar));
+    if (h.run_count == 3) {
+        CHECK(bitfront_graph_results_run(r, 0, 1, &run) == BITFRONT_OK);
+        CHECK(run.op == (strchr(cigar, 'I') ? 'I' : 'D'));
+    }
+    bitfront_graph_results_free(r);
+}
+
+static void clipped_and_gapped(void) {
+    bitfront_graph *g = load_fixture(GRAPH_FIXTURES "/ggac.gfa");
+    bitfront_options o;
+    bitfront_graph_score_result s;
+    CHECK(bitfront_options_init(&o, sizeof o) == BITFRONT_OK);
+    o.mode = BITFRONT_LOCAL;
+    o.has_cutoff = 1;
+    o.cutoff = 8;
+    reverse_hit(g, "TTTGTCCA", &o, 3, 7, "4=");
+    o.cutoff = 9;
+    CHECK(bitfront_graph_score_stranded(g, text("TTTGTCCA"), &o, BITFRONT_STRANDS_BOTH, &s) == BITFRONT_MISS);
+    o.mode = BITFRONT_ENDS_FREE;
+    o.scoring = BITFRONT_AFFINE;
+    o.query_suffix = 2;
+    o.cutoff = 0;
+    reverse_hit(g, "GTCCAA", &o, 0, 4, "4=");
+    o.mode = BITFRONT_GLOBAL;
+    o.query_suffix = 0;
+    o.mismatch = 2;
+    o.gap_open = 5;
+    o.gap_extend = 1;
+    o.cutoff = 6;
+    reverse_hit(g, "GATCC", &o, 0, 5, "3=1I1=");
+    o.cutoff = 5;
+    CHECK(bitfront_graph_score_stranded(g, text("GATCC"), &o, BITFRONT_STRANDS_BOTH, &s) == BITFRONT_MISS);
+    o.scoring = BITFRONT_TWO_PIECE;
+    o.gap_open = 0;
+    o.gap_extend = 3;
+    o.second_gap_open = 4;
+    o.second_gap_extend = 1;
+    o.cutoff = 9;
+    reverse_hit(g, "GTAAAAACC", &o, 0, 9, "2=5I2=");
+    bitfront_graph_free(g);
+    g = load_fixture(GRAPH_FIXTURES "/ggatc.gfa");
+    o.scoring = BITFRONT_AFFINE;
+    o.gap_open = 5;
+    o.gap_extend = 1;
+    o.cutoff = 6;
+    reverse_hit(g, "GTCC", &o, 0, 4, "3=1D1=");
+    bitfront_graph_free(g);
+    g = load_fixture(GRAPH_FIXTURES "/acg.gfa");
+    o.mode = BITFRONT_ENDS_FREE;
+    o.query_prefix = 1;
+    o.cutoff = 0;
+    reverse_hit(g, "ACGT", &o, 1, 4, "3=");
+    bitfront_graph_free(g);
+}
+
 int main(void) {
+    strands();
+    clipped_and_gapped();
     mapped();
     frozen();
     recoverable_slots();

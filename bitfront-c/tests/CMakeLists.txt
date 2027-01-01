@@ -55,9 +55,11 @@ consume(graph_cxx_static graph.cpp bitfront::bitfront_static Threads::Threads)
 
 # Use only sources shipped in the installed SDK, including after relocation.
 get_filename_component(sdk "${bitfront_DIR}/../../.." ABSOLUTE)
-foreach(example IN ITEMS distance alignment search graph)
+foreach(example IN ITEMS distance alignment search graph graph_strands)
     consume(example_${example} "${sdk}/share/bitfront/examples/${example}.c" bitfront::bitfront)
 endforeach()
+
+consume(example_graph_strands_cpp "${sdk}/share/bitfront/examples/graph_strands.cpp" bitfront::bitfront)
 
 # Link the frozen caller once. Never embed the SDK path: the loader must use
 # the copy beside the executable, not silently fall back to the old SDK.

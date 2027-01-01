@@ -23,6 +23,12 @@ RECORD(bitfront_graph_bound, 16);
 FIELD(bitfront_graph_bound, cutoff, 0, uint64_t);
 FIELD(bitfront_graph_bound, has_cutoff, 8, uint32_t);
 FIELD(bitfront_graph_bound, reserved, 12, uint32_t);
+RECORD(bitfront_graph_score_result, 16);
+FIELD(bitfront_graph_score_result, score, 0, uint64_t);
+FIELD(bitfront_graph_score_result, status, 8, bitfront_status);
+FIELD(bitfront_graph_score_result, strand, 12, int32_t);
+static_assert(BITFRONT_STRANDS_FORWARD == 1 && BITFRONT_STRANDS_BOTH == 2 && BITFRONT_STRANDS_REVERSE == 3);
+static_assert(BITFRONT_FORWARD == 1 && BITFRONT_REVERSE == -1);
 RECORD(bitfront_graph_hit, 72);
 FIELD(bitfront_graph_hit, score, 0, uint64_t);
 FIELD(bitfront_graph_hit, query_start, 8, size_t);
@@ -49,6 +55,8 @@ static bitfront_graph *target() {
 }
 
 static void inspect(const bitfront_graph_results *r) {
+    int32_t strand;
+    CHECK(bitfront_graph_results_strand(r, 0, &strand) == BITFRONT_OK && strand == BITFRONT_FORWARD);
     bitfront_graph_hit hit;
     CHECK(bitfront_graph_results_get(r, 0, &hit) == BITFRONT_OK);
     CHECK(hit.score == 0 && hit.walk_len == 3);
@@ -82,6 +90,15 @@ int main() {
                 CHECK(bitfront_graph_align_many(graph, queries, 3, nullptr, nullptr, &batch) == BITFRONT_OK);
                 inspect(batch);
                 bitfront_graph_results_free(batch);
+                CHECK(bitfront_graph_align_many_stranded(graph, queries, 3, nullptr, nullptr,
+                                                         BITFRONT_STRANDS_FORWARD, &batch) == BITFRONT_OK);
+                inspect(batch);
+                bitfront_graph_results_free(batch);
+                bitfront_graph_score_result selected[3];
+                CHECK(bitfront_graph_score_many_stranded(graph, queries, 3, nullptr, nullptr,
+                                                         BITFRONT_STRANDS_BOTH, selected) == BITFRONT_OK);
+                CHECK(selected[0].status == BITFRONT_INVALID_DNA && selected[1].status == BITFRONT_INVALID_DNA);
+                CHECK(selected[2].status == BITFRONT_OK && selected[2].strand == BITFRONT_FORWARD);
             }
         });
     }

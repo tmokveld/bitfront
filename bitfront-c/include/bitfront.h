@@ -30,6 +30,7 @@ typedef int32_t bitfront_status;
 #define BITFRONT_OUT_OF_RANGE     (-5) /* result index out of bounds */
 #define BITFRONT_PANIC            (-6) /* internal failure */
 #define BITFRONT_INVALID_GRAPH    (-7) /* graph data, topology or ID */
+#define BITFRONT_INVALID_DNA      (-8) /* query byte outside DNA IUPAC */
 
 /* The ABI major is independent of the package version. Existing ABI 1
  * binaries can load newer ABI 1 libraries on the same platform. Version and
@@ -269,10 +270,50 @@ bitfront_status bitfront_graph_align_many(const bitfront_graph *graph, const bit
                                           size_t count, const bitfront_options *options,
                                           const bitfront_graph_bound *bounds, bitfront_graph_results **out);
 
+/* Query orientation on the same forward graph. Pass STRANDS_FORWARD
+ * (all literal bytes), STRANDS_REVERSE (graph only), or STRANDS_BOTH.
+ * STRANDS_AUTO is invalid here. Reverse and both validate the entire
+ * query as DNA IUPAC letters, upper or lower case, excluding U. The
+ * reverse complement preserves case. Bytes still compare literally.
+ * BOTH minimizes cost or maximizes local similarity, preferring forward
+ * on ties. A failure on either strand fails that query. Free query
+ * prefix and suffix limits always refer to the original input. */
+#define BITFRONT_STRANDS_REVERSE 3u
+
+typedef struct bitfront_graph_score_result {
+    uint64_t score;
+    bitfront_status status;
+    int32_t strand; /* BITFRONT_FORWARD or BITFRONT_REVERSE on OK */
+} bitfront_graph_score_result;
+
+/* A single call returns the status directly. The score output is valid
+ * only on OK and then also carries OK. The two batch calls use the same
+ * descriptor and bound rules as graph_score_many and graph_align_many.
+ * Check the call status first. On success each query has its own status,
+ * including MISS, INVALID_DNA, INVALID_OPTIONS or OVERFLOW. Non-OK score
+ * slots have both score and strand zero. Path results use the existing
+ * accessors and graph_results_free. No second free is needed. */
+bitfront_status bitfront_graph_score_stranded(
+    const bitfront_graph *graph, bitfront_bytes query, const bitfront_options *options,
+    uint32_t strands, bitfront_graph_score_result *out);
+bitfront_status bitfront_graph_align_stranded(
+    const bitfront_graph *graph, bitfront_bytes query, const bitfront_options *options,
+    uint32_t strands, bitfront_graph_results **out);
+bitfront_status bitfront_graph_score_many_stranded(
+    const bitfront_graph *graph, const bitfront_bytes *queries, size_t count,
+    const bitfront_options *options, const bitfront_graph_bound *bounds,
+    uint32_t strands, bitfront_graph_score_result *out);
+bitfront_status bitfront_graph_align_many_stranded(
+    const bitfront_graph *graph, const bitfront_bytes *queries, size_t count,
+    const bitfront_options *options, const bitfront_graph_bound *bounds,
+    uint32_t strands, bitfront_graph_results **out);
+
 /* A graph hit owns no memory. Its extended CIGAR is borrowed until
  * graph_results_free, even after graph_free. An empty CIGAR still points
  * to a NUL. Cuts are stable IDs immediately before and after the walk.
- * Query offsets alone are half-open byte coordinates. */
+ * Query offsets are half-open byte coordinates in the original query.
+ * On BITFRONT_REVERSE replay the reverse complement of that slice.
+ * Walk, runs and CIGAR always follow the forward graph. */
 typedef struct bitfront_graph_hit {
     uint64_t score;
     size_t query_start;
@@ -298,6 +339,10 @@ typedef struct bitfront_graph_run {
 size_t bitfront_graph_results_count(const bitfront_graph_results *results); /* NULL gives 0 */
 bitfront_status bitfront_graph_results_get(const bitfront_graph_results *results,
                                            size_t index, bitfront_graph_hit *out);
+/* Same row status as graph_results_get. On OK write BITFRONT_FORWARD
+ * (also for legacy alignment calls) or BITFRONT_REVERSE. */
+bitfront_status bitfront_graph_results_strand(const bitfront_graph_results *results,
+                                              size_t index, int32_t *out);
 bitfront_status bitfront_graph_results_vertex(const bitfront_graph_results *results,
                                               size_t index, size_t position, size_t *out);
 bitfront_status bitfront_graph_results_run(const bitfront_graph_results *results,
