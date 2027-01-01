@@ -149,7 +149,11 @@ impl std::error::Error for StrandError {
 // Search accepts U and produces capitals. Restrict its table to DNA
 // and preserve the case of each byte. Zero is never a legal complement.
 pub(super) fn complement(byte: u8) -> u8 {
-    const DNA: [u8; 256] = {
+    // Keep the ASCII letters together in one aligned 64-byte block.
+    // Otherwise unrelated additions to read-only data can split them.
+    #[repr(align(64))]
+    struct Table([u8; 256]);
+    static DNA: Table = {
         let mut table = [0; 256];
         let mut b = b'A';
         while b <= b'Z' {
@@ -161,9 +165,9 @@ pub(super) fn complement(byte: u8) -> u8 {
             }
             b += 1;
         }
-        table
+        Table(table)
     };
-    DNA[byte as usize]
+    DNA.0[byte as usize]
 }
 
 fn reverse_mode(mode: Mode) -> Mode {
