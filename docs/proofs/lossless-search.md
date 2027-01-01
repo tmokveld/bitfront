@@ -223,6 +223,42 @@ ends. The wider product is available with
 cargo +1.91.1 test --release --locked --no-default-features --test search_paths -- --include-ignored
 ```
 
+## When can a parallel search stop at one hit?
+
+[`contains` and `Detail::Presence`](../search.md#streaming-and-prepared-records)
+ask whether **any** pattern has a result in this record. One admitted
+end proves that All and Best each have a result. It also suffices
+for Minima. Take a maximal plateau at the lowest admitted price for
+that pattern and strand. Both neighbors cost more, counting gaps and
+boundaries as $k+1$, so its rightmost end survives. In the opening
+example, finding end 20 already proves the record matches, even
+though both Minima and Best drop it in favor of end 21.
+
+For Alignments the witness is a complete permitted path. Consider
+the [tied spans](#which-ties-pass-the-n-limit) for `CA` against `NC`
+in forward-only IUPAC search with one edit, no clipping and a 20%
+N limit. End one sees only `N`. At end two the chosen two-byte span
+also fails. All, Best and Minima therefore answer false. Alignments
+answers true because `1=1I` on the final `C` passes. A candidate end
+alone cannot settle that mode.
+
+The [parallel chunk scan](../../src/search/hits.rs) combines successful
+probes by logical OR. Each chunk has enough
+[left context](#read-overlapping-bytes-own-disjoint-ends) to check
+its own ends. With span filtering it ignores earlier ends in the
+overlap. Seeing only the final `C` of `NC` would make the shorter
+span win. In an unclipped, unfiltered literal search, any affordable
+occurrence in the window proves existence in the record, even if
+another chunk also sees it.
+
+Once one worker has a valid witness, no remaining chunk can undo it.
+That is why `Chunks::contains` can use `find_map_any`. Different runs
+can visit different numbers of chunks. A false answer requires ruling
+out every witness across all patterns and searched strands. A search
+error is never a miss. On success,
+the [Presence visitor](../../src/search.rs) receives just one
+`End { found }` per record, in record order.
+
 ## Check the ends
 
 ```sh

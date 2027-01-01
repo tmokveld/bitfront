@@ -4230,7 +4230,7 @@ Alternative traceback discards a branch on price only if its spent cost plus a l
 
 **Comparison** Brute-force prefix costs on small examples establish a ceiling for each proposed lower bound.
 
-[Record](claims/search.toml#L595) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
+[Record](claims/search.toml#L603) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search/overhang.rs](../../src/search/overhang.rs), [src/search/alternatives.rs](../../src/search/alternatives.rs), [src/search.rs](../../src/search.rs)
 * Compare — [src/search/overhang.rs](../../src/search/overhang.rs)
@@ -4338,7 +4338,7 @@ Alternative enumeration suppresses only the excluded terminal gaps, opposing gap
 
 **Comparison** Enumerate forward scripts from every legal start without filling a matrix. Inspect the complete geometry for crossings, exact replacements and gap exclusions. Compare the full multiset at each end, preserving order between ends.
 
-[Record](claims/search.toml#L622) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
+[Record](claims/search.toml#L630) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search/alternatives.rs](../../src/search/alternatives.rs)
 * Compare — [tests/search_paths.rs](../../tests/search_paths.rs)
@@ -4370,7 +4370,7 @@ Alignment enumeration tests N acceptance on each complete path even when the opt
 
 **Comparison** Compare independent leaf words and admissible spans at each end with collection and partial traversal. Include a positive-price tie whose chosen ordinary span fails.
 
-[Record](claims/search.toml#L657) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-ties-pass-the-n-limit) · [Argument 2](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
+[Record](claims/search.toml#L665) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-ties-pass-the-n-limit) · [Argument 2](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/alternatives.rs](../../src/search/alternatives.rs), [src/search/dna.rs](../../src/search/dna.rs)
 * Compare — [tests/search_paths.rs](../../tests/search_paths.rs)
@@ -4432,13 +4432,13 @@ Presence succeeds exactly when the requested selection admits a result in this r
 
 **Partial** Early exit commits only existence. The order of work and errors among unvisited records is not a result guarantee.
 
-**Comparison** Compare contains and each record flag against nonemptiness of independently selected endpoints or admissible complete words.
+**Comparison** Compare contains and each record flag against nonemptiness of independently selected endpoints or admissible complete words. Check the two tied spans separately and vary the N limit at the first owned end of a parallel chunk.
 
-[Record](claims/search.toml#L561) · [Contract](../../docs/search.md#streaming-and-prepared-records) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam)
+[Record](claims/search.toml#L561) · [Contract](../../docs/search.md#streaming-and-prepared-records) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam) · [Argument 2](../../docs/proofs/lossless-search.md#when-can-a-parallel-search-stop-at-one-hit)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/hits.rs](../../src/search/hits.rs), [src/search/batch.rs](../../src/search/batch.rs)
 * Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)
-* Regression — [src/search/tests.rs](../../src/search/tests.rs)
+* Regression — [src/search/hits.rs](../../src/search/hits.rs), [src/search/tests.rs](../../src/search/tests.rs)
 * Requires [search-restart](#search-restart), [search-leaves](#search-leaves)
 * Used by [cli-totals](#cli-totals), [sdk-search](#sdk-search), [search-visitors](#search-visitors)
 
@@ -4450,7 +4450,7 @@ Prune suppresses descendants of just the visited suffix. Break terminates the en
 
 **Comparison** Check the full leaves with forward scripts. For every callback remove just longer words with that suffix from the uninterrupted traversal. Compare every break with the corresponding prefix.
 
-[Record](claims/search.toml#L694) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
+[Record](claims/search.toml#L702) · [Contract](../../docs/search.md#exploring-alternative-paths) · [Argument 1](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/alternatives.rs](../../src/search/alternatives.rs)
 * Compare — [tests/search_paths.rs](../../tests/search_paths.rs)
@@ -4546,7 +4546,7 @@ Public visitors observe record order on the calling thread with one End per succ
 
 **Comparison** Compare each success event with independently selected scripts and record flags. Interrupt at every callback and check the entire prefix, error identity and next successful use.
 
-[Record](claims/search.toml#L721) · [Contract](../../docs/search.md#handling-errors) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam) · [Argument 2](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
+[Record](claims/search.toml#L729) · [Contract](../../docs/search.md#handling-errors) · [Argument 1](../../docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam) · [Argument 2](../../docs/proofs/lossless-search.md#which-alternative-words-survive)
 
 * Source — [src/search.rs](../../src/search.rs), [src/search/error.rs](../../src/search/error.rs), [src/search/hits.rs](../../src/search/hits.rs)
 * Compare — [tests/search.rs](../../tests/search.rs), [tests/search_paths.rs](../../tests/search_paths.rs)

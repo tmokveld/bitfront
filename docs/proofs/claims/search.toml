@@ -570,18 +570,26 @@ code = [
   "src/search.rs#deliver_batch",
   "src/search.rs#visit_alternatives",
   "src/search/hits.rs#contains",
+  "src/search/hits.rs#scan",
+  "src/search/batch.rs#collect",
   "src/search/batch.rs#deliver",
   "src/search/batch.rs#individual",
 ]
 contract = "docs/search.md#streaming-and-prepared-records"
-argument = ["docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam"]
+argument = [
+  "docs/proofs/lossless-search.md#how-do-selected-hits-cross-a-seam",
+  "docs/proofs/lossless-search.md#when-can-a-parallel-search-stop-at-one-hit",
+]
 compare = [
   "tests/search.rs#ambiguous_panels_preserve_every_end_and_both_tie_breaks",
   "tests/search.rs#rejected_exact_spans_split_the_plateau_before_selection",
   "tests/search_paths.rs#each_detail_stops_on_the_exact_visitor_error_and_reuses_storage",
+  "tests/search_paths.rs#tied_positive_spans_disagree_before_selection",
 ]
-control = "Compare contains and each record flag against nonemptiness of independently selected endpoints or admissible complete words."
+control = "Compare contains and each record flag against nonemptiness of independently selected endpoints or admissible complete words. Check the two tied spans separately and vary the N limit at the first owned end of a parallel chunk."
 tests = [
+  "src/search/hits.rs#clean_chunk_body_cannot_hide_an_n_in_the_left_overlap",
+  "src/search/hits.rs#first_owned_end_can_use_the_entire_overlap",
   "src/search/tests.rs#alternative_spans_are_filtered_individually_in_both_entry_points",
   "src/search/tests.rs#clipped_modes_merge_plateaus_and_preserve_real_coordinates",
   "src/search/tests.rs#reusable_streaming_buffers_never_replay_old_winners_or_swallow_errors",
