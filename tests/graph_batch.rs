@@ -294,7 +294,6 @@ fn uneven_mixed_batches_match_public_workers_in_different_pools() {
 
 // Compare complete public scalar calls with the shared two-orientation
 // worker, including long exact stretches, retries and mixed bounds.
-#[cfg(not(target_family = "wasm"))]
 #[test]
 fn strands_match_separate_scalar_calls_on_the_same_branching_graph() {
     use graph::{Strand, StrandPolicy, StrandScore};
@@ -343,6 +342,8 @@ fn strands_match_separate_scalar_calls_on_the_same_branching_graph() {
         vec![b'T'; n * 2],
         text[3..6].to_vec(),
     ];
+    // Check the ordinary stream on the same reads, including single-threaded WASI.
+    compare(&d, &reads, Scoring::default());
     let requests = reads
         .iter()
         .zip([

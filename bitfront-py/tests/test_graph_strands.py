@@ -1,14 +1,14 @@
 """Strand selection against two ordinary graph calls and the wire formats."""
 
-from concurrent.futures import ThreadPoolExecutor
 import gc
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import unittest
 import weakref
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import bitfront as bf
 
@@ -59,7 +59,7 @@ class GraphStrands(unittest.TestCase):
     def test_winners_and_replay(self):
         dag = load("branch")
         a = self.cost
-        opts = dict(mode="infix", max_score=0)
+        opts = {"mode": "infix", "max_score": 0}
         self.assertIsNone(a.score("GTCC", dag, **opts))
         self.assertIsInstance(a.score("GGAC", dag, **opts), int)
         forward = a.align("GGAC", dag, **opts)
@@ -124,9 +124,9 @@ class GraphStrands(unittest.TestCase):
             local = bf.GraphLocalAligner(4, 3, 1, 3, second_gap=second)
             for worker, options, limit in [
                 (a, {}, "max_score"),
-                (a, dict(mode="prefix"), "max_score"),
-                (a, dict(mode="infix"), "max_score"),
-                (a, dict(free_ends=(1, 0, 0, 2)), "max_score"),
+                (a, {"mode": "prefix"}, "max_score"),
+                (a, {"mode": "infix"}, "max_score"),
+                (a, {"free_ends": (1, 0, 0, 2)}, "max_score"),
                 (local, {}, "min_score"),
             ]:
                 reads = queries[1:] if "free_ends" in options else queries
@@ -221,24 +221,29 @@ class GraphStrands(unittest.TestCase):
         calls = []
         a = self.cost
 
-        def source():
-            g.add(a, "AAAA")
-            for read in ["AAAA", "GTCC", "C"]:
-                calls.append(read)
-                with self.assertRaisesRegex(RuntimeError, "already running"):
-                    next(stream)
-                yield read
+        # Leaving the scope drops the last external references while
+        # the suspended generator and native stream still own each other.
+        def consume_prefix():
+            def source():
+                g.add(a, "AAAA")
+                for read in ["AAAA", "GTCC", "C"]:
+                    calls.append(read)
+                    with self.assertRaisesRegex(RuntimeError, "already running"):
+                        next(stream)
+                    yield read
 
-        gen = source()
-        weak = weakref.ref(gen)
-        stream = a.align_iter(gen, g, strand="both", batch_size=2, max_score=0)
-        del gen
-        self.assertEqual(calls, [])
-        self.assertIsNone(next(stream))  # Graph frozen before first pull
-        self.assertEqual(calls, ["AAAA", "GTCC"])
-        self.assertEqual(next(stream).strand, "-")
-        self.assertEqual(calls, ["AAAA", "GTCC"])
-        del stream
+            gen = source()
+            weak = weakref.ref(gen)
+            stream = a.align_iter(gen, g, strand="both", batch_size=2, max_score=0)
+            del gen
+            self.assertEqual(calls, [])
+            self.assertIsNone(next(stream))  # Graph frozen before first pull
+            self.assertEqual(calls, ["AAAA", "GTCC"])
+            self.assertEqual(next(stream).strand, "-")
+            self.assertEqual(calls, ["AAAA", "GTCC"])
+            return weak
+
+        weak = consume_prefix()
         gc.collect()
         self.assertIsNone(weak())
         self.assertEqual(a.score("AAAA", g, strand="both").score, 0)
@@ -257,9 +262,9 @@ class GraphStrands(unittest.TestCase):
         dag = load("branch")
         queries = (FILES / "strands.fa").read_bytes().splitlines()[1::2]
         for worker, options, args in [
-            (self.cost, dict(mode="infix", max_score=0), ["--mode", "infix", "-k0"]),
-            (self.cost, dict(free_ends=(1, 0, 0, 2)), ["--free-ends", "1,0,0,2"]),
-            (self.local, dict(min_score=5), ["--mode", "local", "--min-score", "5"]),
+            (self.cost, {"mode": "infix", "max_score": 0}, ["--mode", "infix", "-k0"]),
+            (self.cost, {"free_ends": (1, 0, 0, 2)}, ["--free-ends", "1,0,0,2"]),
+            (self.local, {"min_score": 5}, ["--mode", "local", "--min-score", "5"]),
         ]:
             for policy in ["forward", "reverse", "both"]:
                 actual = worker.align_many(queries, dag, strand=policy, **options)
