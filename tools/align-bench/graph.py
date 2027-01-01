@@ -876,6 +876,10 @@ def strand_panel(args):
     key = ("case", "op", "arm", "threads")
     tsv(out / "heap.tsv", (*key, "first_peak", "first_live", "reuse_peak", "retained",
                           "traffic", "requests", "residual"), data["heap"])
+    residuals = sum(int(row[-1]) != 0 for row in data["heap"])
+    if residuals:
+        print(f"Check {residuals} nonzero residuals in {out / 'heap.tsv'} before comparing memory",
+              file=sys.stderr)
     if args.command == "strands":
         tsv(out / "gaf.tsv", ("case", "arm", "rows", "bytes"), data["gaf"])
         tsv(out / "buffers.tsv", ("read_bytes", "peak", "retained", "traffic"), data["buffer"])

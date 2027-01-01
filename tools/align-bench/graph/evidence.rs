@@ -382,6 +382,8 @@ fn main() {
         pool.broadcast(|_| ());
         (n, pool)
     });
+    #[cfg(heap)]
+    heap::settle_pools();
     for &(name, n, count) in CASES {
         let (target, scoring, data) = workload(name, n, count);
         let reads: Vec<_> = data.iter().map(|r| Request::new(&r.query[..], r.bound)).collect();

@@ -15,6 +15,14 @@ pub struct Usage { pub peak: isize, pub live: isize, pub traffic: usize, pub req
 
 pub fn live() -> isize { LIVE.load(Relaxed) }
 
+/// Give idle workers time to enter their first wait. On some platforms
+/// the wait itself allocates, even after the pool has run a broadcast.
+/// Check residuals too. A delay cannot guarantee that a worker has run.
+#[cfg(heap)]
+pub fn settle_pools() {
+    std::thread::sleep(std::time::Duration::from_millis(20));
+}
+
 /// Start a measurement at the present amount of live memory.
 pub fn reset() {
     PEAK.store(live(), Relaxed);

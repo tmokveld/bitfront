@@ -354,6 +354,8 @@ fn main() {
         buffers();
     }
     let pools = [(1, pool(1)), (threads, pool(threads))];
+    #[cfg(heap)]
+    heap::settle_pools();
     for &(name, n, count) in PANEL {
         let (target, scoring, data) = workload(name, n, count);
         let reads: Vec<_> = data.iter().map(|r| Request::new(&r.query[..], r.bound)).collect();

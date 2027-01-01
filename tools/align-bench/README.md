@@ -305,6 +305,12 @@ timing. `--seed` controls arm order in each round.
   the warm pass. `buffers.tsv` isolates the reverse buffer before creating
   any worker pools. It uses an empty graph, a zero cutoff and already
   warmed forward scratch, including a one-MiB outlier followed by a short read.
+- The strand and evidence heap binaries let the pools go idle for 20 ms
+  before sampling. The first wait on a worker can allocate even after
+  a broadcast. Check `residual` for a change in process-wide live bytes
+  after worker drop. Investigate nonzero values with fresh processes,
+  including a pool-only control, before attributing them to the aligner.
+  The timing binaries do not wait for idle workers.
 
 ### Strand evidence, different walks and read support
 
