@@ -11,15 +11,23 @@ code = [
   "src/poa/consensus/score.rs#consensus_with",
 ]
 contract = "docs/graph.md#choose-a-consensus"
-argument = ["docs/proofs/consensus.md#what-can-the-last-edge-decide"]
-compare = ["src/poa/tests/construction.rs#through_four_reads"]
-control = "Reconstruct traversal counts and compare incoming choices with explicit choices on every short stream prefix."
+argument = [
+  "docs/proofs/consensus.md#what-can-the-last-edge-decide",
+  "docs/proofs/consensus.md#what-can-two-columns-tell-us",
+]
+compare = [
+  "src/poa/tests/construction.rs#through_four_reads",
+  "tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns",
+]
+control = "Reconstruct traversal counts and compare incoming choices with explicit choices on every short stream prefix. Predict each winner directly from the frequency of first bytes, pairs and last bytes."
 tests = [
   "src/poa/tests/consensus.rs#edge_beats_predecessor_coverage_then_break_ties_by_prefix_and_id",
   "src/poa/tests/consensus.rs#leading_trailing_and_competing_empty_edges",
   "src/poa/tests/consensus.rs#long_minority_detour",
   "src/poa/tests/consensus.rs#tied_deletion_changes_the_next_vote_and_price",
   "src/poa/tests/mod.rs#parent_assignments_from_read_paths",
+  "tests/consensus_paths.rs#repeated_words_can_split_across_distinct_paths",
+  "tests/consensus_paths.rs#order_recombination_and_loss_are_distinct",
 ]
 support = ["src/poa/tests/choices.rs", "src/poa/tests/check.rs"]
 requires = ["poa-votes"]
@@ -68,6 +76,7 @@ code = [
   "src/poa/update.rs#edges",
 ]
 contract = "docs/graph.md#supply-a-score-or-a-walk"
+argument = ["docs/proofs/consensus.md#when-does-one-prefix-per-vertex-suffice"]
 tests = [
   "tests/consensus.rs#callback_order_includes_unreachable_edges_and_stops_on_errors",
   "tests/consensus.rs#direct_edge_negative_scores_and_all_representable_values",
@@ -142,9 +151,15 @@ code = [
   "src/poa/consensus/score.rs#maximize",
 ]
 contract = "docs/graph.md#choose-a-consensus"
-argument = ["docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path"]
-compare = ["src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk"]
-control = "Spell winning paths and count transitions from the observed graph, including the terminal vote."
+argument = [
+  "docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path",
+  "docs/proofs/consensus.md#what-can-two-columns-tell-us",
+]
+compare = [
+  "src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk",
+  "tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns",
+]
+control = "Spell winning paths and count transitions from the observed graph, including the terminal vote. Derive complete evidence from two-byte observations alone."
 tests = [
   "src/poa/consensus.rs#checked_support_sum",
   "src/poa/tests/consensus.rs#wide_accumulation_preserves_the_winner",
@@ -173,9 +188,15 @@ code = [
   "src/poa/update.rs#edges",
 ]
 contract = "docs/graph.md#supply-a-score-or-a-walk"
-argument = ["docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path"]
-compare = ["src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk"]
-control = "Resubmit independently selected valid paths and compare the bytes and counts. Invalid submissions need separate negative tests."
+argument = [
+  "docs/proofs/consensus.md#how-do-we-know-the-returned-evidence-belongs-to-the-path",
+  "docs/proofs/consensus.md#what-can-two-columns-tell-us",
+]
+compare = [
+  "src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk",
+  "tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns",
+]
+control = "Resubmit independently selected valid paths and compare the bytes and counts. Invalid submissions need separate negative tests. Submit every two-column walk obtained from observation pairs and check all counts without reading them from the graph."
 tests = [
   "tests/consensus.rs#choose_a_read_or_recombine",
   "tests/consensus.rs#reject_bad_steps_without_changing_the_graph",

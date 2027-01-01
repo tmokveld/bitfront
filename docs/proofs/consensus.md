@@ -6,6 +6,51 @@ sink. Even a read of length zero contributes one step. Every byte-to-byte
 edge goes to a strictly later column. The endpoint edges put the source
 first and the sink last. A node's stable ID need not increase along a path.
 
+## What survives a failed addition?
+
+An [addition](../../src/poa/mod.rs) first solves on the old target.
+The returned alignment belongs to that target. A second path, built by
+[staging the edit script](../../src/poa/update.rs), belongs to the read.
+Induct over the consumed bytes. A deletion advances only the old path.
+A pair contributes the ID for this byte in the old column, creating it
+only when absent. The script never revisits that column. Each insertion
+creates a distinct column before the next old step, even a deletion, or
+at the end. Their insertion ranks never decrease. Merging at these ranks
+in query order keeps the old relative order and makes the new path
+strictly increasing. Reading its labels gives exactly the consumed bytes.
+New byte IDs start at the old node count plus one. New column IDs start
+at the old column count. Both advance in creation order, subject to
+checked sizes and the reserved sink ID.
+
+Consequently a read has one outgoing step per visited ID, including the
+source. In a sorted unique edge store each marked pair matches at most
+once. There are K + 1 marks for K bytes. If all are found and no new
+objects were planned, checking every marked edge and node increment,
+then reserving one path slot, suffices. Applying those increments and
+appending the path cannot return an error. Otherwise the sorted union
+keeps each unmarked edge, increments each coincidence and inserts each
+missing step at count one. Build the new counts, ranks and target
+separately. Checking the inverse ranks and every byte edge rules out
+a cycle through aligned alternatives, even across different paths.
+Reserve the path slot before installing the result.
+
+Until these checks succeed the owner has exactly its old paths, columns,
+labels, counts and next IDs. A failed optional reservation can still lead
+to success by a smaller allocation. Any **returned error** leaves the
+logical state unchanged. The next successful attempt with the same
+alignment and inputs gives the same result as a clean addition. Worker
+buffers and spare capacity may differ. This argument assumes fallible
+allocation and checked arithmetic at the stated boundaries. It excludes
+panics and process aborts.
+
+Walking the columns now consumes the next ID of a row exactly at its
+column. Old rows can gain gaps, while their ungapped bytes and IDs stay
+fixed. A [snapshot](../../src/graph/dag.rs) copies the target arrays
+and has no access to the owner's votes. The
+[allocation test](../../tests/graph_memory.rs) compares the whole owner
+before retry, after retry and after another new ID allocation. It also
+queries a snapshot after dropping the owner.
+
 ## What can the last edge decide?
 
 With mismatch 2 and gap cost 5 + k, add `A` three times, then `BCD`
@@ -23,6 +68,13 @@ ID. There is a winner because each non-source vertex was reached by
 some read. Every predecessor has already settled its own tie. Applying
 the rule at the sink and following the selected steps backwards gives
 one deterministic supported walk.
+
+If a strict majority of paths use the **same IDs**, each of their steps
+has a strict majority at its destination. Any one read can cast at most
+one incoming vote there. The winner at the sink and each earlier choice
+are therefore forced, including for a direct edge. Equal spellings need
+not have the same IDs. With the prices above, `A, AC, AA, AA, AAC, AA, AA`
+can give `A` despite four copies of `AA`.
 
 Heaviest path chooses `BCD`. Here one extra pair of edges outweighs the
 minority vote. Squaring each count reverses that choice again. The
@@ -61,6 +113,14 @@ reachable offer stops the calculation, including on a losing branch.
 No saturation, offset per step or unreachable sentinel is needed.
 The statement concerns the actual supplied edge scores. It assumes
 nothing about how accurately those scores predict a hidden original.
+
+The callback order follows from building one list per destination.
+For fixed v the sorted pairs arrive in increasing order of u. Prepending
+reverses that subsequence and preserves every edge exactly once. Visit
+vertices in target order, then the sink. Score before testing predecessor
+reachability. An error stops the scan there. Only after finishing a list
+can its head be reused for the winning edge. Later offers need the
+winner and its total, and recovery calls no scorer.
 
 ## How do we know the returned evidence belongs to the path?
 
@@ -293,3 +353,111 @@ This bound applies only to that local correction relative to its
 baseline. Other branches can make larger changes. Draft generation,
 likelihood fitting and the final decision among alternatives are
 heuristics. Even an exactly projected walk can be the wrong one.
+
+## When is a proposal eligible?
+
+Keep the word, supported answer, origin and stop flag together.
+[Estimation](../../src/poa/consensus/robust/estimate.rs) starts with
+one proposal. A contained word or bridge skips the equal-length
+revision. Otherwise try it even for a stopped proposal. Then try
+regional marks only if the **current** proposal is still live and has
+regional or revised origin. At either step a decline preserves all four
+fields, success replaces them together and a hard failure propagates.
+Thus these outer tests can neither invent a word nor revive an earlier
+answer independently of its word. Which inner models propose a change
+depends on the observations and arithmetic.
+
+[Final choice](../../src/poa/consensus/robust/choose.rs) first projects
+the word, keeping a prior walk that already spells it. In order, the
+possible overrides are a flank adjustment, the baseline on a dominant
+letter, a stopped answer, the baseline on a distant projection, the
+baseline on strong opposition, the baseline on a small adverse change,
+a compromise and Incoming. An enabled optional search that finds no
+candidate passes control to the next test. If nothing succeeds keep the
+projection. No ordering over *all* walks follows from these tests.
+
+For a compromise, retain the first occurrence of each candidate
+spelling at distance one from both incumbents. The pool contains the
+generated common-ID splices and projections of short joins. Remove
+the largest floor(N / 5) read distances for each eligible word. Minimize
+the remaining sum, then maximize raw support, then prefer the earlier
+candidate. A scan keeping the best key so far implements exactly that
+order. Membership comes from the original walks, validated splices
+and projections. Neither read errors nor fitted scores replace the
+edge counts.
+
+## What can two columns tell us?
+
+Take two-byte reads, mismatch 2 and gap price 5 + k. A paired alignment
+costs at most four. Leaving the diagonal and returning costs at least
+twelve. By induction the only columns are the original two. The next
+ID goes to the first occurrence of a byte in its column. Each internal
+edge identifies exactly one observed word. For word xy its three counts
+are the frequency of x in column one, of xy, and of y in column two.
+
+In this case unit edit distance equals the number of unequal positions.
+A single edit preserving length must be a substitution. Thus the
+[plurality](../../src/poa/consensus/robust/baseline.rs) test passes,
+preferring the Incoming byte and then the smaller byte on a column tie.
+Complete agreement already gives that answer. Otherwise the baseline
+is a nearest word, with ties by last ID then first ID. There is always
+a word agreeing at the first position, so the price is at most one.
+The fits requiring 40 or 64 bytes and joins requiring at least nine
+bytes cannot run. If plurality moved off the graph the initial estimate
+keeps Incoming as its supported answer and the plurality as its word.
+For a supported plurality the baseline itself spells the estimate.
+
+For an unsupported word at depth up to seven, the
+[comparison](../../tests/consensus_paths.rs) checks that eight times
+baseline loss exceeds twice the depth. This also rules out the
+twelvefold test. Every cheapest script uses two pairs. The constant
+penalty for three edges cancels, leaving maximum raw support, then
+the two IDs in reverse order. Distances between these walks are at most
+two. The only possible veto is a return to the baseline if the offer
+spells Incoming, loses on at least four fifths of the reads and has
+greater total loss. The comparison rules that out per input.
+
+Over A, C and G the test uses all orders through four reads and one
+sorted order of every multiset of five through seven reads. Among
+18,105 streams there are 360 unsupported drafts. Support leaves 324
+ties and 36 unique winners. It changes the ordinary nearest choice 75
+times. This predicts the final ID path and counts directly from the
+observations in this domain.
+
+## When is the generating word forced?
+
+Consider a successful call reaching final choice. Write q for the
+draft, w for its nearest supported offer and z for the actual answer.
+For any proposed original T and any supported spelling y, concatenating
+scripts and using the defining inequality for w gives
+
+    d(z,T) ≤ d(z,w) + d(w,q) + d(q,T)
+           ≤ d(z,w) + 2 d(q,T) + d(y,T).
+
+For supported T take y = T. If every other supported spelling is
+strictly farther from T than this bound, z spells T. Equal bytes can
+still come from different ID paths.
+
+There is also a sufficient test independent of the final answer.
+Assume T is supported and every other spelling is more than
+`2 d(q,T)` away from T. Then w spells T, by the same calculation
+with no final movement. Suppose T differs from the baseline by one
+through four edits and its total distance to the reads is no larger.
+The first three overrides require a larger movement. Each of the
+next three needs a strictly worse read total. The last two require
+zero movement from the baseline. All fail. The answer spells T.
+
+The read-total hypothesis matters. Use mismatch 2 and gap price 5 + k
+on `ACCCCC, ACCCT, ACCCCT, ACCCT, ACCCT`. Let the third read be T.
+It is also the draft, with projection price zero and raw support 27.
+Incoming and the baseline spell `ACCCT`. Their read loss is three
+against four for T. The baseline differs by one edit, the small-change
+allowance is zero and eight times three is at most 25. The adverse
+change is rejected. Robust returns `ACCCT` with support 26.
+
+Other [small examples](../../tests/consensus_paths.rs) isolate different
+questions. Reversing `A, C` changes both answers. For `empty, A, AA`
+both choose `AA` at total distance three although `A` costs two.
+Incoming can spell `CAA` after `AA, CAC`, and Robust can do so after
+adding an empty read. A supported answer can be new. None of these
+rules estimates a calibrated probability of being correct.

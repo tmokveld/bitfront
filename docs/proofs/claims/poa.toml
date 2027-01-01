@@ -98,8 +98,10 @@ contract = "docs/graph.md#grow-the-graph"
 compare = [
   "src/poa/tests/stress.rs#adaptive_stream_preserves_every_prefix_and_failed_addition",
   "src/poa/tests/construction.rs#through_four_reads",
+  "tests/graph_memory.rs#refused_votes_and_rebuilds_preserve_the_owner_through_retry",
 ]
-control = "Track every prefix of a stream against an independent state and compare automatic, wide and strip histories."
+control = "Track every prefix of a stream against an independent state and compare automatic, wide and strip histories. Check retries against a global solve on a saved target with the same aligner implementation."
+argument = ["docs/proofs/consensus.md#what-survives-a-failed-addition"]
 tests = [
   "tests/poa.rs#borrowed_path_and_previous_walk_differ_on_deleted_bytes",
   "tests/poa.rs#querying_a_prefix_does_not_change_a_global_addition",
@@ -137,8 +139,13 @@ contract = "docs/graph.md#grow-the-graph"
 compare = [
   "src/poa/tests/construction.rs#endpoint_tie_alternative_reuse_bypasses_and_recombination",
   "src/poa/tests/stress.rs#full_alphabet_in_one_column_and_a_join_of_degree_257",
+  "tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns",
 ]
-control = "Reconstruct spellings and supported edges from traversed IDs, including a column with all possible byte alternatives."
+control = "Reconstruct spellings and supported edges from traversed IDs, including a column with all possible byte alternatives. With two paired columns derive IDs and complete paths from first occurrences in the input."
+argument = [
+  "docs/proofs/consensus.md#what-survives-a-failed-addition",
+  "docs/proofs/consensus.md#what-can-two-columns-tell-us",
+]
 tests = [
   "src/poa/tests/mod.rs#reference_inserts_before_deletion_and_keeps_empty_reads",
   "src/poa/update/tests.rs#reject_exhausted_ids_dimensions_and_invalid_penalties",
@@ -169,12 +176,17 @@ code = [
   "src/poa/update.rs#node",
 ]
 contract = "docs/graph.md#choose-a-consensus"
-argument = ["docs/proofs/consensus.md#which-consensus-walks-can-edge-scores-select"]
+argument = [
+  "docs/proofs/consensus.md#which-consensus-walks-can-edge-scores-select",
+  "docs/proofs/consensus.md#what-survives-a-failed-addition",
+  "docs/proofs/consensus.md#what-can-two-columns-tell-us",
+]
 compare = [
   "src/poa/update/tests.rs#support_only_updates_match_a_full_rebuild",
   "src/poa/tests/stress.rs#extended_streams",
+  "tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns",
 ]
-control = "Compare a support-only commit with an explicit replacement and count visits from the stored paths on generated streams."
+control = "Compare a support-only commit with an explicit replacement and count visits from the stored paths on generated streams. For two columns derive every endpoint and internal count from byte and pair frequencies."
 tests = ["src/poa/update/tests.rs#merge_counts_in_stable_id_order", "src/poa/tests/stress.rs#random_streams"]
 support = [
   "src/poa/tests/check.rs",
@@ -203,8 +215,12 @@ code = [
   "src/graph/dag.rs#dense",
 ]
 contract = "docs/graph.md#grow-the-graph"
-compare = ["src/poa/tests/stress.rs#failed_attempts_do_not_shift_ids_or_lose_an_endpoint"]
-control = "Run a second construction with no failed additions and compare observed states and returned IDs after retries."
+compare = [
+  "src/poa/tests/stress.rs#failed_attempts_do_not_shift_ids_or_lose_an_endpoint",
+  "tests/graph_memory.rs#refused_votes_and_rebuilds_preserve_the_owner_through_retry",
+]
+control = "Run a second construction with no failed additions and compare observed states and returned IDs after retries. Deny each allocation alone and with its successors on updates with and without new objects. Compare votes, paths, rows, choices and the next new IDs."
+argument = ["docs/proofs/consensus.md#what-survives-a-failed-addition"]
 tests = [
   "src/poa/update/tests.rs#acyclic_nodes_can_induce_a_column_cycle",
   "src/poa/update/tests.rs#support_exhaustion_even_at_the_last_edge_is_transactional",
@@ -234,9 +250,11 @@ code = [
 contract = "docs/graph.md#grow-the-graph"
 compare = ["src/poa/tests/stress.rs#literal_repeats_and_nested_deletions"]
 control = "Compare observed layouts and rows with a separate progressive table and check the literal input bytes."
+argument = ["docs/proofs/consensus.md#what-survives-a-failed-addition"]
 tests = [
   "tests/poa.rs#rows_report_remaining_cells_after_gaps_and_skips",
   "tests/poa.rs#bytes_paths_and_rows_survive_overflow",
+  "tests/graph_memory.rs#refused_votes_and_rebuilds_preserve_the_owner_through_retry",
 ]
 support = ["src/poa/tests/reference.rs", "src/poa/tests/check.rs"]
 requires = ["poa-embedding"]
@@ -255,8 +273,10 @@ contract = "docs/graph.md#grow-the-graph"
 compare = [
   "tests/poa.rs#standalone_dag_and_progressive_graph_agree",
   "src/poa/tests/construction.rs#manual_dag_frozen_and_growing_graph_share_a_worker",
+  "tests/graph_memory.rs#refused_votes_and_rebuilds_preserve_the_owner_through_retry",
 ]
-control = "Build a separate DAG and compare it with saved and evolving targets through later additions. The alignment engine is shared."
+control = "Build a separate DAG and compare it with saved and evolving targets through later additions. The alignment engine is shared. Check labels, edges and a full alignment on a prior target after retries and owner destruction."
+argument = ["docs/proofs/consensus.md#what-survives-a-failed-addition"]
 tests = [
   "tests/poa.rs#snapshot_supports_two_piece_queries_without_changing_the_builder",
   "tests/poa.rs#query_clipping_uses_borrowed_and_owned_dags_read_only",

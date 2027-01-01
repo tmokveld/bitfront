@@ -77,6 +77,188 @@ In both cases the settled prefix grows without gaps or duplicates. History bytes
 
 At $k\geq n$ the empty suffix qualifies at every end, including zero. The low-level API covers this case without a positive-end seed requirement. `Searcher` and the CLI instead require $k<n$. The proof above concerns literal, unclipped hits. [Ambiguity, clipping and span filters](../search.md) have separate rules: for example, a literal probe cannot exclude a match just because `R` and `A` differ as bytes under IUPAC matching.
 
+## Which span pays for an end?
+
+Take one oriented query of length $n$ and one record of length $m$.
+Fold the inputs as configured before testing symbols. In IUPAC mode
+two base sets need only intersect. For example, A matches R and R
+matches G, but A differs from G. Search the reverse complement
+separately if requested and different as a byte string. Equal masks
+alone cannot suppress a lane.
+
+Give a path a start $(a,b)$ and a finish $(i,j)$ in query and target
+coordinates. Both differences must be positive. A positive left clip
+$a$ requires $b=0$. A positive right clip $r=n-i$ requires $j=m$.
+Each side has cap $c<n$. On column zero the first $h$ query bytes
+buy $\min(h,c)$ clipped bytes and pay one per remaining insertion.
+Row zero permits a free start anywhere. Charge both clips separately,
+plus one for each mismatch and gap byte. For example two one-byte
+clips at half cost together cost zero. A single two-byte clip costs one.
+
+The [penalty](../../src/search.rs) floors a binary32 product through
+$2^{24}$ clipped bytes. Above that length it uses the integer length
+times the binary significand and shifts by the exponent. All paths
+at virtual end $v=j+r$ share $j=\min(v,m)$ and $r=\max(0,v-m)$.
+Process the initial $\min(m,n+k)$ real ends with the left discount.
+No later real end can start at zero, since even an unclipped path
+consumes at most $n+k$ target bytes. Append the virtual ends once,
+in increasing $r$, at the true record boundary.
+
+At an edge the [cell comparison](../../src/search/overhang.rs)
+minimizes price, left clip and target start, in that order. For a
+fixed incoming move the same price is added to each parent candidate,
+so retaining the first minimum suffices. Every noninitial word ends
+with a pair, deletion or insertion. Testing those offers in order
+covers every word, preserving that priority on identical triples.
+A positive row and column have an optimum consuming both axes.
+An insertion-only word can pair the last target byte instead and
+start earlier on a tie. A deletion-only word can release one clipped
+query byte and pair the first target byte. The clip price cannot
+increase and fewer bytes are clipped.
+
+### Which ties pass the N limit?
+
+In IUPAC mode count only **target** Ns on the actual span. Convert
+count and length to binary32, divide and compare inclusively.
+At an ordinary end recover the chosen optimum before deciding.
+For an unclipped price $d$, put $L=n-d$ and $H=\min(j,n+d)$.
+The chosen length lies between $L$ and $H$. Its N count lies
+between the counts on those two suffixes. The count on $H$
+divided by $L$ gives an upper bound. The count on $L$ divided by
+$H$ gives a lower bound. The conversions and division preserve this
+order for positive lengths. If the upper bound passes or the lower
+bound fails, [skip traceback](../../src/search/dna.rs) for this test.
+Otherwise use the same longest optimal suffix as recovery.
+
+At end five, `AAGTA` against `CANTA` costs one by mismatching the
+first pair or by inserting one A against `ANTA`. The longer optimum
+passes at one N in five. The four-byte tie fails. The opposite
+danger appears for `AA` against `NCA` at end three. Both `1=1D1=`
+and `1X1=` cost one. The chosen three-byte span fails at 20 percent.
+The shorter span cannot rescue the ordinary end. It does yield
+an alternative. The smallest such disagreement uses `CA` against
+`NC` with one edit. The longer `1=1X` fails, while `1=1I` on
+the final C passes. A positive price needs a query of at least
+two bytes here. Two distinct nonempty spans at one end need at
+least two target bytes.
+
+## How do selected hits cross a seam?
+
+For each orientation put price $k+1$ at missing or rejected ends
+and immediately outside the sequence of ends. All keeps one optimum
+at each price at most $k$. Best takes the least triple of price,
+strand number and virtual end per input pattern. A later end on the
+same strand needs a strict improvement. A later forward tie beats
+a reverse hit even at zero.
+
+For Minima, a plateau starts just after a different price and
+continues through the last consecutive equal price. Report that
+last end exactly when both outside prices are higher. The
+[streaming state](../../src/search/hits.rs) remembers whether the
+price fell at the start of the current plateau. Equal consecutive
+prices preserve the flag. A rise closes a minimum if the flag
+was set. A fall sets it for the next plateau. A gap closes the
+old plateau against $k+1$ and starts a new one against $k+1$.
+The final flush supplies the right sentinel. Thus processing a
+constant run by its first and last ends gives the same answer as
+individual pushes, even if a chunk splits the run. Prices
+`1 1 1 missing 1` give ends three and five.
+
+A paired scan can send forward results while retaining reverse
+runs. Reaching 4,096 stored runs triggers a reverse rescan. At a
+worker boundary only the first incoming run can merge with a stored
+one, and then at least one run was already present. Combining a
+full worker buffer therefore still reaches the limit. No provisional
+reverse run may have escaped. A [batch](../../src/search/batch.rs)
+with a full raw window or selected-hit buffer instead abandons
+that record's entire provisional report. Restart from its first
+lane. Neither restart can revoke an earlier callback.
+
+## Which alternative words survive?
+
+Use the optimum **without** N filtering to find candidate ends.
+Every affordable word has an optimum costing no more. For a fixed
+suffix let $s$ include its right clip. A prefix cost lower bound
+$d$ at the joining vertex allows rejection only when $s+d>k$.
+Otherwise examine each possible last edit once. Distinct words
+have a first different edit in traceback order, so a single cheapest
+parent would be insufficient. For `GATTC` against `GATC` the two
+insertions give `2=1I2=` and `3=1I1=`.
+
+The [alternative walk](../../src/search/alternatives.rs) excludes
+target-only terminal gaps and opposing gap directions unless an
+exact pair separates them. A mismatch leaves the direction in force.
+For each gap, check two possible exact replacements.
+
+1. At its right vertex $(i,j)$ a zero-price prefix consists of exact
+   pairs after any free left clip. Its target start is $\max(0,j-i)$.
+   It suppresses a gap only if the resulting span passes the N test.
+2. From its left vertex follow the same diagonal to the first later
+   vertex on that diagonal. An exact stretch to that point rejoins
+   the suffix without changing either end. If there is no crossing,
+   test a straight continuation through the full query instead.
+   It must fit the record and its **new** span must pass. Extending
+   a passing span without adding Ns is safe. Shortening it may
+   raise the fraction even if the removed part contains no N.
+   For `AC` against `NCC`, replacing `1=1D1=` with `2=` raises
+   the fraction from one third to one half.
+
+Keep any unresolved new-end tests until the start is known. In a
+backward walk the last saved vertex on a diagonal is the first
+later one in forward order. Restore the previous entry, deferred
+tests and run length before exploring a sibling. Prune removes
+only extensions of the current suffix. Break stops the entire
+search. A visitor error preserves that exact prefix of calls,
+including the failing call. A successful record gets one End,
+even on a miss.
+
+The [forward enumerator](../../tests/search_paths.rs) tries all
+affordable words from legal starts. It checks each crossing on
+the finished word and compares the full multiset within an end.
+For ordinary ties it accepts any permitted optimal word and
+checks the promised order across records, patterns, strands and
+ends. The wider product is available with
+
+```sh
+cargo +1.91.1 test --release --locked --no-default-features --test search_paths -- --include-ignored
+```
+
+## When can a parallel search stop at one hit?
+
+[`contains` and `Detail::Presence`](../search.md#streaming-and-prepared-records)
+ask whether **any** pattern has a result in this record. One admitted
+end proves that All and Best each have a result. It also suffices
+for Minima. Take a maximal plateau at the lowest admitted price for
+that pattern and strand. Both neighbors cost more, counting gaps and
+boundaries as $k+1$, so its rightmost end survives. In the opening
+example, finding end 20 already proves the record matches, even
+though both Minima and Best drop it in favor of end 21.
+
+For Alignments the witness is a complete permitted path. Consider
+the [tied spans](#which-ties-pass-the-n-limit) for `CA` against `NC`
+in forward-only IUPAC search with one edit, no clipping and a 20%
+N limit. End one sees only `N`. At end two the chosen two-byte span
+also fails. All, Best and Minima therefore answer false. Alignments
+answers true because `1=1I` on the final `C` passes. A candidate end
+alone cannot settle that mode.
+
+The [parallel chunk scan](../../src/search/hits.rs) combines successful
+probes by logical OR. Each chunk has enough
+[left context](#read-overlapping-bytes-own-disjoint-ends) to check
+its own ends. With span filtering it ignores earlier ends in the
+overlap. Seeing only the final `C` of `NC` would make the shorter
+span win. In an unclipped, unfiltered literal search, any affordable
+occurrence in the window proves existence in the record, even if
+another chunk also sees it.
+
+Once one worker has a valid witness, no remaining chunk can undo it.
+That is why `Chunks::contains` can use `find_map_any`. Different runs
+can visit different numbers of chunks. A false answer requires ruling
+out every witness across all patterns and searched strands. A search
+error is never a miss. On success,
+the [Presence visitor](../../src/search.rs) receives just one
+`End { found }` per record, in record order.
+
 ## Check the ends
 
 ```sh

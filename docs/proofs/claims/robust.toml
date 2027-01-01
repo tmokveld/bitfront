@@ -47,10 +47,12 @@ code = [
   "src/poa/mod.rs#node",
 ]
 contract = "docs/graph.md#robust-consensus"
+argument = ["docs/proofs/consensus.md#which-word-does-estimation-return"]
 tests = [
   "tests/consensus.rs#robust_handles_empty_and_literal_bytes_and_refuses_excess_work",
   "src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk",
   "tests/consensus.rs#estimates_observe_bytes_multiplicity_and_order",
+  "tests/consensus_paths.rs#repeated_words_can_split_across_distinct_paths",
 ]
 support = ["src/poa/tests/choices.rs", "src/poa/tests/reference.rs"]
 requires = ["robust-limits", "consensus-incoming"]
@@ -114,9 +116,15 @@ code = [
   "src/poa/consensus.rs#incoming",
 ]
 contract = "docs/graph.md#work-and-limits"
-argument = ["docs/proofs/consensus.md#what-does-a-projection-guarantee"]
-compare = ["src/poa/consensus/robust/project/tests.rs#signed_support_and_projection_match_enumeration"]
-control = "Compare both tie objectives against scores accumulated on enumerated walks at minimum distance."
+argument = [
+  "docs/proofs/consensus.md#what-does-a-projection-guarantee",
+  "docs/proofs/consensus.md#what-can-two-columns-tell-us",
+]
+compare = [
+  "src/poa/consensus/robust/project/tests.rs#signed_support_and_projection_match_enumeration",
+  "tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns",
+]
+control = "Compare both tie objectives against scores accumulated on enumerated walks at minimum distance. In two columns with a positive price the constant edge penalty cancels. Check the supported winner and reverse ID ties through final selection."
 requires = ["robust-prefix", "poa-votes"]
 status = "partial"
 open = "At zero price or over budget the secondary tie order need not apply. The debug cost assertion is absent in release."
@@ -138,6 +146,9 @@ code = [
   "src/poa/consensus/robust.rs#distance",
 ]
 contract = "docs/graph.md#robust-consensus"
+argument = ["docs/proofs/consensus.md#what-can-two-columns-tell-us"]
+compare = ["tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns"]
+control = "Predict the plurality and nearest walk from two-byte observations. Check the public draft and supported result downstream. The private baseline is not returned."
 tests = [
   "tests/consensus.rs#equal_lengths_can_hide_shifted_deletions",
   "tests/consensus.rs#robust_can_change_repeat_length_with_original_edge_counts",
@@ -169,15 +180,23 @@ code = [
   "src/poa/consensus/robust.rs#projected",
   "src/poa/consensus/robust/evidence.rs#clustered",
   "src/poa/consensus/robust/evidence.rs#concentrated",
+  "src/poa/consensus/robust/equal.rs#resolve",
+  "src/poa/consensus/robust/local/marks.rs#revise",
 ]
 contract = "docs/graph.md#robust-consensus"
+argument = [
+  "docs/proofs/consensus.md#when-is-a-proposal-eligible",
+  "docs/proofs/consensus.md#what-can-two-columns-tell-us",
+]
+compare = ["tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns"]
+control = "Derive the held and displaced drafts and final walks from two-byte streams. Compare observable estimates even when no path spells the word."
 tests = [
   "tests/consensus.rs#robust_can_recombine_or_reject_a_long_insertion",
   "tests/consensus.rs#robust_handles_empty_and_literal_bytes_and_refuses_excess_work",
 ]
 requires = ["robust-baseline", "robust-ordered", "unit-trace"]
-status = "gap"
-open = "Branch-specific selection and decline decisions lack a complete independent oracle. The word and the supported answer expose outcomes, without certifying the internal choices."
+status = "partial"
+open = "The small oracle resolves the two-column cases. The inner fits, their decline decisions and all origin changes still need independent checks for longer or unequal reads."
 review = "Trace each new proposal through its origin, refusal, projection and final decision."
 
 [robust-emission]
@@ -394,17 +413,27 @@ code = [
   "src/poa/consensus/walk.rs#consensus_from_walk",
 ]
 contract = "docs/graph.md#robust-consensus"
-argument = ["docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original"]
-compare = ["src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk"]
-control = "Read back IDs on short streams and recompute spelling, edge counts and total. This tests support, without predicting the estimator."
+argument = [
+  "docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original",
+  "docs/proofs/consensus.md#when-is-a-proposal-eligible",
+  "docs/proofs/consensus.md#when-is-the-generating-word-forced",
+  "docs/proofs/consensus.md#what-can-two-columns-tell-us",
+]
+compare = [
+  "src/poa/tests/consensus.rs#every_short_stream_has_the_best_signed_walk",
+  "tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns",
+]
+control = "Read back IDs and recompute counts on short streams. Independently predict projection ties, final vetoes and evidence from two-byte observations."
 tests = [
   "tests/consensus.rs#robust_can_change_repeat_length_with_original_edge_counts",
   "tests/consensus.rs#robust_can_recombine_or_reject_a_long_insertion",
+  "tests/consensus_paths.rs#an_exact_supported_draft_can_be_replaced",
+  "tests/consensus_paths.rs#order_recombination_and_loss_are_distinct",
 ]
 support = ["src/poa/tests/choices.rs", "src/poa/tests/reference.rs", "fuzz/fuzz_targets/poa.rs"]
 requires = ["robust-secondary", "robust-displacement", "robust-signals", "robust-regional", "robust-splice", "robust-workers"]
 status = "partial"
-open = "The small-stream oracle checks membership, counts and repeated calls. It does not independently choose the winning proposal for every route."
+open = "The two-column comparison predicts a complete choice for short observations. More general proposals and alternate pools rely on their generation and validation rules."
 review = "Compare complete outputs before and after updates, including every branch returning an earlier answer."
 
 [robust-accuracy]
@@ -423,6 +452,7 @@ argument = [
   "docs/proofs/consensus.md#where-does-read-linkage-matter",
   "docs/proofs/consensus.md#what-does-a-projection-guarantee",
   "docs/proofs/consensus.md#can-a-change-be-bounded-without-the-original",
+  "docs/proofs/consensus.md#when-is-the-generating-word-forced",
 ]
 tests = [
   "tests/consensus.rs#robust_can_recombine_or_reject_a_long_insertion",
@@ -430,6 +460,9 @@ tests = [
   "tests/consensus.rs#equal_lengths_can_hide_shifted_deletions",
   "tests/consensus.rs#template_can_leave_the_graph_even_when_revision_stops",
   "tests/consensus.rs#estimates_observe_bytes_multiplicity_and_order",
+  "tests/consensus_paths.rs#repeated_words_can_split_across_distinct_paths",
+  "tests/consensus_paths.rs#order_recombination_and_loss_are_distinct",
+  "tests/consensus_paths.rs#an_exact_supported_draft_can_be_replaced",
 ]
 requires = ["robust-draft", "robust-choice", "consensus-incoming"]
 status = "limit"
@@ -480,12 +513,16 @@ code = [
   "src/poa/consensus/robust.rs#into_consensus",
 ]
 contract = "docs/graph.md#estimate-a-template"
-argument = ["docs/proofs/consensus.md#which-word-does-estimation-return"]
+argument = [
+  "docs/proofs/consensus.md#which-word-does-estimation-return",
+  "docs/proofs/consensus.md#what-can-two-columns-tell-us",
+]
 compare = [
   "tests/consensus.rs#template_can_leave_the_graph_even_when_revision_stops",
   "tests/consensus.rs#estimate_short_streams_match_incremental_graphs_and_preserve_evidence",
+  "tests/consensus_paths.rs#plurality_projection_and_supported_ties_from_two_columns",
 ]
-control = "Enumerate spellings and replay the selected walk on a stopped revision. Compare direct calls with graph calls on short incremental streams. Both routes share the estimator."
+control = "Enumerate spellings and replay the selected walk on a stopped revision. Compare direct calls with graph calls on short incremental streams. Both routes share the estimator. The two-column comparison predicts the draft directly from ordered pairs."
 tests = [
   "tests/consensus.rs#estimates_observe_bytes_multiplicity_and_order",
   "tests/consensus.rs#unanimous_reads_still_pay_the_final_row_budget",

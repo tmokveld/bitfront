@@ -233,6 +233,9 @@ compare = [
   "src/graph/tests/mod.rs#extension_precedes_a_cheaper_id_and_source_precedes_byte_ids",
 ]
 control = "Choose among scripts on raw walks and compare backward priorities in ties, including reversed predecessor storage."
+tests = [
+  "tests/graph_limits.rs#reverse_local_charges_the_whole_deletion_in_graph_order",
+]
 support = ["src/graph/tests/scripts.rs", "src/graph/tests/oracle.rs"]
 requires = ["graph-tariffs", "graph-dag"]
 status = "partial"
@@ -252,7 +255,10 @@ code = [
   "src/graph/trace.rs#trace",
 ]
 contract = "docs/graph.md#reuse-a-worker"
-argument = ["docs/proofs/graph-alignment.md#can-clipped-queries-use-packed-strips"]
+argument = [
+  "docs/proofs/graph-alignment.md#can-clipped-queries-use-packed-strips",
+  "docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk",
+]
 compare = [
   "src/graph/tests/traceback.rs#a_more_expensive_insertion_crosses_the_checkpoint",
   "src/graph/tests/traceback.rs#deletions_stay_on_the_boundary_layer",
@@ -260,6 +266,7 @@ compare = [
 ]
 control = "Replay on the raw spelling and vary wide checkpoint spacing. Both spacings share a recurrence."
 tests = [
+  "tests/graph_limits.rs#a_line_losing_at_the_border_can_win_the_run",
   "src/graph/tests/placement.rs#infix_rebuilds_the_free_start_and_keeps_paid_deletions_at_a_save",
   "src/graph/tests/placement.rs#prefix_maximum_across_slabs_and_a_long_free_suffix",
   "tests/graph_memory.rs#a_chain_needs_a_border_and_65_tiles",
@@ -290,6 +297,10 @@ compare = [
   "src/graph/tests/differential.rs#randomized_paths_permutations_and_reuse",
 ]
 control = "Independently consume the returned edits on the charged subwalk and recompute whole-gap costs."
+tests = [
+  "tests/graph_limits.rs#reverse_local_charges_the_whole_deletion_in_graph_order",
+  "tests/graph_limits.rs#the_same_two_pairs_have_different_endpoint_priorities",
+]
 support = [
   "src/graph/tests/oracle.rs",
   "src/graph/tests/whole.rs",

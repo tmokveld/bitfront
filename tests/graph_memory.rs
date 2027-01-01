@@ -279,6 +279,70 @@ fn a_refused_addition_leaves_the_graph_alone() {
 }
 
 #[test]
+fn refused_votes_and_rebuilds_preserve_the_owner_through_retry() {
+    use bitfront::poa::ConsensusMethod::{HeaviestPath, Robust};
+    let fresh = || Graph::from_reads(["ACGC", "ATGC", "ACGC", "ATGC"], &mut one()).unwrap();
+    let shape = |dag: &Dag| (dag.nodes().collect::<Vec<_>>(), dag.edges().collect::<Vec<_>>());
+    let observe = |g: &Graph| (
+        shape(g.dag()),
+        g.dag().nodes().map(|(v, _)| (v, g.node(v).unwrap())).collect::<Vec<_>>(),
+        g.columns().to_vec(),
+        g.edges().to_vec(),
+        g.paths().map(<[usize]>::to_vec).collect::<Vec<_>>(),
+        g.msa().map(Iterator::collect).collect::<Vec<Vec<_>>>(),
+        g.consensus().unwrap(),
+        g.consensus_with(HeaviestPath).unwrap(),
+        g.consensus_with(Robust).unwrap(),
+        g.estimate_template().unwrap(),
+    );
+    // Reuse all edges, add just a bypass, insert a column, substitute
+    // in an existing column or create the direct edge.
+    for read in ["ATGC", "AGC", "AXCGC", "AYGC", ""] {
+        let q = read.as_bytes();
+        let (mut clean, mut aligner) = (fresh(), one());
+        let before = observe(&clean);
+        let old = clean.snapshot().unwrap();
+        let expected = one().align(q, &old).unwrap();
+        let (result, count) = under(Rule::Never, || clean.add_with_path(&mut aligner, q));
+        let added = result.unwrap();
+        assert_eq!(added.alignment, expected);
+        let path = added.read_path.to_vec();
+        let after = observe(&clean);
+        assert_eq!(before.0 == after.0, read == "ATGC");
+        let follow = clean.add(&mut aligner, b"!ACGZ").unwrap();
+        let later = observe(&clean);
+        let mut refused = 0;
+        for k in 0..count {
+            for rule in [Rule::Only(k), Rule::From(k)] {
+                let (mut graph, mut worker) = (fresh(), one());
+                let saved = graph.snapshot().unwrap();
+                let (attempt, calls) = under(rule, || graph.add_with_path(&mut worker, q));
+                assert!(calls > k);
+                let actual = match attempt {
+                    Ok(ok) => ok,
+                    Err(e) => {
+                        refused += 1;
+                        assert_eq!(e, Error::InputTooLong);
+                        assert_eq!(observe(&graph), before, "{read:?} allocation {k}");
+                        graph.add_with_path(&mut worker, q).unwrap()
+                    }
+                };
+                assert_eq!(actual.alignment, expected);
+                assert_eq!(actual.read_path, path);
+                assert_eq!(observe(&graph), after);
+                // Force fresh IDs even after the votes-only addition.
+                assert_eq!(graph.add(&mut worker, b"!ACGZ").unwrap(), follow);
+                assert_eq!(observe(&graph), later);
+                drop(graph);
+                assert_eq!(shape(&saved), before.0);
+                assert_eq!(worker.align(q, &saved).unwrap(), expected);
+            }
+        }
+        assert!(refused > 0);
+    }
+}
+
+#[test]
 fn graph_files_return_allocation_failures_without_partial_targets() {
     use bitfront::graph::io::{Error as FormatError, Target};
     let raw = b"P\tp\tleft+,right+\t*\nS\tright\tAC\nL\tleft\t+\tright\t+\t0M\nS\tleft\tGG\n";

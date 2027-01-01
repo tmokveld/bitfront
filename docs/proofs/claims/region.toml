@@ -21,6 +21,7 @@ compare = [
 ]
 control = "Enumerate charged subintervals inside complete raw walks and check both flank limits without the distance summaries."
 tests = [
+  "tests/graph_limits.rs#the_same_two_pairs_have_different_endpoint_priorities",
   "src/graph/tests/clipped.rs#flanks_follow_real_branches_and_allow_internal_stops",
   "src/graph/tests/clipped.rs#invalid_limits_overflow_and_reuse",
   "src/graph/tests/intervals.rs#independent_crop_and_script_choices",
@@ -59,6 +60,7 @@ compare = [
 ]
 control = "Compare against all scripts on tiny clipped intervals and reductions with independent terminal selection."
 tests = [
+  "tests/graph_limits.rs#the_same_two_pairs_have_different_endpoint_priorities",
   "src/graph/tests/clipped.rs#worked_examples_and_anchoring",
   "src/graph/tests/regions.rs#two_line_worked_intervals_and_pairwise_scores",
 ]
@@ -91,7 +93,10 @@ compare = [
   "src/graph/tests/clipped.rs#pairwise_scores_on_chains",
 ]
 control = "Compare local prices with exhaustive interval scoring and pairwise local alignment on chains."
-tests = ["src/graph/tests/clipped.rs#local_restarts_ties_and_branch_choice"]
+tests = [
+  "tests/graph_limits.rs#reverse_local_charges_the_whole_deletion_in_graph_order",
+  "src/graph/tests/clipped.rs#local_restarts_ties_and_branch_choice",
+]
 support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs"]
 requires = ["graph-dag", "graph-tariffs"]
 status = "partial"
@@ -175,6 +180,7 @@ compare = [
 ]
 control = "Use explicit interval candidates on sparse IDs to choose a winner independently of graph traversal order."
 tests = [
+  "tests/graph_limits.rs#the_same_two_pairs_have_different_endpoint_priorities",
   "src/graph/tests/clipped.rs#local_restarts_ties_and_branch_choice",
   "src/graph/tests/regions.rs#two_line_limits_empty_walks_and_sparse_ties",
   "tests/graph.rs#graph_workers_use_stable_cuts_across_objectives",
@@ -209,6 +215,8 @@ compare = [
 ]
 control = "Compare forced strips and wide runs at different seams, including a winning endpoint in an earlier slab."
 tests = [
+  "tests/graph_limits.rs#the_same_two_pairs_have_different_endpoint_priorities",
+  "tests/graph_limits.rs#reverse_local_charges_the_whole_deletion_in_graph_order",
   "src/graph/tests/clipped.rs#paid_deletion_crosses_a_join_and_opposing_gaps_pay_separately",
   "tests/graph_memory.rs#clipped_calls_survive_refusals_including_output_growth",
 ]
