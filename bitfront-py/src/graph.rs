@@ -197,13 +197,13 @@ impl Dag {
         query: &Bound<'_, PyAny>,
         hit: Option<&GraphAlignment>,
     ) -> PyResult<Option<Bound<'py, PyString>>> {
-        let mut out = io::Buffer::default();
         let q = sequence(query)?;
+        let Some(hit) = hit else {
+            return Ok(None);
+        };
+        let mut out = io::Buffer::default();
         let emitted = py
-            .detach(|| {
-                self.0
-                    .write_stranded_gaf(&mut out, name, q, hit.map(|h| &h.0))
-            })
+            .detach(|| self.0.write_stranded_gaf(&mut out, name, q, Some(&hit.0)))
             .map_err(|e| io::error(py, e))?;
         emitted.then(|| out.text(py)).transpose()
     }
@@ -218,8 +218,11 @@ impl Dag {
         hit: Option<&GraphAlignment>,
     ) -> PyResult<bool> {
         let q = sequence(query)?;
+        let Some(hit) = hit else {
+            return Ok(false);
+        };
         io::write(file, |out| {
-            self.0.write_stranded_gaf(out, name, q, hit.map(|h| &h.0))
+            self.0.write_stranded_gaf(out, name, q, Some(&hit.0))
         })
     }
 

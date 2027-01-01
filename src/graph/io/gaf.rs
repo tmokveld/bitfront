@@ -65,6 +65,12 @@ impl Target {
                 "edit lengths disagree with query range or walk",
             ));
         }
+        self.check_walk::<REVERSE>(q, p)?;
+        Ok(stats)
+    }
+
+    fn check_walk<const REVERSE: bool>(&self, q: &[u8], p: &Placement) -> Result<(), Error> {
+        let h = &p.alignment;
         let ranks = self.index()?;
         let rank = |id| {
             ranks
@@ -99,7 +105,7 @@ impl Target {
                 prev = v;
             }
         }
-        Ok(stats)
+        Ok(())
     }
 
     /// Write one [GAF](https://github.com/lh3/gfatools/blob/master/doc/rGFA.md#the-graph-alignment-format-gaf)

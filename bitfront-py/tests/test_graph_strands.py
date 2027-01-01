@@ -90,6 +90,16 @@ class GraphStrands(unittest.TestCase):
         with self.assertRaises(bf.GraphFormatError):
             r.oriented_slice("A")
 
+    def test_gaf_misses_validate_the_query_but_emit_nothing(self):
+        out = io.BytesIO()
+        self.assertIsNone(self.dag.gaf("q", b"U", None))
+        self.assertFalse(self.dag.write_gaf(out, "q", b"U", None))
+        with self.assertRaisesRegex(TypeError, "expected bytes"):
+            self.dag.gaf("q", 1, None)
+        with self.assertRaisesRegex(TypeError, "expected bytes"):
+            self.dag.write_gaf(out, "q", 1, None)
+        self.assertEqual(out.getvalue(), b"")
+
     def test_original_intervals_and_gaps(self):
         a, d = self.cost, self.dag
         h = self.local.align("TTTGTCCA", d, strand="both", min_score=8)
