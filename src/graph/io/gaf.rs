@@ -1,14 +1,14 @@
 //! GAF uses the length of every full segment on the charged path. The
 //! stable cut before the walk can be outside that path.
 
-use super::{Error, SOURCE, Target, space};
+use super::{Error, Mapping, SOURCE, Segment, Target, space};
 use crate::{AlignmentStats, CigarFormat, Op, graph::Placement};
 use std::io::{self, Write};
 
-fn ambiguous(name: &str) -> bool {
+pub(super) fn ambiguous(name: &str) -> bool {
     // An rGFA stable interval has a different meaning from a segment.
     let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    name.contains(['<', '>'])
+    memchr::memchr2(b'<', b'>', name.as_bytes()).is_some()
         || name
             .rsplit_once(':')
             .and_then(|(_, rest)| rest.split_once('-'))
@@ -16,12 +16,77 @@ fn ambiguous(name: &str) -> bool {
 }
 
 fn query_id(out: &mut impl Write, name: &str) -> io::Result<()> {
-    for b in name.bytes() {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let bytes = name.as_bytes();
+    let mut from = 0;
+    for (i, &b) in bytes.iter().enumerate() {
         if !b.is_ascii_graphic() || matches!(b, b'%' | b'*') {
-            write!(out, "%{b:02X}")?;
-        } else {
-            out.write_all(&[b])?;
+            out.write_all(&bytes[from..i])?;
+            out.write_all(&[b'%', HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]])?;
+            from = i + 1;
         }
+    }
+    out.write_all(&bytes[from..])
+}
+
+// GFA construction and snapshot validation rule out branches within
+// a segment. After replay has checked *every* edge, consume the rest
+// of each segment in one step. Either boundary can cut a segment.
+fn segments<'a>(
+    map: &'a Mapping,
+    mut walk: &'a [usize],
+    vertices: usize,
+) -> impl Iterator<Item = &'a Segment> {
+    // A partition into V nonempty ranges has one ID per segment.
+    // If the last ID is also V, the ID order covers exactly 1..=V.
+    let singles = map.segments.len() == vertices;
+    let dense = singles
+        && map
+            .by_id
+            .last()
+            .is_some_and(|&i| map.segments[i].ids.end == vertices + 1);
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let (&id, rest) = walk.split_first()?;
+        // Consecutive segments in ID order are common but not required.
+        let i = if dense {
+            id - 1
+        } else if map
+            .by_id
+            .get(next)
+            .is_some_and(|&i| map.segments[i].ids.contains(&id))
+        {
+            next
+        } else {
+            map.position(id).expect("mapped walk")
+        };
+        next = i + 1;
+        let s = &map.segments[map.by_id[i]];
+        walk = if singles {
+            rest
+        } else {
+            &walk[(s.ids.end - id).min(walk.len())..]
+        };
+        Some(s)
+    })
+}
+
+// One write per native byte, including its orientation and name prefix.
+fn native_path(out: &mut impl Write, walk: &[usize]) -> io::Result<()> {
+    let mut buf = [0; 2 + usize::MAX.ilog10() as usize + 1];
+    for &id in walk {
+        let mut i = buf.len();
+        let mut n = id;
+        loop {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        buf[i - 2..i].copy_from_slice(b">v");
+        out.write_all(&buf[i - 2..])?;
     }
     Ok(())
 }
@@ -35,6 +100,24 @@ impl Target {
         ranks.extend(self.dag.nodes().enumerate().map(|(i, (id, _))| (id, i + 1)));
         ranks.sort_unstable();
         Ok(self.ranks.get_or_init(|| ranks))
+    }
+
+    // Topological neighbors are common even with sparse IDs. Accept
+    // a rank only after checking the stable ID stored in the DAG. A
+    // dense ID can also be its own rank after a branch or a free cut.
+    fn rank_after(&self, prev: usize, id: usize) -> Result<usize, Error> {
+        let next = prev + 1;
+        if next < self.dag.width() && self.dag.id(next) == id {
+            return Ok(next);
+        }
+        if id != SOURCE && id < self.dag.width() && self.dag.id(id) == id {
+            return Ok(id);
+        }
+        let ranks = self.index()?;
+        ranks
+            .binary_search_by_key(&id, |r| r.0)
+            .map(|i| ranks[i].1)
+            .map_err(|_| Error::Alignment("unknown byte ID"))
     }
 
     // Public Placement fields can be assembled by a caller, or the result
@@ -60,14 +143,11 @@ impl Target {
                 "edit lengths disagree with query range or walk",
             ));
         }
-        let ranks = self.index()?;
-        let rank = |id| {
-            ranks
-                .binary_search_by_key(&id, |r| r.0)
-                .map(|i| ranks[i].1)
-                .map_err(|_| Error::Alignment("unknown byte ID"))
+        let mut prev = if p.start == SOURCE {
+            0
+        } else {
+            self.rank_after(0, p.start)?
         };
-        let mut prev = if p.start == SOURCE { 0 } else { rank(p.start)? };
         let mut pos = 0;
         let mut walk = h.walk.iter();
         for run in &h.runs {
@@ -76,7 +156,7 @@ impl Target {
                 continue;
             }
             for &id in walk.by_ref().take(run.len) {
-                let v = rank(id)?;
+                let v = self.rank_after(prev, id)?;
                 if !self.dag.incoming(v).contains(&prev) {
                     return Err(Error::Alignment("walk or start cut crosses a missing edge"));
                 }
@@ -99,7 +179,8 @@ impl Target {
     /// Query names are percent-escaped as in the CLI's PAF output.
     ///
     /// Returns an error for incompatible coordinates, edits, names or I/O.
-    /// The first hit builds a reusable O(V) ID index for replay.
+    /// A reusable O(V) ID index is built only when replay needs a lookup
+    /// beyond the next topological rank or an ID equal to its rank.
     pub fn write_gaf(
         &self,
         mut out: impl Write,
@@ -118,23 +199,24 @@ impl Target {
             return Err(Error::Unrepresentable("GAF requires a nonempty query name"));
         }
         let h = &p.alignment;
-        let (mut start, mut end, mut length) = (0usize, h.walk.len(), h.walk.len());
-        if let Some(m) = &self.mapping {
-            start = self.coordinate(h.walk[0]).unwrap().1;
-            length = 0;
-            for (i, &id) in h.walk.iter().enumerate() {
-                let s = m.at(id).unwrap();
-                if i == 0 || id == s.ids.start {
-                    if ambiguous(&s.name) {
-                        return Err(Error::Unrepresentable(
-                            "ambiguous GAF segment name, use TSV or JSON Lines",
-                        ));
-                    }
-                    length = length.checked_add(s.ids.len()).ok_or(Error::TooLarge)?;
-                }
-                end = length - (s.ids.end - 1 - id);
+        let (start, end, length) = if let Some(m) = &self.mapping {
+            if m.has_ambiguous_names
+                && segments(m, &h.walk, self.dag.nodes().len()).any(|s| ambiguous(&s.name))
+            {
+                return Err(Error::Unrepresentable(
+                    "ambiguous GAF segment name, use TSV or JSON Lines",
+                ));
             }
-        }
+            // Only the first and last segments can have uncharged bytes.
+            let first = m.at(h.walk[0]).expect("mapped walk");
+            let last = m.at(p.end).expect("mapped walk");
+            let start = h.walk[0] - first.ids.start;
+            let end = start + h.walk.len();
+            let length = end + (last.ids.end - 1 - p.end);
+            (start, end, length)
+        } else {
+            (0, h.walk.len(), h.walk.len())
+        };
         query_id(&mut out, name)?;
         write!(
             out,
@@ -143,15 +225,13 @@ impl Target {
             h.query.start,
             h.query.end
         )?;
-        for (i, &id) in h.walk.iter().enumerate() {
-            if let Some(m) = &self.mapping {
-                let s = m.at(id).unwrap();
-                if i == 0 || id == s.ids.start {
-                    write!(out, ">{}", s.name)?;
-                }
-            } else {
-                write!(out, ">v{id}")?;
+        if let Some(m) = &self.mapping {
+            for s in segments(m, &h.walk, self.dag.nodes().len()) {
+                out.write_all(b">")?;
+                out.write_all(s.name.as_bytes())?;
             }
+        } else {
+            native_path(&mut out, &h.walk)?;
         }
         write!(
             out,
@@ -165,5 +245,29 @@ impl Target {
         }
         writeln!(out)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Aligner;
+
+    #[test]
+    fn a_sequential_walk_does_not_build_the_general_index() {
+        let t = Target::read_gfa(&b"S\ts\tACGT\tbi:Z:900\n"[..]).unwrap();
+        let mut a = Aligner::new(2, 5, 1).unwrap();
+        let full = a.align_infix(b"ACGT", t.dag()).unwrap();
+        assert!(t.write_gaf(io::sink(), "q", b"ACGT", Some(&full)).unwrap());
+        assert!(t.ranks.get().is_none());
+
+        // The preceding cut is a sparse ID away from the first rank.
+        let part = a.align_infix(b"GT", t.dag()).unwrap();
+        assert_eq!(part.start, 901);
+        assert!(t.write_gaf(io::sink(), "q", b"GT", Some(&part)).unwrap());
+        let ranks = t.ranks.get().unwrap();
+        assert_eq!(ranks.len(), 4);
+        assert!(t.write_gaf(io::sink(), "q", b"GT", Some(&part)).unwrap());
+        assert!(std::ptr::eq(ranks, t.ranks.get().unwrap()));
     }
 }

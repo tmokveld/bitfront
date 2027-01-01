@@ -200,3 +200,71 @@ fn concurrent_first_use_on_a_sparse_internal_cut() {
         }
     });
 }
+
+#[test]
+fn byte_segments_follow_walk_order_across_both_id_layouts() {
+    for ids in [[3, 1, 2], [3, 17, 2], [8, 9, 10]] {
+        // Alphabetic, numeric and topological orders can all differ.
+        let [x, y, z] = ids;
+        let text = format!(
+            "S\tm\tA\tbi:Z:{x}\nS\tz\tC\tbi:Z:{y}\nS\ta\tG\tbi:Z:{z}\n\
+             L\tm\t+\tz\t+\t0M\nL\tz\t+\ta\t+\t0M\n"
+        );
+        let graph = Target::read_gfa(text.as_bytes()).unwrap();
+        let saved = Target::read_snapshot(snapshot(&graph).as_slice()).unwrap();
+        for t in [&graph, &saved] {
+            let p = placement(SOURCE, 0..3, &ids, &[(Op::Match, 3)]);
+            assert_eq!(
+                wire(t, b"ACG", Some(&p)),
+                "r\t3\t0\t3\t+\t>m>z>a\t3\t0\t3\t3\t3\t255\tcg:Z:3=\tNM:i:0\n"
+            );
+            let suffix = placement(x, 0..2, &ids[1..], &[(Op::Match, 2)]);
+            assert_eq!(
+                wire(t, b"CG", Some(&suffix)),
+                "r\t2\t0\t2\t+\t>z>a\t2\t0\t2\t2\t2\t255\tcg:Z:2=\tNM:i:0\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_partial_interval_ignores_an_ambiguous_name_off_the_walk() {
+    let text = format!(
+        "S\tz\tACT\tbi:Z:{}\nS\ta\tC\tbi:Z:1\nS\tm:2-x\tGGT\tbi:Z:8\n\
+         L\tz\t+\ta\t+\t0M\nL\ta\t+\tm:2-x\t+\t0M\n",
+        SINK - 3
+    );
+    let ids = [SINK - 3, SINK - 2, SINK - 1, 1, 8, 9, 10];
+    let word = b"ACTCGGT";
+    let parts = [("z", 0..3), ("a", 3..4), ("m:2-x", 4..7)];
+    for extra in ["", "S\tref:12-34\tA\tbi:Z:55\n"] {
+        let graph = Target::read_gfa(format!("{text}{extra}").as_bytes()).unwrap();
+        let saved = Target::read_snapshot(snapshot(&graph).as_slice()).unwrap();
+        for i in 0..ids.len() {
+            for j in i + 1..=ids.len() {
+                let start = if i == 0 { SOURCE } else { ids[i - 1] };
+                let n = j - i;
+                let p = placement(start, 0..n, &ids[i..j], &[(Op::Match, n)]);
+                let mut path = String::new();
+                let (mut length, mut offset) = (0, 0);
+                for (name, span) in &parts {
+                    if span.contains(&i) {
+                        offset = i - span.start;
+                    }
+                    if i < span.end && span.start < j {
+                        path.push('>');
+                        path.push_str(name);
+                        length += span.len();
+                    }
+                }
+                let want = format!(
+                    "r\t{n}\t0\t{n}\t+\t{path}\t{length}\t{offset}\t{}\t{n}\t{n}\t255\tcg:Z:{n}=\tNM:i:0\n",
+                    offset + n
+                );
+                for t in [&graph, &saved] {
+                    assert_eq!(wire(t, &word[i..j], Some(&p)), want);
+                }
+            }
+        }
+    }
+}

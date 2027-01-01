@@ -193,6 +193,8 @@ struct Mapping {
     segments: Vec<Segment>,
     by_id: Vec<usize>,
     paths: Vec<Path>,
+    // Immutable names. When true, check only those on the charged walk.
+    has_ambiguous_names: bool,
 }
 
 impl Mapping {
@@ -200,10 +202,12 @@ impl Mapping {
         let mut by_id = space(segments.len())?;
         by_id.extend(0..segments.len());
         by_id.sort_unstable_by_key(|&i| segments[i].ids.start);
+        let has_ambiguous_names = segments.iter().any(|s| gaf::ambiguous(&s.name));
         Ok(Self {
             segments,
             by_id,
             paths: Vec::new(),
+            has_ambiguous_names,
         })
     }
 
@@ -213,12 +217,18 @@ impl Mapping {
             .ok()
     }
 
-    fn at(&self, id: usize) -> Option<&Segment> {
+    // Position in ID order, not name order.
+    fn position(&self, id: usize) -> Option<usize> {
         let i = self
             .by_id
-            .partition_point(|&i| self.segments[i].ids.start <= id);
-        let segment = &self.segments[self.by_id[i.checked_sub(1)?]];
-        segment.ids.contains(&id).then_some(segment)
+            .partition_point(|&i| self.segments[i].ids.start <= id)
+            .checked_sub(1)?;
+        self.segments[self.by_id[i]].ids.contains(&id).then_some(i)
+    }
+
+    fn at(&self, id: usize) -> Option<&Segment> {
+        let i = self.position(id)?;
+        Some(&self.segments[self.by_id[i]])
     }
 }
 

@@ -353,3 +353,26 @@ fn robust_storage_refusals_do_not_select_a_fallback() {
         assert_eq!(g.consensus(), control.consensus());
     }
 }
+
+#[test]
+fn sparse_gaf_index_can_retry_after_refusal() {
+    use bitfront::graph::io::{Error as FormatError, Target};
+    let graph = Target::read_gfa(&b"S\ts\tACTG\tbi:Z:900\n"[..]).unwrap();
+    let mut worker = Aligner::new(2, 5, 1).unwrap();
+    let hit = worker.align_infix(b"TG", graph.dag()).unwrap();
+    assert_eq!(hit.start, 901);
+    let mut out = std::io::Cursor::new([0u8; 128]);
+    let (result, _) = under(Rule::From(0), || {
+        graph.write_gaf(&mut out, "q", b"TG", Some(&hit))
+    });
+    assert!(matches!(result, Err(FormatError::TooLarge)));
+    assert_eq!(out.position(), 0);
+    assert!(graph.write_gaf(&mut out, "q", b"TG", Some(&hit)).unwrap());
+    let expected = b"q\t2\t0\t2\t+\t>s\t4\t2\t4\t2\t2\t255\tcg:Z:2=\tNM:i:0\n";
+    assert_eq!(&out.get_ref()[..out.position() as usize], expected);
+    let (result, calls) = under(Rule::From(0), || {
+        graph.write_gaf(std::io::sink(), "q", b"TG", Some(&hit))
+    });
+    assert!(result.unwrap());
+    assert_eq!(calls, 0);
+}
