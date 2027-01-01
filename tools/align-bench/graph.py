@@ -939,6 +939,8 @@ def batch_comparison(out, results):
 def batch_tables(out, data, threads):
     tsv(out / "windows.tsv", ("case", "threads", "kind", "batch_size", "reads", "records", "walk_bytes",
                                "run_bytes", "peak", "retained", "residual"), data["window"])
+    tsv(out / "recovery.tsv", ("nodes", "walk_bytes", "run_bytes", "peak", "first", "after_cancel",
+                                "after_drop", "next_peak", "next_idle", "residual"), data["recovery"])
     tsv(out / "index.tsv", ("case", "first_peak", "retained", "first_requests", "warm_requests"), data["index"])
     tsv(out / "first.tsv", ("case", "stage", "round", "passes", "ns"), data["first"])
     tsv(out / "probes.tsv", ("case", "op", "threads", "max_records", "max_bytes", "slice_jobs"), data["probe"])

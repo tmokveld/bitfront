@@ -223,7 +223,7 @@ const DEFAULT_RECORDS: usize = 1024;
 /// Adapters with their own input buffers can pass slices of this size to
 /// [`Aligner::align_batch`] and drain each result vector before the next call.
 ///
-/// Budget 1 MiB of full-length walk IDs per worker, at least one path per
+/// Budget 2 MiB of full-length walk IDs per worker, at least one path per
 /// worker, and at most 1,024 paths in total. This is a count selected from
 /// the graph size. Capacities and edit runs can exceed the estimate.
 /// If the largest live walk and edit vectors together occupy `B` bytes
@@ -231,7 +231,7 @@ const DEFAULT_RECORDS: usize = 1024;
 /// are pending, including work in flight. Input, slot headers, scratch
 /// and results already given to the caller are separate.
 pub fn placement_window(dag: &Dag) -> usize {
-    let ids = (1 << 20) / size_of::<usize>();
+    let ids = (2 << 20) / size_of::<usize>();
     let per_worker = (ids / dag.nodes().len().max(1)).max(1);
     if per_worker >= DEFAULT_RECORDS {
         return DEFAULT_RECORDS;

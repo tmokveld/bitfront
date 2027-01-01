@@ -89,7 +89,48 @@ fn memory(dag: &Dag, q: &[u8], want: &Placement, count: usize, limit: usize, sli
     );
 }
 
+// Exceed the per-worker estimate with a single deletion run, drop the
+// iterator early and reuse the same worker on a different, small target.
+fn recovery() {
+    fn chain(n: usize) -> Dag {
+        let mut b = bitfront::graph::DagBuilder::new();
+        b.sequence(&vec![b'A'; n]);
+        b.build().unwrap()
+    }
+    let n = (2 << 20) / size_of::<usize>() + 1;
+    let large = chain(n);
+    let small = chain(8);
+    let floor = heap::live();
+    heap::reset();
+    let mut a = worker(1024);
+    let mut paths = a.alignments_against(["", ""], &large);
+    let hit = paths.next().unwrap().unwrap().unwrap();
+    assert_eq!(hit.alignment.score, n + 5);
+    assert!(hit.alignment.walk.iter().copied().eq(1..=n));
+    let (ids, runs) = capacity(&hit);
+    let first = heap::read(floor);
+    drop(paths);
+    let owned = heap::live() - floor;
+    drop(hit);
+    let idle = heap::live() - floor;
+    heap::reset();
+    let hit = a.alignments_against(["AAAAAAAA"], &small).next().unwrap().unwrap().unwrap();
+    assert_eq!(hit.alignment.score, 0);
+    assert!(hit.alignment.walk.iter().copied().eq(1..=8));
+    drop(hit);
+    let next = heap::read(floor);
+    drop(a);
+    let residual = heap::live() - floor;
+    println!(
+        "recovery\t{n}\t{ids}\t{runs}\t{}\t{}\t{owned}\t{idle}\t{}\t{}\t{residual}",
+        first.peak, first.live, next.peak, next.live
+    );
+}
+
 pub fn walk(plan: &Plan) {
+    if cfg!(heap) {
+        plan.single.install(recovery);
+    }
     let word = b"ACGT".repeat(2048);
     let mut builder = bitfront::graph::DagBuilder::new();
     builder.sequence(&word);

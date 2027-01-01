@@ -354,7 +354,10 @@ individual rows and repeat apparent regressions before drawing conclusions.
   The requested heap peak includes the instrumented input descriptors
   and active scratch. The graph, reference answer and prepared reads
   already exist at the floor. `first.tsv` measures time to one result and
-  to drain 1,024 results without counters.
+  to drain 1,024 results without counters. `recovery.tsv` follows an
+  oversized single walk through early cancellation, release of the
+  caller-owned hit and reuse on a smaller target. Heap values are bytes
+  above the floor with both targets prepared.
 - `output` times just the writers on precomputed paths for dense and
   sparse native IDs, GFA with byte or longer segments and reloaded
   snapshots. `index.tsv` measures live and peak allocation for the first

@@ -338,7 +338,7 @@ mod delivery {
                 .unwrap();
             pool.install(|| {
                 let w = placement_window(&dag);
-                assert_eq!(w, workers * (1 << 20) / size_of::<usize>() / 8192);
+                assert_eq!(w, workers * (2 << 20) / size_of::<usize>() / 8192);
                 let mut worker = Aligner::new(Default::default()).unwrap();
                 let mut peaks = vec![];
                 for (limit, count) in [(w, w), (2 * w + 1, 3 * w + 2), (5 * w, 5 * w + 1)] {
@@ -438,7 +438,7 @@ mod delivery {
             .build()
             .unwrap();
         pool.install(|| {
-            let n = (1 << 20) / size_of::<usize>() + 1;
+            let n = (2 << 20) / size_of::<usize>() + 1;
             let dag = chain(n);
             assert_eq!(placement_window(&dag), 1);
             let mut a = Aligner::new(Default::default()).unwrap();
