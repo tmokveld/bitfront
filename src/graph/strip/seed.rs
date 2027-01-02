@@ -1,8 +1,8 @@
-//! A whole-query placement can start at any cut. Find one envelope
-//! containing *every* placement through a small price, or give up.
+//! A whole-query placement can start at any cut. Cover *every*
+//! placement through a small price with one or two envelopes.
 //! No partial scan, absent word or failed trial can decide a miss.
 
-use super::{Dag, Ends, Envelope, Request, Trial, reserved};
+use super::{Answer, Dag, Ends, Envelope, Error, Request, STRIP, State, Trial, attempt, reserved};
 
 mod index;
 pub(in crate::graph) use index::WordGroup;
@@ -16,7 +16,29 @@ const HITS: usize = 2048;
 const SLOTS: usize = 4096;
 const BUCKETS: usize = 4096;
 
-pub(super) fn trial<const N: usize>(req: Request<'_, N>, group: Option<&WordGroup<'_>>) -> Option<Trial<'static>> {
+#[derive(Clone, Copy)]
+pub(super) struct Plan {
+    first: Trial<'static>,
+    second: Option<Trial<'static>>,
+}
+
+impl Plan {
+    // The cut separates the final ranks. For each end, all affordable
+    // walks to it compete in the same table. Between tables compare
+    // price then stable end ID. A score alone needs only the price.
+    pub(super) fn run<const N: usize, const F: usize>(
+        self, req: Request<'_, N>, path: Option<usize>, cache: &mut Vec<State<u16, F>>,
+    ) -> Result<Option<Answer>, Error> {
+        let a = attempt::<u8, N, F>(req, path, self.first, cache)?;
+        let Some(second) = self.second else { return Ok(a) };
+        // Either fill can find no affordable end. An error in either
+        // invalidates the whole trial, even if the other found a hit.
+        let b = attempt::<u8, N, F>(req, path, second, cache)?;
+        Ok(a.into_iter().chain(b).min_by_key(|a| (a.score, a.hit.as_ref().map(|p| p.end))))
+    }
+}
+
+pub(super) fn trial<const N: usize>(req: Request<'_, N>, group: Option<&WordGroup<'_>>) -> Option<Plan> {
     let Request { dag, query, prices, ends, .. } = req;
     let width = dag.width();
     if N != 1 || ends != Ends::Infix || prices.mismatch < 2 || prices.first[0] < 2
@@ -32,7 +54,7 @@ pub(super) fn trial<const N: usize>(req: Request<'_, N>, group: Option<&WordGrou
 
 // Keep the query lookup off the stack of calls that cannot use it.
 #[inline(never)]
-fn locate(dag: &Dag, query: &[u8], cap: usize, group: Option<&WordGroup<'_>>) -> Option<Trial<'static>> {
+fn locate(dag: &Dag, query: &[u8], cap: usize, group: Option<&WordGroup<'_>>) -> Option<Plan> {
     let width = dag.width();
     let mut words = Words::new(width)?;
     let count = words.index(query);
@@ -54,9 +76,34 @@ fn locate(dag: &Dag, query: &[u8], cap: usize, group: Option<&WordGroup<'_>>) ->
     // complete path at most width - 1 - shortest ranks are skipped.
     // A placement adds at most limit gap bytes to that displacement.
     let spread = width - 1 - shortest + limit;
-    let (bottom, top) = words.bounds(need, spread)?;
-    if top - bottom >= width / 2 { return None; }
-    Some(Trial { mask: Some(Envelope::ranks(width, bottom, top)), limit })
+    words.bounds(need, spread)?.plan(width, limit)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Bounds {
+    bottom: usize,
+    top: usize,
+    // Both zero if there is no gap. Keep both endpoints of a gap.
+    left: usize,
+    right: usize,
+}
+
+impl Bounds {
+    fn plan(self, width: usize, limit: usize) -> Option<Plan> {
+        let trial = |lo, hi| Trial { mask: Some(Envelope::ranks(width, lo, hi)), limit };
+        let span = self.top - self.bottom;
+        let gap = self.right - self.left;
+        // A second region costs up to one extra strip of ranks per
+        // strip of rows. If the single hull was too wide to try, admit
+        // two regions only with a tighter cap on the work at risk.
+        if gap >= (2 * STRIP).max(width / 16) && (span < width / 2 || span - gap + STRIP <= width / 8) {
+            Some(Plan { first: trial(self.bottom, self.left), second: Some(trial(self.right, self.top)) })
+        } else if span < width / 2 {
+            Some(Plan { first: trial(self.bottom, self.top), second: None })
+        } else {
+            None
+        }
+    }
 }
 
 struct Words {
@@ -181,16 +228,20 @@ impl Words {
     // interval of width spread. At least need hits lie there. Some
     // consecutive window of that size must fit, even with other hits
     // interleaved. Enclose every possible interval for every window.
-    fn bounds(&mut self, need: usize, spread: usize) -> Option<(usize, usize)> {
+    fn bounds(&mut self, need: usize, spread: usize) -> Option<Bounds> {
         self.hits.sort_unstable();
-        let (mut bottom, mut top) = (usize::MAX, 0);
-        for window in self.hits.windows(need) {
+        let mut intervals = self.hits.windows(need).filter_map(|window| {
             let (first, last) = (window[0], window[need - 1]);
-            if last - first <= spread {
-                bottom = bottom.min(last.saturating_sub(spread));
-                top = top.max(first + spread);
-            }
+            (last - first <= spread).then(|| (last.saturating_sub(spread), first + spread))
+        });
+        // Both endpoints are nondecreasing. Cut only between successive
+        // qualifying intervals, so one side holds each entire placement.
+        let (bottom, mut top) = intervals.next()?;
+        let (mut left, mut right) = (0, 0);
+        for (lo, hi) in intervals {
+            if lo.saturating_sub(top) > right - left { (left, right) = (top, lo); }
+            top = hi;
         }
-        (bottom <= top).then_some((bottom, top))
+        Some(Bounds { bottom, top, left, right })
     }
 }

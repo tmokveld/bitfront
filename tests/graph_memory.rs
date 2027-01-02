@@ -171,6 +171,28 @@ fn infix_word_scan_can_abandon_any_reservation() {
 }
 
 #[test]
+fn a_refused_second_region_never_approves_the_first() {
+    // Lower marks visit the last copy first. It costs two. A failure
+    // while tracing the perfect copy must invalidate the earlier hit.
+    let q = (0..198).map(|i| (i * 37 % 251) as u8).collect::<Vec<_>>();
+    let mut text = vec![252; 1600];
+    text[..198].copy_from_slice(&q);
+    text[1402..].copy_from_slice(&q);
+    text[1402 + 127] = 255;
+    let nodes = text.into_iter().enumerate().map(|(i, b)| (i + 1, b)).collect::<Vec<_>>();
+    let edges = (0..1600).map(|i| (i, i + 1)).chain([(1600, SINK)]).collect::<Vec<_>>();
+    let dag = Dag::new(&nodes, &edges).unwrap();
+    let call = |a: &mut Aligner| a.align_infix_at_most(&q, &dag, 2);
+    let (want, count) = under(Rule::Never, || call(&mut one()));
+    let hit = want.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!((hit.start, hit.end, hit.alignment.score), (0, 198, 0));
+    assert_eq!(under(Rule::Only(count - 1), || call(&mut one())).0, want);
+    for (exact, short) in [each(one, call), each(one, |a| a.score_infix_at_most(&q, &dag, 0))] {
+        assert!(exact > 0 && short > 0);
+    }
+}
+
+#[test]
 fn declining_a_retry_is_optional_even_under_memory_pressure() {
     let (dag, _) = fork(384, false);
     // No node spells 255. Inserting everything costs 389. Ordinarily

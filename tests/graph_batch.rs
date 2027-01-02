@@ -242,6 +242,11 @@ fn infix_groups_rebuild_for_each_snapshot() {
         Graph::from_read(&text).unwrap()
     };
     let (early, late) = (at(0), at(789));
+    let mut both = vec![254; 1800];
+    both[..211].copy_from_slice(&target);
+    both[1589..].copy_from_slice(&target);
+    both[1589 + 64] = 255;
+    let both = Graph::from_read(&both).unwrap();
     let mut queries = (0..9).map(|i| target[i..i + 192].to_vec()).collect::<Vec<_>>();
     queries[1][63] = 255;
     queries[4].clear();
@@ -251,7 +256,7 @@ fn infix_groups_rebuild_for_each_snapshot() {
     pool.install(|| {
         compare(early.dag(), &queries, scoring);
         let mut batch = Aligner::new(scoring).unwrap();
-        for graph in [&early, &late, &early] {
+        for graph in [&early, &both, &late, &both, &early] {
             let hits = batch.align_batch(&queries, graph.dag());
             for (got, q) in hits.into_iter().zip(&queries) {
                 assert_eq!(got, scalar(scoring, q, graph.dag(), scoring.bound).1);

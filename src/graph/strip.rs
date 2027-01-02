@@ -272,7 +272,9 @@ impl<T: Lane, const N: usize, const F: usize> Table<'_, T, N, F> {
             if stop < count {
                 end = cursor.rank() + 1;
                 for j in first..stop {
-                    if !self.fill(j, end, j + 1 < stop) { return Ok(None); }
+                    // We already found an end. A failed replay cannot
+                    // certify that this part of a split trial is empty.
+                    if !self.fill(j, end, j + 1 < stop) { return Err(Error::InputTooLong); }
                 }
             }
             for j in (first..stop).rev() {
@@ -304,8 +306,8 @@ fn storage<'a, const F: usize>(
     Ok(&mut buffer[..words])
 }
 
-// Prices above the limit are of no interest, nor is any rank outside
-// the mask. The mask must keep every walk within the limit.
+// The masks of a trial must keep every walk within the limit.
+// For separate fills each such walk must fit in one whole mask.
 #[derive(Clone, Copy)]
 struct Trial<'a> {
     limit: usize,
@@ -465,19 +467,26 @@ fn estimate<const N: usize>(req: Request<'_, N>, limit: usize) -> usize {
     if similar(0, 0) || (m != n && similar(m - len, n - len)) { 0 } else { price }
 }
 
+fn speculate<const F: usize>(
+    cache: &mut Vec<State<u16, F>>,
+    run: impl FnOnce(&mut Vec<State<u16, F>>) -> Result<Option<Answer>, Error>,
+) -> Option<Answer> {
+    let kept = cache.capacity();
+    let answer = run(cache).ok().flatten();
+    // Free what only the trial needed before reserving a larger table.
+    if answer.is_none() && cache.capacity() > kept { *cache = Vec::new(); }
+    answer
+}
+
 fn probe<const N: usize, const F: usize>(
     req: Request<'_, N>, path: Option<usize>, (narrow, trial): (bool, Trial<'_>),
     cache: &mut Vec<State<u16, F>>,
 ) -> Option<Answer> {
-    let kept = cache.capacity();
-    let answer = if narrow {
+    speculate(cache, |cache| if narrow {
         attempt::<u8, N, F>(req, path, trial, cache)
     } else {
         attempt::<u16, N, F>(req, path, trial, cache)
-    }.ok().flatten();
-    // Free what only the trial needed before reserving a larger table.
-    if answer.is_none() && cache.capacity() > kept { *cache = Vec::new(); }
-    answer
+    })
 }
 
 // A path limit requests traceback only for a qualifying hit. No limit
@@ -490,7 +499,7 @@ pub(super) fn solve<const N: usize, const F: usize>(
     let Request { dag, query, prices, ends, .. } = req;
     let m = query.len();
     // Reverse lengths serve anchored masks. A large infix trial can
-    // instead find a rank interval during a single forward scan.
+    // instead locate one or two regions during a single forward scan.
     let global = N == 1 && ends == Ends::Global;
     let lengths = if m >= 128 && (global || refused && ends.anchored()) {
         Lengths::new(dag).ok().flatten()
@@ -524,7 +533,12 @@ pub(super) fn solve<const N: usize, const F: usize>(
         retry(req, lengths.as_ref())
             .filter(|&(_, trial)| estimate(req, trial.limit) <= trial.limit)
     } else {
-        seed::trial(req, group).map(|trial| (true, trial))
+        if let Some(plan) = seed::trial(req, group)
+            && let Some(hit) = speculate(cache, |cache| plan.run(req, path, cache))
+        {
+            return Some(hit);
+        }
+        None
     };
     if let Some(plan) = first && let Some(hit) = probe(req, path, plan, cache) { return Some(hit); }
     drop(progress);
