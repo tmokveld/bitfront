@@ -171,9 +171,34 @@ fn infix_word_scan_can_abandon_any_reservation() {
 }
 
 #[test]
+fn two_regions_reserve_only_the_winning_path() {
+    // Both copies qualify at price two. On a warm worker the score
+    // and path passes need the same scan storage. Only the selected
+    // end may reserve a walk and a vector of edit runs.
+    let mut q = (0..198).map(|i| (i * 37 % 251) as u8).collect::<Vec<_>>();
+    let mut text = vec![252; 1600];
+    text[..198].copy_from_slice(&q);
+    text[1402..].copy_from_slice(&q);
+    let nodes = text.into_iter().enumerate().map(|(i, b)| (i + 1, b)).collect::<Vec<_>>();
+    let edges = (0..1600).map(|i| (i, i + 1)).chain([(1600, SINK)]).collect::<Vec<_>>();
+    let dag = Dag::new(&nodes, &edges).unwrap();
+    q[127] = 255;
+    let mut a = one();
+    let hit = a.align_infix(&q, &dag).unwrap();
+    assert_eq!((hit.start, hit.end, hit.alignment.score), (0, 198, 2));
+    let (score, scan) = under(Rule::Never, || a.score_infix(&q, &dag));
+    assert_eq!(score, Ok(2));
+    let (miss, below) = under(Rule::Never, || a.align_infix_at_most(&q, &dag, 1));
+    assert_eq!((miss, below), (Ok(None), scan));
+    let (path, recovered) = under(Rule::Never, || a.align_infix_at_most(&q, &dag, 2));
+    assert_eq!(path, Ok(Some(hit)));
+    assert_eq!(recovered, scan + 2);
+}
+
+#[test]
 fn a_refused_second_region_never_approves_the_first() {
     // Lower marks visit the last copy first. It costs two. A failure
-    // while tracing the perfect copy must invalidate the earlier hit.
+    // while tracing the winner must never promote the other end.
     let q = (0..198).map(|i| (i * 37 % 251) as u8).collect::<Vec<_>>();
     let mut text = vec![252; 1600];
     text[..198].copy_from_slice(&q);

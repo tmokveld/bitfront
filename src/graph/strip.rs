@@ -318,13 +318,12 @@ impl Trial<'_> {
     const FULL: Self = Self { limit: usize::MAX, mask: None };
 }
 
-fn attempt<T: Lane, const N: usize, const F: usize>(
-    req: Request<'_, N>, path: Option<usize>, trial: Trial<'_>,
-    cache: &mut Vec<State<u16, F>>,
-) -> Result<Option<Answer>, Error> {
-    let Request { prices, dag, query, ends, .. } = req;
-    let Some(fees) = Fees::<T, N>::new(prices) else { return Ok(None) };
-    let Some(limit) = fees.limit() else { return Ok(None) };
+fn layout<T: Lane, const N: usize>(
+    req: Request<'_, N>, trial: Trial<'_>,
+) -> Option<(Fees<T, N>, usize, usize)> {
+    let Request { prices, dag, query, .. } = req;
+    let fees = Fees::<T, N>::new(prices)?;
+    let limit = fees.limit()?;
     let limit = limit.min(trial.limit);
     let envelope = trial.mask;
     let m = query.len();
@@ -334,10 +333,30 @@ fn attempt<T: Lane, const N: usize, const F: usize>(
     let pitch = envelope.as_ref().map_or(dag.width(), |mask| {
         (0..m.div_ceil(STRIP)).map(|j| mask.strip(j, m).len()).max().unwrap_or(0)
     });
+    Some((fees, limit, pitch))
+}
+
+// Keep the rank until any competition between regions is settled.
+// In particular a score pass never constructs a placement.
+fn finish<T: Lane, const N: usize, const F: usize>(
+    req: Request<'_, N>, trial: Trial<'_>, cache: &mut Vec<State<u16, F>>,
+) -> Result<Option<(usize, usize)>, Error> {
+    let Some((fees, limit, pitch)) = layout::<T, N>(req, trial) else { return Ok(None) };
+    let ring = score::Ring::new(req.dag.reach(), pitch, score::BATCH);
+    score::solve(req, fees, trial.mask, limit, ring, cache)
+}
+
+fn attempt<T: Lane, const N: usize, const F: usize>(
+    req: Request<'_, N>, path: Option<usize>, trial: Trial<'_>,
+    cache: &mut Vec<State<u16, F>>,
+) -> Result<Option<Answer>, Error> {
     let Some(cutoff) = path else {
-        let score = score::solve(req, fees, envelope, limit, score::Ring::new(dag.reach(), pitch, score::BATCH), cache)?;
-        return Ok(score.map(|score| Answer { score, hit: None }));
+        let end = finish::<T, N, F>(req, trial, cache)?;
+        return Ok(end.map(|(score, _)| Answer { score, hit: None }));
     };
+    let Some((fees, limit, pitch)) = layout::<T, N>(req, trial) else { return Ok(None) };
+    let Request { prices, dag, query, ends, .. } = req;
+    let m = query.len();
     let groups = (m.isqrt() / STRIP).max(1);
     let saved = m.div_ceil(groups * STRIP);
     let rows = saved.saturating_sub(1) + (groups - 1);
@@ -345,7 +364,7 @@ fn attempt<T: Lane, const N: usize, const F: usize>(
     let mut spill = Vec::new();
     let (borders, tiles) = divide(cache, &mut spill, states, pitch.checked_mul(groups))?;
     Table {
-        dag, query, fees, envelope, spans: Vec::new(), limit, groups, saved, pitch, borders, tiles,
+        dag, query, fees, envelope: trial.mask, spans: Vec::new(), limit, groups, saved, pitch, borders, tiles,
     }.solve(ends, prices, cutoff)
 }
 

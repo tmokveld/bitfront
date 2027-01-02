@@ -95,7 +95,7 @@ fn save<T: Lane, const F: usize>(border: &mut [State<T, F>], tiles: &[Tile<T, F>
 pub(super) fn solve<T: Lane, const N: usize, const F: usize>(
     req: Request<'_, N>, fees: Fees<T, N>, mask: Option<Envelope<'_>>, limit: usize, ring: Ring,
     cache: &mut Vec<State<u16, F>>,
-) -> Result<Option<usize>, Error> {
+) -> Result<Option<(usize, usize)>, Error> {
     let Request { dag, query, ends, .. } = req;
     let (m, width) = (query.len(), dag.width());
     let mut spill = Vec::new();
@@ -130,7 +130,7 @@ pub(super) fn solve<T: Lane, const N: usize, const F: usize>(
         old = span;
     }
     let last = Layer { border: Border { first: old.start, cells: &border[old] }, ..Default::default() };
-    Ok(ends.finish::<N>(dag, last, limit).map(|(score, _)| score))
+    Ok(ends.finish::<N>(dag, last, limit))
 }
 
 #[cfg(test)]
@@ -141,13 +141,16 @@ mod tests {
     use crate::graph::tests::oracle::Input;
     use crate::graph::{Dag, Ends, Prices, SINK, SOURCE};
 
-    // Shrink the ring to its least size and require the wide price from
-    // each one that fits. An entire strip has to agree with all of them.
+    // Shrink the ring to its least size and require the wide price and
+    // preferred end. An entire strip has to agree with all of them.
     fn agree<T: Lane, const N: usize, const F: usize>(dag: &Dag, q: &[u8], prices: Prices<N>, ends: Ends) -> usize {
         let want = prices.score(ends, q, dag, usize::MAX, &mut Vec::new()).unwrap().unwrap();
+        let path = prices.place(ends, q, dag, usize::MAX, &mut Vec::new(), 17).unwrap().unwrap();
+        assert_eq!(want, path.alignment.score);
+        let report = |(price, rank)| (price, dag.id(rank));
         let fees = Fees::<T, N>::new(prices).unwrap();
         let limit = fees.limit().unwrap();
-        let expected = (want <= limit).then_some(want);
+        let expected = (want <= limit).then_some((want, path.end));
         let width = dag.width();
         let mut rings = vec![Ring { tiles: width, slots: None, batch: usize::MAX, reach: dag.reach() }];
         rings.extend([1, 2, 3, 7, 32].map(|batch| Ring::new(dag.reach(), width, batch)));
@@ -156,7 +159,8 @@ mod tests {
         let lengths = Lengths::new(dag).unwrap().unwrap();
         for &ring in &rings {
             let req = Request { prices, ends, query: q, dag, cutoff: usize::MAX };
-            assert_eq!(solve::<T, N, F>(req, fees, None, limit, ring, &mut cache), Ok(expected), "{ring:?}");
+            let actual = solve::<T, N, F>(req, fees, None, limit, ring, &mut cache).unwrap();
+            assert_eq!(actual.map(report), expected, "{ring:?}");
             cache.fill([0; F]);
             if ends.anchored() {
                 // The mask keeps every path within its own budget.
@@ -167,7 +171,7 @@ mod tests {
                     let pitch = (0..q.len().div_ceil(STRIP)).map(|j| mask.strip(j, q.len()).len()).max().unwrap_or(0);
                     let ring = ring.slots.map_or(Ring { tiles: pitch, ..ring }, |_| Ring::new(dag.reach(), pitch, ring.batch));
                     let got = solve::<T, N, F>(req, fees, Some(mask), k, ring, &mut cache).unwrap();
-                    assert_eq!(got, (want <= k).then_some(want), "{ring:?} at {k}");
+                    assert_eq!(got.map(report), (want <= k).then_some((want, path.end)), "{ring:?} at {k}");
                 }
             }
         }

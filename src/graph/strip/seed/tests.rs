@@ -159,10 +159,13 @@ fn compare(dag: &Dag, query: &[u8], regions: usize) -> Placement {
         }
         let mut cache = Vec::new();
         let fits = cost <= plan.first.limit;
-        for path in [None, Some(cost)] {
-            let hit = plan.run::<1, 3>(req, path, &mut cache).unwrap();
-            assert_eq!(hit.as_ref().map(|a| a.score), fits.then_some(cost));
-            assert_eq!(hit.as_ref().and_then(|a| a.hit.as_ref()), path.filter(|_| fits).map(|_| &want));
+        for choice in [plan, indexed] {
+            for path in [None, Some(cost.saturating_sub(1)), Some(cost)] {
+                let hit = choice.run::<1, 3>(req, path, &mut cache).unwrap();
+                assert_eq!(hit.as_ref().map(|a| a.score), fits.then_some(cost));
+                let expected = path.filter(|&k| fits && cost <= k).map(|_| &want);
+                assert_eq!(hit.as_ref().and_then(|a| a.hit.as_ref()), expected);
+            }
         }
     }
     for k in [cost.saturating_sub(1), cost, cost + 1] {

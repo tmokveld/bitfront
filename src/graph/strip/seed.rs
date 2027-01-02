@@ -2,7 +2,7 @@
 //! placement through a small price with one or two envelopes.
 //! No partial scan, absent word or failed trial can decide a miss.
 
-use super::{Answer, Dag, Ends, Envelope, Error, Request, STRIP, State, Trial, attempt, reserved};
+use super::{Answer, Dag, Ends, Envelope, Error, Request, STRIP, State, Trial, attempt, finish, reserved};
 
 mod index;
 pub(in crate::graph) use index::WordGroup;
@@ -29,12 +29,22 @@ impl Plan {
     pub(super) fn run<const N: usize, const F: usize>(
         self, req: Request<'_, N>, path: Option<usize>, cache: &mut Vec<State<u16, F>>,
     ) -> Result<Option<Answer>, Error> {
-        let a = attempt::<u8, N, F>(req, path, self.first, cache)?;
-        let Some(second) = self.second else { return Ok(a) };
-        // Either fill can find no affordable end. An error in either
-        // invalidates the whole trial, even if the other found a hit.
-        let b = attempt::<u8, N, F>(req, path, second, cache)?;
-        Ok(a.into_iter().chain(b).min_by_key(|a| (a.score, a.hit.as_ref().map(|p| p.end))))
+        let Some(second) = self.second else { return attempt::<u8, N, F>(req, path, self.first, cache) };
+        // A pending query owns at most one walk per orientation. Compare
+        // both final rows before tracing either region, even on a tie.
+        let mut best = None;
+        for trial in [self.first, second] {
+            if let Some((score, rank)) = finish::<u8, N, F>(req, trial, cache)? {
+                let key = (score, req.dag.id(rank));
+                if best.is_none_or(|(old, _)| key < old) { best = Some((key, trial)); }
+            }
+        }
+        let Some(((score, end), winner)) = best else { return Ok(None) };
+        if path.is_none_or(|k| score > k) { return Ok(Some(Answer { score, hit: None })); }
+        // Start the winning region afresh. Any disagreement or error
+        // abandons the pair without keeping a provisional answer.
+        let answer = attempt::<u8, N, F>(req, path, winner, cache)?;
+        Ok(answer.filter(|a| a.score == score && a.hit.as_ref().is_some_and(|p| p.end == end)))
     }
 }
 
