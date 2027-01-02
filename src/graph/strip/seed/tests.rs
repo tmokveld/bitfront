@@ -112,6 +112,46 @@ fn compare(dag: &Dag, query: &[u8], admitted: bool) -> Placement {
 fn letters() -> Vec<u8> { (0..198).map(|i| (i * 37 % 251) as u8).collect() }
 
 #[test]
+fn every_cut_of_a_cheap_script_survives_both_lookups() {
+    // An explicit walk of 198 bytes, starting inside the chain. A
+    // 16-rank jump and an early stop both need the oldest ring slot.
+    let walk = letters();
+    let mut text = vec![253; 1024];
+    text[299..372].copy_from_slice(&walk[..73]);
+    text[387..512].copy_from_slice(&walk[73..]);
+    let mut input = Input::chain(&text);
+    input.edges.extend([(372, 388), (1009, SINK)]);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    assert_eq!(dag.reach(), 16);
+    let group = WordGroup::new(&dag, 8).unwrap();
+    let prices = Aligner::new(2, 1, 1).unwrap().core.prices;
+    let mut scripts = 0;
+    for (insert, delete) in [(1, 0), (0, 1), (6, 0), (0, 6), (5, 6)] {
+        for cut in 0..=walk.len() - delete {
+            // Place an insertion, deletion or both at every cut,
+            // including inside a word and just across a strip seam.
+            let q = [&walk[..cut], &vec![255; insert], &walk[cut + delete..]].concat();
+            let req = Request { dag: &dag, query: &q, prices, ends: Ends::Infix, cutoff: 0 };
+            for shared in [None, Some(&group)] {
+                let trial = trial(req, shared).unwrap();
+                assert!(insert + delete + 2 <= trial.limit);
+                let mask = trial.mask.unwrap();
+                let keep = |i: usize, used: usize| {
+                    let rank = 299 + used + if used > 73 { 15 } else { 0 };
+                    assert!(i == 0 || mask.span(i, i).contains(&rank));
+                };
+                for i in 0..=cut { keep(i, i); }
+                for j in 1..=insert { keep(cut + j, cut); }
+                for j in 1..=delete { keep(cut + insert, cut + j); }
+                for j in cut + delete + 1..=walk.len() { keep(j + insert - delete, j); }
+            }
+            scripts += 1;
+        }
+    }
+    assert_eq!(scripts, 982);
+}
+
+#[test]
 fn the_shared_scan_belongs_to_one_snapshot() {
     let graph = Input::chain(&[0; 800]);
     let a = Dag::new(&graph.nodes, &graph.edges).unwrap();

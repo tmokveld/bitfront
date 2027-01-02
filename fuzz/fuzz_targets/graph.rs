@@ -158,12 +158,22 @@ fn pieces(g: &Input, q: &[u8], costs: Costs<'_>, expected: Option<usize>) {
 // Scaling all fees by a positive constant preserves every path tie. A
 // factor of 65536 forces wide prices. These lengths keep even a complete
 // deletion and insertion representable on 32-bit targets.
-fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
-    let mode = flags % 4;
+fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8], bands: bool) {
+    // Long global masks move with the previous border. An infix
+    // needs room for at least four query lengths to try graph words.
+    let mode = if bands { flags & 2 } else { flags % 4 };
+    let moving = bands && mode == 0;
+    let words = bands && mode == 2;
     // A central substring in a graph with many bubbles gives the
     // wavefront widely separated starts and little space per segment.
-    let middle = mode == 2 && flags & 4 != 0;
-    let base = if middle { 768 } else if mode == 2 { 1056 } else { 384 };
+    let middle = !words && mode == 2 && flags & 4 != 0;
+    let base = match mode {
+        0 if moving => 2048,
+        2 if words => 1280,
+        2 if middle => 768,
+        2 => 1056,
+        _ => 384,
+    };
     let n = base + usize::from(count);
     let shift = 16 * usize::from(flags >> 4);
     let mut state = 1u32;
@@ -175,8 +185,8 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
         }).collect()
     };
     let mut g = Input::chain(&q);
-    let forks = if middle { n / 48 } else { 1 + usize::from(bytes[0] % 4) };
-    let spacing = if middle { forks + 1 } else { 5 };
+    let forks = if middle { n / 48 } else if words { n / 81 } else { 1 + usize::from(bytes[0] % 4) };
+    let spacing = if middle || words { forks + 1 } else { 5 };
     for j in 0..forks {
         let v = (j + 1) * n / spacing;
         let id = T - 1 - j;
@@ -184,9 +194,13 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
         g.nodes.push((id, q[v]));
         g.edges.extend([(v, id), (id, v + 2)]);
     }
-    if edits & 16 != 0 { g.edges.push((n / 4, n / 2)); }
+    if moving || edits & 16 != 0 { g.edges.push((n / 4, n / 2)); }
     if edits & 32 != 0 { g.edges.push((n - 7, T)); }
-    if middle {
+    if words {
+        let keep = 240 + usize::from(bytes[5] % 65);
+        q.drain(..(n - keep) * usize::from(bytes[6]) / 255);
+        q.truncate(keep);
+    } else if middle {
         let keep = n / 2 + 64;
         q.drain(..(n - keep) / 2);
         q.truncate(keep);
@@ -198,7 +212,10 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
         let at = (i * 97 + usize::from(b)) % q.len();
         q[at] ^= b | 1;
     }
-    if edits & 64 != 0 { q.splice(n / 3..n / 3, [bytes[1]; 8]); }
+    if edits & 64 != 0 {
+        let at = if words { q.len() / 3 } else { n / 3 };
+        q.splice(at..at, [bytes[1]; 8]);
+    }
     // Swap a block with the bytes beside it. Two long gaps then lead the
     // path away from the diagonal and back. If few bytes lie between them,
     // a path inside a table that is too narrow costs only a little more.
@@ -210,11 +227,13 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
     }
     if edits & 128 != 0 { q.reverse(); }
     let dag = Dag::new(&g.nodes, &g.edges).unwrap();
-    if flags & 8 != 0 {
+    if !bands && flags & 8 != 0 {
         modes::scaled([&dag; 2], &q, [flags, edits, limit, count]);
     }
+    // Bypass the global front even for an exact copy.
+    let mismatch = if moving { 33 } else { 2 };
     let solve = |scale| {
-        let mut a = Aligner::new(2 * scale, 5 * scale, scale).unwrap();
+        let mut a = Aligner::new(mismatch * scale, 5 * scale, scale).unwrap();
         let (start, end, mut hit) = match mode {
             0 => (S, T, a.align(&q, &dag).unwrap()),
             1 | 2 => {
@@ -233,8 +252,8 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
     };
     let expected = solve(65536);
     assert_eq!(solve(1), expected);
-    // A factor of 33 is too much for a wavefront. Small ones allow it and
-    // its narrower retry, but may need more than a byte per price.
+    // A factor of 33 is too much for a wavefront. Smaller ones can
+    // still require a wider table than an unscaled trial.
     let factor = if shift == 0 { 33 } else if mode < 2 { 5 } else { 2 };
     assert_eq!(solve(factor), expected);
 
@@ -247,7 +266,7 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8]) {
         2 => price + 1,
         _ => usize::from(limit >> 2),
     };
-    let mut one = Aligner::new(2, 5, 1).unwrap();
+    let mut one = Aligner::new(mismatch, 5, 1).unwrap();
     let (score, path) = match mode {
         0 => (
             one.score_at_most(&q, &dag, k),
@@ -317,8 +336,8 @@ fn segments(labels: &[u8], cuts: u8, raw: &[u8], empty: bool) {
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[flags, count, x, o, e], bytes)) = data.split_first_chunk::<5>() else { return };
-    if flags == 253 && bytes.len() >= 8 {
-        adaptive(x, count, e, o, bytes);
+    if matches!(flags, 252 | 253) && bytes.len() >= 8 {
+        adaptive(x, count, e, o, bytes, flags == 252);
         return;
     }
     if flags == 255 && bytes.len() >= 8 {
