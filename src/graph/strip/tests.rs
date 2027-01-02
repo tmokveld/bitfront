@@ -12,12 +12,20 @@ pub(in crate::graph) fn both_widths<const N: usize, const F: usize>(
     let mut cache = Vec::new();
     let req = Request { prices: p, ends, query: q, dag, cutoff: want.score };
     let lengths = Lengths::new(dag).unwrap().unwrap();
+    let progress = (N == 1 && ends == Ends::Global)
+        .then(|| Progress::new(dag, p.extend[0] as usize).unwrap());
     let mut trials = vec![(true, Trial::FULL)];
     for limit in [want.score.saturating_sub(1), want.score, want.score + 1, want.score + 7] {
         if !ends.anchored() { continue; }
         // No mask means that even the necessary gaps cost too much.
         match Envelope::new(&lengths, q.len(), p.gaps(limit), ends) {
-            Some(mask) => trials.push((limit >= want.score, Trial { limit, mask: Some(mask) })),
+            Some(mask) => {
+                trials.push((limit >= want.score, Trial { limit, mask: Some(mask) }));
+                if let Some(p) = &progress {
+                    let mask = mask.moving(p, limit);
+                    trials.push((limit >= want.score, Trial { limit, mask: Some(mask) }));
+                }
+            }
             None => assert!(limit < want.score),
         }
     }
@@ -224,6 +232,8 @@ fn refills<T: Lane>(dag: &Dag, q: &[u8], p: Prices, want: &Alignment) {
     let fees = Fees::<T>::new(p).unwrap();
     let count = q.len().div_ceil(STRIP);
     let lengths = Lengths::new(dag).unwrap().unwrap();
+    let progress = Progress::new(dag, p.extend[0] as usize).unwrap();
+    let mut narrowed = false;
     for groups in 1..=count {
         let saved = count.div_ceil(groups);
         let mask = Envelope::new(&lengths, q.len(), p.gaps(want.score), Ends::Global).unwrap();
@@ -233,12 +243,22 @@ fn refills<T: Lane>(dag: &Dag, q: &[u8], p: Prices, want: &Alignment) {
         assert!(pitch < dag.width());
         let mut borders = vec![[T::default(); 3]; dag.width() + (saved + groups - 2) * pitch];
         let mut tiles = vec![[[T::default(); STRIP]; 3]; groups * pitch];
-        let answer = Table {
-            dag, query: q, fees, envelope: Some(mask), limit: want.score,
-            groups, saved, pitch, borders: &mut borders, tiles: &mut tiles,
-        }.solve(Ends::Global, p, want.score).unwrap().unwrap();
-        assert_eq!(answer.hit.as_ref().map(|p| &p.alignment), Some(want));
+        for envelope in [mask, mask.moving(&progress, want.score)] {
+            let mut table = Table {
+                dag, query: q, fees, envelope: Some(envelope), spans: Vec::new(), limit: want.score,
+                groups, saved, pitch, borders: &mut borders, tiles: &mut tiles,
+            };
+            let answer = table.solve(Ends::Global, p, want.score).unwrap().unwrap();
+            assert_eq!(answer.hit.as_ref().map(|p| &p.alignment), Some(want));
+            assert_eq!(table.spans.len(), if envelope.changes() { count } else { 0 });
+            for (j, span) in table.spans.iter().enumerate() {
+                let before = envelope.strip(j, q.len());
+                assert!(before.start <= span.start && span.end <= before.end);
+                narrowed |= span.len() < before.len();
+            }
+        }
     }
+    assert!(narrowed);
 }
 
 #[test]
@@ -450,6 +470,81 @@ fn mask_covers_every_affordable_walk_cut() {
         });
     }
     assert_eq!(cuts, [2_937_439, 3_387_339]);
+}
+
+#[test]
+fn moving_bounds_cover_walks_from_every_border_cut() {
+    // At row 64 give just one rank the full prefix price. A live
+    // insertion there can continue across the border without opening.
+    // For the suffix count only unavoidable gap bytes, even if several
+    // separate gaps would actually be needed.
+    let mut checked = 0;
+    for n in 0..=4 {
+        crate::graph::tests::exhaustive::ordered(n, |input| {
+            let Some(paths) = input.paths() else { return };
+            let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+            let lengths = Lengths::new(&dag).unwrap().unwrap();
+            let progress = Progress::new(&dag, 3).unwrap();
+            let mut rank = vec![0; n + 1];
+            for v in 1..dag.width() { rank[dag.id(v)] = v; }
+            for path in paths {
+                let cuts: Vec<_> = [SOURCE].into_iter().chain(path.ids).map(|v| rank[v]).collect();
+                for (j, &u) in cuts.iter().enumerate() {
+                    let prefix = STRIP - j;
+                    let paid = 7 + 3 * prefix;
+                    let cell = [paid as u16, paid as u16, u16::MAX];
+                    let row = Border { first: u, cells: &[cell] };
+                    for (k, &v) in cuts.iter().enumerate().skip(j) {
+                        let tail = cuts.len() - 1 - k;
+                        for (used, left) in [(1usize, 1usize), (1, 3), (2, 4), (5, 5), (64, 67), (64, 129)] {
+                            let gaps = prefix + used.abs_diff(k - j) + (left - used).abs_diff(tail);
+                            let m = STRIP + left;
+                            let mask = Envelope::new(&lengths, m, gaps, Ends::Global).unwrap()
+                                .moving(&progress, 7 + 3 * gaps);
+                            let span = mask.next(1, m, row);
+                            assert!(span.contains(&v), "{cuts:?} through {u} to {v}, {used}/{left}, {span:?}");
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    assert_eq!(checked, 781_446);
+}
+
+#[test]
+fn moving_trials_restart_at_both_price_limits() {
+    use crate::graph::adaptive::Engine;
+    // The query has d letters absent everywhere, each costing at least
+    // one. Pairing the long arm achieves this price without any gap.
+    let text = (0..2048).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+    let mut input = Input::chain(&text);
+    input.edges.extend([(401, 1223), (679, 998), (950, 1260)]);
+    let dag = Dag::new(&input.nodes, &input.edges).unwrap();
+    let mut a = Aligner::new(1, 5, 1).unwrap();
+    let prices = a.core.prices;
+    let lengths = Lengths::new(&dag).unwrap().unwrap();
+    let progress = Progress::new(&dag, 1).unwrap();
+    let (byte, word) = (prices.limit::<u8>(), text.len() / 8);
+    assert!(lengths.spread() >= word && byte < word);
+    let mut cache = Vec::new();
+    for d in [byte, byte + 1, word, word + 1] {
+        let mut query = text.clone();
+        query[1541..1541 + d].fill(255);
+        let req = Request { prices, ends: Ends::Global, query: &query, dag: &dag, cutoff: d };
+        for (narrow, limit) in [(true, byte), (false, word)] {
+            let mask = Envelope::new(&lengths, query.len(), prices.gaps(limit), Ends::Global).unwrap();
+            let trial = Trial { limit, mask: Some(mask.moving(&progress, limit)) };
+            let answer = probe::<1, 3>(req, Some(d), (narrow, trial), &mut cache);
+            assert_eq!(answer.map(|a| a.score), (d <= limit).then_some(d));
+        }
+        assert_eq!(a.score_at_most(&query, &dag, d - 1), Ok(None));
+        let hit = a.align_at_most(&query, &dag, d).unwrap().unwrap();
+        assert_eq!(hit.score, d);
+        assert!(hit.walk.into_iter().eq(1..=text.len()));
+        assert_eq!(a.core.control.last.engine, Some(Engine::Strips));
+    }
 }
 
 #[test]

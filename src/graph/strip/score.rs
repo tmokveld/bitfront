@@ -103,7 +103,11 @@ pub(super) fn solve<T: Lane, const N: usize, const F: usize>(
     fees.start(ends, dag, border);
     let mut old = 0..width;
     for (j, part) in query.chunks(STRIP).enumerate() {
-        let span = mask.map_or(0..width, |mask| mask.strip(j, m));
+        let span = match mask {
+            None => 0..width,
+            Some(mask) if j == 0 => mask.strip(j, m),
+            Some(mask) => mask.next(j, m, Border { first: old.start, cells: &border[old.clone()] }),
+        };
         if span.is_empty() { return Ok(None); }
         let letters = lanes(part);
         let row = part.len() - 1;

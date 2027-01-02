@@ -73,7 +73,7 @@ pub(in crate::graph) fn attempt<const N: usize, const F: usize, const LOCAL: boo
     let (borders, tiles) = divide(cache, &mut spill, states, width.checked_mul(groups)).ok()?;
     let mut end = initial(job, fees, &mut borders[..width]);
     let mut table = Table {
-        dag, query, fees, envelope: None, limit, groups, saved, pitch: width, borders, tiles,
+        dag, query, fees, envelope: None, spans: Vec::new(), limit, groups, saved, pitch: width, borders, tiles,
     };
     let count = m.div_ceil(STRIP);
     for j in 0..count {

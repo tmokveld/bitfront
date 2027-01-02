@@ -1,7 +1,7 @@
 //! A score budget bounds both ends of every competitive path. Use the
 //! union over a strip, keeping every incoming arc and every legal stop.
 
-use super::{Dag, Ends, Error, Range, STRIP, reserved};
+use super::{Border, Dag, Ends, Error, Lane, Progress, Range, STRIP, reserved};
 
 // The fewest and the most bytes a path can still spell after each rank.
 pub(super) struct Lengths(Vec<(usize, usize)>);
@@ -33,6 +33,8 @@ impl Lengths {
         let deletions = if ends == Ends::Global { short.saturating_sub(m) } else { 0 };
         m.saturating_sub(long).max(deletions)
     }
+
+    pub fn spread(&self) -> usize { self.0[0].1 - self.0[0].0 }
 }
 
 #[derive(Clone, Copy)]
@@ -40,6 +42,7 @@ pub(super) struct Envelope<'a> {
     lengths: &'a [(usize, usize)],
     bottom: usize,
     top: usize,
+    progress: Option<(&'a Progress, usize)>,
 }
 
 impl<'a> Envelope<'a> {
@@ -58,8 +61,14 @@ impl<'a> Envelope<'a> {
         let (s, l) = lengths.0[0];
         let bottom = m.checked_add(s)?.saturating_sub(r).div_ceil(2).max(m.max(s).saturating_sub(r));
         let slack = if ends == Ends::Global { (m.checked_add(r)? - s) / 2 } else { r };
-        Some(Self { lengths: &lengths.0, bottom, top: l.checked_add(slack)? })
+        Some(Self { lengths: &lengths.0, bottom, top: l.checked_add(slack)?, progress: None })
     }
+
+    pub fn moving(self, progress: &'a Progress, limit: usize) -> Self {
+        Self { progress: Some((progress, limit)), ..self }
+    }
+
+    pub fn changes(self) -> bool { self.progress.is_some() }
 
     // The first and last query indices are both inclusive. Row zero
     // remains complete. A discarded step and its suffix together with
@@ -72,7 +81,21 @@ impl<'a> Envelope<'a> {
 
     // The ranks of strip j for a query of m bytes.
     pub fn strip(self, j: usize, m: usize) -> Range<usize> {
-        self.span(j * STRIP + 1, m.min((j + 1) * STRIP))
+        let last = m.min((j + 1) * STRIP);
+        let mut span = self.span(j * STRIP + 1, last);
+        if let Some((progress, limit)) = self.progress {
+            span.end = span.end.min(progress.end(last, limit)).max(span.start);
+        }
+        span
+    }
+
+    // Narrow strip j using the last row of strip j-1.
+    pub fn next<T: Lane, const F: usize>(self, j: usize, m: usize, row: Border<'_, T, F>) -> Range<usize> {
+        let mut span = self.strip(j, m);
+        if let Some((progress, limit)) = self.progress {
+            progress.narrow(&mut span, self.lengths, m - j * STRIP, limit, row);
+        }
+        span
     }
 
     // All tiles for a query of m bytes.

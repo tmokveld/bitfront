@@ -125,6 +125,22 @@ never_a_false_miss!(two_piece_prefix_survives_refusals, two(), score_prefix_at_m
 never_a_false_miss!(two_piece_infix_survives_refusals, two(), score_infix_at_most, align_infix_at_most);
 
 #[test]
+fn moving_band_storage_is_optional() {
+    let (dag, mut q) = fork(2048, true);
+    // A mismatch above the wavefront price range sends this directly
+    // to strips. The shortcut makes the first trial broad.
+    let fresh = || Aligner::new(33, 5, 1).unwrap();
+    q[67] = 255;
+    let cost = fresh().score(&q, &dag).unwrap();
+    for (exact, short) in [
+        each(fresh, |a| a.score_at_most(&q, &dag, cost - 1)),
+        each(fresh, |a| a.align_at_most(&q, &dag, cost)),
+    ] {
+        assert!(exact > 0 && short > 0);
+    }
+}
+
+#[test]
 fn declining_a_retry_is_optional_even_under_memory_pressure() {
     let (dag, _) = fork(384, false);
     // No node spells 255. Inserting everything costs 389. Ordinarily

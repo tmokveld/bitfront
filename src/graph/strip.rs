@@ -8,11 +8,13 @@ use wide::bytemuck::{Pod, cast_slice_mut};
 
 mod envelope;
 mod kernel;
+mod progress;
 pub(super) mod region;
 mod score;
 #[cfg(test)]
 pub(super) mod tests;
 use envelope::{Envelope, Lengths};
+use progress::Progress;
 
 const STRIP: usize = 64;
 const H: usize = 0;
@@ -166,6 +168,8 @@ struct Table<'a, T, const N: usize, const F: usize> {
     query: &'a [u8],
     fees: Fees<T, N>,
     envelope: Option<Envelope<'a>>,
+    // Only a moving band needs to remember its forward choices.
+    spans: Vec<Range<usize>>,
     limit: usize,
     // Save a complete border at the start of every slab. A single
     // slab holds all intermediate borders and tiles.
@@ -193,7 +197,7 @@ impl<T: Lane, const N: usize, const F: usize> Table<'_, T, N, F> {
 
     fn span(&self, j: usize, end: usize) -> Range<usize> {
         let Some(mask) = &self.envelope else { return 0..end };
-        let mut ranks = mask.strip(j, self.query.len());
+        let mut ranks = self.spans.get(j).cloned().unwrap_or_else(|| mask.strip(j, self.query.len()));
         ranks.end = ranks.end.min(end);
         ranks
     }
@@ -233,9 +237,18 @@ impl<T: Lane, const N: usize, const F: usize> Table<'_, T, N, F> {
     fn solve(&mut self, ends: Ends, prices: Prices<N>, cutoff: usize) -> Result<Option<Answer>, Error> {
         let width = self.dag.width();
         let count = self.query.len().div_ceil(STRIP);
+        let moving = self.envelope.filter(|mask| mask.changes());
+        if let Some(mask) = moving {
+            self.spans = reserved(count)?;
+            if count != 0 { self.spans.push(mask.strip(0, self.query.len())); }
+        }
         self.fees.start(ends, self.dag, &mut self.borders[..width]);
         for j in 0..count {
             if !self.fill(j, width, j + 1 < count) { return Ok(None); }
+            if let Some(mask) = moving && j + 1 < count {
+                let row = self.border(self.borders, j + 1, width);
+                self.spans.push(mask.next(j + 1, self.query.len(), row));
+            }
         }
         let last = if count == 0 {
             Layer { border: self.border(self.borders, 0, width), ..Default::default() }
@@ -312,8 +325,8 @@ fn attempt<T: Lane, const N: usize, const F: usize>(
     let envelope = trial.mask;
     let m = query.len();
 
-    // The same rank spans drive both sizing and filling. Replaying a
-    // prefix can shorten them but cannot enlarge them.
+    // Moving the band or replaying a prefix can only shorten these
+    // spans. A wider trial starts from row zero with new borders.
     let pitch = envelope.as_ref().map_or(dag.width(), |mask| {
         (0..m.div_ceil(STRIP)).map(|j| mask.strip(j, m).len()).max().unwrap_or(0)
     });
@@ -328,7 +341,7 @@ fn attempt<T: Lane, const N: usize, const F: usize>(
     let mut spill = Vec::new();
     let (borders, tiles) = divide(cache, &mut spill, states, pitch.checked_mul(groups))?;
     Table {
-        dag, query, fees, envelope, limit, groups, saved, pitch, borders, tiles,
+        dag, query, fees, envelope, spans: Vec::new(), limit, groups, saved, pitch, borders, tiles,
     }.solve(ends, prices, cutoff)
 }
 
@@ -450,6 +463,21 @@ fn estimate<const N: usize>(req: Request<'_, N>, limit: usize) -> usize {
     if similar(0, 0) || (m != n && similar(m - len, n - len)) { 0 } else { price }
 }
 
+fn probe<const N: usize, const F: usize>(
+    req: Request<'_, N>, path: Option<usize>, (narrow, trial): (bool, Trial<'_>),
+    cache: &mut Vec<State<u16, F>>,
+) -> Option<Answer> {
+    let kept = cache.capacity();
+    let answer = if narrow {
+        attempt::<u8, N, F>(req, path, trial, cache)
+    } else {
+        attempt::<u16, N, F>(req, path, trial, cache)
+    }.ok().flatten();
+    // Free what only the trial needed before reserving a larger table.
+    if answer.is_none() && cache.capacity() > kept { *cache = Vec::new(); }
+    answer
+}
+
 // A path limit requests traceback only for a qualifying hit. No limit
 // here means score only. Outliers drop before the next attempt.
 pub(super) fn solve<const N: usize, const F: usize>(
@@ -464,29 +492,37 @@ pub(super) fn solve<const N: usize, const F: usize>(
     let lengths = if m >= 128 && (global || refused && ends.anchored()) {
         Lengths::new(dag).ok().flatten()
     } else { None };
+    let progress = if global && m >= 2048 && lengths.is_some() {
+        Progress::new(dag, prices.extend[0] as usize).ok()
+    } else { None };
     let first = if m < 128 {
         Some((true, Trial::FULL))
     } else if global {
+        let trial = |limit| {
+            let mask = Envelope::new(lengths.as_ref()?, m, prices.gaps(limit), ends)?;
+            let mask = progress.as_ref().map_or(mask, |p| mask.moving(p, limit));
+            Some(Trial { limit, mask: Some(mask) })
+        };
+        // A long detour can make a halfword strip expensive even for
+        // an easy query. Try bytes first only on such broad masks.
+        if progress.is_some() && lengths.as_ref().is_some_and(|l| l.spread() >= m / 8)
+            && let Some(small) = trial(prices.limit::<u8>())
+            && let Some(hit) = probe(req, path, (true, small), cache)
+        {
+            return Some(hit);
+        }
         let (narrow, limit) = if m < 2048 {
             (true, prices.limit::<u8>())
         } else {
             (false, prices.limit::<u16>().min(m / 8))
         };
-        lengths.as_ref().and_then(|lengths| Envelope::new(lengths, m, prices.gaps(limit), ends))
-            .map(|mask| (narrow, Trial { limit, mask: Some(mask) }))
+        trial(limit).map(|trial| (narrow, trial))
     } else {
         refused.then(|| retry(req, lengths.as_ref())).flatten()
             .filter(|&(_, trial)| estimate(req, trial.limit) <= trial.limit)
     };
-    let kept = cache.capacity();
-    let answer = first.and_then(|(narrow, trial)| if narrow {
-        attempt::<u8, N, F>(req, path, trial, cache)
-    } else {
-        attempt::<u16, N, F>(req, path, trial, cache)
-    }.ok().flatten());
-    if answer.is_some() { return answer; }
-    // Free what only the trial needed. A larger table would otherwise
-    // need its own storage beside it.
-    if cache.capacity() > kept { *cache = Vec::new(); }
+    if let Some(plan) = first && let Some(hit) = probe(req, path, plan, cache) { return Some(hit); }
+    drop(progress);
+    drop(lengths);
     attempt::<u16, N, F>(req, path, Trial::FULL, cache).ok().flatten()
 }
