@@ -1,0 +1,2 @@
+# GAF fixtures and the correctness inventory rely on identical bytes on every platform.
+* text=auto eol=lf
