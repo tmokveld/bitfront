@@ -164,11 +164,13 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8], bands: boo
     let mode = if bands { flags & 2 } else { flags % 4 };
     let moving = bands && mode == 0;
     let words = bands && mode == 2;
+    let copies = words && flags & 8 != 0;
     // A central substring in a graph with many bubbles gives the
     // wavefront widely separated starts and little space per segment.
     let middle = !words && mode == 2 && flags & 4 != 0;
     let base = match mode {
         0 if moving => 2048,
+        2 if copies => 2304,
         2 if words => 1280,
         2 if middle => 768,
         2 => 1056,
@@ -185,7 +187,7 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8], bands: boo
         }).collect()
     };
     let mut g = Input::chain(&q);
-    let forks = if middle { n / 48 } else if words { n / 81 } else { 1 + usize::from(bytes[0] % 4) };
+    let forks = if middle { n / 48 } else if words && !copies { n / 81 } else { 1 + usize::from(bytes[0] % 4) };
     let spacing = if middle || words { forks + 1 } else { 5 };
     for j in 0..forks {
         let v = (j + 1) * n / spacing;
@@ -198,8 +200,21 @@ fn adaptive(flags: u8, count: u8, edits: u8, limit: u8, bytes: &[u8], bands: boo
     if edits & 32 != 0 { g.edges.push((n - 7, T)); }
     if words {
         let keep = 240 + usize::from(bytes[5] % 65);
-        q.drain(..(n - keep) * usize::from(bytes[6]) / 255);
+        let start = (n - keep) * usize::from(bytes[6]) / 255;
+        q.drain(..start);
         q.truncate(keep);
+        if copies {
+            // Keep the original walk. Copy its spelling to the farther
+            // end before editing the query. Vary price and ID order.
+            let at = if start <= (n - keep) / 2 { n - keep } else { 0 };
+            for (node, &b) in g.nodes[at..at + keep].iter_mut().zip(&q) { node.1 = b; }
+            if flags & 4 != 0 { g.nodes[at + usize::from(bytes[7]) % keep].1 ^= 1; }
+            if flags & 1 != 0 {
+                let flip = |v| if (1..=n).contains(&v) { n + 1 - v } else { v };
+                for (v, _) in &mut g.nodes { *v = flip(*v); }
+                for (u, v) in &mut g.edges { (*u, *v) = (flip(*u), flip(*v)); }
+            }
+        }
     } else if middle {
         let keep = n / 2 + 64;
         q.drain(..(n - keep) / 2);
