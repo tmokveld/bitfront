@@ -47,10 +47,10 @@ jobs:
         run: |
           mkdir results
           levels=(--cpu native)
-          if [[ $MACHINE == x86* ]]; then levels=(--cpu x86-64 --cpu x86-64-v3 --cpu x86-64-v4); fi
+          if [[ $MACHINE == x86* ]]; then levels=(--cpu native --cpu x86-64 --cpu x86-64-v3 --cpu x86-64-v4); fi
           # Only the default checkout has local branches; the others are remote.
           if [[ -n $BASE ]] && ! git rev-parse -q --verify --end-of-options "$BASE^{commit}" > /dev/null; then BASE="origin/$BASE"; fi
-          python3 tools/align-bench/timing.py ${BASE:+"--base=$BASE"} "--only=$ONLY" "--pairs=$PAIRS" "--launches=$LAUNCHES" "${levels[@]}" \
+          python3 tools/align-bench/timing.py --diagnostics results/diagnostics ${BASE:+"--base=$BASE"} "--only=$ONLY" "--pairs=$PAIRS" "--launches=$LAUNCHES" "${levels[@]}" \
             | tee "results/$MACHINE.md"
           cat "results/$MACHINE.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

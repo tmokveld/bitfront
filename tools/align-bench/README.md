@@ -146,9 +146,14 @@ sh tools/align-bench/run.sh --case mixed-below   # also: mixed-at, sparse-loose
 ```sh
 python3 tools/align-bench/timing.py                                   # against the newest release tag
 python3 tools/align-bench/timing.py --base main --only "local score"  # some rows, against main
+python3 tools/align-bench/timing.py --base v0.7.0 --only "mixed 256" --launches 4
 python3 tools/align-bench/timing.py --only long                       # global affine pairs of 20 to 200 kb instead
 python3 tools/align-bench/timing.py --check 30 --seed 7               # compare answers on random pairs
 ```
+
+The `mixed 256` rows use the four global pairs from the release comparison at 12.5% edits, regardless of `--pairs`. They time score, location, summary and owned path without formatting. Each worker first checks a full sweep. A hit uses the optimum and a miss uses one less. The two-piece model charges 4 for a mismatch and the smaller of 6 + 2k and 24 + k for a gap of k bases. The single-piece control charges 2 and 5 + k. The same inputs also run without a cutoff.
+
+For this comparison the Timing runner also selects native code on x86. With `--diagnostics DIR`, the report includes two fresh native builds of the current source against itself in the same schedule, labelled `same-native`. The directory records the assignment, number of sweeps and all nine paired rounds per launch in `launches.tsv`, plus Linux corridor symbol sizes and addresses when available. The log includes target features and executable hashes.
 
 Use `--only "prefix path"` to include the 10 kb sparse prefix from the release comparison alongside the mixed inputs. The suffix panel reverses both sequences from the prefix panel, including the free flank. Use the substring `--only "fix path"` for both directions. The 5 kb controls vary substitution spacing and sequence complexity, including pairs that switch between long runs and random DNA halfway through. The sparse rows measure the owned alignment directly and in batches of 8, 64 and 256 with one warmed worker. They omit the CIGAR formatting included in mixed path timings. Times are per pair.
 

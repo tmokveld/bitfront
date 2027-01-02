@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import platform
@@ -60,6 +61,7 @@ def project(directory, base, swapped):
         manifest.write_text(manifest.read_text().replace('name = "bitfront"', f'name = "bitfront-{name}"', 1))
     shutil.copyfile(BENCH / "Cargo.lock", directory / "Cargo.lock")
     shutil.copyfile(BENCH / "timing.rs", directory / "timing.rs")
+    shutil.copyfile(BENCH / "src/workload.rs", directory / "workload.rs")
     (directory / "Cargo.toml").write_text('''[package]
 name = "bitfront-timing"
 version = "0.0.0"
@@ -119,6 +121,15 @@ def report(rows, levels):
         print(f"Geometric mean, {level}: {exp(sum(map(log, ratios[level])) / len(ratios[level])):.3f}")
 
 
+def describe(directory, level, path):
+    binary = Path(path)
+    name = f"{binary.parent.name}-{level}"
+    print(f"{name} sha256 {hashlib.sha256(binary.read_bytes()).hexdigest()}", flush=True)
+    if sys.platform == "linux" and shutil.which("nm"):
+        names = subprocess.check_output(["nm", "-n", "-S", "-C", binary], text=True).splitlines()
+        (directory / f"{name}.symbols").write_text("".join(line + "\n" for line in names if "::grid::corridor::" in line))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", help="any commit, branch or tag with the 0.5 API or newer (default: newest release tag)")
@@ -129,6 +140,7 @@ def main():
     parser.add_argument("--only", default="", help='time only rows containing this text, such as "local score"')
     parser.add_argument("--check", type=int, metavar="SECONDS", help="compare answers on random pairs instead of timing")
     parser.add_argument("--seed", type=int, default=1, help="seed for --check (default: %(default)s)")
+    parser.add_argument("--diagnostics", type=Path, help="keep launch samples and native same-source controls in this directory")
     args = parser.parse_args()
     if min(args.pairs, args.launches) < 1:
         parser.error("--pairs and --launches must be positive")
@@ -148,6 +160,8 @@ def main():
         raise SystemExit("No requested build runs on this CPU")
     dirty = " with uncommitted changes" if git("status", "--porcelain", "--untracked-files=no") else ""
     print(f"{git('rev-parse', '--short', 'HEAD')}{dirty} against {base} ({commit[:7]}) on {model}", flush=True)
+    compiler = subprocess.check_output(["rustc", "+1.91.1", "--version"], text=True).strip()
+    print(f"{compiler}, target {args.target or platform.machine()}, CPUs {', '.join(levels)}", flush=True)
     with tempfile.TemporaryDirectory(prefix="bitfront-timing-") as tmp:
         directories = [Path(tmp, name) for name in ("plain", "swapped")]
         if args.check is not None:
@@ -162,16 +176,44 @@ def main():
                 print(f"\n{level}:", flush=True)
                 subprocess.run([binary, "check", str(args.check), str(args.seed)], check=True)
             return
+        samples = []
+        if args.diagnostics:
+            args.diagnostics.mkdir(parents=True, exist_ok=True)
+            for level in levels:
+                cfg = ["rustc", "+1.91.1", "-C", f"target-cpu={level}", "--print", "cfg"]
+                features = subprocess.check_output(cfg, text=True).splitlines()
+                print(level, " ".join(f for f in features if f.startswith("target_feature=")), flush=True)
+            for (level, _), binary in builds.items():
+                describe(args.diagnostics, level, binary)
+            # Use fresh exports and build roots for both assignments of
+            # the same production tree. Interleave these with the tag comparison.
+            head = git("rev-parse", "HEAD")
+            controls = [Path(tmp, name) for name in ("control-plain", "control-swapped")]
+            for side, directory in enumerate(controls):
+                project(directory, head, side)
+            with ThreadPoolExecutor(2) as pool:
+                for side, binary in enumerate(pool.map(lambda d: build(d, "native", args.target), controls)):
+                    describe(args.diagnostics, "native", binary)
+                    keys.append(("same-native", side))
+                    builds["same-native", side] = binary
+            levels.append("same-native")
         rows = defaultdict(lambda: defaultdict(list))
         for launch in range(args.launches):
             for level, side in keys if launch % 2 == 0 else keys[::-1]:
                 out = subprocess.run([builds[level, side], "time", str(args.pairs), args.only, "ab"[side]],
                                      check=True, stdout=subprocess.PIPE, text=True, env=dict(os.environ, RAYON_NUM_THREADS="1")).stdout
                 for row in csv.DictReader(out.splitlines(), delimiter="\t"):
+                    if args.diagnostics:
+                        samples.append(dict(launch=launch, cpu=level, baseline_crate="ab"[side], **row))
                     rows[row["operation"], row["input"]][level].append(
                         (side, float(row["base_ns"]), float(row["head_ns"]), int(row["slower_rounds"])))
         if not rows:
             raise SystemExit(f"No rows contain {args.only!r}")
+        if args.diagnostics:
+            with (args.diagnostics / "launches.tsv").open("w", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=list(samples[0]), delimiter="\t", lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(samples)
         report(rows, levels)
 
 

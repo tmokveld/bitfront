@@ -3,6 +3,9 @@
 
 use std::{hint::black_box, time::{Duration, Instant}};
 
+#[allow(dead_code)]
+mod workload;
+
 type Seq = Vec<u8>;
 type Pair = (Seq, Seq);
 const ROUNDS: usize = 9;
@@ -220,7 +223,7 @@ fn long() -> Vec<(usize, String, Vec<Pair>)> {
 }
 
 fn time(only: &str, pairs: usize, base: &str) {
-    println!("operation\tinput\tbase_ns\thead_ns\tslower_rounds");
+    println!("operation\tinput\tbase_ns\thead_ns\tslower_rounds\tsweeps\tbase_rounds_ns\thead_rounds_ns");
     let cases = if only.contains("long") { long() } else { panel(pairs) };
     for (op, label, inputs) in cases {
         if !format!("{} {label}", OPS[op]).contains(only) { continue; }
@@ -236,6 +239,70 @@ fn time(only: &str, pairs: usize, base: &str) {
     }
     sparse_anchor::<false>(only, base);
     sparse_anchor::<true>(only, base);
+    mixed_global(only, base);
+}
+
+// Match the four release pairs exactly. Setting a cutoff in the generator
+// would plant N bytes instead of substituting, inserting and deleting.
+fn mixed_global(only: &str, base: &str) {
+    let case = workload::Case::seeded(workload::Mode::Global, 256, 1250, 0, None);
+    let inputs: [Pair; 4] = std::array::from_fn(|i| case.pair(i));
+    assert_eq!(inputs.each_ref().map(|(q, _)| q.len()), [252, 250, 252, 260]);
+    // Optima checked with the scalar oracle in revision_panel.rs.
+    for (model, scores) in [("two-piece", [174, 150, 184, 192]), ("affine", [113, 93, 120, 125])] {
+        for bound in ["hit", "miss", "unbounded"] {
+            let label = format!("mixed 256 bp 12.5% {bound} n=4");
+            for task in ["score", "locate", "summary", "path"] {
+                let operation = format!("{model} {task}");
+                if !format!("{operation} {label}").contains(only) { continue; }
+                macro_rules! worker {
+                    ($lib:ident) => {{
+                        use $lib::affine::{Aligner, Gap, Mode::Global};
+                        let mut worker = if model == "two-piece" {
+                            Aligner::two_piece(4, Gap { open: 6, extend: 2 }, Gap { open: 24, extend: 1 })
+                        } else {
+                            Aligner::new(2, 5, 1)
+                        }.unwrap();
+                        let inputs = &inputs;
+                        let mut sweep = move |check: bool| {
+                            for ((q, t), score) in inputs.iter().zip(scores) {
+                                let (q, t) = (black_box(q), black_box(t));
+                                let k = score - usize::from(bound == "miss");
+                                macro_rules! call {
+                                    ($full:ident, $limited:ident) => {
+                                        black_box(if bound == "unbounded" {
+                                            Some(worker.$full(q, t, Global).unwrap())
+                                        } else {
+                                            worker.$limited(q, t, Global, k).unwrap()
+                                        })
+                                    };
+                                }
+                                let result = match task {
+                                    "score" => call!(score, score_at_most),
+                                    "locate" => call!(locate, locate_at_most).map(|h| {
+                                        if check {
+                                            assert_eq!(h.query, 0..q.len());
+                                            assert_eq!(h.target, 0..t.len());
+                                        }
+                                        h.score
+                                    }),
+                                    "summary" => call!(summary, summary_at_most).map(|h| h.score),
+                                    _ => call!(align, align_at_most).map(|h| h.score),
+                                };
+                                if check { assert_eq!(result, (bound != "miss").then_some(score)); }
+                            }
+                        };
+                        sweep(true);
+                        move || sweep(false)
+                    }};
+                }
+                let (mut a, mut b) = (worker!(a_lib), worker!(b_lib));
+                measure(&operation, &label, inputs.len(), |i| {
+                    if (i == 0) == (base == "a") { a() } else { b() }
+                });
+            }
+        }
+    }
 }
 
 // Match the ordered prefix case in the release comparison. Time owned runs
@@ -291,14 +358,15 @@ fn measure(op: &str, label: &str, pairs: usize, mut run: impl FnMut(usize)) {
     let mut count = 1;
     while sweep(0, count) < MINIMUM { count *= 2; }
     let mut rows = [[0.; ROUNDS]; 2];
-    for round in 0..ROUNDS {
-        for i in [round % 2, 1 - round % 2] {
+    for (round, first) in [0, 1].into_iter().cycle().take(ROUNDS).enumerate() {
+        for i in [first, 1 - first] {
             rows[i][round] = sweep(i, count).as_nanos() as f64 / (count * pairs) as f64;
         }
     }
     let slower = (0..ROUNDS).filter(|&i| rows[1][i] > rows[0][i]).count();
     let [old, new] = rows.map(|mut row| { row.sort_by(f64::total_cmp); row[ROUNDS / 2] });
-    println!("{op}\t{label}\t{old:.1}\t{new:.1}\t{slower}");
+    let samples = rows.map(|r| r.map(|n| format!("{n:.3}")).join(","));
+    println!("{op}\t{label}\t{old:.1}\t{new:.1}\t{slower}\t{count}\t{}\t{}", samples[0], samples[1]);
 }
 
 // Random lengths, alphabets, penalties and block edits. Equal scores are
