@@ -7,6 +7,7 @@ case = "Unit slope allows 239 in a byte and 65,527 in a halfword. The very next 
 code = [
   "src/graph/strip.rs#Fees",
   "src/graph/strip.rs#limit",
+  "src/graph/strip.rs#layout",
   "src/graph/strip.rs#attempt",
   "src/graph/strip/kernel.rs#fill",
 ]
@@ -206,11 +207,11 @@ open = "Path enumeration bypasses the visit budget to inspect all spellings. Exh
 review = "Check each incoming list, byte order, stop distance, ring wrap and propagation of every failed visit or posting."
 
 [strip-hull]
-claim = "The infix rank interval includes every cut of every qualifying placement even when another copy supplies more hits."
+claim = "Every affordable infix placement has a supporting window whose mark interval includes all its cuts, even when another copy supplies more hits."
 for_each = "Each admitted whole-query word trial, from a free origin to any legal end, including all tied scripts."
 boundary = "Use width minus one minus the shortest complete length plus the trial price. Accept windows at exactly this spread. Keep every qualifying window and both endpoint rows."
 assumes = "A free cut extends to a complete path. Every cheap block contributes a separate matching occurrence. Hash collisions and interleaved hits preserve multiplicity."
-case = "Two exact copies can have disjoint starts and the smaller stable end ID can belong to the later copy. If their hull is too wide, decline."
+case = "Two exact copies can have disjoint starts and the smaller stable end ID can belong to the later copy. The first supporting window need not cover the winner."
 code = [
   "src/graph/strip/seed.rs#locate",
   "src/graph/strip/seed.rs#bounds",
@@ -232,6 +233,76 @@ requires = ["strip-blocks", "strip-words", "strip-border"]
 status = "partial"
 open = "Ties, extreme widths and several simultaneous repeats are sampled. Check all integer endpoints when changing rank or query limits."
 review = "Bound changes between arbitrary cuts in either direction. Inspect multiplicities, every sorted window, saturation at zero and the exclusive right rank."
+
+[strip-split]
+claim = "When an infix trial leaves a gap between regions, each affordable script fits wholly on one side and the noninitial strip ranges are disjoint."
+for_each = "Every completed word scan admitting two regions, across all free starts and all qualifying windows, even with three or more copies."
+boundary = "Use neighboring qualifying windows in sorted order. Keep both gap endpoints. A gap at least as wide as the strip separates the clipped rank ranges. Initialize the complete free row twice."
+assumes = "Both window endpoints are nondecreasing. Any windows between the two recorded ones failed the spread test. Use the same spread, price and support on both sides."
+case = "Two distant copies and one between them may include a perfect middle walk with a jump across a strip boundary. Cutting after just the first raw hit could lose it."
+code = [
+  "src/graph/strip/seed.rs#Bounds",
+  "src/graph/strip/seed.rs#bounds",
+  "src/graph/strip/seed.rs#plan",
+  "src/graph/strip/envelope.rs#span",
+  "src/graph/strip/envelope.rs#strip",
+  "src/graph/strip.rs#start",
+]
+contract = "docs/graph.md#choose-what-to-align"
+argument = ["docs/proofs/graph-alignment.md#how-can-two-distant-placements-compete"]
+compare = [
+  "src/graph/strip/seed/tests.rs#a_gap_never_cuts_a_supported_interval",
+  "src/graph/strip/seed/tests.rs#retain_the_middle_copy_and_jump_across_a_seam",
+]
+control = "Enumerate every subset of a small posting list, including duplicates. Compare an automatic placement and a forced trial with wide traceback across a jump."
+tests = ["src/graph/strip/seed/tests.rs#charge_for_a_second_region_at_both_thresholds"]
+support = ["fuzz/fuzz_targets/graph.rs"]
+requires = ["strip-hull", "strip-index"]
+status = "partial"
+open = "Subset enumeration uses five postings. Inspect the inclusive endpoints, clipping and integer headroom at maximum widths separately."
+review = "Check the order of both ends, intervening rejected windows, gaps at the threshold and preservation of partial strips."
+
+[strip-merge]
+claim = "A split infix trial compares complete final rows by price and stable end ID, recovers at most one path and discards the trial on any computation failure."
+for_each = "Every pair of byte trials produced by the word scan, with a score or a requested placement, including restrictive cutoffs."
+boundary = "Use both results through the same inclusive price. An empty region yields no candidate. An error on either side or a missing or inconsistent requested recovery invalidates the pair."
+assumes = "The regions separate possible final ranks. Every affordable path to a given end survives on its side. Both solves use the same safe byte ceiling, stable IDs and original cutoff."
+case = "The first solved copy can cost two and the second zero. A failed allocation recovering the second walk cannot promote the first to an exact result."
+code = [
+  "src/graph/strip/seed.rs#Plan",
+  "src/graph/strip/seed.rs#run",
+  "src/graph/strip/seed.rs#trial",
+  "src/graph/strip.rs#layout",
+  "src/graph/strip.rs#finish",
+  "src/graph/strip.rs#attempt",
+  "src/graph/strip.rs#speculate",
+  "src/graph/strip.rs#solve",
+  "src/graph/strip/score.rs#solve",
+  "src/graph/dag.rs#id",
+  "src/graph/scalar.rs#finish",
+  "src/graph/trace.rs#placement",
+]
+contract = "docs/graph.md#read-the-result"
+argument = [
+  "docs/proofs/graph-alignment.md#how-can-two-distant-placements-compete",
+  "docs/proofs/graph-alignment.md#bounding-pending-paths",
+]
+compare = [
+  "src/graph/strip/seed/tests.rs#two_regions_need_both_prices_and_stable_ends",
+  "src/graph/strip/score.rs#rings_reproduce_whole_strips",
+  "src/graph/strip/seed/tests.rs#preferred_free_cuts_inside_one_band_and_after_declining_it",
+  "tests/graph_batch.rs#infix_groups_rebuild_for_each_snapshot",
+]
+control = "Force both lookup orders, compare the restricted and automatic results to wide recovery at the cutoff and compare ordered batch slots with independent workers."
+tests = [
+  "tests/graph_memory.rs#a_refused_second_region_never_approves_the_first",
+  "tests/graph_memory.rs#two_regions_reserve_only_the_winning_path",
+]
+support = ["fuzz/fuzz_targets/graph.rs"]
+requires = ["strip-split", "strip-retire", "graph-end", "strip-storage"]
+status = "partial"
+open = "Tests sample the two outcomes of either region and allocator failure. Recheck the distinction between a missing candidate and an incomplete fill."
+review = "Compare both ends, including a tied later end, a score over the public limit, either empty side and refusal after a hit. Recover only the winner."
 
 [strip-index]
 claim = "Indexing graph occurrences once per batch preserves the multiset of word hits whenever both lookups complete."
@@ -300,15 +371,17 @@ open = "Test new graph constructors for reach maintenance and compare full-width
 review = "Check reach, source lifetime, modulo address, batch width and border publication together."
 
 [strip-hit]
-claim = "An accepted compact optimum decides the public cutoff in original units. Absence of a cheap finish within the trial says only to continue."
+claim = "An accepted compact optimum decides the public cutoff in original units. Absence of a cheap finish across the whole trial says only to continue."
 for_each = "Each whole-query compact answer, for both score and traceback."
-boundary = "Include prices equal to the trial limit and to the caller limit. A larger exact price needs no recovered path. An empty span or unaffordable saved row declines."
-assumes = "Every complete path crosses each saved row. All competitive walks survive the envelope and all legal ends compete on the true final row."
+boundary = "Include prices equal to the trial limit and to the caller limit. A larger exact price needs no recovered path. During a forward fill, an empty span or unaffordable saved row excludes that region only."
+assumes = "Every complete path crosses each saved row. All competitive walks survive in their respective envelopes and all legal ends compete on the true final row."
 case = "A price of 240 at unit extension can exceed byte range yet hit an inclusive caller limit of 240."
 code = [
   "src/graph/strip.rs#solve",
   "src/graph/strip.rs#fill",
   "src/graph/strip.rs#attempt",
+  "src/graph/strip.rs#finish",
+  "src/graph/strip/seed.rs#run",
   "src/graph/strip/score.rs#solve",
   "src/graph/adaptive.rs#fast",
   "src/graph/scalar.rs#finish",
@@ -326,7 +399,7 @@ compare = [
 control = "Filter the wide optimum at the public cutoff and compare both score and path through lane-width changes."
 tests = ["tests/graph_limits.rs#inclusive_price_survives_both_lane_limits"]
 support = ["src/graph/tests/whole.rs"]
-requires = ["strip-retire", "strip-border", "graph-end"]
+requires = ["strip-retire", "strip-border", "graph-end", "strip-merge"]
 status = "partial"
 open = "Check refusals that happen after a competitive partial answer has been seen."
 review = "Inspect every early return and its interpretation in both callers."
@@ -334,7 +407,7 @@ review = "Inspect every early return and its interpretation in both callers."
 [strip-retry]
 claim = "A speculative failure can only trigger another trial or the original wide computation, without narrowing the caller's request."
 for_each = "Each accepted graph, any prior wavefront outcome and either worker entry point."
-boundary = "A broad long global mask can try bytes then masked halfwords. Other calls have at most one initial trial before unrestricted halfwords. Empty geometry, unsafe lanes, excessive price or refused workspace never certify a miss."
+boundary = "A broad long global mask can try bytes then masked halfwords. An infix trial can require two regions at the same price. Empty geometry, unsafe lanes, excessive price or refused workspace never certify a miss."
 assumes = "A forecast or a failed word search may decline a trial. Each wider pass restarts from row zero. Keep the original DAG, ends, prices and cutoff. A full halfword trial can also decline."
 case = "With unit slope a true score of 65,528 requires wide rows even after the unrestricted halfword retry."
 code = [
@@ -342,8 +415,12 @@ code = [
   "src/graph/strip.rs#estimate",
   "src/graph/strip.rs#eligible",
   "src/graph/strip.rs#probe",
+  "src/graph/strip.rs#speculate",
+  "src/graph/strip.rs#layout",
+  "src/graph/strip.rs#finish",
   "src/graph/strip/envelope.rs#spread",
   "src/graph/strip/seed.rs#trial",
+  "src/graph/strip/seed.rs#run",
   "src/graph/strip.rs#solve",
   "src/graph/adaptive.rs#fast",
   "src/graph/adaptive.rs#score",
@@ -428,7 +505,10 @@ case = "A large failed byte trial followed by a larger halfword trial must not r
 code = [
   "src/graph/strip.rs#storage",
   "src/graph/strip.rs#probe",
+  "src/graph/strip.rs#speculate",
   "src/graph/strip.rs#divide",
+  "src/graph/strip.rs#layout",
+  "src/graph/strip.rs#finish",
   "src/graph/strip.rs#attempt",
   "src/graph/strip.rs#solve",
   "src/graph/adaptive.rs#packed",
@@ -444,6 +524,7 @@ tests = [
   "src/graph/strip/tests.rs#a_failed_trial_leaves_no_storage_beside_a_larger_table",
   "tests/graph_memory.rs#moving_band_storage_is_optional",
   "tests/graph_memory.rs#infix_word_scan_can_abandon_any_reservation",
+  "tests/graph_memory.rs#a_refused_second_region_never_approves_the_first",
   "tests/graph_memory.rs#a_score_can_finish_with_only_two_wide_rows",
   "src/graph/strip/tests.rs#reuse_across_widths_and_placements",
 ]

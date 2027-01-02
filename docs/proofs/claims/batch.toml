@@ -89,8 +89,9 @@ tests = [
   "tests/graph_batch.rs#both_strands_share_one_window_and_only_the_winner_leaves_it",
   "tests/graph_strands.rs#ordered_streams_reuse_graph_workers_and_drop_without_more_pulls",
   "tests/graph_batch.rs#long_deletions_bound_live_capacity_independently_of_input_chunks",
+  "tests/graph_memory.rs#two_regions_reserve_only_the_winning_path",
 ]
-requires = ["batch-order"]
+requires = ["batch-order", "strip-merge"]
 status = "partial"
 open = "The window bounds pending walks. It cannot bound total process memory or caller-owned output."
 review = "Exercise count and byte limits, cancellation and a stalled first slot for each new producer."

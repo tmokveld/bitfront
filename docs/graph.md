@@ -907,8 +907,10 @@ For a whole query inside a much larger graph, the worker can
 [look for matching words](proofs/graph-alignment.md#how-can-words-cover-every-free-start)
 along all paths, including words that cross joins. It tries a smaller
 table only when it can keep every placement within the trial price,
-including tied copies. Repetitive inputs, a partial search or a failed
-trial can send the query straight to the full table.
+including tied copies. With [two distant regions](proofs/graph-alignment.md#how-can-two-distant-placements-compete)
+the worker compares prices and end IDs before recovering a single
+path. Repetitive inputs, a partial search or a failed trial can send
+the query straight to the full table.
 
 For a prefix, infix or two-piece global retry after a wavefront, the worker can [go straight to the full table](proofs/graph-alignment.md#one-narrow-trial-after-a-wavefront). It looks for stretches of the query whose eight-byte words are missing from a sample of the graph. This estimate can be wrong in either direction. It only affects how much work the worker does. A score or a cutoff miss still requires an exact calculation.
 

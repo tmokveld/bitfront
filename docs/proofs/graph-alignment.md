@@ -660,13 +660,13 @@ $c$ entries. Even with unrelated marks interleaved there is a
 consecutive window of $c$ entries inside it. If the window runs
 from $x$ to $y$, then $y-x\le B$ and every cut of that placement
 lies in $[y-B,x+B]$. For instance, a window from 58 to 62 at spread
-six permits marks 56 through 64. Keep the hull of these intervals
-over **all** windows with $y-x\le B$. This includes distant tied
-copies or leads the worker to decline an overly wide trial. Convert
-the inclusive hull to ranks by solving for $v$ at the first and
-last rows of each strip. Keep row zero in full. As in the unrestricted
-recurrence, a paid deletion on that row loses to starting for free at
-its destination. It cannot be part of a winning tie.
+six permits marks 56 through 64. Take the outer endpoints over
+**all** windows with $y-x\le B$, clipping a negative mark to zero.
+Convert this inclusive interval to ranks by solving for $v$ at
+the first and last rows of each strip. Keep row zero in full. As
+in the unrestricted recurrence, a paid deletion on that row loses
+to starting for free at its destination. It cannot be part of a
+winning tie.
 
 If the hit list, prefix storage, enumeration or lookup budget would
 truncate a search, abandon it. Too little support and a forecast of
@@ -677,6 +677,62 @@ Conversely every offer in the retained region is legal in the original
 problem. Thus every backward equality relevant to a winning script
 is preserved, including the choice of endpoint by stable ID. A trial
 without a qualifying finish restarts from the original request.
+
+### How can two distant placements compete?
+
+Suppose a query of 198 bytes occurs at both ends of a chain of
+1,600 bytes. With $B=k=33$, the two copies alone contribute mark
+intervals $[165,231]$ and $[1567,1633]$. Taking their outer
+endpoints would cover most of the graph. Keeping only the first
+interval would lose the earlier copy, which could have the
+smaller stable end ID.
+
+**A whole script on one side.** The [window scan](../../src/graph/strip/seed.rs)
+keeps the largest gap **between successive qualifying intervals**.
+Both endpoints are nondecreasing because the windows have fixed
+size in the sorted list. If one interval ends at $L$ and the
+next starts at $R>L$, every earlier interval ends by $L$ and
+every later one starts at or above $R$. Rejected windows have no
+contribution. Keep the outer endpoints and both $L$ and $R$.
+The supporting window for each affordable script is on one side.
+Its interval contains the entire script, even if a step jumps
+many ranks. Other gaps may remain inside either region.
+
+For a strip of rows $i$ through $j$, the region above the gap
+has exclusive upper rank $W+j-R$. The one below has lower rank
+$W-1+i-L$. If $R-L\ge j-i+1$, the first bound is at most the
+second. Clipping both into $[0,W]$ preserves that order. Thus
+the two rank ranges are disjoint even on the final partial strip.
+Row zero stays complete in both.
+
+**Comparing ends.** Start both regions at row zero with the
+same trial limit. Each [score pass](../../src/graph/strip/score.rs)
+reports its minimum price and preferred end rank, or no candidate
+when no end fits. Convert ranks to stable end IDs before comparing
+the two results, even if one end is already a perfect match.
+Choose the lower price and break ties by the smaller ID. A score
+call stops here. So does a path call if the price exceeds the
+caller's cutoff. An end tied at that price would also miss.
+
+**Recovering one path.** A qualifying end occurs in just one
+final strip range. All affordable walks to that end therefore
+compete in the same region. Filling that region again from row
+zero with the same limit and mask keeps all predecessor ties for
+traceback. Check both the price and the end ID before accepting
+the path. If neither region has a candidate, a computation fails
+or the recovered path disagrees, discard the trial and resume
+the original request. A [refused allocation](../../tests/graph_memory.rs)
+in the second pass cannot promote the first result.
+
+**When to try.** A single interval of span $d$ is eligible when
+$d<\lfloor W/2\rfloor$. Split only at a gap
+$g=R-L\ge\max(128,\lfloor W/16\rfloor)$. A mark span of $s$
+uses at most $s+64$ ranks per strip. Splitting replaces $d$ by
+two spans summing to $d-g$ and incurs a second row allowance.
+If the single interval was too wide, also require
+$d-g+64\le\lfloor W/8\rfloor$. The example above costs 196 by
+this test, within the allowance of 200. These thresholds limit
+the work at risk. They cannot exclude a competing placement.
 
 ### How does a shorter refill recover the same walk?
 
@@ -779,8 +835,11 @@ The infix scan holds at most 256 query words, 4,096 prefix slots and
 bucket comparisons combined for a direct scan. Building a shared
 table and probing it have separate limits of $4W$ each. Traversing
 the graph costs $O(V+E)$ in addition to these visits. Ordering the
-hits takes $O(h\log h)$ for $h$ hits. The scan releases its private
-buffers before the first table fill.
+hits takes $O(h\log h)$ for $h$ hits. Finding the largest gap
+takes one pass with constant extra space. The scan releases its
+private buffers before the first fill. Two regions reuse the same
+scratch. A path call can pay for a third fill, but only the winning
+region saves borders for traceback.
 
 Overlap also needs two machine-word distances per cut, released on return. A worker keeps at most 2 MiB of requested cell storage between calls. A new wavefront can run while the worker still holds that storage. Its temporary tables are released before a retry. The retention limit excludes the graph, temporary allocations and the returned answer.
 
@@ -828,7 +887,9 @@ ordinary traceback it admits a contiguous prefix of at most
 Each admitted input has exactly one slot. During the join, unfinished and
 finished slots together cannot exceed that prefix length, even if the
 first input finishes last. The indexed collection places slot `i` at
-offset `i`. In a two-strand search, at most one extra path per active
+offset `i`. Even with [two regions](#how-can-two-distant-placements-compete)
+one orientation builds [only the winning path](../../tests/graph_memory.rs).
+In a two-strand search, at most one extra path per active
 worker is live during comparison. Only the winner can occupy its slot.
 All workers finish before the first result leaves the group. Admission
 of the next group requires the consumer to drain this one.
