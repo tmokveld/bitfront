@@ -16,6 +16,7 @@ mod seed;
 pub(super) mod tests;
 use envelope::{Envelope, Lengths};
 use progress::Progress;
+pub(super) use seed::WordGroup;
 
 const STRIP: usize = 64;
 const H: usize = 0;
@@ -483,6 +484,7 @@ fn probe<const N: usize, const F: usize>(
 // here means score only. Outliers drop before the next attempt.
 pub(super) fn solve<const N: usize, const F: usize>(
     req: Request<'_, N>, trace: bool, refused: bool, cache: &mut Vec<State<u16, F>>,
+    group: Option<&WordGroup<'_>>,
 ) -> Option<Answer> {
     let path = trace.then_some(req.cutoff);
     let Request { dag, query, prices, ends, .. } = req;
@@ -522,7 +524,7 @@ pub(super) fn solve<const N: usize, const F: usize>(
         retry(req, lengths.as_ref())
             .filter(|&(_, trial)| estimate(req, trial.limit) <= trial.limit)
     } else {
-        seed::trial(req).map(|trial| (true, trial))
+        seed::trial(req, group).map(|trial| (true, trial))
     };
     if let Some(plan) = first && let Some(hit) = probe(req, path, plan, cache) { return Some(hit); }
     drop(progress);

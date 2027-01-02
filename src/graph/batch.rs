@@ -36,6 +36,7 @@ pub use evidence::Evidence;
 pub use strands::Strands;
 
 use super::{Dag, Ends, FreeEnds, Placement, Prices, adaptive::Worker, strand::Reverse};
+use super::strip::WordGroup;
 use crate::affine::Gap;
 use rayon::prelude::*;
 use std::{num::NonZeroUsize, sync::Mutex};
@@ -163,11 +164,17 @@ impl Engine {
         })
     }
 
-    fn score(&mut self, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<usize> {
+    fn score(&mut self, q: &[u8], d: &Dag, bound: Option<usize>, group: Option<&WordGroup<'_>>) -> Slot<usize> {
+        if self.mode == Mode::Infix && let Some(words) = group && let Solver::One(w) = &mut self.solver {
+            return cost(w.score_with(Ends::Infix, q, d, bound.unwrap_or(usize::MAX), Some(words))?, bound);
+        }
         self.solver.score(self.mode, q, d, bound)
     }
 
-    fn align(&mut self, q: &[u8], d: &Dag, bound: Option<usize>) -> Slot<Placement> {
+    fn align(&mut self, q: &[u8], d: &Dag, bound: Option<usize>, group: Option<&WordGroup<'_>>) -> Slot<Placement> {
+        if self.mode == Mode::Infix && let Some(words) = group && let Solver::One(w) = &mut self.solver {
+            return cost(w.place_with(Ends::Infix, q, d, bound.unwrap_or(usize::MAX), Some(words))?, bound);
+        }
         self.solver.align(self.mode, q, d, bound)
     }
 }
@@ -346,14 +353,16 @@ impl Aligner {
 
     /// Score a caller-bounded slice in full, without traceback.
     pub fn score_batch(&mut self, queries: &[impl Query], dag: &Dag) -> Vec<Slot<usize>> {
-        self.compute(queries, dag, Engine::score)
+        let group = WordGroup::new(dag, queries.len());
+        self.compute(queries, dag, |w, q, d, k| w.score(q, d, k, group.as_ref()))
     }
 
     /// Align a caller-bounded slice in full. This owns every hit at once,
     /// regardless of the stream limits. A global placement starts at
     /// the source and ends after the last consumed byte or at the source.
     pub fn align_batch(&mut self, queries: &[impl Query], dag: &Dag) -> Vec<Slot<Placement>> {
-        self.compute(queries, dag, Engine::align)
+        let group = WordGroup::new(dag, queries.len());
+        self.compute(queries, dag, |w, q, d, k| w.align(q, d, k, group.as_ref()))
     }
 
     /// Lazily score queries against a shared target. Never constructs paths.
@@ -362,7 +371,7 @@ impl Aligner {
         queries: impl IntoIterator<Item = Q>,
         dag: &Dag,
     ) -> impl Iterator<Item = Slot<usize>> {
-        self.stream(queries, dag, Engine::score, |_| usize::MAX)
+        self.chunks(queries, dag, Self::score_batch, |_| usize::MAX)
     }
 
     /// Lazily align queries. The returned placements own their walks and edits.
@@ -373,7 +382,7 @@ impl Aligner {
         queries: impl IntoIterator<Item = Q>,
         dag: &Dag,
     ) -> impl Iterator<Item = Slot<Placement>> {
-        self.stream(queries, dag, Engine::align, placement_window)
+        self.chunks(queries, dag, Self::align_batch, placement_window)
     }
 
     fn stream<Q: Query, T: Send>(
@@ -381,6 +390,18 @@ impl Aligner {
         queries: impl IntoIterator<Item = Q>,
         dag: &Dag,
         op: impl Fn(&mut Engine, &[u8], &Dag, Option<usize>) -> T + Copy + Sync,
+        window: fn(&Dag) -> usize,
+    ) -> impl Iterator<Item = T> {
+        self.chunks(queries, dag, move |a, qs, d| a.compute(qs, d, op), window)
+    }
+
+    // A group's temporary word table drops before yielding its first
+    // result, even when the consumer pauses or abandons the stream.
+    fn chunks<Q: Query, T: Send>(
+        &mut self,
+        queries: impl IntoIterator<Item = Q>,
+        dag: &Dag,
+        submit: impl Fn(&mut Self, &[Q], &Dag) -> Vec<T>,
         window: fn(&Dag) -> usize,
     ) -> impl Iterator<Item = T> {
         let mut source = queries.into_iter().fuse();
@@ -412,7 +433,7 @@ impl Aligner {
             } else {
                 rest.len().min(window(dag))
             };
-            results = self.compute(&rest[..n], dag, op).into_iter();
+            results = submit(self, &rest[..n], dag).into_iter();
             at += n;
             if at == inputs.len() {
                 inputs.clear();
