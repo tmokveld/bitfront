@@ -4,6 +4,9 @@
 
 use super::{Dag, Ends, Envelope, Request, Trial, reserved};
 
+mod index;
+pub(in crate::graph) use index::WordGroup;
+
 #[cfg(test)]
 mod tests;
 
@@ -13,28 +16,35 @@ const HITS: usize = 2048;
 const SLOTS: usize = 4096;
 const BUCKETS: usize = 4096;
 
-pub(super) fn trial<const N: usize>(req: Request<'_, N>) -> Option<Trial<'static>> {
+pub(super) fn trial<const N: usize>(req: Request<'_, N>, group: Option<&WordGroup<'_>>) -> Option<Trial<'static>> {
     let Request { dag, query, prices, ends, .. } = req;
     let width = dag.width();
     if N != 1 || ends != Ends::Infix || prices.mismatch < 2 || prices.first[0] < 2
         || !(192..=4096).contains(&query.len()) || !(4 * query.len()..=262_144).contains(&width)
-        || dag.edge_count() - width > width / 16
+        || dag.edge_count() - width > width / 32
     {
         return None;
     }
     let cap = prices.limit::<u8>();
     if cap == 0 { return None; }
-    locate(dag, query, cap)
+    locate(dag, query, cap, group)
 }
 
 // Keep the query lookup off the stack of calls that cannot use it.
 #[inline(never)]
-fn locate(dag: &Dag, query: &[u8], cap: usize) -> Option<Trial<'static>> {
+fn locate(dag: &Dag, query: &[u8], cap: usize, group: Option<&WordGroup<'_>>) -> Option<Trial<'static>> {
     let width = dag.width();
     let mut words = Words::new(width)?;
     let count = words.index(query);
     let limit = (count * 3 / 2).min(cap);
-    let shortest = words.scan(dag)?;
+    let shortest = match group.and_then(|g| g.index(dag)) {
+        Some(index) => index.lookup(&mut words, count)?,
+        None => words.scan(dag)?,
+    };
+    // Avoid paying for two fills when the trial is likely to fail
+    // near the end. About three quarters of the budget in unanchored
+    // bytes is only a forecast. An absent word never rules out a hit.
+    if count - words.last >= (limit / 12).max(3) { return None; }
 
     // A block costing less than two has eight consecutive matches
     // after its first query byte. A gap open or mismatch costs two
@@ -57,11 +67,14 @@ struct Words {
     keys: [u64; BLOCKS],
     hits: Vec<usize>,
     work: usize,
+    last: usize,
 }
 
-fn bucket(word: u64) -> usize {
-    (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - BUCKETS.ilog2())) as usize
+fn hash(word: u64, bits: u32) -> usize {
+    (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - bits)) as usize
 }
+
+fn bucket(word: u64) -> usize { hash(word, BUCKETS.ilog2()) }
 
 #[derive(Clone, Copy, Default)]
 struct Prefix {
@@ -74,7 +87,7 @@ impl Words {
     fn new(width: usize) -> Option<Self> {
         Some(Self {
             heads: [0; BUCKETS], next: [0; BLOCKS], keys: [0; BLOCKS],
-            hits: reserved(HITS).ok()?, work: 4 * width,
+            hits: reserved(HITS).ok()?, work: 4 * width, last: 0,
         })
     }
 
@@ -91,23 +104,39 @@ impl Words {
         count
     }
 
+    fn hit(&mut self, j: usize, remaining: usize) -> Option<()> {
+        if self.hits.len() == HITS { return None; }
+        self.last = self.last.max(j);
+        self.hits.push(remaining + j * BLOCK);
+        Some(())
+    }
+}
+
+impl Scan for Words {
+    fn budget(&mut self) -> &mut usize { &mut self.work }
+
     fn record(&mut self, key: u64, remaining: usize) -> Option<()> {
         let mut j = usize::from(self.heads[bucket(key)]);
         while j != 0 {
             self.work = self.work.checked_sub(1)?;
-            if self.keys[j - 1] == key {
-                if self.hits.len() == HITS { return None; }
-                self.hits.push(remaining + j * BLOCK);
-            }
+            if self.keys[j - 1] == key { self.hit(j, remaining)?; }
             j = usize::from(self.next[j - 1]);
         }
         Some(())
     }
+}
+
+// Both lookup orders visit exactly the same graph words. The table
+// for a group stores the occurrences instead of matching on the fly.
+trait Scan {
+    fn record(&mut self, key: u64, remaining: usize) -> Option<()>;
+    fn budget(&mut self) -> &mut usize;
 
     // Enumerate all eight-byte spellings ending here. Stop at the
     // first byte of the word, regardless of how it was reached.
     fn extend(&mut self, dag: &Dag, remaining: usize, v: usize, key: u64, len: u8) -> Option<()> {
-        self.work = self.work.checked_sub(1)?;
+        let budget = self.budget();
+        *budget = budget.checked_sub(1)?;
         if v == 0 { return Some(()); }
         let key = key | (u64::from(dag.byte(v)) << (8 * len));
         if len == 7 { return self.record(key, remaining); }
@@ -145,7 +174,9 @@ impl Words {
         }
         stops.iter().map(|&v| get(v, &ring).shortest as usize).min()
     }
+}
 
+impl Words {
     // Along one placement all i + remaining marks fit together in an
     // interval of width spread. At least need hits lie there. Some
     // consecutive window of that size must fit, even with other hits

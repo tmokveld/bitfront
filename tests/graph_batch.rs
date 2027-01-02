@@ -234,6 +234,34 @@ fn compare(dag: &Dag, queries: &[Vec<u8>], s: Scoring) {
 
 #[cfg(not(target_family = "wasm"))]
 #[test]
+fn infix_groups_rebuild_for_each_snapshot() {
+    let target = (0..211).map(|i| (i * 37 % 251) as u8).collect::<Vec<_>>();
+    let at = |j: usize| {
+        let mut text = vec![254; 1000];
+        text[j..j + target.len()].copy_from_slice(&target);
+        Graph::from_read(&text).unwrap()
+    };
+    let (early, late) = (at(0), at(789));
+    let mut queries = (0..9).map(|i| target[i..i + 192].to_vec()).collect::<Vec<_>>();
+    queries[1][63] = 255;
+    queries[4].clear();
+    queries[6].splice(127..127, [255; 7]);
+    let scoring = Scoring { mode: Mode::Infix, bound: Some(2), ..Scoring::default() };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(3).build().unwrap();
+    pool.install(|| {
+        compare(early.dag(), &queries, scoring);
+        let mut batch = Aligner::new(scoring).unwrap();
+        for graph in [&early, &late, &early] {
+            let hits = batch.align_batch(&queries, graph.dag());
+            for (got, q) in hits.into_iter().zip(&queries) {
+                assert_eq!(got, scalar(scoring, q, graph.dag(), scoring.bound).1);
+            }
+        }
+    });
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
 fn uneven_mixed_batches_match_public_workers_in_different_pools() {
     let mut a = graph::Aligner::new(2, 5, 1).unwrap();
     let g = Graph::from_reads(["AC", "AGC", "AC"], &mut a).unwrap();

@@ -602,8 +602,8 @@ fn an_expensive_estimate_can_hide_a_cheap_shifted_walk() {
         assert_eq!(estimate(req, trial.limit), price);
         let mut chosen = Vec::<State<u16>>::new();
         let mut full = Vec::<State<u16>>::new();
-        let got = solve(req, true, true, &mut chosen).unwrap();
-        let want = solve(req, true, false, &mut full).unwrap();
+        let got = solve(req, true, true, &mut chosen, None).unwrap();
+        let want = solve(req, true, false, &mut full, None).unwrap();
         assert_eq!(got.hit, want.hit);
         assert!(got.score < trial.limit);
         // On equality we still want the byte trial. Above the limit
@@ -652,7 +652,7 @@ fn a_failed_trial_leaves_no_storage_beside_a_larger_table() {
     // Storage from an earlier call stays if the trial can use it.
     for (before, after) in [(0, 0), (10, 0), (used, used)] {
         let mut cache = Vec::<State<u16>>::with_capacity(before);
-        assert_eq!(solve(req, true, true, &mut cache).map(|a| a.score), Some(5 + 2 * 128));
+        assert_eq!(solve(req, true, true, &mut cache, None).map(|a| a.score), Some(5 + 2 * 128));
         assert_eq!(cache.capacity(), after);
     }
 }

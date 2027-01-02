@@ -14,6 +14,7 @@ mod seed;
 #[cfg(test)]
 pub(super) mod tests;
 use envelope::{Envelope, Lengths};
+pub(super) use seed::WordGroup;
 
 const STRIP: usize = 64;
 const H: usize = 0;
@@ -455,6 +456,7 @@ fn estimate<const N: usize>(req: Request<'_, N>, limit: usize) -> usize {
 // here means score only. Outliers drop before the next attempt.
 pub(super) fn solve<const N: usize, const F: usize>(
     req: Request<'_, N>, trace: bool, refused: bool, cache: &mut Vec<State<u16, F>>,
+    group: Option<&WordGroup<'_>>,
 ) -> Option<Answer> {
     let path = trace.then_some(req.cutoff);
     let Request { dag, query, prices, ends, .. } = req;
@@ -479,7 +481,7 @@ pub(super) fn solve<const N: usize, const F: usize>(
         retry(req, lengths.as_ref())
             .filter(|&(_, trial)| estimate(req, trial.limit) <= trial.limit)
     } else {
-        seed::trial(req).map(|trial| (true, trial))
+        seed::trial(req, group).map(|trial| (true, trial))
     };
     let kept = cache.capacity();
     let answer = first.and_then(|(narrow, trial)| if narrow {

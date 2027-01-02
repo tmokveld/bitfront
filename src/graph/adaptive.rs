@@ -164,7 +164,9 @@ impl<const N: usize, const F: usize> Worker<N, F> {
         limits(req, trace)
     }
 
-    fn fast<const TRACE: bool>(&mut self, req: Request<'_, N>) -> ControlFlow<Option<Answer>> {
+    fn fast<const TRACE: bool>(
+        &mut self, req: Request<'_, N>, group: Option<&strip::WordGroup<'_>>,
+    ) -> ControlFlow<Option<Answer>> {
         let mut refused = false;
         if let Some(l) = self.plan(req, TRACE) {
             let trial = wave::attempt::<N, F, TRACE>(req, l);
@@ -187,7 +189,7 @@ impl<const N: usize, const F: usize> Worker<N, F> {
         if selected {
             #[cfg(test)]
             { self.control.last.strips = true; }
-            if let Some(answer) = strip::solve(req, TRACE, refused, self.packed()) {
+            if let Some(answer) = strip::solve(req, TRACE, refused, self.packed(), group) {
                 #[cfg(test)]
                 { self.control.last.engine = Some(Engine::Strips); }
                 return Break((answer.score <= req.cutoff).then_some(answer));
@@ -201,16 +203,28 @@ impl<const N: usize, const F: usize> Worker<N, F> {
     pub fn score(
         &mut self, ends: Ends, query: &[u8], dag: &Dag, cutoff: usize,
     ) -> Result<Option<usize>, Error> {
+        self.score_with(ends, query, dag, cutoff, None)
+    }
+
+    pub fn score_with(
+        &mut self, ends: Ends, query: &[u8], dag: &Dag, cutoff: usize, group: Option<&strip::WordGroup<'_>>,
+    ) -> Result<Option<usize>, Error> {
         let req = Request { prices: self.prices, ends, query, dag, cutoff };
-        if let Break(answer) = self.fast::<false>(req) { return Ok(answer.map(|a| a.score)); }
+        if let Break(answer) = self.fast::<false>(req, group) { return Ok(answer.map(|a| a.score)); }
         self.prices.score(ends, query, dag, cutoff, self.wide())
     }
 
     pub fn place(
         &mut self, ends: Ends, query: &[u8], dag: &Dag, cutoff: usize,
     ) -> Result<Option<Placement>, Error> {
+        self.place_with(ends, query, dag, cutoff, None)
+    }
+
+    pub fn place_with(
+        &mut self, ends: Ends, query: &[u8], dag: &Dag, cutoff: usize, group: Option<&strip::WordGroup<'_>>,
+    ) -> Result<Option<Placement>, Error> {
         let req = Request { prices: self.prices, ends, query, dag, cutoff };
-        if let Break(answer) = self.fast::<true>(req) { return Ok(answer.and_then(|a| a.hit)); }
+        if let Break(answer) = self.fast::<true>(req, group) { return Ok(answer.and_then(|a| a.hit)); }
         let stride = trace::spacing::<N>(query.len(), dag.width());
         self.prices.place(ends, query, dag, cutoff, self.wide(), stride)
     }

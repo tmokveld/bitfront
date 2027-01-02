@@ -84,9 +84,17 @@ fn compare(dag: &Dag, query: &[u8], admitted: bool) -> Placement {
     let want = prices.place(Ends::Infix, query, dag, usize::MAX, &mut Vec::new(), 17).unwrap().unwrap();
     let cost = want.alignment.score;
     let req = Request { prices, ends: Ends::Infix, query, dag, cutoff: cost };
-    let plan = trial(req);
+    let plan = trial(req, None);
     assert_eq!(plan.is_some(), admitted);
+    let group = WordGroup::new(dag, 8).unwrap();
+    let shared = trial(req, Some(&group));
+    assert_eq!(shared.is_some(), admitted);
     if let Some(plan) = plan {
+        let indexed = shared.unwrap();
+        assert_eq!(indexed.limit, plan.limit);
+        for i in 1..=query.len() {
+            assert_eq!(indexed.mask.unwrap().span(i, i), plan.mask.unwrap().span(i, i));
+        }
         let mut cache = Vec::new();
         for path in [None, Some(cost)] {
             let hit = attempt::<u8, 1, 3>(req, path, plan, &mut cache).unwrap();
@@ -102,6 +110,23 @@ fn compare(dag: &Dag, query: &[u8], admitted: bool) -> Placement {
 }
 
 fn letters() -> Vec<u8> { (0..198).map(|i| (i * 37 % 251) as u8).collect() }
+
+#[test]
+fn the_shared_scan_belongs_to_one_snapshot() {
+    let graph = Input::chain(&[0; 800]);
+    let a = Dag::new(&graph.nodes, &graph.edges).unwrap();
+    let b = Dag::new(&graph.nodes, &graph.edges).unwrap();
+    assert!(WordGroup::new(&a, 7).is_none());
+    let group = WordGroup::new(&a, 8).unwrap();
+    assert!(group.index(&b).is_none());
+    let index = group.index(&a).unwrap();
+    assert!(std::ptr::eq(index, group.index(&a).unwrap()));
+    assert!(group.index(&b).is_none());
+    let mut calls = Words::new(a.width()).unwrap();
+    let blocks = calls.index(&[0; 192]);
+    assert!(index.lookup(&mut calls, blocks).is_none());
+    assert_eq!(calls.hits.len(), HITS);
+}
 
 #[test]
 fn every_matching_word_can_cross_a_join() {
@@ -162,13 +187,19 @@ fn exactly_enough_blocks_and_admission_edges() {
         ends: Ends::Infix, query: &q, dag: &dag, cutoff: 0,
     };
     for req in [request(1, 5, 1), request(2, 0, 1), request(2, 5, 17), request(usize::MAX, 5, 1)] {
-        assert!(trial(req).is_none());
+        assert!(trial(req, None).is_none());
     }
     let req = request(2, 5, 1);
-    assert_eq!(trial(req).unwrap().limit, 33);
-    assert!(trial(Request { query: &q[..191], ..req }).is_none());
+    assert_eq!(trial(req, None).unwrap().limit, 33);
+    assert!(trial(Request { query: &q[..191], ..req }, None).is_none());
     q[16 * BLOCK + 1] = 255;
     assert_eq!(compare(&dag, &q, false).alignment.score, 34);
+
+    // The last three blocks can have no hit even for a cheap query.
+    // Declining a trial must still yield the complete placement.
+    let mut tail = letters();
+    for block in tail.chunks_exact_mut(BLOCK).rev().take(3) { block[1] = 255; }
+    assert_eq!(compare(&dag, &tail, false).alignment.score, 6);
 }
 
 #[test]

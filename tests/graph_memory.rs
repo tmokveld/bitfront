@@ -140,6 +140,18 @@ fn infix_word_scan_can_abandon_any_reservation() {
     ] {
         assert!(exact > 0 && short > 0);
     }
+    // The batch table needs 38,432 bytes. Its heads, an individual
+    // scan and a score ring all fit below this allocation ceiling.
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use bitfront::graph::batch::{self, Mode, Scoring};
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let mut batch = batch::Aligner::new(Scoring { mode: Mode::Infix, ..Scoring::default() }).unwrap();
+        let reads = [q.as_slice(); 8];
+        let scores = pool.install(|| under(Rule::Above(16_384), || batch.score_batch(&reads, &dag)).0);
+        assert!(scores.iter().all(|s| *s == Ok(Some(2))));
+        assert_eq!(batch.score_batch(&reads, &dag), scores);
+    }
 }
 
 #[test]
