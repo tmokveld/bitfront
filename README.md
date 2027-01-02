@@ -10,7 +10,7 @@
 [![CI](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml/badge.svg?branch=main)](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tmokveld/bitfront/blob/main/LICENSE)
 
-Bitfront provides exact pairwise and sequence-to-graph alignment in Rust and Python. Its command-line tool aligns pairs or reads against a graph, builds consensus and searches FASTA, FASTQ and plain text for approximate matches. You choose the scoring model and the result you need. Bitfront [selects an algorithm for each pair](#how-it-works) and can switch algorithms mid-alignment without changing the optimal score.
+Bitfront provides exact pairwise and sequence-to-graph alignment in Rust, Python, C and C++. Its command-line tool aligns pairs or reads against a graph, builds consensus and searches FASTA, FASTQ and plain text for approximate matches. You choose the scoring model and the result you need. Bitfront [selects an algorithm for each pair](#how-it-works) and can switch algorithms mid-alignment without changing the optimal score.
 
 [CLI](#command-line-alignment-and-search) · [Python](#python) · [Rust](#rust-api) · [Graphs and consensus](#align-reads-to-a-graph) · [C and C++](#c-and-c) · [Worked examples](https://github.com/tmokveld/bitfront/blob/main/docs/examples.md) · [Proofs](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/README.md) · [Correctness inventory](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/coverage.md) · [Benchmarks on GitHub Actions](https://github.com/tmokveld/bitfront/actions/workflows/benchmark.yml)
 
@@ -18,7 +18,7 @@ Bitfront provides exact pairwise and sequence-to-graph alignment in Rust and Pyt
 
 - **Fast pairwise alignment:** Compare sequences end to end (global), find the most similar regions (local) or align overlapping ends. Compute just the score or recover the full alignment as a CIGAR string.
 - **Approximate sequence search:** Screen both strands for primers, adapters or sequence motifs. Search for many patterns at once, allowing substitutions, insertions and deletions.
-- **Align reads to a graph** to compare alternative paths, or add reads in order to build a multiple alignment and extract a consensus.
+- **Align reads to a graph** to [compare strands and walks](#compare-strands-and-walks) or count support for vertices and edges. Add reads in order to build a multiple alignment and extract a consensus.
 - **Estimate a template** from noisy copies when the result can fall outside the graph.
 - **High-throughput read processing:** Align batches of reads to a shared reference or filter FASTQ records by sequence while preserving quality scores.
 - **Fuzzy text search:** Find words or phrases within a given edit distance, even when the spelling varies.
@@ -86,6 +86,34 @@ Outliers can distort the graph.
 [Estimation limits](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#work-and-limits)
 apply even if you only need the bytes.
 
+#### Compare strands and walks
+
+With Bitfront 0.8.0 or later, use `--strand both` to align the read and
+its reverse complement to the same graph. Add `--strand-evidence` to
+`graph score` or `graph align` to report both outcomes.
+
+**Searching for a different walk is opt-in.** Add `--alternative` to
+`graph align` to find the best alignment that visits a different
+sequence of vertex IDs.
+
+This graph has two branches that both spell `ACT`. Run from the repository
+root after `cargo build --release --locked`.
+
+```sh
+printf '>read\nACT\n' | target/release/bitfront graph align tests/fixtures/graph/parallel.gfa - \
+  --strand both --strand-evidence --alternative --output-format jsonl
+```
+
+Forward wins by 2 (`strand_margin`), but both forward walks score 0
+(`walk_margin` is 0). The walks visit `[1, 2, 4]` and `[1, 3, 4]`.
+
+[`graph support`](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#count-reads-on-the-fixed-graph)
+counts vertices and edges on the winning walk without changing the graph.
+With `--strand both`, the default `canonical` filter and
+`exclude-strand-ties` both count this read. Only `--filter exclude-walk-ties`
+and `--filter exclude-ties` request the extra walk search. Both exclude
+this read.
+
 ### Python
 
 Install with `python -m pip install bitfront` or `uv add bitfront`. [PyPI](https://pypi.org/project/bitfront/) has wheels for standard CPython 3.11 and newer on Linux (x86-64 and ARM64), macOS (Intel and Apple silicon) and Windows (x86-64). The x86-64 wheels use AVX2 when the processor has it.
@@ -108,7 +136,7 @@ assert hit.cigar == "3=1D3="
 
 Use `locate` for a score and ranges without a path. For a stream of reads, [`align_iter` and `distance_iter`](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#stream-independent-pairs) preserve input order and return `None` for each cutoff miss.
 
-For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. If your installed version lacks `estimate_template` or `GraphScore`, build this checkout with `python -m pip install ./bitfront-py` from the repository root.
+For [graph alignment](https://github.com/tmokveld/bitfront/blob/main/docs/python.md#align-reads-to-a-graph), pass `GraphAligner` a `Dag` built with `DagBuilder` or a `PoaGraph` grown from reads. The next example needs Bitfront 0.8.0 or later. To build this checkout, run `python -m pip install ./bitfront-py` from the repository root.
 
 ```python
 import bitfront
@@ -123,6 +151,14 @@ dag = bitfront.Dag.from_snapshot(g.snapshot().to_snapshot())
 assert list(a.score_iter(["AC", "AGC", "TT"], dag, max_score=0)) == [0, 0, None]
 hit = a.align("GCT", dag, strand="both")
 assert (hit.strand, hit.score, hit.oriented_slice("GCT")) == ("-", 0, b"AGC")
+
+# Request a different walk on the same fixed graph.
+view = a.evidence(dag, strand="both")
+result = view.alternatives("GCT")
+assert result.winner is not None and result.alternative is not None
+assert result.winner.walk == [1, 3, 2]
+assert result.alternative.walk == [1, 2]
+assert result.margin == 6
 ```
 
 `g.consensus()` uses the `incoming` rule by default. You can choose a different [objective](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#choose-a-consensus), score each edge or supply your own supported walk. For noisy copies of one string, [`method="robust"`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#robust-consensus) estimates the original from the recorded read paths and selects a supported walk. See the [Python](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.py) and [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/consensus.rs) examples.
@@ -172,12 +208,12 @@ preserves case and ambiguity letters compare literally. The winning strand
 gives no confidence estimate. See the [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/graph_strands.rs)
 and [Python](https://github.com/tmokveld/bitfront/blob/main/examples/graph_strands.py) examples.
 
-Use `graph score --strand both --strand-evidence` to tell whether the
-orientations tied. `graph align --alternative` finds the best different
-walk, even on the same strand. `graph support` counts charged vertices
-and edges across reads and can exclude either kind of tie.
-See the [CLI examples](https://github.com/tmokveld/bitfront/blob/main/docs/cli.md#compare-strands-or-walks)
-and runnable examples in [Rust](https://github.com/tmokveld/bitfront/blob/main/examples/graph_evidence.rs)
+Use `.strands(StrandPolicy::Both).evidence()` to [compare strands and walks](#compare-strands-and-walks).
+Its `score` method records both strand outcomes without traceback.
+Call `.alternatives().align(...)` on that view to request a second walk.
+Use [`graph::support::Support`](https://github.com/tmokveld/bitfront/blob/main/docs/graph.md#count-support-on-a-fixed-graph)
+to count placements on a fixed graph. See the runnable examples in
+[Rust](https://github.com/tmokveld/bitfront/blob/main/examples/graph_evidence.rs)
 and [Python](https://github.com/tmokveld/bitfront/blob/main/examples/graph_evidence.py).
 
 Whole-query cost workers can follow a wavefront along sparsely branching paths. All modes can use packed dynamic programming and retry with wide rows. [The algorithms](https://github.com/tmokveld/bitfront/blob/main/docs/proofs/graph-alignment.md) preserve ties and the original inclusive cutoff.
@@ -228,7 +264,7 @@ int main(void) {
 }
 ```
 
-For just the distance, use `bitfront_score`. The [graph example](https://github.com/tmokveld/bitfront/blob/main/bitfront-c/examples/graph.c) uses an immutable target and `bitfront_graph_align_many`. The [strand example](https://github.com/tmokveld/bitfront/blob/main/bitfront-c/examples/graph_strands.c) scores both orientations. For strand comparisons, alternative walks and support, see the [C and C++ evidence examples](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#compare-strands-and-alternative-walks). Build the SDK from this checkout for the [new graph symbols](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#prepare-a-graph-and-align-independent-queries). See the [C guide](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md) for compilation, linking, ownership, cutoffs, parallel batches, reusable search panels and a Go example.
+For just the distance, use `bitfront_score`. The [graph example](https://github.com/tmokveld/bitfront/blob/main/bitfront-c/examples/graph.c) uses an immutable target and `bitfront_graph_align_many`. The [strand example](https://github.com/tmokveld/bitfront/blob/main/bitfront-c/examples/graph_strands.c) scores both orientations. For strand comparisons, alternative walks and support, see the [C and C++ evidence examples](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#compare-strands-and-alternative-walks). Use SDK 0.8.0 or later for the [graph symbols](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md#prepare-a-graph-and-align-independent-queries). See the [C guide](https://github.com/tmokveld/bitfront/blob/main/docs/c-api.md) for compilation, linking, ownership, cutoffs, parallel batches, reusable search panels and a Go example.
 
 ## Choosing an alignment mode
 
