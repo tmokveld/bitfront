@@ -306,9 +306,10 @@ code = [
   "src/graph/batch/alternatives.rs#walks",
   "src/graph/batch.rs#compute",
   "src/graph/batch.rs#stream",
+  "src/graph/batch.rs#chunks",
 ]
 contract = "docs/graph.md#predict-pending-walk-storage"
-argument = ["docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph"]
+argument = ["docs/proofs/graph-alignment.md#bounding-pending-paths"]
 tests = [
   "tests/graph_alternatives.rs#a_stalled_consumer_admits_only_one_two_witness_window",
   "tests/graph_alternatives.rs#batches_streams_errors_consumption_and_worker_reuse",

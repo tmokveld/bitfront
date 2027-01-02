@@ -52,11 +52,16 @@
 //!
 //! The worker can also start directly with SIMD strips. If a wavefront
 //! exceeds its trial budget, the worker drops it and starts dynamic
-//! programming with the original cutoff. It may first try once with a
-//! lower price limit, which allows narrower lanes or fewer vertices.
-//! For prefixes, infixes and two-piece global costs, a scan for short
-//! words can suggest going straight to the full table. The estimate
-//! only chooses a table. It cannot reject an alignment.
+//! programming with the original cutoff. A lower trial price allows
+//! narrower lanes or fewer vertices. For long global alignments with
+//! one gap line, prices on the previous strip can narrow the next one.
+//! A wider trial starts again from the initial row.
+//!
+//! For a whole query inside a much larger graph, a complete word scan
+//! can bound all placements within the trial price, including ties.
+//! A separate sample of words can suggest skipping a narrow retry
+//! after a wavefront. Neither a failed trial nor a missing word alone
+//! can reject an alignment.
 //!
 //! Overlap and local calls use full-width dynamic programming. They
 //! can start or stop on earlier rows, so they skip the whole-query

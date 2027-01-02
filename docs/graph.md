@@ -402,6 +402,12 @@ still run in parallel. Scratch is reused by thread index up to the
 largest pool used by the aligner, with the [same retention limit](#reuse-a-worker)
 for each worker.
 
+An ordinary infix group can also share a temporary table of graph
+words. The first eligible query builds it. The table requests at most
+1 MiB for the whole group and is released before any result is
+returned. Later groups can use a different target. See
+[why sharing preserves every hit](proofs/graph-alignment.md#sharing-graph-words).
+
 ### Predict pending walk storage
 
 A 32-byte query can delete 8,160 bytes on an 8,192-byte path. Its global
@@ -891,7 +897,20 @@ A worker can handle a different DAG or cutoff on every call, including after an 
 
 For global, prefix and infix costs, a wavefront follows cheap edits and exact matches along chains. Packed dynamic programming processes many query positions together. When an infix has many possible starts, the worker can also check short words near the query end to decide whether to proceed with the wavefront. A trial that declines or exhausts its resources gives way to dynamic programming with the original cutoff. The worker may first [try a narrower table](proofs/graph-alignment.md#which-cells-can-a-narrow-trial-skip), because many alignments that need too many edits for a wavefront still have a small price. Wide scalar prices cover the remaining cases. The [worked example on a fork](proofs/graph-alignment.md#an-exact-restart-on-a-fork) shows how a retry preserves the walk at an inclusive cutoff. For infix alignment, [a length bound](proofs/graph-alignment.md#which-infix-starts-can-be-skipped) can rule out some starting cuts before the search.
 
-For a prefix, infix or two-piece global retry, the worker can [go straight to the full table](proofs/graph-alignment.md#one-narrow-trial-after-a-wavefront). It looks for stretches of the query whose eight-byte words are missing from a sample of the graph. This estimate can be wrong in either direction. It only affects how much work the worker does. A score or a cutoff miss still requires an exact calculation.
+For long global queries with one gap price line, the worker can
+[narrow each strip](proofs/graph-alignment.md#how-far-can-the-next-strip-move)
+using prices on the preceding row. A jump across many vertices can
+take just one step. The bound accounts for such jumps and for gaps
+that have already paid their opening.
+
+For a whole query inside a much larger graph, the worker can
+[look for matching words](proofs/graph-alignment.md#how-can-words-cover-every-free-start)
+along all paths, including words that cross joins. It tries a smaller
+table only when it can keep every placement within the trial price,
+including tied copies. Repetitive inputs, a partial search or a failed
+trial can send the query straight to the full table.
+
+For a prefix, infix or two-piece global retry after a wavefront, the worker can [go straight to the full table](proofs/graph-alignment.md#one-narrow-trial-after-a-wavefront). It looks for stretches of the query whose eight-byte words are missing from a sample of the graph. This estimate can be wrong in either direction. It only affects how much work the worker does. A score or a cutoff miss still requires an exact calculation.
 
 Each wavefront also checks the [remaining length after a jump](proofs/graph-alignment.md#can-a-free-match-lead-to-an-unaffordable-jump) between chains. When a caller limit fits the trial budget or two gap prices are active, the worker checks inside chains too. An open insertion can continue without paying twice for its opening. A new gap may still be cheaper on a different line. [The examples](proofs/graph-alignment.md#how-much-can-an-open-insertion-save) show why both choices matter. The same lengths help [size the diagonal tables](proofs/graph-alignment.md#how-wide-should-a-diagonal-table-be). Even a zero cutoff can need several diagonals when paths have different lengths.
 

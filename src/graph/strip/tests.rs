@@ -673,7 +673,7 @@ fn one_narrow_trial_follows_a_refused_front() {
             after_a_refusal(&mut two.core, Ends::Global, &dag, &q, (narrow, true, found));
             // The low second slope and free suffix admit more tiles.
             after_a_refusal(&mut two.core, Ends::Prefix, &dag, &q, (true, true, found));
-            // Without a common start there is no mask.
+            // The length mask for this retry requires a common start.
             after_a_refusal(&mut one.core, Ends::Infix, &dag, &q, (true, false, found));
             after_a_refusal(&mut two.core, Ends::Infix, &dag, &q, (true, false, found));
         }

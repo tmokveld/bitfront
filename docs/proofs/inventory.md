@@ -2,9 +2,9 @@
 
 [Scope, interpretation and review procedure](coverage.md)
 
-378 active obligations and 0 retired IDs. Evidence columns overlap. Each counts distinct active IDs. Each record links the decision to assumptions, boundary cases and review triggers. Use the command line for named functions and runnable checks.
+383 active obligations and 0 retired IDs. Evidence columns overlap. Each counts distinct active IDs. Each record links the decision to assumptions, boundary cases and review triggers. Use the command line for named functions and runnable checks.
 
-The scan covers 229 source and build files, 689 named operations, 141 check inputs and 14 proof articles.
+The scan covers 232 source and build files, 700 named operations, 142 check inputs and 14 proof articles.
 
 | Family | Active | Written | Differential | Regression | Partial | Gap | Limit | Unavailable |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -36,13 +36,13 @@ The scan covers 229 source and build files, 689 named operations, 141 check inpu
 | [search](#search) | 23 | 19 | 22 | 23 | 22 | 0 | 1 | 0 |
 | [shortcut](#shortcut) | 11 | 11 | 11 | 11 | 11 | 0 | 0 | 0 |
 | [strand](#strand) | 5 | 5 | 4 | 5 | 5 | 0 | 0 | 0 |
-| [strip](#strip) | 9 | 9 | 8 | 9 | 9 | 0 | 0 | 0 |
+| [strip](#strip) | 14 | 14 | 13 | 14 | 14 | 0 | 0 | 0 |
 | [support](#support) | 6 | 6 | 3 | 6 | 6 | 0 | 0 | 0 |
 | [unit](#unit) | 16 | 14 | 16 | 15 | 16 | 0 | 0 | 0 |
 | [walk](#walk) | 9 | 9 | 7 | 9 | 9 | 0 | 0 | 0 |
 | [wave](#wave) | 11 | 11 | 8 | 11 | 11 | 0 | 0 | 0 |
 | [wire](#wire) | 4 | 2 | 2 | 4 | 3 | 0 | 1 | 0 |
-| Total | 378 | 252 | 286 | 336 | 372 | 0 | 6 | 0 |
+| Total | 383 | 257 | 291 | 341 | 377 | 0 | 6 | 0 |
 
 ## affine
 
@@ -314,7 +314,7 @@ Serial and parallel execution produce exactly one result per input, preserving e
 
 **Comparison** Index scalar calls by input position before comparing whole serial and parallel result vectors, including errors.
 
-[Record](claims/batch.toml#L37) · [Contract](../../docs/graph.md#align-independent-reads-in-order) · [Argument 1](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph)
+[Record](claims/batch.toml#L39) · [Contract](../../docs/graph.md#align-independent-reads-in-order) · [Argument 1](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph)
 
 * Source — [src/graph/batch.rs](../../src/graph/batch.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs)
 * Compare — [tests/graph_batch.rs](../../tests/graph_batch.rs)
@@ -332,10 +332,10 @@ Each graph batch slot uses its own complete request, with identical semantics to
 
 [Record](claims/batch.toml#L1) · [Contract](../../docs/graph.md#align-independent-reads-in-order) · [Argument 1](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph)
 
-* Source — [src/graph/batch.rs](../../src/graph/batch.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs)
+* Source — [src/graph/batch.rs](../../src/graph/batch.rs), [src/graph/adaptive.rs](../../src/graph/adaptive.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs)
 * Compare — [src/graph/tests/batch.rs](../../src/graph/tests/batch.rs), [tests/graph_batch.rs](../../tests/graph_batch.rs)
 * Regression — [tests/graph_batch.rs](../../tests/graph_batch.rs), [src/graph/batch.rs](../../src/graph/batch.rs)
-* Requires [strand-errors](#strand-errors), [graph-optimal](#graph-optimal), [region-fallback](#region-fallback)
+* Requires [strand-errors](#strand-errors), [graph-optimal](#graph-optimal), [region-fallback](#region-fallback), [strip-index](#strip-index)
 * Used by [batch-order](#batch-order), [cli-graph](#cli-graph), [evidence-separation](#evidence-separation), [python-capture](#python-capture), [sdk-request](#sdk-request)
 
 ### batch-window
@@ -344,7 +344,7 @@ Dropping or pausing an ordered graph stream cannot start an additional result gr
 
 **Partial** The window bounds pending walks. It cannot bound total process memory or caller-owned output.
 
-[Record](claims/batch.toml#L65) · [Contract](../../docs/graph.md#predict-pending-walk-storage) · [Argument 1](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph)
+[Record](claims/batch.toml#L67) · [Contract](../../docs/graph.md#predict-pending-walk-storage) · [Argument 1](../../docs/proofs/graph-alignment.md#bounding-pending-paths)
 
 * Source — [src/graph/batch.rs](../../src/graph/batch.rs), [src/graph/batch/strands.rs](../../src/graph/batch/strands.rs)
 * Regression — [tests/graph_batch.rs](../../tests/graph_batch.rs), [tests/graph_strands.rs](../../tests/graph_strands.rs)
@@ -1123,7 +1123,7 @@ Evidence batches and streams use the same query overrides and return the same or
 
 **Partial** Pull counts bound pending records. Input payloads and allocations held by callers are separate.
 
-[Record](claims/evidence.toml#L75) · [Contract](../../docs/graph.md#predict-pending-walk-storage) · [Argument 1](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph)
+[Record](claims/evidence.toml#L75) · [Contract](../../docs/graph.md#predict-pending-walk-storage) · [Argument 1](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph) · [Argument 2](../../docs/proofs/graph-alignment.md#bounding-pending-paths)
 
 * Source — [src/graph/batch/evidence.rs](../../src/graph/batch/evidence.rs), [src/graph/batch.rs](../../src/graph/batch.rs)
 * Regression — [tests/graph_evidence.rs](../../tests/graph_evidence.rs)
@@ -1487,7 +1487,7 @@ An optional reservation may fall back. A required allocation failure reports an 
 
 * Source — [src/graph/scalar.rs](../../src/graph/scalar.rs), [src/graph/trace.rs](../../src/graph/trace.rs), [src/graph/adaptive.rs](../../src/graph/adaptive.rs)
 * Regression — [tests/graph_memory.rs](../../tests/graph_memory.rs), [src/graph/tests/traceback.rs](../../src/graph/tests/traceback.rs), [src/graph/tests/adaptive.rs](../../src/graph/tests/adaptive.rs)
-* Used by [poa-transaction](#poa-transaction), [region-fallback](#region-fallback), [robust-collection](#robust-collection), [robust-limits](#robust-limits), [strip-storage](#strip-storage)
+* Used by [poa-transaction](#poa-transaction), [region-fallback](#region-fallback), [robust-collection](#robust-collection), [robust-limits](#robust-limits), [strip-storage](#strip-storage), [strip-words](#strip-words)
 
 ### graph-builder
 
@@ -1551,7 +1551,7 @@ Global, prefix and infix consume the whole query against a legal part of one com
 * Compare — [src/graph/tests/placement.rs](../../src/graph/tests/placement.rs), [src/graph/tests/regions.rs](../../src/graph/tests/regions.rs)
 * Regression — [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs), [src/graph/tests/placement.rs](../../src/graph/tests/placement.rs)
 * Requires [graph-dag](#graph-dag)
-* Used by [graph-feasible](#graph-feasible), [graph-wide](#graph-wide), [strip-border](#strip-border), [wave-finish](#wave-finish)
+* Used by [graph-feasible](#graph-feasible), [graph-wide](#graph-wide), [strip-blocks](#strip-blocks), [strip-border](#strip-border), [wave-finish](#wave-finish)
 
 ### graph-dag
 
@@ -1566,7 +1566,7 @@ Explicit construction accepts exactly well-formed finite byte DAGs with every ve
 * Source — [src/graph/dag.rs](../../src/graph/dag.rs), [src/graph/mod.rs](../../src/graph/mod.rs)
 * Compare — [src/graph/tests/exhaustive.rs](../../src/graph/tests/exhaustive.rs), [src/graph/tests/scoring.rs](../../src/graph/tests/scoring.rs), [src/graph/dag.rs](../../src/graph/dag.rs)
 * Regression — [tests/graph.rs](../../tests/graph.rs), [src/graph/dag.rs](../../src/graph/dag.rs), [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs)
-* Used by [graph-builder](#graph-builder), [graph-cuts](#graph-cuts), [graph-trace](#graph-trace), [poa-seed](#poa-seed), [poa-snapshot](#poa-snapshot), [python-dag](#python-dag), [region-axes](#region-axes), [region-reset](#region-reset), [sdk-target](#sdk-target), [strip-mask](#strip-mask), [support-target](#support-target), [walk-chain](#walk-chain), [walk-identity](#walk-identity), [walk-ranks](#walk-ranks), [wave-layout](#wave-layout), [wire-gfa](#wire-gfa), [wire-replay](#wire-replay), [wire-snapshot](#wire-snapshot)
+* Used by [graph-builder](#graph-builder), [graph-cuts](#graph-cuts), [graph-trace](#graph-trace), [poa-seed](#poa-seed), [poa-snapshot](#poa-snapshot), [python-dag](#python-dag), [region-axes](#region-axes), [region-reset](#region-reset), [sdk-target](#sdk-target), [strip-mask](#strip-mask), [strip-words](#strip-words), [support-target](#support-target), [walk-chain](#walk-chain), [walk-identity](#walk-identity), [walk-ranks](#walk-ranks), [wave-layout](#wave-layout), [wire-gfa](#wire-gfa), [wire-replay](#wire-replay), [wire-snapshot](#wire-snapshot)
 
 ### graph-end
 
@@ -1639,7 +1639,7 @@ Each maximal gap run pays the smaller whole-line price, including across joins. 
 * Source — [src/graph/scalar.rs](../../src/graph/scalar.rs), [src/graph/pieces.rs](../../src/graph/pieces.rs), [src/graph/mod.rs](../../src/graph/mod.rs), [src/affine/mod.rs](../../src/affine/mod.rs)
 * Compare — [src/graph/tests/pieces.rs](../../src/graph/tests/pieces.rs)
 * Regression — [src/graph/tests/scoring.rs](../../src/graph/tests/scoring.rs), [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs), [src/graph/tests/regions.rs](../../src/graph/tests/regions.rs)
-* Used by [graph-overflow](#graph-overflow), [graph-trace](#graph-trace), [graph-wide](#graph-wide), [region-overlap](#region-overlap), [region-reset](#region-reset), [region-scale](#region-scale), [strip-mask](#strip-mask), [strip-width](#strip-width), [walk-prices](#walk-prices), [walk-ranks](#walk-ranks), [wave-launch](#wave-launch), [wave-width](#wave-width)
+* Used by [graph-overflow](#graph-overflow), [graph-trace](#graph-trace), [graph-wide](#graph-wide), [region-overlap](#region-overlap), [region-reset](#region-reset), [region-scale](#region-scale), [strip-blocks](#strip-blocks), [strip-mask](#strip-mask), [strip-width](#strip-width), [walk-prices](#walk-prices), [walk-ranks](#walk-ranks), [wave-launch](#wave-launch), [wave-width](#wave-width)
 
 ### graph-trace
 
@@ -5044,6 +5044,22 @@ A stranded placement preserves the oriented script and maps the charged query ra
 
 [Full records](claims/strip.toml)
 
+### strip-blocks
+
+At least n minus floor(k/2) of the first n disjoint nine-byte blocks end in an exact eight-byte graph word on every placement through price k.
+
+**Partial** These cases sample gap lengths, block counts and tariff limits. A smaller opening or mismatch needs a different bound.
+
+**Comparison** Compare to all ranks with wide prices, require a successful standalone trial through its limit and count intact blocks on a literal example.
+
+[Record](claims/strip.toml#L151) · [Contract](../../docs/graph.md#choose-a-gap-penalty) · [Argument 1](../../docs/proofs/graph-alignment.md#how-can-words-cover-every-free-start)
+
+* Source — [src/graph/strip/seed.rs](../../src/graph/strip/seed.rs)
+* Compare — [src/graph/strip/seed/tests.rs](../../src/graph/strip/seed/tests.rs)
+* Regression — [src/graph/strip/seed/tests.rs](../../src/graph/strip/seed/tests.rs)
+* Requires [graph-tariffs](#graph-tariffs), [graph-cuts](#graph-cuts), [strip-width](#strip-width)
+* Used by [strip-hull](#strip-hull)
+
 ### strip-border
 
 Every live pair and deletion has all of its admissible parents even when the rank span shifts between strips.
@@ -5058,7 +5074,7 @@ Every live pair and deletion has all of its admissible parents even when the ran
 * Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs)
 * Regression — [src/graph/tests/mod.rs](../../src/graph/tests/mod.rs), [tests/graph_limits.rs](../../tests/graph_limits.rs)
 * Requires [graph-cuts](#graph-cuts), [strip-renewal](#strip-renewal)
-* Used by [region-overlap](#region-overlap), [strip-hit](#strip-hit), [strip-retire](#strip-retire)
+* Used by [region-overlap](#region-overlap), [strip-hit](#strip-hit), [strip-hull](#strip-hull), [strip-progress](#strip-progress), [strip-retire](#strip-retire)
 
 ### strip-hit
 
@@ -5068,13 +5084,45 @@ An accepted compact optimum decides the public cutoff in original units. Absence
 
 **Comparison** Filter the wide optimum at the public cutoff and compare both score and path through lane-width changes.
 
-[Record](claims/strip.toml#L152) · [Contract](../../docs/graph.md#read-the-result) · [Argument 1](../../docs/proofs/graph-alignment.md#what-a-failed-trial-means) · [Argument 2](../../docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk)
+[Record](claims/strip.toml#L302) · [Contract](../../docs/graph.md#read-the-result) · [Argument 1](../../docs/proofs/graph-alignment.md#what-a-failed-trial-means) · [Argument 2](../../docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk)
 
 * Source — [src/graph/strip.rs](../../src/graph/strip.rs), [src/graph/strip/score.rs](../../src/graph/strip/score.rs), [src/graph/adaptive.rs](../../src/graph/adaptive.rs), [src/graph/scalar.rs](../../src/graph/scalar.rs)
 * Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs)
 * Regression — [tests/graph_limits.rs](../../tests/graph_limits.rs)
 * Requires [strip-retire](#strip-retire), [strip-border](#strip-border), [graph-end](#graph-end)
 * Used by [strip-replay](#strip-replay), [strip-retry](#strip-retry)
+
+### strip-hull
+
+The infix rank interval includes every cut of every qualifying placement even when another copy supplies more hits.
+
+**Partial** Ties, extreme widths and several simultaneous repeats are sampled. Check all integer endpoints when changing rank or query limits.
+
+**Comparison** Check all cuts of constructed insertion and deletion scripts on an explicit bypass. Compare all reported fields to a wide recovery at a different spacing.
+
+[Record](claims/strip.toml#L208) · [Contract](../../docs/graph.md#choose-what-to-align) · [Argument 1](../../docs/proofs/graph-alignment.md#how-can-words-cover-every-free-start)
+
+* Source — [src/graph/strip/seed.rs](../../src/graph/strip/seed.rs), [src/graph/strip/envelope.rs](../../src/graph/strip/envelope.rs)
+* Compare — [src/graph/strip/seed/tests.rs](../../src/graph/strip/seed/tests.rs)
+* Regression — [src/graph/strip/seed/tests.rs](../../src/graph/strip/seed/tests.rs)
+* Requires [strip-blocks](#strip-blocks), [strip-words](#strip-words), [strip-border](#strip-border)
+* Used by [strip-index](#strip-index), [strip-retire](#strip-retire)
+
+### strip-index
+
+Indexing graph occurrences once per batch preserves the multiset of word hits whenever both lookups complete.
+
+**Partial** The standard synchronization primitive and indexed parallel join are trusted. A failed lookup may choose a different exact route.
+
+**Comparison** Compare each batch slot with independent scalar calls on alternating snapshots and compare the rank bounds of both lookups directly. The graph enumerator is shared.
+
+[Record](claims/strip.toml#L236) · [Contract](../../docs/graph.md#align-independent-reads-in-order) · [Argument 1](../../docs/proofs/graph-alignment.md#sharing-graph-words)
+
+* Source — [src/graph/strip/seed/index.rs](../../src/graph/strip/seed/index.rs), [src/graph/strip/seed.rs](../../src/graph/strip/seed.rs), [src/graph/batch.rs](../../src/graph/batch.rs)
+* Compare — [tests/graph_batch.rs](../../tests/graph_batch.rs), [src/graph/strip/seed/tests.rs](../../src/graph/strip/seed/tests.rs)
+* Regression — [src/graph/strip/seed/tests.rs](../../src/graph/strip/seed/tests.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [strip-words](#strip-words), [strip-hull](#strip-hull)
+* Used by [batch-request](#batch-request)
 
 ### strip-mask
 
@@ -5090,6 +5138,22 @@ The rank envelope contains every cut of every global or prefix walk costing at m
 * Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs)
 * Regression — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs), [tests/graph_limits.rs](../../tests/graph_limits.rs)
 * Requires [graph-tariffs](#graph-tariffs), [graph-dag](#graph-dag)
+* Used by [strip-progress](#strip-progress), [strip-retire](#strip-retire)
+
+### strip-progress
+
+Narrowing the next global strip from the saved minimum at each surviving rank keeps every route within the trial limit.
+
+**Partial** Cut enumeration is finite. Inspect the relation between the saved H and every gap field after changes to clipping or border publication.
+
+**Comparison** Take cuts on raw paths, charge the unavoidable difference on each portion and require inclusion even with a single viable border field. Compare refills with wide recovery.
+
+[Record](claims/strip.toml#L118) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#how-far-can-the-next-strip-move)
+
+* Source — [src/graph/strip/progress.rs](../../src/graph/strip/progress.rs), [src/graph/strip/envelope.rs](../../src/graph/strip/envelope.rs), [src/graph/strip.rs](../../src/graph/strip.rs), [src/graph/strip/score.rs](../../src/graph/strip/score.rs)
+* Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs)
+* Regression — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [strip-mask](#strip-mask), [strip-border](#strip-border)
 * Used by [strip-retire](#strip-retire)
 
 ### strip-renewal
@@ -5116,7 +5180,7 @@ Replaying earlier compact slabs reproduces every field needed for the preferred 
 
 **Comparison** Use fixed-stride wide recovery and forced wide runs as controls across multiple slab spacings and paid gaps.
 
-[Record](claims/strip.toml#L224) · [Contract](../../docs/graph.md#read-the-result) · [Argument 1](../../docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table) · [Argument 2](../../docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk)
+[Record](claims/strip.toml#L382) · [Contract](../../docs/graph.md#read-the-result) · [Argument 1](../../docs/proofs/graph-alignment.md#how-simd-strips-reproduce-the-table) · [Argument 2](../../docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk)
 
 * Source — [src/graph/strip.rs](../../src/graph/strip.rs), [src/graph/trace.rs](../../src/graph/trace.rs)
 * Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs), [src/graph/tests/adaptive.rs](../../src/graph/tests/adaptive.rs)
@@ -5132,12 +5196,12 @@ A score can reuse a tile and its previous border only after every possible reade
 
 **Comparison** Compare circular storage with retained whole strips, including the last consumer of an old rank. Both use the same lane kernel.
 
-[Record](claims/strip.toml#L118) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#how-much-space-does-a-score-need)
+[Record](claims/strip.toml#L268) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#how-much-space-does-a-score-need)
 
 * Source — [src/graph/strip/score.rs](../../src/graph/strip/score.rs), [src/graph/dag.rs](../../src/graph/dag.rs)
 * Compare — [src/graph/strip/score.rs](../../src/graph/strip/score.rs)
 * Regression — [tests/graph_limits.rs](../../tests/graph_limits.rs), [src/graph/strip/score.rs](../../src/graph/strip/score.rs), [src/graph/tests/scoring.rs](../../src/graph/tests/scoring.rs)
-* Requires [strip-border](#strip-border), [strip-mask](#strip-mask)
+* Requires [strip-border](#strip-border), [strip-mask](#strip-mask), [strip-progress](#strip-progress), [strip-hull](#strip-hull)
 * Used by [region-lanes](#region-lanes), [strip-hit](#strip-hit)
 
 ### strip-retry
@@ -5148,10 +5212,10 @@ A speculative failure can only trigger another trial or the original wide comput
 
 **Comparison** Compare both choices with a forced wide placement at the original cutoff. Include a shifted repeat that defeats the estimate and substitutions that disrupt every word.
 
-[Record](claims/strip.toml#L184) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#one-narrow-trial-after-a-wavefront) · [Argument 2](../../docs/proofs/graph-alignment.md#when-is-it-worth-trying-the-table) · [Argument 3](../../docs/proofs/graph-alignment.md#what-a-failed-trial-means)
+[Record](claims/strip.toml#L334) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#one-narrow-trial-after-a-wavefront) · [Argument 2](../../docs/proofs/graph-alignment.md#when-is-it-worth-trying-the-table) · [Argument 3](../../docs/proofs/graph-alignment.md#what-a-failed-trial-means)
 
-* Source — [src/graph/strip.rs](../../src/graph/strip.rs), [src/graph/adaptive.rs](../../src/graph/adaptive.rs)
-* Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs)
+* Source — [src/graph/strip.rs](../../src/graph/strip.rs), [src/graph/strip/envelope.rs](../../src/graph/strip/envelope.rs), [src/graph/strip/seed.rs](../../src/graph/strip/seed.rs), [src/graph/adaptive.rs](../../src/graph/adaptive.rs)
+* Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs), [src/graph/strip/seed/tests.rs](../../src/graph/strip/seed/tests.rs)
 * Regression — [tests/graph_limits.rs](../../tests/graph_limits.rs), [src/graph/tests/adaptive.rs](../../src/graph/tests/adaptive.rs), [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
 * Requires [strip-hit](#strip-hit), [strip-storage](#strip-storage), [graph-wide](#graph-wide)
 * Used by [wave-restart](#wave-restart)
@@ -5162,7 +5226,7 @@ Changing lane width or declining a packed reservation must leave the next exact 
 
 **Partial** Reservation failures are sampled. Platform allocation limits and third-party casts remain assumptions.
 
-[Record](claims/strip.toml#L263) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#how-much-space-does-a-score-need) · [Argument 2](../../docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk)
+[Record](claims/strip.toml#L422) · [Contract](../../docs/graph.md#reuse-a-worker) · [Argument 1](../../docs/proofs/graph-alignment.md#how-much-space-does-a-score-need) · [Argument 2](../../docs/proofs/graph-alignment.md#how-does-a-shorter-refill-recover-the-same-walk)
 
 * Source — [src/graph/strip.rs](../../src/graph/strip.rs), [src/graph/adaptive.rs](../../src/graph/adaptive.rs)
 * Regression — [tests/graph_limits.rs](../../tests/graph_limits.rs), [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
@@ -5183,7 +5247,23 @@ Saturation cannot create an accepted cheap graph price after subtracting an inse
 * Compare — [src/graph/strip/tests.rs](../../src/graph/strip/tests.rs)
 * Regression — [src/graph/tests/differential.rs](../../src/graph/tests/differential.rs), [tests/graph_limits.rs](../../tests/graph_limits.rs)
 * Requires [graph-tariffs](#graph-tariffs)
-* Used by [strip-renewal](#strip-renewal)
+* Used by [strip-blocks](#strip-blocks), [strip-renewal](#strip-renewal)
+
+### strip-words
+
+A complete scan offers every eight-byte graph spelling at its last rank and returns the shortest complete graph length.
+
+**Partial** Path enumeration bypasses the visit budget to inspect all spellings. Exhaustion, capacity and hash collisions have separate examples.
+
+**Comparison** Enumerate complete raw paths on padded small DAGs, deduplicate eight-ID windows and compare the entire multiset of hit positions and the shortest length.
+
+[Record](claims/strip.toml#L177) · [Contract](../../docs/graph.md#prepare-two-alternatives) · [Argument 1](../../docs/proofs/graph-alignment.md#how-can-words-cover-every-free-start)
+
+* Source — [src/graph/strip/seed.rs](../../src/graph/strip/seed.rs), [src/graph/dag.rs](../../src/graph/dag.rs)
+* Compare — [src/graph/strip/seed/tests.rs](../../src/graph/strip/seed/tests.rs)
+* Regression — [src/graph/strip/seed/tests.rs](../../src/graph/strip/seed/tests.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)
+* Requires [graph-dag](#graph-dag), [graph-allocation](#graph-allocation)
+* Used by [strip-hull](#strip-hull), [strip-index](#strip-index)
 
 
 ## support
@@ -5672,7 +5752,7 @@ Ordered streams bound undelivered witness storage while preserving the input lim
 
 **Partial** The payload bound excludes input storage, result headers, scratch, completed items held by callers and conversions at foreign interfaces.
 
-[Record](claims/walk.toml#L296) · [Contract](../../docs/graph.md#predict-pending-walk-storage) · [Argument 1](../../docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph)
+[Record](claims/walk.toml#L296) · [Contract](../../docs/graph.md#predict-pending-walk-storage) · [Argument 1](../../docs/proofs/graph-alignment.md#bounding-pending-paths)
 
 * Source — [src/graph/batch/alternatives.rs](../../src/graph/batch/alternatives.rs), [src/graph/batch.rs](../../src/graph/batch.rs)
 * Regression — [tests/graph_alternatives.rs](../../tests/graph_alternatives.rs), [tests/graph_memory.rs](../../tests/graph_memory.rs)

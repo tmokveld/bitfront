@@ -524,7 +524,7 @@ $$
 i+t\le L+\left\lfloor (m+r-S)/2\right\rfloor .
 $$
 
-If the length difference alone exceeds $r$, no alignment costs $k$ or less and there is no mask. Every bound includes equality, so all walks within $k$ keep all their cells. Tied ends and tied predecessors survive too. An infix can start anywhere, so it has no mask.
+If the length difference alone exceeds $r$, no alignment costs $k$ or less and there is no mask. Every bound includes equality, so all walks within $k$ keep all their cells. Tied ends and tied predecessors survive too. An infix can start anywhere. It needs a [different argument](#how-can-words-cover-every-free-start).
 
 Retain the union of these ranks across a strip. A pair into its first row reads the previous border even outside the new span. Binary search for the ranks requires the longest remaining lengths to be nonincreasing. A topological order alone need not have that property. For instance, [a one-byte branch](../../src/graph/strip/tests.rs) can precede the first byte of a 128-byte branch. Their remaining lengths are zero and 127. The worker checks the order and can retry on the full width.
 
@@ -534,17 +534,161 @@ For a sharper comparison, charge the prefix plus a lower bound on the remaining 
 
 Follow any attaining predecessor backward from a qualifying end. Its price plus its own bound still fits, so the length inequalities keep that cell. A paid gap uses just its own extensions until it closes. In the other direction, every retained offer was legal in the full table. Applying this argument in order of increasing row and rank gives equal prices whenever either value plus its bound fits. It preserves ties even when the two tables disagree at other cheap cells. A winning walk would have a retained field on every intervening query row, with $H$ there no more expensive. This justifies abandoning a trial on an empty span or an over-budget border without reading the rest.
 
+### How far can the next strip move?
+
+Consider a single gap line and a global alignment. A topological
+rank can jump by hundreds on a single edge. For each rank $v>0$ take
+$a(v)$ to be the smallest parent rank of **any** byte ranked at least
+$v$. Set $p(0)=0$ and $p(v)=1+p(a(v))$. This is a
+[backward minimum followed by a forward scan](../../src/graph/strip/progress.rs).
+Every byte has a parent, so $a(v)<v$. The minima are nondecreasing.
+Induction gives nondecreasing levels $p$. On each edge $u\to v$,
+$a(v)\le u$, so $p(v)\le p(u)+1$. Even an edge from rank 10 to
+rank 500 gains at most one level.
+
+Start with the length mask. On a route costing at most $k$, each gap
+byte costs at least the extension $e>0$. Up to row $i$ at most $i$
+pairs and $\lfloor k/e\rfloor$ deletions can have advanced the graph.
+Keep only levels up to their sum. This also bounds the width to reserve
+before seeing the first price.
+
+Now suppose that the route has survived through a complete strip.
+Take a cut at its final row, possibly inside a gap. Let $v$ be its
+rank and $h$ the saved minimum at that rank. Every prefix step on
+the route was present, so $h$ is at most the price paid to reach the
+cut, even when the route uses a more expensive field there. Clipping
+preserves this inequality through $k$. For $l$ query bytes left put
+$r_v=\lfloor(k-h)/e\rfloor$. Charge no new opening. The remaining
+insertions $I$ and deletions $D$ satisfy
+
+$$
+I+D\le r_v,\qquad s(v)\le l-I+D\le t(v).
+$$
+
+Thus skip cuts with $h>k$, $s(v)>l+r_v$ or $t(v)+r_v<l$. Otherwise
+$D\le d_v=\min(r_v,\lfloor(t(v)+r_v-l)/2\rfloor)$. With 65 bytes left,
+64 available and three extensions affordable, at most one deletion
+can remain. Two deletions would also need at least three insertions.
+
+For the next $b=\min(64,l)$ rows, a route through this cut
+
+* stays at ranks at least $v$,
+* reaches levels at most $p(v)+b+d_v$, since all remaining deletions
+  might come first, and
+* still needs a longest suffix of at least $l-b-r_v$ bytes, since
+  only insertions can cover the deficit.
+
+Use the least eligible rank, greatest $p(v)+d_v$ and greatest $r_v$
+across the border. Intersect these inclusive bounds with the initial
+span. The first step to any omitted cell, even over a jump followed
+immediately by a join, would violate a bound from its own preceding
+cut. Every complete route crosses the intervening row. Induction from
+the full row zero therefore retains every affordable route, including
+every attaining choice on tied walks. The score solver reads the
+whole surviving border before retiring any of its entries.
+
+For one-line global alignments of at least 128 bytes the worker
+tries an initial length mask when available. From 2,048 bytes the
+mask can move with the border. If the longest and shortest complete
+spellings differ by at least $\lfloor m/8\rfloor$, try byte prices
+first. The moving halfword pass uses the smaller of its lane limit
+and $\lfloor m/8\rfloor$. Each widening starts from row zero,
+restoring every newly possible predecessor and paid field.
+
+### How can words cover every free start?
+
+A single good placement leaves open the possibility of a cheaper one
+elsewhere. The [infix scan](../../src/graph/strip/seed.rs) instead
+encloses **all** placements of price at most $k$. It assumes one gap
+line, a positive integral extension, and charges of at least two for
+a mismatch and for the first byte of a gap.
+
+**Disjoint blocks.** Take the first $n=\min(256,\lfloor m/9\rfloor)$
+complete blocks of nine query bytes. Split any qualifying script just
+after consuming the ninth byte of each block. Charge intervening
+deletions exactly once. At most $\lfloor k/2\rfloor$ blocks cost two
+or more. In a cheaper block no mismatch or new gap fits. An open gap
+can extend by one byte. If it extends an insertion it consumes the
+first query byte. A continuing deletion must end before the first pair.
+After the first query byte the last eight bytes must therefore be
+consecutive literal matches on the graph. This explains the extra byte
+even for a word that begins at a join. The trial sets
+$k\le\lfloor 3n/2\rfloor$, so $c=n-\lfloor k/2\rfloor$ is positive.
+
+**All spellings.** At each vertex with a single parent append its byte
+to the parent's rolling word. Count how many trailing bytes are forced,
+capped at eight. At a join only its own byte is forced. With eight
+forced bytes one word suffices. Otherwise enumerate backwards through
+*every* incoming edge to depth eight, dropping short prefixes at the
+source. This includes words across forks, joins and recombinations.
+Byte order is the same in both searches. Check all 64 key bits and
+retain duplicate block numbers and occurrences. Equal hash buckets
+cannot hide a word. Each cheap block contributes its own entry, even
+if several entries have the same coordinate.
+
+The same forward pass takes one plus the minimum parent distance to
+find the shortest spelling to each byte. The source has distance zero.
+Take the minimum distance over **all** parents of the sink, giving the
+shortest complete length $S$. For $W$ ranks including the source the
+ring has at least as many slots as the longest byte edge in ranks and
+as $W-u$ for each sink parent $u$. Read parents before writing the
+current rank. Even the oldest parent is still present on an exact
+wrap, all sink parents remain until the end, and the source is
+available separately.
+
+**Displacement.** Mark a cut at row $i$, rank $v$ by $z=i+W-1-v$.
+An insertion adds one. A pair across $d$ ranks subtracts $d-1$,
+and a deletion subtracts $d$. Extend the graph portion of the
+placement back to the source and forward to a legal stop. This is
+possible for every free start and stop. On that complete spelling
+at least $S$ byte ranks are consumed. At most $W-1-S$ ranks are
+skipped. Thus between **any two cuts** the absolute change in $z$ is
+at most
+
+$$
+B=W-1-S+k,
+$$
+
+counting all skipped ranks and at most $k$ gap bytes. The graph
+order bounds skipped ranks even when it greatly overstates the
+distance along a path.
+
+**Every window.** For block $j$ numbered from one record the mark at
+row $9j$ of every matching word end. Sort the marks. Within the
+interval of marks of any qualifying placement there are at least
+$c$ entries. Even with unrelated marks interleaved there is a
+consecutive window of $c$ entries inside it. If the window runs
+from $x$ to $y$, then $y-x\le B$ and every cut of that placement
+lies in $[y-B,x+B]$. For instance, a window from 58 to 62 at spread
+six permits marks 56 through 64. Keep the hull of these intervals
+over **all** windows with $y-x\le B$. This includes distant tied
+copies or leads the worker to decline an overly wide trial. Convert
+the inclusive hull to ranks by solving for $v$ at the first and
+last rows of each strip. Keep row zero in full. As in the unrestricted
+recurrence, a paid deletion on that row loses to starting for free at
+its destination. It cannot be part of a winning tie.
+
+If the hit list, prefix storage, enumeration or lookup budget would
+truncate a search, abandon it. Too little support and a forecast of
+an expensive final stretch can also skip the trial. None of these
+decisions excludes a start in the full solver. A completed trial
+with a qualifying price retains all cheaper and tied scripts.
+Conversely every offer in the retained region is legal in the original
+problem. Thus every backward equality relevant to a winning script
+is preserved, including the choice of endpoint by stable ID. A trial
+without a qualifying finish restarts from the original request.
+
 ### How does a shorter refill recover the same walk?
 
 The [trace table](../../src/graph/strip.rs) saves the initial row at full width. For a slab of $s$ strips it keeps one permanent border per later slab and reuses $s-1$ border slots inside a slab. A saved border contains every field, with offsets relative to the span that **wrote** it. Starting at row zero recreates the original charged or free start. On any other slab, load that border before writing the temporary rows. In either case the first inputs agree up to the strict ceiling.
 
-If the cursor is at rank $v$, recompute only through $v$ inclusive. The first diagonal still reads the old span. Every incoming rank is smaller and insertion keeps the same rank. Induction over rows and ranks recovers the five clipped values throughout this prefix. In particular a deletion on the top seam can keep moving left at the same row. Give it to the preceding slab. The same induction works for a [wide checkpoint](../../src/graph/trace.rs) at any stride, using wide prices and all ranks.
+If the cursor is at rank $v$, recompute only through $v$ inclusive. For a moving band save each forward span and clip it to this prefix. Recomputing the next span from a shortened border could change its offsets. The first diagonal still reads the old span. Every incoming rank is smaller and insertion keeps the same rank. Induction over rows and ranks recovers the clipped values throughout this prefix. In particular a deletion on the top seam can keep moving left at the same row. Give it to the preceding slab. The same induction works for a [wide checkpoint](../../src/graph/trace.rs) at any stride, using wide prices and all ranks.
 
 Start at the cheapest eligible end, breaking ties by ID. Each backward test now has the same answer in both tables, since an equality at a qualifying field requires an affordable predecessor. Preserve *all* lines attaining the chosen key and carry them through each refill. Induction gives the same ordered keys, initial cut, walk and coalesced edits. The [boundary examples](../../tests/graph_limits.rs) use four extra bytes after 63 or 127 matches. At the first extra byte $3n$ beats $4+n$ by two. Three bytes later the uninterrupted $4+n$ line wins at eight. Keeping only the line that led at the seam would charge at least ten.
 
 ### One narrow trial after a wavefront
 
-One-line global alignments of at least 128 bytes use their own initial mask when available. For prefixes, infixes and two-piece global alignments the worker considers a narrow table [only after a wavefront has given up](../../src/graph/strip.rs). It proposes at most one such trial.
+For prefixes, infixes and two-piece global alignments of at least 128 bytes the worker can propose one narrow table [after a wavefront has given up](../../src/graph/strip.rs). A large infix for which the worker never ran a front can instead use the complete word scan above. The following choice and sampling estimate apply to the retry after a front.
 
 1. Look for the largest limit whose mask holds at most half of the cells. If that is at least twice what one-byte prices can report, use two-byte prices with that limit and mask.
 2. Otherwise use one-byte prices up to their own limit, with the mask if there is one.
@@ -623,6 +767,21 @@ bytes. If the ring would be no smaller than the strip, the solver keeps the enti
 
 For example, take a score with one gap line on a chain of 999 bytes. The two wide rows need 96,000 bytes. Here $\rho=1$ and $R=64$. The packed score needs $2\cdot3\cdot(1000+64\cdot65)=30{,}960$ bytes with two-byte prices and half of that with one-byte prices. The 65 slots take most of it, so on a chain of fewer than about 280 bytes the wide rows would be smaller. Now add an edge from the first byte to the last. It has $\rho=998$, so the solver keeps the entire strip. That takes 390,000 bytes, or 195,000 with one-byte prices. These counts exclude spare capacity. If the allocator refuses the packed workspace, [the worker](../../src/graph/adaptive.rs) can drop it and use the wide rows with the original cutoff. [The tests](../../tests/graph_memory.rs) refuse each allocation of a call in turn and check that a shortage never turns into a miss.
 
+The length mask uses two machine words per rank. A moving band adds
+one level per rank and a linear scan of the preceding border per strip.
+Only traceback saves the chosen spans, two words per strip. A moving
+trial requires $m\le V+\lfloor m/8\rfloor$ to fit its length mask,
+so even this list uses $O(V+1)$ space. All these reservations are
+optional and released before a full retry.
+
+The infix scan holds at most 256 query words, 4,096 prefix slots and
+2,048 hit coordinates. It allows at most $4W$ backward visits and
+bucket comparisons combined for a direct scan. Building a shared
+table and probing it have separate limits of $4W$ each. Traversing
+the graph costs $O(V+E)$ in addition to these visits. Ordering the
+hits takes $O(h\log h)$ for $h$ hits. The scan releases its private
+buffers before the first table fill.
+
 Overlap also needs two machine-word distances per cut, released on return. A worker keeps at most 2 MiB of requested cell storage between calls. A new wavefront can run while the worker still holds that storage. Its temporary tables are released before a retry. The retention limit excludes the graph, temporary allocations and the returned answer.
 
 ## Ordered queries on a fixed graph
@@ -633,8 +792,35 @@ parallel collection. Query length and edge count estimate the cost of
 splitting a group. They cannot select a path, omit a query or change a
 threshold. For either route the scalar worker receives the same bytes,
 prices, objective and inclusive bound. It starts a fresh solve even after
-an error, reusing only storage. The canonical backward decisions therefore
-give the same walks, cuts and runs on any worker.
+an error. Workers can reuse scratch and read a shared table of graph
+words. No query supplies a price or traceback decision to another.
+The canonical backward decisions therefore give the same walks, cuts
+and runs on any worker.
+
+### Sharing graph words
+
+For ordinary infix calls in a group of at least eight queries, the
+[word table](../../src/graph/strip/seed/index.rs) can reverse the
+lookup order. Build a list of occurrences at each graph word hash.
+For each query block visit the entire list and compare full keys.
+This enumerates the same pairs of block number and graph occurrence
+as visiting all matching block numbers at each occurrence. In
+particular two equal blocks still contribute twice. Only the sorted
+multiset enters the [window test](#how-can-words-cover-every-free-start).
+If either enumeration exceeds a limit, that enumeration contributes
+no partial result.
+
+The first eligible query initializes a shared table once. Its owner
+borrows the very same immutable DAG through the join. Each lookup
+checks the identity of that borrow. At most $2W$ heads and $2W$
+occurrences fit the chosen widths, with at most 1 MiB of requested
+table storage across all workers. A failed build leaves individual
+scans available. A failed lookup can still use full dynamic
+programming. The table drops before the consumer sees even one
+result. No later group can observe it, even when a worker or a
+vertex ID is reused for another graph.
+
+### Bounding pending paths
 
 The caller takes whole inputs up to the count or byte target. For
 ordinary traceback it admits a contiguous prefix of at most

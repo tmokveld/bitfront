@@ -11,6 +11,8 @@ code = [
   "src/graph/batch.rs#cost",
   "src/graph/batch.rs#score",
   "src/graph/batch.rs#align",
+  "src/graph/adaptive.rs#score_with",
+  "src/graph/adaptive.rs#place_with",
   "src/graph/batch/strands.rs#strand_score",
   "src/graph/batch/strands.rs#strand_align",
   "src/graph/batch/strands.rs#strands",
@@ -29,7 +31,7 @@ tests = [
   "src/graph/batch.rs#retry_and_fresh_dispatch_on_the_same_worker",
 ]
 support = ["src/graph/tests/intervals.rs", "src/graph/tests/scripts.rs"]
-requires = ["strand-errors", "graph-optimal", "region-fallback"]
+requires = ["strand-errors", "graph-optimal", "region-fallback", "strip-index"]
 status = "partial"
 open = "Scalar comparisons cannot detect an error common to both dispatchers. Check overrides in each caller separately."
 review = "Verify which bound enters each operation and how misses and errors share a batch."
@@ -70,6 +72,7 @@ assumes = "The caller pulls records and joins a contiguous prefix. Result slots 
 case = "A single walk larger than the estimate must still run. A stalled consumer must not grow the pending result queue."
 code = [
   "src/graph/batch.rs#stream",
+  "src/graph/batch.rs#chunks",
   "src/graph/batch.rs#placement_window",
   "src/graph/batch.rs#set_batch_limits",
   "src/graph/batch.rs#alignments_against",
@@ -78,7 +81,7 @@ code = [
   "src/graph/batch/strands.rs#alignments_against",
 ]
 contract = "docs/graph.md#predict-pending-walk-storage"
-argument = ["docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph"]
+argument = ["docs/proofs/graph-alignment.md#bounding-pending-paths"]
 tests = [
   "tests/graph_batch.rs#blocked_first_query_and_early_drop_do_not_start_the_next_group",
   "tests/graph_batch.rs#oversized_walk_makes_progress_and_a_slice_still_returns_every_slot",

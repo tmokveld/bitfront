@@ -87,7 +87,7 @@ review = "Revisit first-row reads, free starts and separate parent reductions wh
 [strip-mask]
 claim = "The rank envelope contains every cut of every global or prefix walk costing at most the trial limit, including cuts inside gaps."
 for_each = "Each anchored trial that uses a mask, across both tariff families and all 64-row strips."
-boundary = "Include both bounds and all of row zero. Round the lower half up and the upper half down. An infix has no mask."
+boundary = "Include both bounds and all of row zero. Round the lower half up and the upper half down. Only anchored starts use this length bound."
 assumes = "Use the maximum affordable gap length. Count true stops as zero. Check nonincreasing longest suffixes before binary search."
 case = "Place a one-byte branch before a 128-byte branch. Remaining lengths 0 then 127 are topological but unsuitable for binary search."
 code = [
@@ -114,6 +114,156 @@ requires = ["graph-tariffs", "graph-dag"]
 status = "partial"
 open = "Check rounding and machine bounds over long spans. Cheap fields with no qualifying continuation may disappear."
 review = "Re-derive the inequalities before changing either quotient, the end modes or suffix ordering."
+
+[strip-progress]
+claim = "Narrowing the next global strip from the saved minimum at each surviving rank keeps every route within the trial limit."
+for_each = "Each one-line global trial using observed borders, from the source to the last partial strip, in either lane width."
+boundary = "Keep equality on levels and both suffix deficits. Count remaining gap bytes at the extension rate, including a gap open at the cut."
+assumes = "The static span retains every affordable route. Levels never decrease and rise by at most one on a byte edge. Read H before any border storage is reused."
+case = "With 65 query bytes left, at most 64 graph bytes and three possible extensions, a deletion and two insertions fit exactly."
+code = [
+  "src/graph/strip/progress.rs#new",
+  "src/graph/strip/progress.rs#end",
+  "src/graph/strip/progress.rs#narrow",
+  "src/graph/strip/envelope.rs#moving",
+  "src/graph/strip/envelope.rs#changes",
+  "src/graph/strip/envelope.rs#next",
+  "src/graph/strip.rs#solve",
+  "src/graph/strip/score.rs#solve",
+]
+contract = "docs/graph.md#reuse-a-worker"
+argument = ["docs/proofs/graph-alignment.md#how-far-can-the-next-strip-move"]
+compare = [
+  "src/graph/strip/tests.rs#moving_bounds_cover_walks_from_every_border_cut",
+  "src/graph/strip/tests.rs#shifted_rows_and_uneven_refills",
+]
+control = "Take cuts on raw paths, charge the unavoidable difference on each portion and require inclusion even with a single viable border field. Compare refills with wide recovery."
+tests = [
+  "src/graph/strip/tests.rs#moving_trials_restart_at_both_price_limits",
+  "tests/graph_memory.rs#moving_band_storage_is_optional",
+]
+support = ["src/graph/tests/oracle.rs", "src/graph/tests/exhaustive.rs", "fuzz/fuzz_targets/graph.rs"]
+requires = ["strip-mask", "strip-border"]
+status = "partial"
+open = "Cut enumeration is finite. Inspect the relation between the saved H and every gap field after changes to clipping or border publication."
+review = "Follow the first omitted edge from each possible border cut. Check jumps, immediate re-entry, actual stops and the last partial strip."
+
+[strip-blocks]
+claim = "At least n minus floor(k/2) of the first n disjoint nine-byte blocks end in an exact eight-byte graph word on every placement through price k."
+for_each = "Every eligible single-line infix trial and every script at or below its own price limit."
+boundary = "Ignore the first query byte of each block. A gap open before the block can extend once for one. Round the number of spoiled blocks down."
+assumes = "Mismatch and opening with the first extension each cost at least two. Extension is a positive integer. Each script step is charged at most once across blocks."
+case = "With 22 blocks and budget 33, six intact words still suffice even if the other sixteen each contain a mismatch."
+code = [
+  "src/graph/strip/seed.rs#trial",
+  "src/graph/strip/seed.rs#locate",
+  "src/graph/strip/seed.rs#index",
+  "src/graph/strip/seed.rs#BLOCK",
+  "src/graph/strip/seed.rs#BLOCKS",
+]
+contract = "docs/graph.md#choose-a-gap-penalty"
+argument = ["docs/proofs/graph-alignment.md#how-can-words-cover-every-free-start"]
+compare = [
+  "src/graph/strip/seed/tests.rs#exactly_enough_blocks_and_admission_edges",
+  "src/graph/strip/seed/tests.rs#continuing_gap_at_the_price_limit_and_restarting_above_it",
+]
+control = "Compare to all ranks with wide prices, require a successful standalone trial through its limit and count intact blocks on a literal example."
+tests = ["src/graph/strip/seed/tests.rs#every_cut_of_a_cheap_script_survives_both_lookups"]
+requires = ["graph-tariffs", "graph-cuts", "strip-width"]
+status = "partial"
+open = "These cases sample gap lengths, block counts and tariff limits. A smaller opening or mismatch needs a different bound."
+review = "Split the script at query-byte boundaries, including deletions before the guard and insertions already open there."
+
+[strip-words]
+claim = "A complete scan offers every eight-byte graph spelling at its last rank and returns the shortest complete graph length."
+for_each = "Every byte endpoint, including words starting or ending at a join, source jumps and every sink parent."
+boundary = "Retain the last eight forced bytes or follow every parent to depth eight. Read the oldest parent before overwriting an equal ring slot. Preserve the source separately."
+assumes = "Prepared ranks are topological and every byte has a parent. Reach covers all byte edges. An incomplete enumeration or failed reservation cannot supply a region."
+case = "When both a byte edge and the distance from the first stop to the sink span sixteen ranks, sixteen rolling slots suffice."
+code = [
+  "src/graph/strip/seed.rs#Prefix",
+  "src/graph/strip/seed.rs#Scan",
+  "src/graph/strip/seed.rs#scan",
+  "src/graph/strip/seed.rs#extend",
+  "src/graph/strip/seed.rs#record",
+  "src/graph/strip/seed.rs#hit",
+  "src/graph/strip/seed.rs#hash",
+  "src/graph/dag.rs#reach",
+]
+contract = "docs/graph.md#prepare-two-alternatives"
+argument = ["docs/proofs/graph-alignment.md#how-can-words-cover-every-free-start"]
+compare = ["src/graph/strip/seed/tests.rs#every_edge_spanning_word_and_its_multiplicity"]
+control = "Enumerate complete raw paths on padded small DAGs, deduplicate eight-ID windows and compare the entire multiset of hit positions and the shortest length."
+tests = [
+  "src/graph/strip/seed/tests.rs#every_matching_word_can_cross_a_join",
+  "src/graph/strip/seed/tests.rs#collisions_repeats_and_truncation",
+  "tests/graph_memory.rs#infix_word_scan_can_abandon_any_reservation",
+]
+support = ["src/graph/tests/oracle.rs", "src/graph/tests/exhaustive.rs"]
+requires = ["graph-dag", "graph-allocation"]
+status = "partial"
+open = "Path enumeration bypasses the visit budget to inspect all spellings. Exhaustion, capacity and hash collisions have separate examples."
+review = "Check each incoming list, byte order, stop distance, ring wrap and propagation of every failed visit or posting."
+
+[strip-hull]
+claim = "The infix rank interval includes every cut of every qualifying placement even when another copy supplies more hits."
+for_each = "Each admitted whole-query word trial, from a free origin to any legal end, including all tied scripts."
+boundary = "Use width minus one minus the shortest complete length plus the trial price. Accept windows at exactly this spread. Keep every qualifying window and both endpoint rows."
+assumes = "A free cut extends to a complete path. Every cheap block contributes a separate matching occurrence. Hash collisions and interleaved hits preserve multiplicity."
+case = "Two exact copies can have disjoint starts and the smaller stable end ID can belong to the later copy. If their hull is too wide, decline."
+code = [
+  "src/graph/strip/seed.rs#locate",
+  "src/graph/strip/seed.rs#bounds",
+  "src/graph/strip/seed.rs#hit",
+  "src/graph/strip/envelope.rs#ranks",
+  "src/graph/strip/envelope.rs#span",
+]
+contract = "docs/graph.md#choose-what-to-align"
+argument = ["docs/proofs/graph-alignment.md#how-can-words-cover-every-free-start"]
+compare = [
+  "src/graph/strip/seed/tests.rs#every_cut_of_a_cheap_script_survives_both_lookups",
+  "src/graph/strip/seed/tests.rs#preferred_free_cuts_inside_one_band_and_after_declining_it",
+  "src/graph/strip/seed/tests.rs#every_matching_word_can_cross_a_join",
+]
+control = "Check all cuts of constructed insertion and deletion scripts on an explicit bypass. Compare all reported fields to a wide recovery at a different spacing."
+tests = ["src/graph/strip/seed/tests.rs#collisions_repeats_and_truncation"]
+support = ["fuzz/fuzz_targets/graph.rs"]
+requires = ["strip-blocks", "strip-words", "strip-border"]
+status = "partial"
+open = "Ties, extreme widths and several simultaneous repeats are sampled. Check all integer endpoints when changing rank or query limits."
+review = "Bound changes between arbitrary cuts in either direction. Inspect multiplicities, every sorted window, saturation at zero and the exclusive right rank."
+
+[strip-index]
+claim = "Indexing graph occurrences once per batch preserves the multiset of word hits whenever both lookups complete."
+for_each = "Every eligible ordinary infix group in a slice or stream, across all serial and parallel workers."
+boundary = "Visit the entire bucket for each query block and compare all key bits. Discard incomplete tables. A table belongs only to its borrowed DAG and drops at join."
+assumes = "Each worker uses the same immutable graph, initializes a shared table at most once and keeps independent query scratch. A failed build permits individual scans."
+case = "Different snapshots with identical sizes can move the only exact copy from the beginning of a chain to its end."
+code = [
+  "src/graph/strip/seed/index.rs#WordGroup",
+  "src/graph/strip/seed/index.rs#new",
+  "src/graph/strip/seed/index.rs#index",
+  "src/graph/strip/seed/index.rs#record",
+  "src/graph/strip/seed/index.rs#lookup",
+  "src/graph/strip/seed.rs#locate",
+  "src/graph/batch.rs#score_batch",
+  "src/graph/batch.rs#align_batch",
+]
+contract = "docs/graph.md#align-independent-reads-in-order"
+argument = ["docs/proofs/graph-alignment.md#sharing-graph-words"]
+compare = [
+  "tests/graph_batch.rs#infix_groups_rebuild_for_each_snapshot",
+  "src/graph/strip/seed/tests.rs#every_matching_word_can_cross_a_join",
+]
+control = "Compare each batch slot with independent scalar calls on alternating snapshots and compare the rank bounds of both lookups directly. The graph enumerator is shared."
+tests = [
+  "src/graph/strip/seed/tests.rs#the_shared_scan_belongs_to_one_snapshot",
+  "tests/graph_memory.rs#infix_word_scan_can_abandon_any_reservation",
+]
+requires = ["strip-words", "strip-hull"]
+status = "partial"
+open = "The standard synchronization primitive and indexed parallel join are trusted. A failed lookup may choose a different exact route."
+review = "Check group and graph lifetimes, duplicate keys, occurrence lengths, the shared allocation ceiling and fallback on failure."
 
 [strip-retire]
 claim = "A score can reuse a tile and its previous border only after every possible reader has finished."
@@ -144,7 +294,7 @@ tests = [
   "src/graph/tests/scoring.rs#two_score_rows_even_for_long_queries_and_no_retained_outlier",
 ]
 support = ["src/graph/tests/oracle.rs"]
-requires = ["strip-border", "strip-mask"]
+requires = ["strip-border", "strip-mask", "strip-progress", "strip-hull"]
 status = "partial"
 open = "Test new graph constructors for reach maintenance and compare full-width and ring terminal reductions."
 review = "Check reach, source lifetime, modulo address, batch width and border publication together."
@@ -184,17 +334,22 @@ review = "Inspect every early return and its interpretation in both callers."
 [strip-retry]
 claim = "A speculative failure can only trigger another trial or the original wide computation, without narrowing the caller's request."
 for_each = "Each accepted graph, any prior wavefront outcome and either worker entry point."
-boundary = "At most one initial narrow attempt before unrestricted halfwords. Empty geometry, unsafe lanes, excessive price or refused workspace never certify a miss."
-assumes = "Lengths and fees set the trial budget. A word estimate can decline the attempt, but cannot rule out a walk. Keep the original DAG, ends, prices and cutoff. A full halfword trial can also decline."
+boundary = "A broad long global mask can try bytes then masked halfwords. Other calls have at most one initial trial before unrestricted halfwords. Empty geometry, unsafe lanes, excessive price or refused workspace never certify a miss."
+assumes = "A forecast or a failed word search may decline a trial. Each wider pass restarts from row zero. Keep the original DAG, ends, prices and cutoff. A full halfword trial can also decline."
 case = "With unit slope a true score of 65,528 requires wide rows even after the unrestricted halfword retry."
 code = [
   "src/graph/strip.rs#retry",
   "src/graph/strip.rs#estimate",
   "src/graph/strip.rs#eligible",
+  "src/graph/strip.rs#probe",
+  "src/graph/strip/envelope.rs#spread",
+  "src/graph/strip/seed.rs#trial",
   "src/graph/strip.rs#solve",
   "src/graph/adaptive.rs#fast",
   "src/graph/adaptive.rs#score",
+  "src/graph/adaptive.rs#score_with",
   "src/graph/adaptive.rs#place",
+  "src/graph/adaptive.rs#place_with",
 ]
 contract = "docs/graph.md#reuse-a-worker"
 argument = [
@@ -206,6 +361,8 @@ compare = [
   "src/graph/strip/tests.rs#one_narrow_trial_follows_a_refused_front",
   "src/graph/strip/tests.rs#an_expensive_estimate_can_hide_a_cheap_shifted_walk",
   "src/graph/strip/tests.rs#cheap_substitutions_can_disrupt_every_word",
+  "src/graph/strip/seed/tests.rs#exactly_enough_blocks_and_admission_edges",
+  "src/graph/strip/seed/tests.rs#continuing_gap_at_the_price_limit_and_restarting_above_it",
 ]
 control = "Compare both choices with a forced wide placement at the original cutoff. Include a shifted repeat that defeats the estimate and substitutions that disrupt every word."
 tests = [
@@ -213,6 +370,7 @@ tests = [
   "src/graph/tests/adaptive.rs#fees_fit_but_the_winning_price_needs_wide_rows",
   "src/graph/tests/adaptive.rs#wavefront_then_strips_then_wide_in_one_call",
   "src/graph/strip/tests.rs#abrupt_score_changes_on_one_worker",
+  "src/graph/strip/tests.rs#moving_trials_restart_at_both_price_limits",
   "tests/graph_memory.rs#declining_a_retry_is_optional_even_under_memory_pressure",
 ]
 support = ["src/graph/tests/whole.rs"]
@@ -229,6 +387,7 @@ assumes = "Every parent has no greater rank. Save H and all paid I and D fields.
 case = "An insertion crossing two refills and a partial last strip cannot be closed at the boundary merely because H there is cheaper."
 code = [
   "src/graph/strip.rs#offset",
+  "src/graph/strip.rs#span",
   "src/graph/strip.rs#border",
   "src/graph/strip.rs#layer",
   "src/graph/strip.rs#fill",
@@ -264,10 +423,11 @@ review = "Check span offsets against the previous border, tied parents, cursor s
 claim = "Changing lane width or declining a packed reservation must leave the next exact attempt with valid, freshly initialized storage."
 for_each = "Each retained or spill buffer across repeated worker calls, including path after score."
 boundary = "Round byte storage up to a whole halfword. Use checked products for states and tiles. Spill past the retention cap. An unsuccessful growth hint permits exact reservation."
-assumes = "Casting preserves alignment and field layout. Compute pitch with the same spans used for filling. No surviving reference into a previous attempt."
+assumes = "Casting preserves alignment and field layout. Actual spans fit the reserved pitch, even after observing a border or shortening a refill. No surviving reference into a previous attempt."
 case = "A large failed byte trial followed by a larger halfword trial must not require their combined outlier storage."
 code = [
   "src/graph/strip.rs#storage",
+  "src/graph/strip.rs#probe",
   "src/graph/strip.rs#divide",
   "src/graph/strip.rs#attempt",
   "src/graph/strip.rs#solve",
@@ -282,6 +442,8 @@ tests = [
   "tests/graph_limits.rs#inclusive_price_survives_both_lane_limits",
   "src/graph/strip/tests.rs#packed_reservation_limit_and_refusal",
   "src/graph/strip/tests.rs#a_failed_trial_leaves_no_storage_beside_a_larger_table",
+  "tests/graph_memory.rs#moving_band_storage_is_optional",
+  "tests/graph_memory.rs#infix_word_scan_can_abandon_any_reservation",
   "tests/graph_memory.rs#a_score_can_finish_with_only_two_wide_rows",
   "src/graph/strip/tests.rs#reuse_across_widths_and_placements",
 ]

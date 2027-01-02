@@ -88,7 +88,7 @@ code = [
   "src/graph/batch.rs#placement_window",
 ]
 contract = "docs/graph.md#predict-pending-walk-storage"
-argument = ["docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph"]
+argument = ["docs/proofs/graph-alignment.md#ordered-queries-on-a-fixed-graph", "docs/proofs/graph-alignment.md#bounding-pending-paths"]
 tests = [
   "tests/graph_evidence.rs#bounded_pulls_and_early_drop",
   "tests/graph_evidence.rs#indexed_overflow_and_mixed_overrides_do_not_hide_later_rows",
