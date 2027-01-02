@@ -10,6 +10,7 @@ mod envelope;
 mod kernel;
 pub(super) mod region;
 mod score;
+mod seed;
 #[cfg(test)]
 pub(super) mod tests;
 use envelope::{Envelope, Lengths};
@@ -458,8 +459,8 @@ pub(super) fn solve<const N: usize, const F: usize>(
     let path = trace.then_some(req.cutoff);
     let Request { dag, query, prices, ends, .. } = req;
     let m = query.len();
-    // A one-line global alignment always starts with a mask. Other
-    // prices and free cuts use one only after a refused front.
+    // Reverse lengths serve anchored masks. A large infix trial can
+    // instead find a rank interval during a single forward scan.
     let global = N == 1 && ends == Ends::Global;
     let lengths = if m >= 128 && (global || refused && ends.anchored()) {
         Lengths::new(dag).ok().flatten()
@@ -474,9 +475,11 @@ pub(super) fn solve<const N: usize, const F: usize>(
         };
         lengths.as_ref().and_then(|lengths| Envelope::new(lengths, m, prices.gaps(limit), ends))
             .map(|mask| (narrow, Trial { limit, mask: Some(mask) }))
-    } else {
-        refused.then(|| retry(req, lengths.as_ref())).flatten()
+    } else if refused {
+        retry(req, lengths.as_ref())
             .filter(|&(_, trial)| estimate(req, trial.limit) <= trial.limit)
+    } else {
+        seed::trial(req).map(|trial| (true, trial))
     };
     let kept = cache.capacity();
     let answer = first.and_then(|(narrow, trial)| if narrow {

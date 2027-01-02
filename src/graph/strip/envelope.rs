@@ -35,9 +35,17 @@ impl Lengths {
     }
 }
 
+// An upper bound on the remaining bytes after rank v. Anchored
+// trials have exact suffix lengths. A word scan uses width - 1 - v.
+#[derive(Clone, Copy)]
+enum Axis<'a> {
+    Suffix(&'a [(usize, usize)]),
+    Ranks(usize),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Envelope<'a> {
-    lengths: &'a [(usize, usize)],
+    axis: Axis<'a>,
     bottom: usize,
     top: usize,
 }
@@ -58,15 +66,29 @@ impl<'a> Envelope<'a> {
         let (s, l) = lengths.0[0];
         let bottom = m.checked_add(s)?.saturating_sub(r).div_ceil(2).max(m.max(s).saturating_sub(r));
         let slack = if ends == Ends::Global { (m.checked_add(r)? - s) / 2 } else { r };
-        Some(Self { lengths: &lengths.0, bottom, top: l.checked_add(slack)? })
+        Some(Self { axis: Axis::Suffix(&lengths.0), bottom, top: l.checked_add(slack)? })
+    }
+
+    pub fn ranks(width: usize, bottom: usize, top: usize) -> Self {
+        Self { axis: Axis::Ranks(width), bottom, top }
     }
 
     // The first and last query indices are both inclusive. Row zero
     // remains complete. A discarded step and its suffix together with
     // the arriving prefix must cost strictly more than the trial budget.
     pub fn span(self, first: usize, last: usize) -> Range<usize> {
-        let lo = self.lengths.partition_point(|&(_, t)| t > self.top.saturating_sub(first));
-        let hi = self.lengths.partition_point(|&(_, t)| t >= self.bottom.saturating_sub(last));
+        let (lo, hi) = match self.axis {
+            Axis::Suffix(lengths) => (
+                lengths.partition_point(|&(_, t)| t > self.top.saturating_sub(first)),
+                lengths.partition_point(|&(_, t)| t >= self.bottom.saturating_sub(last)),
+            ),
+            // bottom <= i + width - 1 - v <= top. The word scan
+            // bounds both width and query length before adding them.
+            Axis::Ranks(width) => (
+                (width - 1 + first).saturating_sub(self.top).min(width),
+                (width + last).saturating_sub(self.bottom).min(width),
+            ),
+        };
         lo..hi.max(lo)
     }
 
