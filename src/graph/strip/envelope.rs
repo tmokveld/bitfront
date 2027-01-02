@@ -37,12 +37,22 @@ impl Lengths {
     pub fn spread(&self) -> usize { self.0[0].1 - self.0[0].0 }
 }
 
+// An upper bound on the remaining bytes after rank v. Anchored
+// trials have exact suffix lengths. A word scan uses width - 1 - v.
+#[derive(Clone, Copy)]
+enum Axis<'a> {
+    Suffix {
+        lengths: &'a [(usize, usize)],
+        progress: Option<(&'a Progress, usize)>,
+    },
+    Ranks(usize),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Envelope<'a> {
-    lengths: &'a [(usize, usize)],
+    axis: Axis<'a>,
     bottom: usize,
     top: usize,
-    progress: Option<(&'a Progress, usize)>,
 }
 
 impl<'a> Envelope<'a> {
@@ -61,21 +71,37 @@ impl<'a> Envelope<'a> {
         let (s, l) = lengths.0[0];
         let bottom = m.checked_add(s)?.saturating_sub(r).div_ceil(2).max(m.max(s).saturating_sub(r));
         let slack = if ends == Ends::Global { (m.checked_add(r)? - s) / 2 } else { r };
-        Some(Self { lengths: &lengths.0, bottom, top: l.checked_add(slack)?, progress: None })
+        let axis = Axis::Suffix { lengths: &lengths.0, progress: None };
+        Some(Self { axis, bottom, top: l.checked_add(slack)? })
     }
 
-    pub fn moving(self, progress: &'a Progress, limit: usize) -> Self {
-        Self { progress: Some((progress, limit)), ..self }
+    pub fn ranks(width: usize, bottom: usize, top: usize) -> Self {
+        Self { axis: Axis::Ranks(width), bottom, top }
     }
 
-    pub fn changes(self) -> bool { self.progress.is_some() }
+    pub fn moving(mut self, plan: &'a Progress, limit: usize) -> Self {
+        if let Axis::Suffix { progress, .. } = &mut self.axis { *progress = Some((plan, limit)); }
+        self
+    }
+
+    pub fn changes(self) -> bool { matches!(self.axis, Axis::Suffix { progress: Some(_), .. }) }
 
     // The first and last query indices are both inclusive. Row zero
     // remains complete. A discarded step and its suffix together with
     // the arriving prefix must cost strictly more than the trial budget.
     pub fn span(self, first: usize, last: usize) -> Range<usize> {
-        let lo = self.lengths.partition_point(|&(_, t)| t > self.top.saturating_sub(first));
-        let hi = self.lengths.partition_point(|&(_, t)| t >= self.bottom.saturating_sub(last));
+        let (lo, hi) = match self.axis {
+            Axis::Suffix { lengths, .. } => (
+                lengths.partition_point(|&(_, t)| t > self.top.saturating_sub(first)),
+                lengths.partition_point(|&(_, t)| t >= self.bottom.saturating_sub(last)),
+            ),
+            // bottom <= i + width - 1 - v <= top. The word scan
+            // bounds both width and query length before adding them.
+            Axis::Ranks(width) => (
+                (width - 1 + first).saturating_sub(self.top).min(width),
+                (width + last).saturating_sub(self.bottom).min(width),
+            ),
+        };
         lo..hi.max(lo)
     }
 
@@ -83,7 +109,7 @@ impl<'a> Envelope<'a> {
     pub fn strip(self, j: usize, m: usize) -> Range<usize> {
         let last = m.min((j + 1) * STRIP);
         let mut span = self.span(j * STRIP + 1, last);
-        if let Some((progress, limit)) = self.progress {
+        if let Axis::Suffix { progress: Some((progress, limit)), .. } = self.axis {
             span.end = span.end.min(progress.end(last, limit)).max(span.start);
         }
         span
@@ -92,8 +118,8 @@ impl<'a> Envelope<'a> {
     // Narrow strip j using the last row of strip j-1.
     pub fn next<T: Lane, const F: usize>(self, j: usize, m: usize, row: Border<'_, T, F>) -> Range<usize> {
         let mut span = self.strip(j, m);
-        if let Some((progress, limit)) = self.progress {
-            progress.narrow(&mut span, self.lengths, m - j * STRIP, limit, row);
+        if let Axis::Suffix { lengths, progress: Some((progress, limit)) } = self.axis {
+            progress.narrow(&mut span, lengths, m - j * STRIP, limit, row);
         }
         span
     }

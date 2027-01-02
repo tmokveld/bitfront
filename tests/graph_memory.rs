@@ -141,6 +141,24 @@ fn moving_band_storage_is_optional() {
 }
 
 #[test]
+fn infix_word_scan_can_abandon_any_reservation() {
+    let mut q = (0..198).map(|i| (i * 37 % 251) as u8).collect::<Vec<_>>();
+    let mut nodes = vec![252; 1200];
+    nodes[730..730 + q.len()].copy_from_slice(&q);
+    let nodes = nodes.into_iter().enumerate().map(|(i, b)| (i + 1, b)).collect::<Vec<_>>();
+    let edges = (0..1200).map(|i| (i, i + 1)).chain([(1200, SINK)]).collect::<Vec<_>>();
+    let dag = Dag::new(&nodes, &edges).unwrap();
+    q[127] = 255;
+    assert_eq!(one().score_infix(&q, &dag), Ok(2));
+    for (exact, short) in [
+        each(one, |a| a.score_infix_at_most(&q, &dag, 1)),
+        each(one, |a| a.align_infix_at_most(&q, &dag, 2)),
+    ] {
+        assert!(exact > 0 && short > 0);
+    }
+}
+
+#[test]
 fn declining_a_retry_is_optional_even_under_memory_pressure() {
     let (dag, _) = fork(384, false);
     // No node spells 255. Inserting everything costs 389. Ordinarily
